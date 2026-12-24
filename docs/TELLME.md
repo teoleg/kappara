@@ -9,8 +9,34 @@ tellme -v ...                        also shows the closest known questions
 People write the answers, in [`models/ask/facts.txt`](../models/ask/facts.txt).
 The model only decides which answer a question is about, and `tellme` fills in
 the live numbers.  It can pick the wrong answer, but it cannot invent a number.
-When nothing is close enough it says so and offers up to three questions it
+For anything else about the system it looks through `/proc`, as below.  When that
+has nothing either, it says it is not sure and offers up to three questions it
 does know.
+
+## Questions nobody taught it
+
+```
+tellme what is the mtu
+
+Nobody taught me that, but /proc/netif says:
+MTU is the biggest chunk of data it will send in one piece.
+NAME    FLAGS  MTU     IP              NETMASK
+eth0    UP      1500  10.0.2.15       255.255.255.0
+lo0     UP      1500  127.0.0.1       255.0.0.0
+```
+
+Every `/proc` file starts with an explanation in plain language.  `tellme` finds
+the file with most of the question's words, then shows the part of the
+explanation and the rows that have them.  Everything after the first line is
+copied from that file.
+
+It searches when no taught answer is close enough, and also when the question has
+a word that `/proc` lists or explains and that is in no taught question.  So a new
+`/proc` file, or a new name in one, is found without teaching.
+
+This matches words, not meaning: `what is dispq` works, `what is the congestion
+window` does not, because `/proc/tcp` calls it `cwnd`.  It also shows the rows
+rather than answering yes or no.
 
 ## Teach it for good
 
@@ -60,6 +86,11 @@ With the limit below which `tellme` says it is not sure, it answered 64% rightly
 and 17% wrongly, and offered suggestions for the other 19%.  The questions were
 all written by one author, so expect other numbers for yours.
 
+The search through `/proc` was tried with 38 new questions that nobody had taught
+it: it did what it should with 34.  That is 26 of 30 about the system, and all 8
+about other things, where it must not show anything from `/proc`.  Of the 322
+questions above it takes over one that `tellme` would have answered rightly.
+
 ## How it works
 
 `tools/train-ask.py` starts from the story model (`models/stories15m`).  The
@@ -71,6 +102,11 @@ direction, and the others away.  While training, it swaps in words from
 `cmd/tellme.c` runs the question through the trained layers and compares its list
 with that of every known question.  It adds the share of words they have in
 common, where rare words count more, and takes the best.
+
+`cmd/look.h` searches `/proc`.  A word counts for more the fewer files have it,
+and more as a file's name, in its live data or where it is explained ("MTU is
+...") than elsewhere in the explanation.  Names such as `uart_rx` or `10.0.2.2`
+must match whole.  At least half of the question has to be found, by that count.
 
 Only the layers are trained.  They are 6 MB in `models/ask/model.ask`; the
 other 9 MB, the embedding, is shared with `story`.  `make` copies

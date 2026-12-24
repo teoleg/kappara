@@ -16,6 +16,9 @@
  * words they share, and fills in live numbers itself.  So it can pick the
  * wrong answer, but it cannot make up an address or a number.
  *
+ * When no answer is close enough, or the question has a word that /proc has and
+ * no known question has, it searches /proc and quotes it: see look.h.
+ *
  * What teach learns goes to /home/taught, one record per question.
  */
 
@@ -23,6 +26,7 @@
 
 #include "model.h"
 #include "version.h"
+#include "look.h"
 
 #define STORY	"/usr/share/story/model.q8"	/* for the embedding */
 #define TOKENS	"/usr/share/story/tokens.bin"
@@ -519,6 +523,36 @@ static void show(const char *before, const char *line, const char *after)
 	fwrite(after, 1, strlen(after), stdout);
 }
 
+/* ---- Searching /proc ----------------------------------------------- */
+
+static void look_load(void)
+{
+	static char names[1024], text[65536];
+	size_t used = 0;
+	long n = ls("/proc", names, sizeof(names) - 1);
+	look_files = 0;
+	names[n > 0 ? n : 0] = 0;
+	for (const char *p = names; *p && look_files < LOOK_FILES; ) {
+		struct look_file *f = &look_file[look_files];
+		char path[32];
+		int len = line_len(p);
+		if (len > 0 && len < (int)sizeof(f->name)) {
+			memcpy(f->name, p, (size_t)len);
+			f->name[len] = 0;
+			snprintf(path, sizeof(path), "/proc/%s", f->name);
+			size_t got = strlen(read_proc(path));
+			if (used + got + 1 > sizeof(text)) break;
+			f->text = memcpy(text + used, proc, got + 1);
+			used += got + 1;
+			look_files++;
+		}
+		p += len;
+		while (*p == '\n' || *p == '\r') p++;
+	}
+}
+
+static int is_taught(const char *word) { return uses[next_word(&word)] != 0; }
+
 /* ---- The two commands ---------------------------------------------- */
 
 static void answer(const char *text, int verbose)
@@ -528,7 +562,16 @@ static void answer(const char *text, int verbose)
 	if (!question[0]) return;
 	understand(question);
 	compare(question);
-	if (best[0].close * 1000 >= (float)a.sure) {
+
+	int sure = best[0].close * 1000 >= (float)a.sure, file = -1;
+	if (best[0].close < 9) {	/* not word for word a known one */
+		look_load();
+		file = look_find(text);
+		if (sure && !look_new(is_taught)) file = -1;
+	}
+	if (file >= 0) {
+		look_show(file);
+	} else if (sure) {
 		say(known[best[0].known].answer);
 	} else {
 		printf("I am not sure. Did you mean:\n");

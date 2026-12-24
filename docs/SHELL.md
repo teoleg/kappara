@@ -105,7 +105,8 @@ unrecognised command.  Source lives in `cmd/`.
 ### `tellme` and `teach`: questions about the system
 
 `tellme [-v] [question]` answers questions such as `tellme how much memory is free`;
-without a question it keeps asking.  `teach question = answer` adds an answer,
+without a question it keeps asking.  What nobody taught it, such as `tellme what
+is the mtu`, it looks up in `/proc`.  `teach question = answer` adds an answer,
 `teach -l` lists them.  Both are `cmd/tellme.c`, in `/bin`.  See
 [`TELLME.md`](TELLME.md).
 
@@ -207,8 +208,8 @@ bin
 proc
 dev
 kappara:/# ll /bin
-reg    30368 teach
-reg    30368 tellme
+reg    38624 teach
+reg    38624 tellme
 reg    17968 story
 reg     4688 hello
 kappara:/# test malloc

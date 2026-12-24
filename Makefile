@@ -531,7 +531,7 @@ smoke-story: $(KERNEL)
 # must get its answer (up to the first live value), so that this keeps
 # passing when facts.txt changes.  Then teach a new answer, and ask for it.
 smoke-tellme: $(KERNEL)
-	@echo "==> tellme, teach and halt; with SDOT entered at EL2 as on a phone, and without at EL1"; \
+	@echo "==> tellme (taught and from /proc), teach and halt; with SDOT entered at EL2 as on a phone, and without at EL1"; \
 	 TMPDIR=$$(mktemp -d); trap "rm -rf $$TMPDIR" EXIT; \
 	 awk '/^=/ { a = substr($$0, 3); sub(/[$$].*/, "", a); new = 1; next } \
 	      /^#/ || !NF { next } \
@@ -539,6 +539,8 @@ smoke-tellme: $(KERNEL)
 	     q=$$TMPDIR/questions e=$$TMPDIR/expect models/ask/facts.txt; \
 	 echo "how many drivers are loaded" >> $$TMPDIR/questions; \
 	 echo "stream drivers and modules are built in" >> $$TMPDIR/expect; \
+	 echo "what is the mtu" >> $$TMPDIR/questions; \
+	 echo "MTU is the biggest chunk of data" >> $$TMPDIR/expect; \
 	 echo "Zebras like jazz" >> $$TMPDIR/expect; \
 	 for cpu in cortex-a76,on cortex-a72,off; do \
 	     el2=$${cpu#*,}; cpu=$${cpu%,*}; \
@@ -546,7 +548,7 @@ smoke-tellme: $(KERNEL)
 	       echo "teach what do zebras like = Zebras like jazz, on days with \$$version."; \
 	       sleep 1; echo "tellme what do zebras like"; \
 	       sleep 1; echo halt; sleep 1 ) \
-	       | timeout 14 $(QEMU) -M virt,gic-version=3,virtualization=$$el2 -cpu $$cpu -nographic \
+	       | timeout 16 $(QEMU) -M virt,gic-version=3,virtualization=$$el2 -cpu $$cpu -nographic \
 	         -m 256 -nic none -kernel $(KERNEL) 2>&1 | tr -d '\r\0' > $$TMPDIR/$$cpu & \
 	 done; wait; \
 	 for cpu in cortex-a76 cortex-a72; do \
@@ -810,6 +812,7 @@ $(CMD_BUILD)/story.o $(CMD_BUILD)/tellme.o: \
     CMD_CFLAGS := $(filter-out -mgeneral-regs-only,$(CMD_CFLAGS)) \
                   -O3 -fno-math-errno -Ibuild
 $(CMD_BUILD)/story.o $(CMD_BUILD)/tellme.o: cmd/model.h
+$(CMD_BUILD)/tellme.o: cmd/look.h
 $(CMD_BUILD)/tellme.o: build/version.h
 
 # What tellme knows.  Copies the model in models/ask, or trains a new one (some

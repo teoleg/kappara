@@ -17,6 +17,9 @@ preamble for bare, script-friendly output: `cat - /proc/ps`,
 `ps -`, `netstat -`.  The kernel always emits the header; the `-`
 flag filters `# ` lines in the reader (`proc_cat` in libc).
 
+`tellme` searches these files too ([`TELLME.md`](TELLME.md)), so a new `/proc` file
+should explain its terms in the preamble as `X = ...`, `X means ...` or `X is ...`.
+
 ## /dev — drivers
 
 | Path           | Major | Description                                   |
