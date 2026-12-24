@@ -102,11 +102,13 @@ unrecognised command.  Source lives in `cmd/`.
 | `ldd <elf>`             | List `DT_NEEDED` entries of an ELF -- typically just `libc.so`. |
 | `objdump [-h\|-p\|-x] <elf>` | Dump ELF header, program headers, and/or section headers (subset of GNU objdump). |
 
-### `man`, `tellme` and `teach`: the manual
+### `man`, `tellme` and `teach`: the manual and questions
 
-`man` lists the manual pages and `man vi` shows one.  `tellme [-v] [question]` finds the
-answer to a question in them by its meaning, such as `tellme how much memory is free`;
-without a question it keeps asking.  What the manual does not say, such as `tellme what
+`man` lists the commands and, apart from them, the pages about other subjects; `man vi`
+shows one.  `tellme [-v] [question]` finds the answer to a question by its meaning, in
+the manual (`tellme how much memory is free`) and in the documents and source comments of
+kappara (`tellme how is the scheduler implemented`).  Without a question it keeps asking,
+and there `more` shows the next best answer.  What these do not say, such as `tellme what
 is the mtu`, it looks up in `/proc`.  `teach question = answer` adds an answer,
 `teach -l` lists them.  All are `cmd/tellme.c`, in `/bin`.  See
 [`TELLME.md`](TELLME.md).

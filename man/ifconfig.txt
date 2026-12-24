@@ -1,4 +1,4 @@
-ifconfig - show the network status and set addresses
+ifconfig, dhcpagent - show the network status and set addresses
 
 ifconfig shows the status of the network: which interfaces there are, whether
 each one is up, and its IP address and netmask.

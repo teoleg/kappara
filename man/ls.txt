@@ -1,4 +1,4 @@
-ls - list files
+ls, ll - list files
 
 ls lists the files in a directory: ls /home. ll also shows the size and type
 of each file.

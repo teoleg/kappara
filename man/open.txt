@@ -1,0 +1,7 @@
+open, close, read, write, push, pop - talk to a device by hand
+
+open opens a file or a device, such as a STREAMS driver, and keeps it open:
+open /dev/loop. Then write hello sends text to it, read shows what comes back,
+and close ends it.
+
+push puts a STREAMS module on the open device and pop takes it off: push upper.

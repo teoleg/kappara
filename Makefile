@@ -528,7 +528,8 @@ smoke-story: $(KERNEL)
 	 echo "==> smoke-story PASS"
 
 # tellme, teach and man.  The questions are not listed anywhere in kappara; the
-# answers come from man/, from /proc, and from what teach was told.
+# answers come from man/, the documents, the source, /proc, and what teach was
+# told.  Also a pipe, which has to end, and cp to a name without a directory.
 define TELLME_ASK
 tellme do u know what command to use to check network status
 tellme what schules this os uses
@@ -539,7 +540,14 @@ tellme what is the mtu
 tellme what is the congestion window
 teach what do zebras like = Zebras like jazz, on days with $$version.
 tellme which music do zebras enjoy
+tellme me about this system
+tellme how is the scheduler implemented
+man
 man tail
+cd /home
+touch a
+cp a copied
+ls | more
 halt
 endef
 define TELLME_EXPECT
@@ -552,7 +560,12 @@ I do not know that. I only know about this system.
 MTU is the biggest chunk of data
 looked for cwnd
 Zebras like jazz, on days with $(VERSION).
-head - show the first or last lines of a file
+kappara is a small Unix-like operating system
+(uts/os/proc/sched.c, line
+These are not commands, only pages to read:
+head, tail - show the first or last lines of a file
+cp: 0 bytes
+copied
 halt: switching off
 endef
 export TELLME_ASK TELLME_EXPECT
@@ -562,12 +575,12 @@ smoke-tellme: $(KERNEL)
 	 for cpu in cortex-a76,on cortex-a72,off; do \
 	     el2=$${cpu#*,}; cpu=$${cpu%,*}; \
 	     ( sleep 4; echo "$$TELLME_ASK" | while read -r q; do echo "$$q"; sleep 1; done; sleep 1 ) \
-	       | timeout 18 $(QEMU) -M virt,gic-version=3,virtualization=$$el2 -cpu $$cpu -nographic \
+	       | timeout 28 $(QEMU) -M virt,gic-version=3,virtualization=$$el2 -cpu $$cpu -nographic \
 	         -m 256 -nic none -kernel $(KERNEL) 2>&1 | tr -d '\0' | tr '\r' '\n' > $$TMPDIR/$$cpu & \
 	 done; wait; \
 	 for cpu in cortex-a76 cortex-a72; do \
 	     echo "$$TELLME_EXPECT" | while read -r want; do \
-	         grep -v '^kappara:/# ' $$TMPDIR/$$cpu | grep -qF "$$want" \
+	         grep -v '^kappara:/[a-z]*# ' $$TMPDIR/$$cpu | grep -qF "$$want" \
 	             || { echo "smoke-tellme: no \"$$want\" on $$cpu"; \
 	                  tail -30 $$TMPDIR/$$cpu; exit 1; }; \
 	     done || exit 1; \
@@ -824,19 +837,31 @@ $(CMD_BUILD)/story.o $(CMD_BUILD)/tellme.o: \
                   -O3 -fno-math-errno -Ibuild
 $(CMD_BUILD)/story.o: cmd/model.h cmd/maths.h
 $(CMD_BUILD)/tellme.o: cmd/meaning.h cmd/manual.h cmd/maths.h cmd/look.h \
-                       man/proc-words man/tech-words build/version.h
+                       man/proc-words build/version.h
 
-# The manual pages, with the meaning of each paragraph worked out by a program
-# that runs here.  No -Werror for it: compilers on build machines differ.
+# What tellme and man know: the manual pages, and what the documents and the
+# comments in the source explain.  Programs that run here collect it and work
+# out what each passage means.  That takes a while the first time; after that
+# build/meanings has all but the new texts.  No -Werror and any -march for the
+# program: it runs only here, and compilers on build machines differ.
 MAN_PAGES := $(sort $(wildcard man/*.txt))
 MINILM    := models/minilm/model.q8
+EXPLAINED := $(shell find uts include user cmd lib docs -name '*.[chS]' -o -name '*.md') README.md
+HOSTFAST  ?= $(shell $(HOSTCC) -march=native -E -x c /dev/null > /dev/null 2>&1 && echo -march=native)
 
 build/index-manual: tools/index-manual.c cmd/meaning.h cmd/manual.h cmd/maths.h
 	@mkdir -p $(@D)
-	$(HOSTCC) -O3 -fno-math-errno -Wall -Wextra -Wno-unused -o $@ $<
+	$(HOSTCC) -O3 $(HOSTFAST) -fno-math-errno -Wall -Wextra -Wno-unused -o $@ $<
 
-build/manual: $(MAN_PAGES) $(MINILM) build/index-manual man
-	build/index-manual $(MINILM) $@ $(MAN_PAGES)
+build/knowledge.txt: tools/collect-knowledge.py $(EXPLAINED)
+	@mkdir -p $(@D)
+	python3 tools/collect-knowledge.py > $@.new
+	@cmp -s $@.new $@ && rm $@.new && touch $@ || mv $@.new $@
+
+build/manual: $(MAN_PAGES) $(MINILM) build/index-manual build/knowledge.txt man \
+              man/tech-words man/proc-words
+	@build/index-manual $(MINILM) build/knowledge.txt $@ build/meanings \
+	                   $(MAN_PAGES) man/tech-words man/proc-words
 
 $(CMD_BUILD)/%.o: cmd/%.c | $(CMD_BUILD)
 	$(USER_CC) $(CMD_CFLAGS) -c $< -o $@

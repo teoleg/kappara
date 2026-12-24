@@ -1,4 +1,4 @@
-run - start a program
+exec, hello, spawn - start a program
 
 To start a program, type its name. exec runs one by its path: exec
 /home/hello.
@@ -10,3 +10,6 @@ of kappara, or over FTP into /home.
 
 Linux programs work if they are for 64-bit ARM, static and simple. Windows,
 Mac and iPhone apps do not run.
+
+hello is a small example program, and spawn starts a thread that counts for a
+while. Both are for testing.

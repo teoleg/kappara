@@ -5,13 +5,17 @@
 - Cross toolchain and QEMU:
 
   ```
-  sudo apt-get install gcc gcc-aarch64-linux-gnu qemu-system-aarch64
+  sudo apt-get install gcc gcc-aarch64-linux-gnu qemu-system-aarch64 python3
   ```
 
   Tested with Debian 12 toolchain (gcc-12).
 
 - `make` (GNU make 4.x) and a C compiler for the build machine itself (`cc`; another
-  one with `make HOSTCC=...`).  It builds `tools/index-manual.c`, which packs the manual pages.
+  one with `make HOSTCC=...`).  It builds `tools/index-manual.c`, which packs the manual pages and the
+  documents and source comments that `tools/collect-knowledge.py` finds
+  ([`TELLME.md`](TELLME.md)).  The first build needs about half a minute of 4 CPUs for
+  that, or two minutes without AVX2; later ones only as long as the changed texts take.
+  The build fails when a command has no manual page.
 
 ## Build
 

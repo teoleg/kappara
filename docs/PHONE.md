@@ -39,8 +39,9 @@ has.  That is also what happens when the link is opened twice for one build.
 
 ## Try it
 
-`tellme what can i do here` answers questions about the system, and `teach` adds
-answers.  `man` lists the manual, where it finds them.  [`TELLME.md`](TELLME.md) shows how
+`tellme what can i do here` answers questions about the system, also about how it is
+made (`tellme how is the scheduler implemented`), and `teach` adds answers.  `man`
+lists the manual.  [`TELLME.md`](TELLME.md) shows how
 to add a page, from the phone.
 
 `story` runs a small language model on the phone and prints the story as it

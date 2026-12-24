@@ -1,4 +1,4 @@
-touch - make a new file
+touch, echo, append - make a file and write text to it
 
 touch creates a new, empty file: touch notes.
 

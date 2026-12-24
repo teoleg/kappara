@@ -1,4 +1,4 @@
-objdump - look inside a program
+objdump, nm, ldd - look inside a program
 
 objdump shows the headers and sections of a program file (ELF), nm its
 symbols, and ldd the libraries it needs.

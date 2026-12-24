@@ -1,4 +1,4 @@
-mkdir - make or remove a directory
+mkdir, rmdir - make or remove a directory
 
 mkdir makes a new directory (folder): mkdir work.
 

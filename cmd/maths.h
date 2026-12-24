@@ -3,13 +3,16 @@
  * that run a language model: cmd/model.h (story) and cmd/meaning.h (tellme)
  *
  * tools/index-manual.c runs cmd/meaning.h on the machine that builds kappara,
- * which may not be ARM.  The plain loops for that give the same results.
+ * which may not be ARM.  The loops for that give the same results.
  */
 #ifndef CMD_MATHS_H
 #define CMD_MATHS_H
 
 #ifdef __aarch64__
 #include <arm_neon.h>
+#endif
+#ifdef __AVX2__
+#include <immintrin.h>
 #endif
 #include <stdint.h>
 #include <stdio.h>
@@ -196,7 +199,35 @@ static void matvec(float *out, const struct qmat *a, const float *in)
 	(has_sdot ? mul_sdot : mul_plain)(out, a, top / 127.0f);
 }
 
-#else	/* the same sums, one at a time */
+#else	/* the same sums on another CPU */
+
+#ifdef __AVX2__
+/* sum[r] for as many rows as fit in blocks of 64; returns how many.  The
+ * product takes one factor without a sign, so the sign of x moves to w. */
+static int sums_avx2(int32_t *sum, const struct qmat *a)
+{
+	const __m256i ones = _mm256_set1_epi16(1);
+	int r = 0;
+	for (; r + 64 <= a->rows; r += 64) {
+		const int8_t *w = a->w + 4L * r;
+		__m256i s[8];
+		for (int n = 0; n < 8; n++) s[n] = _mm256_setzero_si256();
+		for (int c = 0; c < a->cols; c += 4, w += 4L * a->rows) {
+			int32_t four;
+			memcpy(&four, in8 + c, 4);
+			__m256i x = _mm256_set1_epi32(four), ax = _mm256_abs_epi8(x);
+			for (int n = 0; n < 8; n++) {
+				__m256i v = _mm256_loadu_si256((const void *)(w + 32 * n));
+				v = _mm256_maddubs_epi16(ax, _mm256_sign_epi8(v, x));
+				s[n] = _mm256_add_epi32(s[n], _mm256_madd_epi16(v, ones));
+			}
+		}
+		for (int n = 0; n < 8; n++)
+			_mm256_storeu_si256((void *)(sum + r + 8 * n), s[n]);
+	}
+	return r;
+}
+#endif
 
 static float max_of(const float *a, int n)
 {
@@ -216,10 +247,14 @@ static void matvec(float *out, const struct qmat *a, const float *in)
 	for (int i = 0; i < a->cols; i++)
 		in8[i] = (int8_t)__builtin_rintf(in[i] * (127.0f / top));
 	int32_t sum[a->rows];
+	int first = 0;
 	memset(sum, 0, sizeof(sum));
-	const int8_t *w = a->w;
-	for (int c = 0; c < a->cols; c += 4)
-		for (int r = 0; r < a->rows; r++, w += 4)
+#ifdef __AVX2__
+	first = sums_avx2(sum, a);
+#endif
+	const int8_t *w = a->w + 4L * first;
+	for (int c = 0; first < a->rows && c < a->cols; c += 4, w += 4L * first)
+		for (int r = first; r < a->rows; r++, w += 4)
 			sum[r] += w[0] * in8[c] + w[1] * in8[c + 1]
 			        + w[2] * in8[c + 2] + w[3] * in8[c + 3];
 	for (int r = 0; r < a->rows; r++)

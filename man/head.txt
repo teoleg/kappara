@@ -1,4 +1,4 @@
-head - show the first or last lines of a file
+head, tail - show the first or last lines of a file
 
 head shows the first lines of a file: head -n 5 notes.
 

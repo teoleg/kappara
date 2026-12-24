@@ -1,4 +1,4 @@
-# `tellme`: ask the manual, and `man`
+# `tellme`: ask about the system, and `man`
 
 ```
 tellme do u know what command to use to check network status
@@ -11,16 +11,37 @@ each one is up, and its IP address and netmask.
 ```
 tellme how much ram is left   one answer
 tellme                        keeps asking; an empty line ends
-tellme -v ...                 also shows the closest paragraphs and how close
-man                           lists the manual pages
+more                          after a question there: the next best answer
+tellme -v ...                 also shows the closest texts and how close
+man                           lists the commands, then the other pages
 man vi                        shows one
 ```
 
-Nobody writes down questions.  The pages in [`man/`](../man) describe the system,
-one paragraph for each thing there is to say.  A language model that already knows
-English finds the paragraph closest in meaning to the question, and `tellme` shows
-it with the live numbers filled in.  It can show the wrong paragraph, but it cannot
-make up an answer.
+Nobody writes down questions.  `tellme` searches what is there anyway:
+
+- the pages in [`man/`](../man), which say how to use the system, one paragraph for
+  each thing there is to say, with live numbers filled in,
+- the documents in [`docs/`](.) (all but this one) and `README.md`, and the comments
+  in the source, which say how it is made,
+- `/proc`, which shows its state now.
+
+A language model that already knows English finds the text closest in meaning to the
+question, and `tellme` shows it and where it is from.  It can show the wrong text, but
+it cannot make up an answer.
+
+```
+tellme how is the scheduler implemented
+
+The scheduler is preemptive, with 64 priorities, like in Unix SVR4. ...
+(man scheduler)
+
+The portable scheduler. Knows about threads, the dispatch queues, and cooperative +
+preemptive yields. ...
+(uts/os/proc/sched.c, line 7)
+```
+
+`tellme` reads its own name as part of the sentence: `tellme about vi` and `tellme me
+about vi` are "tell me about vi".
 
 When nothing is close enough it says it is not sure and names up to three pages, or
 that it does not know.  A question without a subject, such as "what can you do", is
@@ -44,7 +65,10 @@ Memory is handed out in pages of 4 KB, and every program has its own page
 tables.
 ```
 
-- The first line is the name, ` - ` and what the page is about.
+- The first line is the name, ` - ` and what the page is about.  A page can have
+  several names, `head, tail - ...`; the file is called like the first.
+- Every command needs a page with its name, or the build fails and says which is
+  missing.  `man` lists a page under "Commands" when its first name is one.
 - Each paragraph must make sense alone, because it is shown alone.  Say what
   the thing is and what it is for, in the words that people use for it:
   "directory (folder)", "deletes (removes)".  Do not list questions.
@@ -55,8 +79,23 @@ tables.
   words.  The one that says "I am an AI" has such a line, so that it is never the answer to
   a question about something else.
 
-The build works out the meaning of each paragraph, which takes seconds; nothing is
-trained.  CI then publishes a new phone version ([`PHONE.md`](PHONE.md)).
+The build works out the meaning of each text, and nothing is trained.  CI then publishes a new phone version ([`PHONE.md`](PHONE.md)).
+
+## How it learns the source
+
+`tools/collect-knowledge.py` runs in every build.  It takes the paragraphs of the
+documents and the comments in `uts`, `include`, `user`, `cmd` and `lib` that are
+sentences, about 3100 texts, with the heading or the function they belong to.  So a
+better comment is a better answer, and there is no list to maintain.  It does not read
+the code itself: what no comment or document explains, `tellme` does not know.
+
+That is thirty times as much text as the manual has, so some of it is close to any
+question by chance.  Therefore a text from the source has to be closer than a page to
+win: much closer for a question about using something, and not at all for one about how
+it is made.  The model tells the two apart by itself: `tools/index-manual.c` gives it three
+sentences of each kind, and the line between them is the scale.  When both a page and a
+text from the source are close enough, `tellme` shows both, unless the question is
+clearly of one kind.
 
 ## Teach it on the spot
 
@@ -89,7 +128,8 @@ explanation and the rows that have them.  Everything after the first line is
 copied from that file, so a new `/proc` file is found without a page about it.
 
 It looks there when no paragraph is close, and also when one is only fairly close and
-the question has a word that `/proc` lists or explains and the manual has not.  This
+the question has a word that `/proc` lists or explains and the manual has not, but not
+for a question that is clearly about how something is made.  This
 matches words, not meaning.  [`man/proc-words`](../man/proc-words) lists other names for
 what is in `/proc`, so `what is the congestion window` finds `cwnd`, and the
 answer says that it looked for that.
@@ -98,7 +138,7 @@ answer says that it looked for that.
 
 A word that is in no list becomes the closest one that is, if few letters differ,
 and `tellme` says so: `(reading schules as schedules)`.  It knows the words of the
-manual, some 24000 common English ones that come with the model, and the
+manual, those of the documents and the source unless they are short and rare, some 24000 common English ones that come with the model, and the
 technical ones in [`man/tech-words`](../man/tech-words).  Add a word there when it is
 changed although it was right.  Short forms such as `u` and `pls` are written out.
 
@@ -106,20 +146,27 @@ changed although it was right.  Short forms such as `u` and `pls` are written ou
 
 Another AI model wrote
 these questions, knowing only the titles or subjects.  Many have typing mistakes on
-purpose.  "Right" means that the paragraph shown is on the page the writer had in mind.
+purpose.  "Right" means that a text shown is on the page, or in the file or section, that
+the writer had in mind.
 
 | | right | wrong | not sure | quoted `/proc` |
 |---|---|---|---|---|
-| 106 about all pages | 73 | 14 | 17 | 2 |
-| 80 about the design of the system | 69 | 6 | 4 | 1 |
-| 120 about commands and live values, in tech talk | 84 | 13 | 20 | 3 |
+| 62 about the source | 32 | 23 | 6 | 1 |
+| 106 about all pages | 68 | 15 | 21 | 2 |
+| 80 about the design of the system | 66 | 9 | 4 | 1 |
+| 120 about commands and live values, in tech talk | 84 | 19 | 14 | 3 |
 
-Before, `tellme` compared questions with 830 examples that were written for it, and
-got 53 of those 80 right and 7 wrong.  Of 55 questions about other things, it answered 4,
-and said that it does not know or is not sure to the others.
+Of 63 questions about other things it answered 6, and said that it does not know or is
+not sure to the others.
 
-The limits in `cmd/tellme.c` were chosen with 136 more questions, not these.  The rule
-for when `/proc` is quoted was changed after the first run on these.
+The limits in `cmd/tellme.c` were chosen with 206 more questions and with those about the
+design, and the other rows only checked.  About the source, "wrong" is often a
+related text from another file.  With only the manual, before, `tellme` got 73 of the 106
+and 69 of the 80 right: more to find also means more to mix up.
+
+Other models of this kind did not do better, nor did one five times as big.  With only
+the manual to search, `tellme` could answer hardly anything about the source: what helps is
+more to read, not a bigger model.
 
 ## How it works
 
@@ -133,16 +180,19 @@ in the slow kind of QEMU that phones use, on a PC, and 3 to 4 when it has to loa
 |---|---|
 | `cmd/meaning.h` | runs the model: text to direction |
 | `cmd/maths.h` | the 1-byte matrix product and other maths, shared with `story` |
-| `tools/index-manual.c` | runs on the build machine: packs `man/*.txt` with the direction of each paragraph into `build/manual` |
+| `tools/collect-knowledge.py` | runs on the build machine: collects the texts from the documents and the source into `build/knowledge.txt` |
+| `tools/index-manual.c` | runs on the build machine: packs these and `man/*.txt` with the direction of each text into `build/manual`, on all CPUs.  `build/meanings` keeps the directions, so that only new texts take time |
 | `cmd/manual.h` | the format of that file |
 | `cmd/tellme.c` | `tellme`, `teach` and `man`: one program with three names |
 | `cmd/look.h` | the search in `/proc` |
 | `tools/convert-minilm.py` | made `models/minilm/model.q8` from the original |
 
-The direction of a paragraph is a mix: the paragraph alone, the title, and both together.
-How close a question is gets a small bonus for the words both have, where rare
-words count more.  Above 0.36 that is an answer; from 0.30 it is one if the next page is
-0.05 behind.
+The direction of a paragraph of a page is a mix: the paragraph alone, the title, and both
+together.  When the title alone is closer, the question is about the whole subject, and
+the first paragraph is shown.  The other texts have one direction, for heading and text
+together.  How close a question is gets a small bonus for the words both have, where rare
+words count more.  A page is an answer above 0.36, and from 0.30 if the next page is 0.05
+behind.  Another text is one above 0.50.
 
 A bigger model that writes its own answers was tried first: four of them, with 135 to
 600 million weights, each given the right page.  They said that `rmdir` brings a deleted file back,

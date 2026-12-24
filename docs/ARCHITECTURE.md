@@ -251,7 +251,7 @@ Where the programs come from:
 | `/usr/bin` | kfs on `ramdisk0`, filled at boot from `uts/aarch64/usrblobs.S` | the `cmd/*` programs |
 | `/bin` | blobs in the kernel image | `hello`, `story`, and `tellme`, `teach` and `man` (one program with three names) |
 | `/usr/share/story`, `/usr/share/minilm` | blobs | the model weights, 38 MB together |
-| `/usr/share/man` | blob | the manual pages, packed (`docs/TELLME.md`) |
+| `/usr/share/man` | blob | the manual pages, documents and source comments, packed (`docs/TELLME.md`) |
 | `/lib`, `/etc` | blobs | shared libraries; `motd` and `readme` |
 
 A blob is a read-only file served straight from the kernel image through
