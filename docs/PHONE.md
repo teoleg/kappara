@@ -9,8 +9,11 @@ that is QEMU for iOS.  No server, no Mac and no jailbreak are involved.
 `make phone` packs the kernel into `build/kappara.utm.zip`, a complete
 virtual machine of about 170 KB.  Either way of getting it into UTM works:
 
-- **From a file.**  Save the zip to the Files app, tap it to unzip, then
-  tap `kappara.utm`.  It opens in UTM.
+- **From a file.**  Save the zip to the Files app and tap it to unzip; UTM
+  cannot open the zip itself.  Then, in UTM, tap `+`, choose "Open..." at the
+  bottom under "Existing", and pick `kappara.utm`.  If that fails, use Files
+  to move `kappara.utm` into "On My iPhone" > "UTM SE" and reopen UTM: it
+  lists every VM in that folder.
 - **From a link.**  If the zip is at a public URL, open this in Safari:
 
   ```
