@@ -99,6 +99,7 @@ multiplexes monitor + serial onto stdio:
 
 | What you type                | What happens                                |
 |------------------------------|---------------------------------------------|
+| `halt` in kappara's shell    | Switches the machine off, and QEMU exits    |
 | `Ctrl-A x`                   | QEMU `-nographic` escape -- exits cleanly   |
 | `make stop` (other terminal) | `pkill -x` any running QEMU                 |
 
@@ -106,8 +107,8 @@ multiplexes monitor + serial onto stdio:
 not quit QEMU.
 
 In `screen` and `tmux`, `Ctrl-A` is normally the prefix key, so QEMU never
-sees it; type `Ctrl-A a x` in `screen`.  The shell's `halt` command also
-stops QEMU, when it runs with `-semihosting-config` as `make run` does.
+sees it; type `Ctrl-A a x` in `screen`.  The shell's `halt` command
+switches the machine off, which ends QEMU too.
 
 ## Reading the boot log
 

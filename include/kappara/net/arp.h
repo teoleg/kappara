@@ -31,6 +31,10 @@ struct arpif {
 
 void arp_ifattach(struct arpif *aif);
 
+/* Broadcast a REQUEST for `ip` on an attached interface.  Asked for its own
+ * address, an interface announces itself (gratuitous ARP). */
+void arp_request(const struct netif *nif, uint32_t ip);
+
 /* Process one received ARP frame (replies to requests for our IP;
  * learns sender mappings).  Safe to call for any frame that carried
  * ethertype 0x0806. */

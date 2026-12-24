@@ -109,11 +109,18 @@ static uint32_t get_be32(const uint8_t *p)
 
 static void arp_hold_flush(uint32_t ip, const uint8_t mac[6]);
 
+/* Written at boot, before anything can ask. */
+#define ARP_IF_MAX	4
+static struct arpif *arp_ifs[ARP_IF_MAX];
+
 void arp_ifattach(struct arpif *aif)
 {
-	(void)aif;	/* registration is currently implicit -- the aif
-			 * travels with every call.  The hook exists so a
-			 * future arp STREAMS module has a plumb point. */
+	for (int i = 0; i < ARP_IF_MAX; i++) {
+		if (arp_ifs[i]) continue;
+		arp_ifs[i] = aif;
+		return;
+	}
+	kprintf("arp: no room for another interface\n");
 }
 
 /* Insert or refresh ip->mac.  Logs when a known IP changes MAC. */
@@ -195,6 +202,16 @@ static void arp_tx(struct arpif *aif, uint16_t op,
 	put_be32(a->target_ip, target_ip);
 
 	aif->tx(aif->cookie, frame, sizeof(frame));
+}
+
+void arp_request(const struct netif *nif, uint32_t ip)
+{
+	static const uint8_t bcast[6] = {0xff,0xff,0xff,0xff,0xff,0xff};
+
+	if (!ip) return;
+	for (int i = 0; i < ARP_IF_MAX; i++)
+		if (arp_ifs[i] && arp_ifs[i]->nif == nif)
+			arp_tx(arp_ifs[i], ARP_OP_REQUEST, bcast, ip, 0);
 }
 
 void arp_input(struct arpif *aif, const uint8_t *frame, unsigned len)

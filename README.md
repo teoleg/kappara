@@ -86,7 +86,7 @@ to prompt is ~3 seconds on QEMU TCG.
 To install it on an iPhone, open the link in `docs/PHONE.md`; `make phone`
 builds the same package here.
 
-To quit:
+To quit, type `halt`.  If the shell doesn't answer:
 - **QEMU stdio escape:** `Ctrl-A` then `x` — note that if you're in
   `screen` or `tmux`, those eat `Ctrl-A` by default; use `Ctrl-A a x`
   in screen, or the tmux prefix to escape it.
@@ -128,6 +128,7 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `uts/aarch64/switch.S`         | `context_switch` with per-thread DAIF save/restore                |
 | `uts/aarch64/fpsimd.c`         | User FP/NEON state: allocated on first use, switched per thread   |
 | `uts/virt/timer.c`             | Generic timer @ 100 Hz                                            |
+| `uts/virt/psci.c`              | Switches the machine off (`halt`)                                 |
 | `uts/virt/gic.c`               | GIC v3 distributor + redistributor + sysreg CPU interface         |
 | `uts/virt/virtio_net.c`        | virtio-mmio network driver                                        |
 | `uts/virt/efi_main.c`          | UEFI entry: ACPI 2.0 RSDP lookup + ExitBootServices               |

@@ -403,7 +403,7 @@ static void cmd_help(void)
 	"  kill <tid> [sig]       POSIX signals (default SIGTERM=15)\r\n"
 	"  exec <path>            load & run an ELF\r\n"
 	"  ftrace [on|off|reset|dump]  per-CPU function tracer\r\n"
-	"  halt                   ask QEMU to exit (semihosting)\r\n"
+	"  halt                   switch the machine off\r\n"
 	"\r\n");
 	cwrite(
 	"networking (STREAMS mux; drivers are DLPI datalinks):\r\n"
@@ -1458,15 +1458,10 @@ static void cmd_spawn(int argc, char *argv[])
 	cwrite("\r\n");
 }
 
-/* halt -- ask QEMU to exit via ARM semihosting.  Only does anything
- * useful when QEMU was started with -semihosting-config enable=on;
- * make run-thrifty / run-gui pass that flag.  Otherwise the host
- * sees an illegal-instruction trap from EL1, which still terminates
- * the run, just less tidily. */
+/* halt -- switch the machine off. */
 static void cmd_halt(int argc, char *argv[])
 {
 	(void)argc; (void)argv;
-	cwrite("halt: requesting QEMU exit...\r\n");
 	sys_halt();
 }
 

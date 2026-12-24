@@ -51,6 +51,10 @@ boots two ways:
   leaves boot services and continues at `kmain`.  It skips the `.bss`
   clearing, which would wipe what it just saved.
 
+`halt` switches the machine off with the PSCI firmware call
+(`uts/virt/psci.c`): HVC when the kernel was entered at EL1, SMC when it was
+entered at EL2.
+
 Any core other than core 0 parks in `.Lpark` at WFI (see commit `aa8759f`
 for why not WFE).  Today only core 0 runs; see [SMP](#smp).
 

@@ -45,6 +45,7 @@
 
 #include "kappara/core/kmem.h"
 #include "kappara/net/ip.h"
+#include "kappara/net/arp.h"
 #include "kappara/net/netif.h"
 #include "kappara/net/sockio.h"
 #include "kappara/core/printk.h"
@@ -396,12 +397,17 @@ static int ip_handle_ifreq(queue_t *q, mblk_t *mp)
 				kprintf("ip: %s %s %u.%u.%u.%u\n",
 					nif->name,
 					ic->ic_cmd == SIOCSIFADDR    ? "addr" :
-					ic->ic_cmd == SIOCSIFNETMASK ? "netmask"
-					                             : "gw",
+					ic->ic_cmd == SIOCSIFNETMASK ? "netmask" :
+					ic->ic_cmd == SIOCSIFGW      ? "gw" : "dns",
 					(ifr->ifr_addr >> 24) & 0xff,
 					(ifr->ifr_addr >> 16) & 0xff,
 					(ifr->ifr_addr >>  8) & 0xff,
 					 ifr->ifr_addr        & 0xff);
+			/* Announce a new address, and learn the router's MAC
+			 * now rather than at the first packet through it. */
+			if (ok && (ic->ic_cmd == SIOCSIFADDR
+			        || ic->ic_cmd == SIOCSIFGW))
+				arp_request(nif, ifr->ifr_addr);
 		}
 	}
 

@@ -246,6 +246,7 @@ efi_pe_entry:
 
 	mrs	x0, CurrentEL
 	lsr	x0, x0, #2
+	mov	x19, x0			/* for boot_el, once BSS is clear */
 	cmp	x0, #3
 	b.eq	.Lfrom_el3
 	cmp	x0, #2
@@ -325,6 +326,8 @@ efi_pe_entry:
 	str	xzr, [x0], #8
 	b	1b
 2:
+	adrp	x0, boot_el
+	str	x19, [x0, :lo12:boot_el]
 .Lpost_bss:
 	bl	kmain
 
@@ -342,3 +345,9 @@ efi_pe_entry:
 stack_bottom:
 	.skip 0x10000
 stack_top:
+
+/* The exception level we were entered at; 0 under UEFI.  See psci.c. */
+	.balign 8
+	.global boot_el
+boot_el:
+	.skip 8

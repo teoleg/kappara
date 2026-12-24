@@ -24,6 +24,7 @@ ARCH_OBJS   := \
     $(BUILD)/uts/aarch64/fpsimd_asm.o \
     $(BUILD)/uts/virt/timer.o \
     $(BUILD)/uts/virt/ipi.o \
+    $(BUILD)/uts/virt/psci.o \
     $(BUILD)/uts/virt/gic.o \
     $(BUILD)/uts/virt/framebuffer.o \
     $(BUILD)/uts/virt/fbcon.o \
@@ -87,7 +88,6 @@ QEMU          := qemu-system-aarch64
 # of data ports (30000..30007 -> host 30000..30007) for PASV.  The
 # range must match cmd/ftpd.c's PASV_BASE / PASV_N.
 QEMU_ARGS     := -M virt,gic-version=3 -cpu cortex-a72 -nographic -m 256 \
-                 -semihosting-config enable=on,target=native \
                  -global virtio-mmio.force-legacy=false \
                  -netdev user,id=n0,hostfwd=tcp::2323-:23,hostfwd=tcp::2121-:21,hostfwd=tcp::30000-:30000,hostfwd=tcp::30001-:30001,hostfwd=tcp::30002-:30002,hostfwd=tcp::30003-:30003,hostfwd=tcp::30004-:30004,hostfwd=tcp::30005-:30005,hostfwd=tcp::30006-:30006,hostfwd=tcp::30007-:30007 \
                  -device virtio-net-device,netdev=n0
@@ -234,7 +234,6 @@ ami-run: $(AMI_IMG)
 	@cp $(AAVMF_VARS) $(AMI_VARS)
 	@[ -f $(AMI_HOME) ] || truncate -s 64M $(AMI_HOME)
 	@exec $(QEMU) -M virt,gic-version=3 -cpu cortex-a72 -nographic -m 256 \
-	    -semihosting-config enable=on,target=native \
 	    -global virtio-mmio.force-legacy=false \
 	    -drive if=pflash,format=raw,readonly=on,file=$(AAVMF_CODE) \
 	    -drive if=pflash,format=raw,file=$(AMI_VARS) \
@@ -494,8 +493,8 @@ smoke-linux-mmap: $(KERNEL)
 # pipes 10.0.2.100:7 through sed, which answers "hello" with "Hello".
 # No host ports are used.
 smoke-tcp: $(KERNEL)
-	@echo "==> connect out to an echo server"; \
-	 OUT=$$( ( sleep 4; echo "tcpconnect 10.0.2.100 7"; sleep 2; \
+	@echo "==> learn the router's address, connect out to an echo server"; \
+	 OUT=$$( ( sleep 4; echo "cat - /proc/arp"; echo "tcpconnect 10.0.2.100 7"; sleep 2; \
 	           echo hello; sleep 2 ) \
 	     | timeout 10 $(QEMU) -M virt,gic-version=3 -cpu cortex-a72 -nographic \
 	         -m 256 -global virtio-mmio.force-legacy=false \
@@ -504,6 +503,8 @@ smoke-tcp: $(KERNEL)
 	 echo "$$OUT" | grep -q '^Hello' \
 	     || { echo "smoke-tcp: no reply over an outgoing connection"; \
 	          echo "$$OUT" | tail -5; exit 1; }; \
+	 echo "$$OUT" | grep -qE '^10\.0\.2\.2 +52:55:' \
+	     || { echo "smoke-tcp: the router is not in /proc/arp"; exit 1; }; \
 	 echo "==> smoke-tcp PASS"
 
 # The language model, end to end: big blob files, mmap, user floating point
@@ -530,18 +531,22 @@ smoke-story: $(KERNEL)
 # must get its answer (up to the first live value), so that this keeps
 # passing when facts.txt changes.  Then teach a new answer, and ask for it.
 smoke-tellme: $(KERNEL)
-	@echo "==> tellme and teach, with and without SDOT"; \
+	@echo "==> tellme, teach and halt; with SDOT entered at EL2 as on a phone, and without at EL1"; \
 	 TMPDIR=$$(mktemp -d); trap "rm -rf $$TMPDIR" EXIT; \
 	 awk '/^=/ { a = substr($$0, 3); sub(/[$$].*/, "", a); new = 1; next } \
 	      /^#/ || !NF { next } \
 	      new && n < 3 { print > q; print a > e; n++; new = 0 }' \
 	     q=$$TMPDIR/questions e=$$TMPDIR/expect models/ask/facts.txt; \
+	 echo "how many drivers are loaded" >> $$TMPDIR/questions; \
+	 echo "stream drivers and modules are built in" >> $$TMPDIR/expect; \
 	 echo "Zebras like jazz" >> $$TMPDIR/expect; \
-	 for cpu in cortex-a76 cortex-a72; do \
+	 for cpu in cortex-a76,on cortex-a72,off; do \
+	     el2=$${cpu#*,}; cpu=$${cpu%,*}; \
 	     ( sleep 4; while read q; do echo "tellme $$q"; sleep 1; done < $$TMPDIR/questions; \
 	       echo "teach what do zebras like = Zebras like jazz, on days with \$$version."; \
-	       sleep 1; echo "tellme what do zebras like"; sleep 1 ) \
-	       | timeout 12 $(QEMU) -M virt,gic-version=3 -cpu $$cpu -nographic \
+	       sleep 1; echo "tellme what do zebras like"; \
+	       sleep 1; echo halt; sleep 1 ) \
+	       | timeout 14 $(QEMU) -M virt,gic-version=3,virtualization=$$el2 -cpu $$cpu -nographic \
 	         -m 256 -nic none -kernel $(KERNEL) 2>&1 | tr -d '\r\0' > $$TMPDIR/$$cpu & \
 	 done; wait; \
 	 for cpu in cortex-a76 cortex-a72; do \
@@ -552,6 +557,8 @@ smoke-tellme: $(KERNEL)
 	     done < $$TMPDIR/expect || exit 1; \
 	     grep -q '^Zebras like jazz, on days with $(VERSION)' $$TMPDIR/$$cpu \
 	         || { echo "smoke-tellme: teach failed on $$cpu"; tail -8 $$TMPDIR/$$cpu; exit 1; }; \
+	     tail -1 $$TMPDIR/$$cpu | grep -q '^halt: switching off' \
+	         || { echo "smoke-tellme: halt failed on $$cpu"; tail -8 $$TMPDIR/$$cpu; exit 1; }; \
 	 done; \
 	 echo "==> smoke-tellme PASS"
 
@@ -807,7 +814,7 @@ $(CMD_BUILD)/tellme.o: build/version.h
 
 # What tellme knows.  Copies the model in models/ask, or trains a new one (some
 # minutes, needs numpy and jax) when facts.txt has changed since.
-build/model.ask: models/ask/facts.txt models/ask/model.ask tools/train-ask.py
+build/model.ask: models/ask/facts.txt models/ask/same-words.txt models/ask/model.ask tools/train-ask.py
 	@mkdir -p $(@D)
 	python3 tools/train-ask.py models/ask/facts.txt $@
 

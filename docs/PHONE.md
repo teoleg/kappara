@@ -74,16 +74,17 @@ Run these in order; the first one that fails says where the problem is:
 | `ping 10.0.2.2`   | kappara's network driver, up to UTM's router   |
 | `host google.com` | DNS, through the phone's own connection        |
 | `ping google.com` | Outside traffic                                |
+| `cat /proc/arp`   | The router's hardware address, learned at boot |
+
+`halt` switches the virtual machine off.
 
 ## Checking it without a phone
 
 `make phone-run` unpacks the same zip and starts QEMU with the arguments
-UTM derives from its config, with the terminal on stdio.  Two differences
-from `make run` matter:
-
-- UTM adds `virtualization=on`, so the kernel is entered at EL2.
-- There is no semihosting, so the shell's `halt` ends in a kernel panic.
-  Stop the VM with UTM's power button instead.
+UTM derives from its config, with the terminal on stdio.  One difference
+from `make run` matters: UTM adds `virtualization=on`, so the kernel is
+entered at EL2.  The power-off call depends on that (`uts/virt/psci.c`), and
+`make smoke-tellme` tests both cases.
 
 The config keys follow UTM's own source, `Configuration/UTMQemuConfiguration*.swift`.
 `tools/make-utm.py` is the only place that knows them.

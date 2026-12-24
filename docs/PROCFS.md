@@ -283,7 +283,9 @@ One row per live entry in the shared ARP cache (`uts/os/net/arp.c`,
 interface, seconds since learned/refreshed.  Entries are served
 stale after 300 s but re-requested in the background; a MAC change
 for a cached IP is logged to the console (`arp: <ip> moved ...`).
-Solaris equivalent: `arp -a`.
+The router is there from boot on, because setting a gateway
+asks for its address; other machines appear once there is traffic with
+them.  Solaris equivalent: `arp -a`.
 
 ```
 kappara:/# cat /proc/arp

@@ -44,6 +44,7 @@
 
 #include <stdint.h>
 
+#include "kappara/arch/psci.h"
 #include "kappara/core/printk.h"
 #include "kappara/core/string.h"
 #include "kappara/proc/sched.h"
@@ -194,28 +195,17 @@ static long sys_kill(long a0, long a1, long a2, long a3, long a4, long a5)
 }
 
 /*
- * sys_halt -- ARM semihosting SYS_EXIT.
- *
- * On QEMU run with `-semihosting-config enable=on,target=native`, an
- * `hlt #0xf000` trap at EL1 with x0=0x18 (SYS_EXIT) makes QEMU exit
- * cleanly.  Lets the user kill QEMU from inside the shell when the
- * stdio Ctrl-C path isn't available (terminal multiplexer ate it).
- *
- * If semihosting isn't enabled on the host QEMU, the HLT instruction
- * generates a normal SIGILL / trap from EL1 that hits trap_dispatch
- * and panics -- which still ends the run, just less tidily.
+ * sys_halt -- switch the machine off, like uadmin(A_SHUTDOWN, AD_POWEROFF).
+ * File systems write through, so there is nothing to flush first.
  */
 __attribute__((noreturn))
 static long sys_halt(long a0, long a1, long a2, long a3, long a4, long a5)
 {
 	(void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
-	kprintf("halt: requesting QEMU exit via semihosting\n");
-	register long x0 __asm__("x0") = 0x18;      /* SYS_EXIT          */
-	register long x1 __asm__("x1") = 0x20026;   /* ApplicationExit   */
-	__asm__ volatile ("hlt #0xf000"
-			  : : "r"(x0), "r"(x1) : "memory");
-	/* Should not return.  If semihosting is disabled the HLT
-	 * triggers an exception; either way we stop here. */
+	kprintf("halt: switching off\n");
+	psci_system_off();
+	kprintf("halt: no power control here; it is safe to stop the machine\n");
+	__asm__ volatile ("msr daifset, #0xf");
 	for (;;) __asm__ volatile ("wfi");
 }
 

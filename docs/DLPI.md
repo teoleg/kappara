@@ -72,6 +72,9 @@ struct arp_entry { uint32_t ip; uint8_t mac[6]; const char *ifname;
   lands.  First packets to new destinations are never lost -- the
   drop-and-let-upper-layers-retransmit shape hung one-shot UDP
   clients (host's DNS query).
+- `arp_request(nif, ip)` -- IP asks when it is configured: `SIOCSIFADDR`
+  announces the new address (gratuitous ARP), `SIOCSIFGW` looks up the
+  router, so that it is known before the first packet through it.
 - Entries age: older than 300 s -> re-request on next resolve.
   `/proc/arp` shows `IP  MAC  IF  AGE`.
 
