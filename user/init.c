@@ -86,7 +86,7 @@ static int  fd_user    = -1;
 static char cwd[128]   = "/";
 
 #define LINE_MAX	128
-#define TOK_MAX		8
+#define TOK_MAX		32	/* as many as execve takes */
 #define HIST_MAX	8	/* recent command lines kept for arrow-up */
 
 static char hist[HIST_MAX][LINE_MAX];

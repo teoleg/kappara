@@ -98,6 +98,8 @@ unrecognised command.  Source lives in `cmd/`.
 | `ldd <elf>`             | List `DT_NEEDED` entries of an ELF -- typically just `libc.so`. |
 | `objdump [-h\|-p\|-x] <elf>` | Dump ELF header, program headers, and/or section headers (subset of GNU objdump). |
 
+A command line can have 32 words, as many as `execve` takes.
+
 ### `story`: a language model
 
 `story [-g] [-n tokens] [-s seed] [first words...]` writes a short
