@@ -103,7 +103,7 @@ CFLAGS  := -Wall -Wextra -Werror -std=gnu11 \
            -O2 -g
 
 # Function tracing: `make TRACE=1` turns on gcc's -finstrument-functions
-# so every C function entry/exit calls into uts/os/ftrace.c.  A handful
+# so every C function entry/exit calls into uts/os/core/ftrace.c.  A handful
 # of TUs MUST opt out -- otherwise the hook recurses through them while
 # recording or while dumping the trace itself.  The opt-out list is the
 # trace plumbing + everything it uses transitively:
@@ -120,10 +120,10 @@ endif
 
 # Files that must NEVER be instrumented (whether TRACE is on or off):
 NOINST_OBJS := \
-    $(BUILD)/uts/os/ftrace.o \
-    $(BUILD)/uts/os/printk.o \
-    $(BUILD)/uts/os/string.o \
-    $(BUILD)/uts/os/kallsyms.o
+    $(BUILD)/uts/os/core/ftrace.o \
+    $(BUILD)/uts/os/core/printk.o \
+    $(BUILD)/uts/os/core/string.o \
+    $(BUILD)/uts/os/core/kallsyms.o
 NOINST_OBJS += $(BUILD)/uts/aarch64/uart.o
 
 $(NOINST_OBJS): CFLAGS += -fno-instrument-functions
