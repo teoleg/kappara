@@ -24,6 +24,7 @@
 #define PASSAGES_MAX	20000
 #define WORDS_MAX	65535
 #define REFS_MAX	2000000
+#define PARTS_MAX	5000
 
 static char all[1 << 24];
 static size_t used;
@@ -127,6 +128,88 @@ static char *plain(const char *before, const char *s, int len)
 	return out;
 }
 
+/* ---- Sentences ---------------------------------------------------- */
+
+/* The length of the first sentence, with the space after it. */
+static int sentence_len(const char *s, int len)
+{
+	for (int i = 1; i < len; i++) {
+		if (s[i] != ' ' && s[i] != '\n') continue;
+		char end = s[i - 1], before = i > 1 ? s[i - 2] : ' ';
+		/* Not the dots of "cd .. goes" or "ls . lists". */
+		if ((end == '.' || end == '!' || end == '?')
+		 && before != ' ' && before != '\n' && before != '.')
+			return i + 1;
+	}
+	return len;
+}
+
+/* Does the sentence speak of something in the one before it?  Then one of its
+ * first words is a word like "it". */
+static int leans(const char *s, int len)
+{
+	static const char back[] = " it its that this these those they them their"
+		" then one ones he she each both also otherwise such ";
+	char t[100], w[24];
+	const char *p = t, *from;
+	tidy(t, sizeof(t), s, len);
+	for (int i = 0, l; i < 5 && (from = next_word(&p, &l)); i++) {
+		if (l > 20) continue;
+		w[0] = ' ';
+		memcpy(w + 1, from, (size_t)l);
+		w[l + 1] = ' ';
+		w[l + 2] = 0;
+		if (strstr(back, w)) return 1;
+	}
+	return 0;
+}
+
+/* The length of the first part. */
+static int part_len(const char *s, int len)
+{
+	int n = sentence_len(s, len);
+	while (n < len) {
+		int more = sentence_len(s + n, len - n);
+		if (!leans(s + n, more)) break;
+		n += more;
+	}
+	return n;
+}
+
+/* The parts of a page's paragraph.  The meaning of each is worked out like that
+ * of a passage, as job n_entries + 1 + its number. */
+static struct part part[PARTS_MAX];
+static char *part_job[PARTS_MAX][3];
+static int   n_parts;
+
+/* A sentence with a number for each live value: "$threads threads are running"
+ * must be close to "how many threads are running". */
+static char *numbered(const char *s, int len)
+{
+	char *out = need(2 * (size_t)len + 1);
+	size_t n = 0;
+	for (int i = 0; i < len; i++) {
+		if (s[i] != '$') {
+			out[n++] = s[i];
+			continue;
+		}
+		while (i + 1 < len && (s[i + 1] == '_' || (s[i + 1] >= 'a' && s[i + 1] <= 'z'))) i++;
+		out[n++] = '1';
+		out[n++] = '1';
+	}
+	return out;
+}
+
+static void add_parts(const char *s, int len)
+{
+	for (int n; len; s += n, len -= n) {
+		n = part_len(s, len);
+		if (n_parts == PARTS_MAX) die("too many sentences");
+		part_job[n_parts][2] = numbered(s, sentence_len(s, n));
+		part[n_parts++] = (struct part){ .text = (int32_t)(s - all), .len = n };
+	}
+}
+
 static void add_page(const char *path, const char *text)
 {
 	const char *name = strrchr(path, '/');
@@ -155,6 +238,7 @@ static void add_page(const char *path, const char *text)
 	}
 	while ((s = next_paragraph(s, &p))) {
 		int n = n_entries;
+		add_parts(p.text, p.len);
 		add_entry(place, (int)(p.text - all), p.len,
 		          p.only ? (int)(p.only - all) : -1, subject);
 		job[n][0] = plain("", p.text, p.len);
@@ -239,7 +323,7 @@ static int names(const char *page, const char *name)
 int main(int argc, char **argv)
 {
 	static char *command[500], *page[1000];
-	static int8_t lists[PASSAGES_MAX][MEANING_DIM];
+	static int8_t lists[PASSAGES_MAX + 1 + PARTS_MAX][MEANING_DIM];
 	static int order[WORDS_MAX];
 	int n_commands = 0, n_pages = 0;
 	struct manual_header h = { .dim = MEANING_DIM };
@@ -310,6 +394,11 @@ int main(int argc, char **argv)
 		}
 	}
 
+	/* The parts come after the passages and the direction. */
+	int parts_at = n_entries + 1, n_jobs = parts_at + n_parts;
+	if (n_jobs > PASSAGES_MAX) die("too much text");
+	memcpy(job[parts_at], part_job, (size_t)n_parts * sizeof(*part_job));
+
 	/* Meanings: from the cache, and the others on all CPUs. */
 	FILE *f = fopen(argv[4], "rb");
 	struct kept *kept = 0, *hit;
@@ -331,7 +420,8 @@ int main(int argc, char **argv)
 
 	int cpus = (int)sysconf(_SC_NPROCESSORS_ONLN), todo = 0;
 	static int missing[PASSAGES_MAX];
-	for (int i = 0; i < n_entries; i++) {
+	for (int i = 0; i < n_jobs; i++) {
+		if (i == n_entries) continue;
 		struct kept key = { .key = key_of(job[i]) };
 		hit = n_kept ? bsearch(&key, kept, n_kept, sizeof(key), by_key) : 0;
 		if (hit) memcpy(lists[i], hit->list, MEANING_DIM);
@@ -370,32 +460,36 @@ int main(int argc, char **argv)
 	}
 	uint16_t *ref = need((size_t)n_refs * sizeof(*ref));
 	for (int i = 0; i < n_refs; i++) ref[i] = (uint16_t)word[refs[i]].id;
-	memcpy(h.magic, "KKH2", 4);
+	memcpy(h.magic, "KKH3", 4);
 	h.passages = n_entries;
 	h.words = n_words;
 	h.refs = n_refs;
+	h.parts = n_parts;
 	h.text_bytes = (int32_t)used;
 	f = fopen(argv[3], "wb");
 	if (!f) die("cannot write");
 	write_or_die(f, &h, sizeof(h), 1);
 	write_or_die(f, entry, sizeof(*entry), (size_t)n_entries);
 	write_or_die(f, out, sizeof(*out), (size_t)n_words);
-	write_or_die(f, lists, MEANING_DIM, (size_t)n_entries + 1);
+	write_or_die(f, part, sizeof(*part), (size_t)n_parts);
+	write_or_die(f, lists, MEANING_DIM, (size_t)n_jobs);
 	write_or_die(f, ref, sizeof(*ref), (size_t)n_refs);
 	write_or_die(f, all, 1, used);
 	if (fclose(f)) die("cannot write");
 
 	/* Keep the meanings of today's texts. */
-	kept = need((size_t)(n_entries + 1) * sizeof(*kept));
-	for (int i = 0; i < n_entries; i++) {
-		kept[i].key = key_of(job[i]);
-		memcpy(kept[i].list, lists[i], MEANING_DIM);
+	kept = need((size_t)n_jobs * sizeof(*kept));
+	n_kept = 0;
+	for (int i = 0; i < n_jobs; i++) {
+		if (i == n_entries) continue;	/* the direction */
+		kept[n_kept].key = key_of(job[i]);
+		memcpy(kept[n_kept++].list, lists[i], MEANING_DIM);
 	}
-	qsort(kept, (size_t)n_entries, sizeof(*kept), by_key);
+	qsort(kept, n_kept, sizeof(*kept), by_key);
 	f = fopen(argv[4], "wb");
 	if (!f) die("cannot write");
 	write_or_die(f, &now, sizeof(now), 1);
-	write_or_die(f, kept, sizeof(*kept), (size_t)n_entries);
+	write_or_die(f, kept, sizeof(*kept), n_kept);
 	if (fclose(f)) die("cannot write");
 
 	printf("manual: %d pages (%d of commands), %d passages from documents and "

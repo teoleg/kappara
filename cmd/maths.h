@@ -161,7 +161,9 @@ static void mul_sdot(float *out, const struct qmat *a, float scale)
 	ROWS(1,  vdotq_s32)
 }
 
-/* The same with vectors as wide as the CPU has. */
+/* The same with vectors as wide as the CPU has.  The weights are loaded as 64-bit
+ * numbers, two rows each: an emulator such as the phone's loads one number at a
+ * time, so that fewer and longer ones are faster. */
 __attribute__((target("arch=armv8.2-a+sve+dotprod")))
 static void mul_sve(float *out, const struct qmat *a, float scale)
 {
@@ -169,16 +171,19 @@ static void mul_sve(float *out, const struct qmat *a, float scale)
 	for (long r = 0; r < rows; r += 4 * lanes) {
 		svbool_t p0 = svwhilelt_b32(r, rows), p1 = svwhilelt_b32(r + lanes, rows),
 		         p2 = svwhilelt_b32(r + 2 * lanes, rows), p3 = svwhilelt_b32(r + 3 * lanes, rows);
+		long two = lanes / 2, at = r / 2, end = (rows + 1) / 2;
+		svbool_t d0 = svwhilelt_b64(at, end), d1 = svwhilelt_b64(at + two, end),
+		         d2 = svwhilelt_b64(at + 2 * two, end), d3 = svwhilelt_b64(at + 3 * two, end);
 		svint32_t s0 = svdup_s32(0), s1 = s0, s2 = s0, s3 = s0;
-		const int32_t *w = (const int32_t *)(a->w + 4 * r);
-#define S8(p, n) svreinterpret_s8(svld1_vnum_s32(p, w, n))
-		for (int c = 0; c < a->cols; c += 4, w = (const int32_t *)((const char *)w + step)) {
+		const int64_t *w = (const int64_t *)(a->w + 4 * r);
+#define S8(p, n) svreinterpret_s8(svld1_vnum_s64(p, w, n))
+		for (int c = 0; c < a->cols; c += 4, w = (const int64_t *)((const char *)w + step)) {
 			svint8_t x4 = svreinterpret_s8(svdup_s32(*(const int32_t *)(in8 + c)));
-			s0 = svdot_s32(s0, x4, S8(p0, 0));
+			s0 = svdot_s32(s0, x4, S8(d0, 0));
 			if (r + lanes < rows) {
-				s1 = svdot_s32(s1, x4, S8(p1, 1));
-				s2 = svdot_s32(s2, x4, S8(p2, 2));
-				s3 = svdot_s32(s3, x4, S8(p3, 3));
+				s1 = svdot_s32(s1, x4, S8(d1, 1));
+				s2 = svdot_s32(s2, x4, S8(d2, 2));
+				s3 = svdot_s32(s3, x4, S8(d3, 3));
 			}
 		}
 #define OUT(p, s, n) svst1_vnum_f32(p, out + r, n, svmul_x(p, svcvt_f32_x(p, s), \

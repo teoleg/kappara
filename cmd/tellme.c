@@ -50,6 +50,8 @@
 #define MAKING		0.20f	/* clearly about how it is made: no need for /proc */
 #define SURE_TAUGHT	0.60f	/* two questions are closer than question and answer */
 #define SHARED		0.10f	/* what sharing all words adds */
+#define LEAD		0.10f	/* a sentence this much closer than the first leads */
+#define NUMBER		0.20f	/* and one with a number, when asked for one */
 #define TAUGHT_MAX	50	/* a kfs file holds 32 KB */
 
 struct taught {
@@ -65,6 +67,8 @@ static struct manual_header mhead;
 static const struct entry *entry;	/* the texts: first those of the pages */
 static const struct word  *word;
 static const int8_t   *meanings;
+static const struct part  *part;
+static const int8_t   *part_meanings;
 static const uint16_t *refs;
 static const char     *texts;		/* what the offsets are in */
 static struct taught taught[TAUGHT_MAX];
@@ -192,14 +196,16 @@ static void load_manual(void)
 {
 	open_model(MANUAL);
 	memcpy(&mhead, next(sizeof(mhead)), sizeof(mhead));
-	if (memcmp(mhead.magic, "KKH2", 4) || mhead.dim != MEANING_DIM
+	if (memcmp(mhead.magic, "KKH3", 4) || mhead.dim != MEANING_DIM
 	 || mhead.passages <= 0 || mhead.passages > 100000 || mhead.from_pages < 0
 	 || mhead.from_pages > mhead.passages || mhead.words <= 0
-	 || mhead.words > 65535 || mhead.refs <= 0 || mhead.text_bytes <= 0)
+	 || mhead.words > 65535 || mhead.refs <= 0 || mhead.parts < 0 || mhead.text_bytes <= 0)
 		die("the manual is damaged");
 	entry    = next((long)mhead.passages * (long)sizeof(*entry));
 	word     = next((long)mhead.words * (long)sizeof(*word));
+	part     = next((long)mhead.parts * (long)sizeof(*part));
 	meanings = next((mhead.passages + 1L) * MEANING_DIM);
+	part_meanings = next((long)mhead.parts * MEANING_DIM);
 	refs     = next(2L * mhead.refs);
 	texts    = next(mhead.text_bytes);
 	if (texts[mhead.text_bytes - 1]) die("the manual is damaged");
@@ -607,8 +613,8 @@ static void value(const char *name, int len, char *out, size_t size)
 	#undef IS
 }
 
-/* Print a text with the live values filled in. */
-static void say(const char *answer, int n)
+/* Print a text with the live values filled in, without the end of the line. */
+static void say_part(const char *answer, int n)
 {
 	for (int i = 0; i < n; ) {
 		int len = 0;
@@ -627,6 +633,11 @@ static void say(const char *answer, int n)
 			i++;
 		}
 	}
+}
+
+static void say(const char *answer, int n)
+{
+	say_part(answer, n);
 	putchar('\n');
 }
 
@@ -679,12 +690,62 @@ static int name_len(const char *page)
 static struct match ranked[2 * BEST];
 static int n_ranked, shown;
 
+static int asks_number;
+
+/* "how many", "how much": is the answer a number? */
+static int number_asked(const char *question)
+{
+	const char *w;
+	for (int len, how = 0; (w = next_word(&question, &len)); ) {
+		char t[8] = "";
+		memcpy(t, w, (size_t)(len < 7 ? len : 7));
+		if (how && has_one(t, "many much long big large fast often")) return 1;
+		how = len == 3 && !memcmp(w, "how", 3);
+	}
+	return 0;
+}
+
+static int has_number(const char *s, int len)
+{
+	for (int i = 0; i < len; i++)
+		if (s[i] == '$' || (s[i] >= '0' && s[i] <= '9' && (!i || s[i - 1] == ' ')))
+			return 1;
+	return 0;
+}
+
+/* Print a paragraph of a page.  When one of its sentences is clearly closer to the
+ * question than the first one, start with that: the answer to "is there swap" is
+ * the last sentence of the paragraph about memory. */
+static void show_page_text(const struct entry *e)
+{
+	int from = 0, to, best;
+	while (from < mhead.parts && part[from].text < e->text) from++;
+	for (to = from; to < mhead.parts && part[to].text < e->text + e->len; to++) ;
+	best = from;
+	float first = 0, most = 0;
+	for (int i = from; i < to; i++) {
+		float close = closeness(part_meanings + (long)i * MEANING_DIM);
+		if (asks_number && has_number(texts + part[i].text, part[i].len)) close += NUMBER;
+		if (i == from) first = most = close;
+		else if (close > most && close > first + LEAD) { most = close; best = i; }
+	}
+	if (best == from) {
+		say(texts + e->text, e->len);
+		return;
+	}
+	say_part(texts + part[best].text, part[best].len);
+	if (best == to - 1) putchar(' ');	/* there is none at the very end */
+	for (int i = from; i < to; i++)
+		if (i != best) say_part(texts + part[i].text, part[i].len);
+	putchar('\n');
+}
+
 static void show(int i)
 {
 	const struct entry *e = &entry[i];
 	const char *place = texts + e->place;
 	if (i < mhead.from_pages) {
-		say(texts + e->text, e->len);
+		show_page_text(e);
 		printf("(man ");
 		put(place, name_len(place));
 	} else {
@@ -759,6 +820,7 @@ static void answer(const char *text, int verbose)
 	repair(question, sizeof(question), typed);
 	meaning(asked, question, (int)strlen(question));
 	float ahead = compare(question);
+	asks_number = number_asked(question);
 	broad(&page_best[0]);
 
 	/* Merge the two lists. */

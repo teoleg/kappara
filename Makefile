@@ -531,7 +531,7 @@ smoke-disk: $(UTM_ZIP)
 # tellme, teach and man.  The questions are not listed anywhere in kappara; the
 # answers come from man/, the documents, the source, /proc, and what teach was
 # told.  Each asks whether it was good; the empty lines skip that, and one says no
-# and gives the right answer.  Also a pipe, which has to end, and cp to a name without a directory.
+# and gives the right answer, which the terminal has to show as it is typed.  Also a pipe, which has to end, and cp to a name without a directory.
 define TELLME_ASK
 tellme do u know what command to use to check network status
 
@@ -540,6 +540,10 @@ tellme what schules this os uses
 tellme what are you capable of
 
 tellme how much ram is left
+
+tellme is there swap
+
+tellme how many processes now running
 
 tellme fix nginx 502 error
 
@@ -573,8 +577,11 @@ define TELLME_EXPECT
 ifconfig shows the status of the network
 (reading schules as schedules)
 The scheduler is preemptive
-I can answer questions about this system
+I am tellme, the built-in help of kappara.
 MB of memory (RAM) free
+There is no swap. Memory is handed out
+ threads are running now. ps lists
+Blue like the sky in $$version.
 I do not know that. I only know about this system.
 MTU is the biggest chunk of data
 looked for cwnd
@@ -595,7 +602,7 @@ smoke-tellme: $(KERNEL)
 	 for cpu in max,on cortex-a76,on cortex-a72,off; do \
 	     el2=$${cpu#*,}; cpu=$${cpu%,*}; \
 	     ( sleep 4; echo "$$TELLME_ASK" | while read -r q; do echo "$$q"; sleep 0.8; done; sleep 2 ) \
-	       | timeout 45 $(QEMU) -M virt,gic-version=3,virtualization=$$el2 -cpu $$cpu -nographic \
+	       | timeout 50 $(QEMU) -M virt,gic-version=3,virtualization=$$el2 -cpu $$cpu -nographic \
 	         -m 256 -nic none -kernel $(KERNEL) 2>&1 | tr -d '\0' | tr '\r' '\n' > $$TMPDIR/$$cpu & \
 	 done; wait; \
 	 for cpu in max cortex-a76 cortex-a72; do \

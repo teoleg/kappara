@@ -15,8 +15,10 @@
  *   struct manual_header
  *   struct entry   [passages]      paragraphs of the pages, then the others
  *   struct word    [words]         sorted by strcmp()
+ *   struct part    [parts]         of the paragraphs of pages, in this order
  *   int8_t         [passages + 1][dim]   meanings; the last is a direction,
  *                                  from "how do I use it" to "how is it made"
+ *   int8_t         [parts][dim]    meanings of the first sentences of the parts
  *   uint16_t       [refs]          which words each passage has
  *   char           [text_bytes]    the pages, a NUL after each; other texts
  */
@@ -27,11 +29,11 @@
 #include <string.h>
 
 struct manual_header {
-	char    magic[4];	/* "KKH2" */
+	char    magic[4];	/* "KKH3" */
 	int32_t dim;
 	int32_t passages, from_pages;	/* the first ones are from pages */
 	int32_t pages, commands;	/* the first ones are of commands */
-	int32_t words, refs, text_bytes;
+	int32_t words, refs, parts, text_bytes;
 };
 
 struct entry {			/* offsets into the text */
@@ -55,6 +57,13 @@ struct word {
 	int32_t  text;
 	uint16_t uses;		/* passages with this word, without its ending */
 	uint16_t flags;
+};
+
+/* A sentence, with those after it that make no sense without it.  An answer can
+ * start with any part of its paragraph: see show_page_text() in cmd/tellme.c. */
+struct part {
+	int32_t text;
+	int32_t len;		/* up to the next part, with the space between */
 };
 
 struct paragraph {

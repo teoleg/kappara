@@ -73,6 +73,8 @@ tables.
   the thing is and what it is for, in the words that people use for it:
   "directory (folder)", "deletes (removes)".  Do not list questions.
 - One thing per paragraph.  A long one about several things is close to none.
+- Put the most important sentence first, and write as you would say it.  `tellme` may start
+  with another sentence, so do not begin one with "After that".
 - `tellme` fills in `$free_mb`, `$ip`, `$uptime`, `$threads`, `$cores`, `$ports`,
   `$version` and `$drivers`.
 - A last line `? word word` limits the paragraph to questions that have one of those
@@ -222,6 +224,13 @@ the first paragraph is shown.  The other texts have one direction, for heading a
 together.  How close a question is gets a small bonus for the words both have, where rare
 words count more.  A page is an answer above 0.36, and from 0.30 if the next page is 0.05
 behind.  Another text is one above 0.50.
+
+The sentence that answers comes first.  The build also gives every sentence of a page a
+direction.  A sentence that needs the one before it, such as "It must be empty", stays
+with that one.  When a later sentence is 0.10 closer to the question than the first, the
+answer starts with it: "is there swap" gets "There is no swap." before the rest of the
+paragraph about memory.  For "how many", "how much" or "how long", a sentence with a
+number counts as 0.20 closer.
 
 A bigger model that writes its own answers was tried first: four of them, with 135 to
 600 million weights, each given the right page.  They said that `rmdir` brings a deleted file back,
