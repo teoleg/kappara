@@ -321,14 +321,16 @@ static struct tcp_tcb *tcp_tcb_from_fd(int fd)
 static uint16_t tcp_checksum(uint32_t src_ip, uint32_t dst_ip,
 			     const void *seg, unsigned seg_len);
 
-/* Is any TCB a listener (or bound) on `port`?  Used to decide
- * whether an inbound SYN lands on a real service or a closed port. */
-static int tcp_port_has_listener(uint16_t port)
+/* Does any TCB own `port`?  Decides whether an inbound SYN hit a real
+ * endpoint or a closed port.  Every state but CLOSED counts, not only
+ * LISTEN: the SYN-ACK answering our own active open carries SYN too, and
+ * its port belongs to a TCB in SYN_SENT.  Counting listeners only made
+ * us reset every outgoing connection. */
+static int tcp_port_in_use(uint16_t port)
 {
 	for (int i = 0; i < TCP_MAX_TCBS; i++) {
 		struct tcp_tcb *t = tcp_tcb_table[i];
-		if (t && t->local_port == port
-		    && (t->state == TCPS_LISTEN || t->state == TCPS_BOUND))
+		if (t && t->local_port == port && t->state != TCPS_CLOSED)
 			return 1;
 	}
 	return 0;
@@ -1061,7 +1063,7 @@ static void tcp_input_segment(queue_t *q, struct tcp_tcb *s,
 	/* Port filter -- IP multicasts to all proto=TCP binds; each
 	 * endpoint accepts only its own. */
 	if (dport != s->local_port) {
-		/* Not ours.  If NO listener owns this port, it's a
+		/* Not ours.  If NO endpoint owns this port, it's a
 		 * closed-port connection attempt -- RFC 793 says answer
 		 * with a RST ("connection refused") instead of the silent
 		 * black hole that leaves scanners (and legit clients)
@@ -1071,7 +1073,7 @@ static void tcp_input_segment(queue_t *q, struct tcp_tcb *s,
 		if ((flags & TCP_FLAG_SYN) && !(flags & TCP_FLAG_RST)
 		    && s->state == TCPS_LISTEN
 		    && s->local_port == tcp_min_listener_port()
-		    && !tcp_port_has_listener(dport))
+		    && !tcp_port_in_use(dport))
 			tcp_rst_closed(src_ip, dst_ip, h, len);
 		freemsg(body);
 		return;

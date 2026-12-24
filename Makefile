@@ -255,7 +255,7 @@ phone-run: $(UTM_ZIP)
 # Use this when you want to drive the shell over telnet -- the kernel
 # splash + boot trace go to /tmp/kappara-virt.log instead of stdout,
 # and stdin/stdout belong to the telnet session on tty4.
-.PHONY: run-telnet run-ftp smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap test
+.PHONY: run-telnet run-ftp smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp test
 run-telnet: $(KERNEL)
 	@command -v nc >/dev/null 2>&1 || { \
 		echo "run-telnet: need 'nc' on PATH (apt install netcat-openbsd)"; \
@@ -469,9 +469,27 @@ smoke-linux-mmap: $(KERNEL)
 	          echo "$$OUT"; exit 1; }; \
 	 echo "==> smoke-linux-mmap PASS"
 
+# Dial OUT of kappara.  Every other smoke target connects in, so a bug
+# in the active-open path goes unseen by them -- and loopback delivers
+# segments in an order that hides it too.  SLIRP plays the server: it
+# pipes 10.0.2.100:7 through sed, which answers "hello" with "Hello".
+# No host ports are used.
+smoke-tcp: $(KERNEL)
+	@echo "==> connect out to an echo server"; \
+	 OUT=$$( ( sleep 4; echo "tcpconnect 10.0.2.100 7"; sleep 2; \
+	           echo hello; sleep 2 ) \
+	     | timeout 10 $(QEMU) -M virt,gic-version=3 -cpu cortex-a72 -nographic \
+	         -m 256 -global virtio-mmio.force-legacy=false \
+	         -netdev 'user,id=n0,guestfwd=tcp:10.0.2.100:7-cmd:sed -u s/h/H/' \
+	         -device virtio-net-device,netdev=n0 -kernel $(KERNEL) 2>&1 ); \
+	 echo "$$OUT" | grep -q '^Hello' \
+	     || { echo "smoke-tcp: no reply over an outgoing connection"; \
+	          echo "$$OUT" | tail -5; exit 1; }; \
+	 echo "==> smoke-tcp PASS"
+
 # Unified test runner.  Runs every smoke target in sequence + cmd/test
 # all under QEMU.  This is the canonical "is HEAD healthy?" check.
-test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap
+test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp
 	@TMPDIR=$$(mktemp -d); \
 	 trap "rm -rf $$TMPDIR" EXIT; \
 	 printf '#!/bin/sh\nsleep 5\necho "test all"\nsleep 14\n' \

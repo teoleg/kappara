@@ -87,7 +87,7 @@ To quit:
 To verify the tree is healthy:
 
 ```
-make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap
+make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp
                 # + cmd/test all 17/17.  ~1 minute, all from one make.
 ```
 
