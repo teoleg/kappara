@@ -74,12 +74,13 @@ unrecognised command.  Source lives in `cmd/`.
 | Program                 | What it does                                            |
 |-------------------------|---------------------------------------------------------|
 | `ps`                    | Read and display `/proc/ps` (thread list with TID/state/name). |
-| `ping [ip] [count]`     | Send ICMP echo requests via `/dev/icmp`.  Default target `127.0.0.1`, count 4. |
+| `ping [host] [count]`   | Send ICMP echo requests via `/dev/icmp`.  `host` is an IPv4 address or a name.  Default target `127.0.0.1`, count 4. |
+| `host <name>`           | Look up a name's IPv4 addresses, using the DNS server the DHCP lease named. |
 | `ifconfig`              | Show interfaces; `ifconfig eth0 <ip> [netmask <m>] [gw <g>]` plumbs one (SIOCSIF* over /dev/udp). |
 | `dhcpagent`             | Userland DHCP client over /dev/eth0 raw datalink; spawned by init at boot, plumbs the lease, exits. |
 | `netstat`               | Dump `/proc/netif` + `/proc/slip` + `/proc/tcp`.        |
 | `test <name>`           | Run one selftest (see subcommand list below).  `test all` runs every test, `test` with no args prints the list. |
-| `tcpconnect <ip> <port>`| Userland TCP dial-out via SVR4 STREAMS / TPI.  See [FTPD.md](FTPD.md) step 1 for the motivation. |
+| `tcpconnect <host> <port>`| Userland TCP dial-out via SVR4 STREAMS / TPI.  See [FTPD.md](FTPD.md) step 1 for the motivation. |
 | `ftpd`                  | In-EL0 FTP server, spawned at boot by user-init-0.  Anonymous, passive-only, uploads land under `/home`. See [FTPD.md](FTPD.md). |
 | `ls [path]`             | List a directory.                                       |
 | `ll [path]`             | "ls -l": each row is `type size name`.                  |

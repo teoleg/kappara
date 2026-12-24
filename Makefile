@@ -597,7 +597,8 @@ LIBC_SRCS   := $(LIBC_DIR)/src/string.c \
                $(LIBC_DIR)/src/ctype.c   \
                $(LIBC_DIR)/src/errno.c   \
                $(LIBC_DIR)/src/time.c    \
-               $(LIBC_DIR)/src/dlfcn.c
+               $(LIBC_DIR)/src/dlfcn.c   \
+               $(LIBC_DIR)/src/resolv.c
 LIBC_OBJS   := $(patsubst $(LIBC_DIR)/src/%.c,$(CMD_BUILD)/libc/%.o,$(LIBC_SRCS))
 LIBC_CRT0   := $(CMD_BUILD)/libc/crt0.o
 LIBC_SETJMP := $(CMD_BUILD)/libc/setjmp.o
@@ -616,6 +617,9 @@ $(CMD_BUILD)/libc:
 
 $(CMD_BUILD)/libc/%.o: $(LIBC_DIR)/src/%.c | $(CMD_BUILD)/libc
 	$(USER_CC) $(LIBC_CFLAGS) -c $< -o $@
+
+# The resolver talks TPI to /dev/udp, so it needs the kernel's net headers.
+$(CMD_BUILD)/libc/resolv.o: LIBC_CFLAGS += -Iinclude
 
 $(LIBC_CRT0): $(LIBC_DIR)/aarch64/crt0.S | $(CMD_BUILD)/libc
 	$(USER_CC) $(filter-out -finstrument-functions,$(LIBC_CFLAGS)) \

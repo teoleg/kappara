@@ -44,6 +44,17 @@ both otherwise, naming the second one `kappara (2)`.
   can open connections; no ports are forwarded into it.
 - iOS suspends UTM when it is in the background.
 
+## If the network does not work
+
+Run these in order; the first one that fails says where the problem is:
+
+| Command           | Tests                                          |
+|-------------------|------------------------------------------------|
+| `ifconfig`        | DHCP: `eth0` should have `10.0.2.15`           |
+| `ping 10.0.2.2`   | kappara's network driver, up to UTM's router   |
+| `host google.com` | DNS, through the phone's own connection        |
+| `ping google.com` | Outside traffic                                |
+
 ## Checking it without a phone
 
 `make phone-run` unpacks the same zip and starts QEMU with the arguments

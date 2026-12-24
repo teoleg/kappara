@@ -1,7 +1,7 @@
 /*
  * cmd/tcpconnect.c -- userland TCP dial-out via SVR4 STREAMS / TPI
  *
- * Usage:  tcpconnect <ip> <port>
+ * Usage:  tcpconnect <host> <port>
  *
  * Proves that EL0 can drive the full TPI dial-out sequence -- it's
  * the EL0 mirror of what telnetd does in-kernel.  Step 1 of the
@@ -36,6 +36,7 @@
  *          HI                  <- guest prints
  */
 
+#include <netdb.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,25 +47,6 @@
 #include "kappara/net/tcp.h"
 
 #define BUF_SZ	256
-
-static int parse_ipv4(const char *s, uint32_t *out)
-{
-	uint32_t ip = 0;
-	for (int i = 3; i >= 0; i--) {
-		if (*s < '0' || *s > '9') return -1;
-		unsigned octet = 0;
-		while (*s >= '0' && *s <= '9')
-			octet = octet * 10 + (unsigned)(*s++ - '0');
-		if (octet > 255) return -1;
-		ip |= ((uint32_t)octet << (i * 8));
-		if (i > 0) {
-			if (*s != '.') return -1;
-			s++;
-		}
-	}
-	*out = ip;
-	return 0;
-}
 
 static int parse_port(const char *s, uint16_t *out)
 {
@@ -133,13 +115,14 @@ static int send_data(int fd, const void *buf, int blen)
 int main(int argc, char **argv)
 {
 	if (argc < 3) {
-		puts("usage: tcpconnect <ip> <port>");
+		puts("usage: tcpconnect <host> <port>");
 		return 1;
 	}
 	uint32_t dst_ip;
 	uint16_t dst_port;
-	if (parse_ipv4(argv[1], &dst_ip) < 0) {
-		puts("tcpconnect: bad ip");
+	const char *err;
+	if (host_to_ip(argv[1], &dst_ip, &err) < 0) {
+		printf("tcpconnect: %s: %s\n", argv[1], err);
 		return 1;
 	}
 	if (parse_port(argv[2], &dst_port) < 0) {
