@@ -1,8 +1,11 @@
 # CI: build + test on every push and pull request.
 #
 # Runs the cross-compiler + QEMU smoke suite (smoke-ftp, smoke-sdk,
-# smoke-linux, smoke-linux-mmap, cmd/test all 15/15) on x86 GitHub
+# smoke-linux, smoke-linux-mmap, cmd/test all 17/17) on x86 GitHub
 # runners.  No AWS secrets required.
+#
+# When the tests pass on main or the development branch, the `phone` job
+# publishes the iPhone bundle at a fixed URL (docs/PHONE.md).
 #
 # AMI deployment lives in deploy.yml and is gated on pushes to main
 # only.  Splitting the workflows gives two distinct status badges so
@@ -36,7 +39,43 @@ jobs:
       - name: Build
         run: make -j$(nproc)
 
-      # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + cmd/test 15/15
+      # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + cmd/test 17/17
       - name: Test
         run: make test
 
+      - name: Pack the iPhone bundle
+        run: make phone
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phone
+          path: build/kappara.utm.zip
+          if-no-files-found: error
+
+  # Replace the bundle on the rolling `phone` pre-release.  A separate job,
+  # so the token that can write to the repo never runs code from it.
+  phone:
+    needs: build-and-test
+    if: >-
+      github.event_name != 'pull_request' &&
+      (github.ref_name == 'main' ||
+       github.ref_name == 'claude/custom-os-build-kUWVJ')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: phone-release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: phone
+
+      - name: Publish
+        run: |
+          gh release view phone > /dev/null 2>&1 ||
+            gh release create phone --prerelease --target "$GITHUB_SHA" \
+              --title "kappara for iPhone (latest build)" --notes ""
+          gh release upload phone kappara.utm.zip --clobber
+          gh release edit phone --notes "Built from $GITHUB_SHA. Install steps: docs/PHONE.md"
