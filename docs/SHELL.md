@@ -107,8 +107,9 @@ unrecognised command.  Source lives in `cmd/`.
 `man` lists the commands and, apart from them, the pages about other subjects; `man vi`
 shows one.  `tellme [-v] [question]` finds the answer to a question by its meaning, in
 the manual (`tellme how much memory is free`) and in the documents and source comments of
-kappara (`tellme how is the scheduler implemented`).  Without a question it keeps asking,
-and there `more` shows the next best answer.  What these do not say, such as `tellme what
+kappara (`tellme how is the scheduler implemented`).  Without a question it keeps asking.
+After an answer it asks whether it was good; after `n` it learns the right one, and `more`
+shows the next best.  What these do not say, such as `tellme what
 is the mtu`, it looks up in `/proc`.  `teach question = answer` adds an answer,
 `teach -l` lists them.  All are `cmd/tellme.c`, in `/bin`.  See
 [`TELLME.md`](TELLME.md).

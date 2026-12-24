@@ -11,7 +11,7 @@ each one is up, and its IP address and netmask.
 ```
 tellme how much ram is left   one answer
 tellme                        keeps asking; an empty line ends
-more                          after a question there: the next best answer
+more                          after an answer: the next best one
 tellme -v ...                 also shows the closest texts and how close
 man                           lists the commands, then the other pages
 man vi                        shows one
@@ -97,6 +97,33 @@ sentences of each kind, and the line between them is the scale.  When both a pag
 text from the source are close enough, `tellme` shows both, unless the question is
 clearly of one kind.
 
+## Good or bad?
+
+After an answer `tellme` asks whether it was good:
+
+```
+tellme how does the kernel find a free page
+...
+Good answer? (y, n or Enter) n
+What is the right answer? (Enter: my next guess)
+The lowest layer of the memory manager: a free-list of 4 KB physical pages. ...
+(uts/os/core/pmm.c, line 7)
+Good answer? (y, n or Enter) y
+Learned.
+```
+
+- **y** to the first answer is all there is to do.  **Enter** skips the question.
+- After **n**, type the right answer, or press Enter to see the next best text, and say
+  yes when it is right.  Either is kept like with `teach`: for this question and for
+  others that mean the same.
+- Another question typed there is answered next.
+
+It does not ask when its input or output is not a terminal, so `tellme ... | more` works.
+
+This corrects your own system only.  Nothing is sent anywhere, and the search itself stays
+as it is.  To correct kappara for everyone, look at `teach -l`, and improve the page,
+document or comment that should have been found.
+
 ## Teach it on the spot
 
 ```
@@ -107,7 +134,8 @@ Zebras like jazz.
 
 One wording is enough, because questions are compared by meaning too.  `teach` alone
 asks for both parts, and `teach -l` lists what was taught.  It keeps up to 50 answers
-in `/home/taught2`, which on a phone is gone after a restart.  Teaching the same
+in `/home/taught2`, which stays when kappara is restarted, if `/home` is on a disk
+([`PHONE.md`](PHONE.md)).  Teaching the same
 question again replaces its answer; `rm /home/taught2` forgets all.
 
 ## Questions the manual does not answer

@@ -28,9 +28,11 @@
  * What teach learns goes to /home/taught2, one record per question.
  */
 
+#include <stropts.h>
 #include <sys/auxv.h>
 #include <time.h>
 
+#include "kappara/io/termios.h"
 #include "meaning.h"
 #include "manual.h"
 #include "version.h"
@@ -52,10 +54,12 @@
 
 struct taught {
 	char   question[80];
-	char   answer[140];
+	char   answer[140];	/* or IS_TEXT and how a text in the manual begins */
 	uint32_t spare;
 	int8_t list[MEANING_DIM];
 };
+
+#define IS_TEXT	'\001'
 
 static struct manual_header mhead;
 static const struct entry *entry;	/* the texts: first those of the pages */
@@ -700,11 +704,43 @@ static void broad(struct match *m)
 			m->at = i;
 }
 
+static char last[200];		/* the last question, tidied */
+static int  answered;		/* not "I do not know" or "I am not sure" */
+static int  guess = -1;		/* the text shown instead of the first answer */
+
+static int has_more(void) { return shown < n_ranked && ranked[shown].close >= SURE / 2; }
+
 /* Show the next best answer to the last question. */
-static void more(void)
+static int more(void)
 {
-	if (shown < n_ranked && ranked[shown].close >= NEARLY) show(ranked[shown++].at);
-	else printf("That is all I have on it.\n");
+	if (!has_more()) {
+		printf("That is all I have on it.\n");
+		return 0;
+	}
+	guess = ranked[shown++].at;
+	show(guess);
+	return 1;
+}
+
+/* Text i was shown: more() must not repeat it. */
+static void was_shown(int i)
+{
+	int k = shown;
+	while (k < n_ranked && ranked[k].at != i) k++;
+	if (k == n_ranked) return;
+	for (; k > shown; k--) ranked[k] = ranked[k - 1];
+	ranked[shown++].at = i;
+}
+
+/* The text that a taught answer stands for; -1 when this version of the manual
+ * has it no more. */
+static int find_text(const char *begins)
+{
+	int len = (int)strlen(begins);
+	for (int i = 0; i < mhead.passages; i++)
+		if (entry[i].len >= len && !memcmp(texts + entry[i].text, begins, (size_t)len))
+			return i;
+	return -1;
 }
 
 static void answer(const char *text, int verbose)
@@ -715,6 +751,9 @@ static void answer(const char *text, int verbose)
 	snprintf(line, sizeof(line), "%s%s", !strncmp(text, "me ", 3) ? "tell "
 	         : !strncmp(text, "about ", 6) ? "tell me " : "", text);
 	tidy(typed, sizeof(typed), line, (int)strlen(line));
+	answered = 0;
+	guess = -1;
+	strcpy(last, typed);
 	if (!typed[0]) return;
 	thinking();
 	repair(question, sizeof(question), typed);
@@ -739,7 +778,12 @@ static void answer(const char *text, int verbose)
 	                   && page - page_best[1].close >= AHEAD);
 	int   sure_other = other_best[0].close >= SURE_SOURCE;
 	int   other = sure_other && ranked[0].at >= mhead.from_pages;
+	int   learned = -1;
 	if (t >= 0 && (close < SURE_TAUGHT || close <= ranked[0].close)) t = -1;
+	if (t >= 0 && taught[t].answer[0] == IS_TEXT) {
+		learned = find_text(taught[t].answer + 1);
+		if (learned < 0) t = -1;
+	}
 	if (t < 0 && !(other && about_making > MAKING)) {
 		look_load();
 		file = look_find(text);
@@ -748,27 +792,31 @@ static void answer(const char *text, int verbose)
 	thought();
 
 	if (file < 0) printf("%s", repaired);	/* /proc is searched as typed */
-	if (t >= 0) {
+	answered = 1;
+	if (learned >= 0) {
+		show(learned);
+		was_shown(learned);
+	} else if (t >= 0) {
 		say(taught[t].answer, (int)strlen(taught[t].answer));
 	} else if (file >= 0) {
 		look_show(file);
 	} else if (sure_page || sure_other) {
 		/* When only one kind is close enough, that one. */
-		int first = other || !sure_page ? other_best[0].at : page_best[0].at, i = 0;
+		int first = other || !sure_page ? other_best[0].at : page_best[0].at;
 		show(first);
-		while (ranked[i].at != first) i++;
-		for (; i > 0; i--) ranked[i] = ranked[i - 1];
-		ranked[0].at = first;
-		shown = 1;
+		was_shown(first);
 		/* When both kinds are sure, the other text follows, unless
 		 * the question is clearly not about that kind. */
 		int page_first = first < mhead.from_pages;
 		if (sure_page && sure_other && (page_first ? about_making > MAKING / 2
 		                            : about_making <= MAKING)) {
+			int second = (page_first ? other_best : page_best)[0].at;
 			putchar('\n');
-			show((page_first ? other_best : page_best)[0].at);
+			show(second);
+			was_shown(second);
 		}
 	} else if (page >= SURE / 2) {
+		answered = 0;
 		printf("I am not sure. Is it on one of these pages?\n");
 		for (int i = 0; i < 3 && page_best[i].at >= 0; i++) {
 			const char *title = texts + entry[page_best[i].at].place;
@@ -777,6 +825,7 @@ static void answer(const char *text, int verbose)
 			putchar('\n');
 		}
 	} else {
+		answered = 0;
 		printf("I do not know that. I only know about this system.\n"
 		       "Type man for a list of what I can explain.\n");
 	}
@@ -804,13 +853,18 @@ static int read_line(const char *prompt, char *buf, int size)
 	return buf[0] != 0;
 }
 
+/* Returns 0 when it has learned it. */
 static int teach(const char *question, const char *reply)
 {
 	char t[sizeof(taught[0].question)], r[256];
 	tidy(t, sizeof(t), question, (int)strlen(question));
 	while (*reply == ' ') reply++;
 	if (!t[0] || !*reply) die("I need a question and an answer");
-	if (strlen(reply) >= sizeof(taught[0].answer)) die("that answer is too long");
+	if (strlen(reply) >= sizeof(taught[0].answer)) {
+		printf("That is too long. I can keep %d letters.\n",
+		       (int)sizeof(taught[0].answer) - 1);
+		return 1;
+	}
 
 	int i = 0;
 	while (i < n_taught && !same(taught[i].question, t)) i++;
@@ -820,6 +874,7 @@ static int teach(const char *question, const char *reply)
 	thinking();
 	memset(&taught[i], 0, sizeof(taught[i]));
 	strcpy(taught[i].question, t);
+	strcpy(last, t);
 	strcpy(taught[i].answer, reply);
 	repair(r, sizeof(r), t);
 	meaning(asked, r, (int)strlen(r));
@@ -827,8 +882,53 @@ static int teach(const char *question, const char *reply)
 		taught[i].list[j] = (int8_t)__builtin_rintf(asked[j] * 127);
 	save_taught();
 	thought();
-	printf("Learned. Now ask me: %s\n", t);
 	return 0;
+}
+
+/* 1 for yes, -1 for no, 0 for anything else. */
+static int yes_or_no(const char *s)
+{
+	static const char yes[] = " y ye yes yep yeah good ok ";
+	static const char no[]  = " n no nope not bad wrong ";
+	char t[12], w[16];
+	tidy(t, sizeof(t), s, (int)strlen(s));
+	snprintf(w, sizeof(w), " %s ", t);
+	if (!t[0] || strchr(t, ' ')) return 0;
+	return strstr(yes, w) ? 1 : strstr(no, w) ? -1 : 0;
+}
+
+/* Ask whether the last answer was good, and learn a better one: what the user
+ * types, or the next guess that the user says yes to.  Returns 1 when text holds
+ * another question instead. */
+static int follow_up(char *text, int size)
+{
+	for (;;) {
+		int said = -1;
+		if (answered) {
+			if (!read_line("Good answer? (y, n or Enter) ", text, size)) return 0;
+			said = yes_or_no(text);
+			if (!said && !same(text, "more")) return 1;
+		}
+		if (said > 0) {
+			char begins[sizeof(taught[0].answer)] = { IS_TEXT };
+			if (guess < 0) return 0;
+			int n = entry[guess].len, most = (int)sizeof(begins) - 2;
+			memcpy(begins + 1, texts + entry[guess].text, (size_t)(n < most ? n : most));
+			if (!teach(last, begins)) printf("Learned.\n");
+			return 0;
+		}
+		while (said < 0 && read_line(has_more()
+				? "What is the right answer? (Enter: my next guess) "
+				: "What is the right answer? (Enter: skip) ", text, size)) {
+			if (yes_or_no(text)) break;
+			if (!teach(last, text)) {
+				printf("Learned.\n");
+				return 0;
+			}
+		}
+		if (!more()) return 0;
+		answered = 1;
+	}
 }
 
 static void show_page(const char *page)
@@ -906,7 +1006,11 @@ int main(int argc, char **argv, char **envp)
 	if (listing) {
 		load_taught();
 		for (i = 0; i < n_taught; i++)
-			printf("%s = %s\n", taught[i].question, taught[i].answer);
+			if (taught[i].answer[0] == IS_TEXT)
+				printf("%s = the text \"%s...\"\n", taught[i].question,
+				       taught[i].answer + 1);
+			else
+				printf("%s = %s\n", taught[i].question, taught[i].answer);
 		if (!n_taught) printf("Nothing taught yet.\n");
 		return 0;
 	}
@@ -934,14 +1038,26 @@ int main(int argc, char **argv, char **envp)
 	load_taught();
 	own_kb = before - free_kb();
 
-	if (teaching) return teach(text, reply);
-	if (len) {
-		answer(text, verbose);
+	if (teaching) {
+		if (teach(text, reply)) return 1;
+		printf("Learned. Now ask me: %s\n", last);
 		return 0;
 	}
-	printf("Ask me about this system. more shows another answer, and an empty "
-	       "line ends.\n");
-	while (read_line("? ", text, sizeof(text)))
-		if (same(text, "more")) more(); else answer(text, verbose);
+	/* Not in a pipe or a script: nobody would answer. */
+	struct termios tio;
+	int asking = ioctl(0, TCGETA, (long)&tio) >= 0 && ioctl(1, TCGETA, (long)&tio) >= 0;
+	int once = len != 0;
+	if (!once) printf("Ask me about this system. An empty line ends.\n");
+	while (once || read_line("? ", text, sizeof(text))) {
+		do {
+			if (n_ranked && same(text, "more")) {
+				if (!more()) break;
+				continue;
+			}
+			/* "tellme ..." typed at one of these prompts */
+			answer(!strncmp(text, "tellme ", 7) ? text + 7 : text, verbose);
+		} while (asking && follow_up(text, sizeof(text)));
+		if (once) break;
+	}
 	return 0;
 }
