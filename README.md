@@ -181,6 +181,7 @@ The last four are populated only under the UEFI boot path; on
 | `docs/KED.md`            | The tiny ed-like editor                                   |
 | `docs/VI.md`             | The modal vi-lite editor                                  |
 | `docs/PROCFS.md`         | What every `/proc/*` and `/dev/*` exposes                 |
+| `docs/adr/`              | Architecture Decision Records: one file per hard-to-reverse choice |
 | `docs/ARCHITECTURE.md`   | Kernel internals: boot, MMU, scheduler, STREAMS, VFS, signals |
 | `docs/BUILDING.md`       | Toolchain, build flags, run modes, QEMU quirks            |
 | `docs/FTRACE.md`         | Per-CPU function tracer (`make TRACE=1`)                  |
