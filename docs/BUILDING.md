@@ -62,7 +62,7 @@ A shallow clone cannot count commits and gives `0.0`; run
 | Target          | Behavior                                                      |
 |-----------------|---------------------------------------------------------------|
 | `make run`      | Boots `build/kernel.img` in QEMU `virt`, networking forwarded (FTP 2121, telnet 2323, FTP-PASV 30000-30007) |
-| `make test`     | Full health check: smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + `cmd/test all 17/17` |
+| `make test`     | Full health check: smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-story + `cmd/test all 17/17` |
 | `make ami`      | Build a GPT+ESP raw disk image at `build/kappara-ami.img` (AWS.md stage G) -- requires `parted`, `dosfstools`, `mtools` |
 | `make ami-run`  | Smoke-boot that image under QEMU + AAVMF -- requires `qemu-efi-aarch64` |
 | `make phone`    | Pack the kernel as a ready-made UTM virtual machine for iPhone, `build/kappara.utm.zip` (see `docs/PHONE.md`) |

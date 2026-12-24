@@ -971,6 +971,11 @@ extern char libc_so_blob_end[];
 extern char libdltest_blob_start[];
 extern char libdltest_blob_end[];
 
+/* The story model: too big for a kfs file (32 KB), so it is a blob. */
+extern char story_blob_start[],   story_blob_end[];
+extern char story_model_start[],  story_model_end[];
+extern char story_tokens_start[], story_tokens_end[];
+
 static struct blob_priv hello_priv;
 
 void exec_space_init(void)
@@ -985,6 +990,11 @@ void exec_space_init(void)
 	hello_priv.data = (const unsigned char *)hello_blob_start;
 	hello_priv.size = (size_t)(hello_blob_end - hello_blob_start);
 	vfs_mknod_regfile(bin, "hello", &blob_fops, &hello_priv);
+
+	static struct blob_priv story_priv;
+	story_priv.data = (const unsigned char *)story_blob_start;
+	story_priv.size = (size_t)(story_blob_end - story_blob_start);
+	vfs_mknod_regfile(bin, "story", &blob_fops, &story_priv);
 
 	kprintf("exec: code=0x%lx stack_top=0x%lx, /bin/hello %lu bytes\n",
 		(unsigned long)EXEC_VA,
@@ -1092,6 +1102,16 @@ void exec_space_init(void)
 
 	struct dentry *usr    = vfs_mkdir(vfs_root(), "usr");
 	struct dentry *usrbin = vfs_mkdir(usr, "bin");
+	{
+		static struct blob_priv model_priv, tokens_priv;
+		model_priv.data  = (const unsigned char *)story_model_start;
+		model_priv.size  = (size_t)(story_model_end - story_model_start);
+		tokens_priv.data = (const unsigned char *)story_tokens_start;
+		tokens_priv.size = (size_t)(story_tokens_end - story_tokens_start);
+		struct dentry *share = vfs_mkdir(vfs_mkdir(usr, "share"), "story");
+		vfs_mknod_regfile(share, "model.bin",  &blob_fops, &model_priv);
+		vfs_mknod_regfile(share, "tokens.bin", &blob_fops, &tokens_priv);
+	}
 	if (kfs_mount(ramdisk_get(), usrbin) < 0)
 		kprintf("exec: kfs_mount /usr/bin failed\n");
 	else

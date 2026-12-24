@@ -274,7 +274,7 @@ phone-run: $(UTM_ZIP)
 # Use this when you want to drive the shell over telnet -- the kernel
 # splash + boot trace go to /tmp/kappara-virt.log instead of stdout,
 # and stdin/stdout belong to the telnet session on tty4.
-.PHONY: run-telnet run-ftp smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp test
+.PHONY: run-telnet run-ftp smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-story test
 run-telnet: $(KERNEL)
 	@command -v nc >/dev/null 2>&1 || { \
 		echo "run-telnet: need 'nc' on PATH (apt install netcat-openbsd)"; \
@@ -506,9 +506,21 @@ smoke-tcp: $(KERNEL)
 	          echo "$$OUT" | tail -5; exit 1; }; \
 	 echo "==> smoke-tcp PASS"
 
+# The language model, end to end: big blob files, user floating point and
+# the heap.  Greedy output is fixed, and this is what llama2.c prints too.
+smoke-story: $(KERNEL)
+	@echo "==> generate a story"; \
+	 OUT=$$( ( sleep 4; echo "story -g -n 60"; sleep 4 ) \
+	     | timeout 9 $(QEMU) -M virt,gic-version=3 -cpu cortex-a72 -nographic \
+	         -m 256 -kernel $(KERNEL) 2>&1 ); \
+	 echo "$$OUT" | grep -q 'One day, she saw a big, red ball. She wanted to play with it, but it was too high' \
+	     || { echo "smoke-story: wrong story"; echo "$$OUT" | tail -8; exit 1; }; \
+	 echo "$$OUT" | grep 'tokens/s'; \
+	 echo "==> smoke-story PASS"
+
 # Unified test runner.  Runs every smoke target in sequence + cmd/test
 # all under QEMU.  This is the canonical "is HEAD healthy?" check.
-test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp
+test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-story
 	@TMPDIR=$$(mktemp -d); \
 	 trap "rm -rf $$TMPDIR" EXIT; \
 	 printf '#!/bin/sh\nsleep 5\necho "test all"\nsleep 14\n' \
@@ -738,7 +750,8 @@ CMD_BUILD  := build/cmd
 CMD_NAMES  := ps ping ifconfig netstat test tcpconnect ftpd \
               ls ll cat cp mv rm head tail wc grep echo uptime \
               nm ldd objdump host mount more dhcpagent
-CMD_ELFS   := $(addprefix $(CMD_BUILD)/, $(addsuffix .elf, $(CMD_NAMES)))
+# story goes to /bin instead: the /usr/bin directory block is full.
+CMD_ELFS   := $(addprefix $(CMD_BUILD)/, $(addsuffix .elf, $(CMD_NAMES) story))
 
 CMD_CFLAGS := -Wall -Wextra -Werror -std=gnu11 \
               -ffreestanding -nostdlib -nostartfiles \
@@ -747,6 +760,10 @@ CMD_CFLAGS := -Wall -Wextra -Werror -std=gnu11 \
               -O2 -g \
               -I$(LIBC_DIR)/include \
               -Iinclude
+
+# The language model is the one command that uses floating point (ADR-0002).
+$(CMD_BUILD)/story.o: CMD_CFLAGS := $(filter-out -mgeneral-regs-only,$(CMD_CFLAGS)) \
+                                    -O3 -fno-math-errno
 
 $(CMD_BUILD)/%.o: cmd/%.c | $(CMD_BUILD)
 	$(USER_CC) $(CMD_CFLAGS) -c $< -o $@
@@ -760,7 +777,8 @@ $(CMD_BUILD)/%.elf: $(CMD_BUILD)/%.o $(LIBC_CRT0) $(LIBC_SO) user/prog_linker.ld
 $(CMD_BUILD):
 	mkdir -p $@
 
-$(BUILD)/uts/aarch64/usrblobs.o: $(CMD_ELFS) $(LDK_ELF) $(LIBC_SO) $(DLTEST_SO) uts/aarch64/usrblobs.S
+$(BUILD)/uts/aarch64/usrblobs.o: $(CMD_ELFS) $(LDK_ELF) $(LIBC_SO) $(DLTEST_SO) uts/aarch64/usrblobs.S \
+                                  $(wildcard models/story260k/*.bin)
 	$(CC) $(ASFLAGS) -c uts/aarch64/usrblobs.S -o $@
 
 # Tell make that userblob.o / helloblob.o depend on the files they incbin.

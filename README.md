@@ -55,6 +55,9 @@ User programs can use floating point and NEON.  A thread gets FP state at
 its first FP instruction, so everything else switches as cheaply as
 before; the kernel itself stays integer-only (`docs/adr/0002-*`).
 
+`story` runs a language model on it: 260 thousand weights that write short
+children's stories, also on an iPhone (`docs/PHONE.md`).
+
 No soup for you.
 
 ## Quick start
@@ -87,7 +90,7 @@ To quit:
 To verify the tree is healthy:
 
 ```
-make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp
+make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-story
                 # + cmd/test all 17/17.  ~1 minute, all from one make.
 ```
 
@@ -150,6 +153,7 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `uts/os/main.c`                | `kmain` orchestration                                             |
 | `user/init.c`                  | Userspace shell (ksh) — runs at EL0                               |
 | `user/syscall.h`               | User-side syscall numbers + inline asm wrappers                   |
+| `models/`                      | Language model weights built into the kernel image, with their license |
 | `cmd/`                         | `/usr/bin` programs: `ps`, `ping`, `ifconfig`, `netstat`, `test`, `nm`, `ldd`, `objdump`, ... |
 | `lib/libc/`                    | Freestanding libc: crt0, printf, malloc, FILE*, string, io        |
 | `lib/ld-kappara/`              | User-space dynamic linker (relocates DT_NEEDED + DT_HASH)         |

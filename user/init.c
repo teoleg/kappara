@@ -423,6 +423,7 @@ static void cmd_help(void)
 	"open); /dev/eth0 is the raw datalink (mini-DLPI); /dev/nvme0n1\r\n"
 	"backs the persistent /home; tty0-4, console, klog, ksyms, loop.\r\n"
 	"\r\n"
+	"  story [first words]    a tiny language model writes a story\r\n"
 	"  <name>                 anything else runs /usr/bin/<name>\r\n"
 	"                         (ps uptime wc grep head tail cp mv\r\n"
 	"                          nm ldd objdump mount test <x>|all)\r\n");
@@ -1537,8 +1538,26 @@ static void cmd_kill(int argc, char *argv[])
 
 /* -------- dispatch -------- */
 
+/* Is `name` in /bin?  Reads the listing rather than trying to open the
+ * file, because the kernel logs every failed open. */
+static int in_bin(const char *name)
+{
+	char list[256];
+	long n = sys_ls("/bin", list, sizeof(list) - 1);
+	if (n <= 0) return 0;
+	list[n] = '\0';
+	for (const char *p = list; *p; ) {
+		const char *a = p, *b = name;
+		while (*b && *a == *b) { a++; b++; }
+		if (!*b && (*a == '\n' || *a == '\r' || *a == '\0')) return 1;
+		while (*p && *p != '\n') p++;
+		if (*p) p++;
+	}
+	return 0;
+}
+
 /* Build "/usr/bin/<name>" (or the verbatim path if `name` is
- * absolute) into `out`.  Shared between the default-dispatch
+ * absolute) into `out`; "/bin/<name>" if that exists.  Shared between the default-dispatch
  * path and the pipeline executor. */
 static void resolve_cmd_path(const char *name, char *out, size_t cap)
 {
@@ -1550,6 +1569,10 @@ static void resolve_cmd_path(const char *name, char *out, size_t cap)
 		while (prefix[i] && i + 1 < cap) { out[i] = prefix[i]; i++; }
 		const char *n = name;
 		while (*n && i + 1 < cap) out[i++] = *n++;
+		out[i] = '\0';
+		/* "/usr/bin/x" + 4 is "/bin/x". */
+		if (in_bin(name))
+			for (i = 0; out[i + 4]; i++) out[i] = out[i + 4];
 	}
 	out[i] = '\0';
 }

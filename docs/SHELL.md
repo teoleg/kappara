@@ -61,7 +61,7 @@ input, this matters in practice only if you `Ctrl-X` mid-edit.
 | `exec <path> [args...]`    | Load an ELF64 executable into the exec address space (VA 0x20000000), spawn an exec thread, and `sys_wait` for it.  The exec'd program inherits the shell's fd table so stdout (fd 1) goes to `/dev/console`.  Trailing words are passed through as `argv` to the child's `main(argc, argv)`; `argv[0]` is the resolved path. |
 | `halt`                     | Ask QEMU to exit (semihosting SYS_EXIT). Run targets in the Makefile pass `-semihosting-config enable=on,target=native`. |
 | `ftrace [on\|off\|reset\|dump]` | Per-CPU function tracer.  No arg = `dump` (alias for `cat /proc/ftrace`).  Only meaningful when the kernel was built with `make TRACE=1`.  See `docs/FTRACE.md`. |
-| *(unknown)*                | If a command is not a builtin, the shell tries `exec /usr/bin/<name>` automatically with the original `argv` (so the program's `argv[0]` is the bare command name, not the full path).  Type any `/usr/bin/` binary name without the `exec` prefix. |
+| *(unknown)*                | If a command is not a builtin, the shell runs `/bin/<name>` if `/bin` lists it and `/usr/bin/<name>` otherwise, with the original `argv` (so the program's `argv[0]` is the bare command name, not the full path).  Type any `/usr/bin/` binary name without the `exec` prefix. |
 
 ## /usr/bin — standalone ELF programs
 
@@ -98,7 +98,26 @@ unrecognised command.  Source lives in `cmd/`.
 | `ldd <elf>`             | List `DT_NEEDED` entries of an ELF -- typically just `libc.so`. |
 | `objdump [-h\|-p\|-x] <elf>` | Dump ELF header, program headers, and/or section headers (subset of GNU objdump). |
 
-`/usr/bin` is capped at `KFS_DIRENTS=22` per dirent block; bump
+### `story`: a language model
+
+`story [-g] [-n tokens] [-s seed] [first words...]` writes a short
+children's story, continuing the first words if you give any:
+
+```
+story
+story Tom had a red car
+```
+
+`-g` always takes the likeliest next token, so it gives the same story every
+time; `-n` limits the length; `-s` repeats a random story.  The last line
+reports the speed.  The program is `cmd/story.c`, in `/bin` because the
+`/usr/bin` directory block is full.  Its weights (1 MB,
+`models/story260k/`) are read-only files in `/usr/share/story`, served from
+the kernel image because a kfs file holds at most 32 KB.
+
+---
+
+`/usr/bin` is capped at `KFS_DIRENTS=26` per dirent block; bump
 that and `KFS_NAME_MAX` together if you need more.  The dirent
 struct is `__attribute__((packed))` so KFS_NAME_MAX doesn't have
 to be 4-byte aligned (otherwise the compiler adds padding and
