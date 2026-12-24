@@ -230,6 +230,22 @@ ami-run: $(AMI_IMG)
 	    -netdev user,id=n0 \
 	    -device virtio-net-device,netdev=n0
 
+# A ready-made UTM virtual machine, for running kappara on an iPhone
+# (UTM SE from the App Store).  phone-run boots the same bundle here
+# with the QEMU arguments UTM would use.  See docs/PHONE.md.
+UTM_ZIP := $(BUILD)/kappara.utm.zip
+
+.PHONY: phone phone-run
+phone: $(UTM_ZIP)
+$(UTM_ZIP): $(KERNEL) tools/make-utm.py
+	@python3 tools/make-utm.py $(KERNEL) $@
+	@echo "$@: $$(du -h $@ | cut -f1)"
+
+phone-run: $(UTM_ZIP)
+	@rm -rf $(BUILD)/phone && mkdir -p $(BUILD)/phone
+	@python3 tools/make-utm.py --args $(UTM_ZIP) $(BUILD)/phone \
+	    | tr '\n' '\0' | xargs -0 -o $(QEMU)
+
 # ARCH=virt only: boot QEMU virt headless in the background, wait
 # for the in-kernel telnetd to come up on hostfwd port 2323, then
 # launch an `nc` client in the foreground.  On exit (Ctrl-C or `quit`

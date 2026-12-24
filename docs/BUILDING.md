@@ -58,6 +58,8 @@ includes it — no more silent ABI mismatches across stale .o files
 | `make test`     | Full health check: smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + `cmd/test all 17/17` |
 | `make ami`      | Build a GPT+ESP raw disk image at `build/kappara-ami.img` (AWS.md stage G) -- requires `parted`, `dosfstools`, `mtools` |
 | `make ami-run`  | Smoke-boot that image under QEMU + AAVMF -- requires `qemu-efi-aarch64` |
+| `make phone`    | Pack the kernel as a ready-made UTM virtual machine for iPhone, `build/kappara.utm.zip` (see `docs/PHONE.md`) |
+| `make phone-run` | Boot that same bundle here with the arguments UTM would use |
 | `make stop`     | `pkill` any running QEMU                                      |
 | `make run-telnet` | Boot headless + drive a foreground `nc localhost 2323` |
 | `make run-ftp`  | Boot headless + an interactive `ftp 127.0.0.1 2121` session |

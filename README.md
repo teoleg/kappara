@@ -75,6 +75,9 @@ make run        # boot under QEMU virt, headless, on stdio
 You'll get the `kappara:/#` shell.  Type `help` to see commands.  Boot
 to prompt is ~3 seconds on QEMU TCG.
 
+To run it on an iPhone, `make phone` packs the kernel for the free UTM SE
+app; see `docs/PHONE.md`.
+
 To quit:
 - **QEMU stdio escape:** `Ctrl-A` then `x` — note that if you're in
   `screen` or `tmux`, those eat `Ctrl-A` by default; use `Ctrl-A a x`
@@ -189,6 +192,7 @@ The last four are populated only under the UEFI boot path; on
 | `docs/adr/`              | Architecture Decision Records: one file per hard-to-reverse choice |
 | `docs/ARCHITECTURE.md`   | Kernel internals: boot, MMU, scheduler, STREAMS, VFS, signals |
 | `docs/BUILDING.md`       | Toolchain, build flags, run modes, QEMU quirks            |
+| `docs/PHONE.md`          | Running on an iPhone in UTM SE (`make phone`)             |
 | `docs/FTRACE.md`         | Per-CPU function tracer (`make TRACE=1`)                  |
 | `docs/AWS.md`            | Staged path from QEMU virt to AWS EC2 Graviton via UEFI   |
 | `docs/DYNAMIC.md`        | Dynamic linking roadmap (libc PIC → ld-kappara → dlopen)  |

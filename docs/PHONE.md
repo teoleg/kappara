@@ -1,0 +1,50 @@
+# Running kappara on an iPhone
+
+kappara runs on the phone itself, inside
+[UTM SE](https://apps.apple.com/app/id1564628856), a free App Store app
+that is QEMU for iOS.  No server, no Mac and no jailbreak are involved.
+
+## Install
+
+`make phone` packs the kernel into `build/kappara.utm.zip`, a complete
+virtual machine of about 170 KB.  Either way of getting it into UTM works:
+
+- **From a file.**  Save the zip to the Files app, tap it to unzip, then
+  tap `kappara.utm`.  It opens in UTM.
+- **From a link.**  If the zip is at a public URL, open this in Safari:
+
+  ```
+  utm://downloadVM?url=https://<host>/<path>/kappara.utm.zip
+  ```
+
+Press play in UTM, and the boot log and the `kappara:/#` prompt appear in
+its terminal.
+
+To update, delete the old VM in UTM and install the new zip.  UTM keeps
+both otherwise, naming the second one `kappara (2)`.
+
+## What to expect
+
+- **It is slow.**  iOS does not let App Store apps generate machine code,
+  so UTM SE interprets every instruction.  In a QEMU built the same way
+  (`--enable-tcg-interpreter`) on a PC, the prompt still comes up in about
+  a second and `test all` passes 17/17.  Heavy math will suffer most.
+- **`/home` is lost at power-off.**  The NVMe driver finds its disk through
+  ACPI, which exists only when booting with UEFI firmware.  The bundle boots
+  the kernel directly, so `/home` is the RAM disk.
+- **Networking is outbound only.**  The VM gets an address by DHCP and
+  can open connections; no ports are forwarded into it.
+- iOS suspends UTM when it is in the background.
+
+## Checking it without a phone
+
+`make phone-run` unpacks the same zip and starts QEMU with the arguments
+UTM derives from its config, with the terminal on stdio.  Two differences
+from `make run` matter:
+
+- UTM adds `virtualization=on`, so the kernel is entered at EL2.
+- There is no semihosting, so the shell's `halt` ends in a kernel panic.
+  Stop the VM with UTM's power button instead.
+
+The config keys follow UTM's own source, `Configuration/UTMQemuConfiguration*.swift`.
+`tools/make-utm.py` is the only place that knows them.
