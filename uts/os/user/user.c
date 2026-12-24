@@ -970,10 +970,7 @@ extern char libc_so_blob_end[];
 extern char libdltest_blob_start[];
 extern char libdltest_blob_end[];
 
-/* The story model: too big for a kfs file (32 KB), so it is a blob. */
-extern char story_blob_start[],   story_blob_end[];
-extern char story_model_start[],  story_model_end[];
-extern char story_tokens_start[], story_tokens_end[];
+/* tellme, its model and what it knows: too big for kfs files (32 KB). */
 extern char tellme_blob_start[],  tellme_blob_end[];
 extern char minilm_start[],       minilm_end[];
 extern char manual_start[],       manual_end[];
@@ -993,12 +990,7 @@ void exec_space_init(void)
 	hello_priv.size = (size_t)(hello_blob_end - hello_blob_start);
 	vfs_mknod_regfile(bin, "hello", &blob_fops, &hello_priv);
 
-	static struct blob_priv story_priv;
-	story_priv.data = (const unsigned char *)story_blob_start;
-	story_priv.size = (size_t)(story_blob_end - story_blob_start);
-	vfs_mknod_regfile(bin, "story", &blob_fops, &story_priv);
-
-	/* One program under two names, told apart by argv[0]. */
+	/* One program under three names, told apart by argv[0]. */
 	static struct blob_priv tellme_priv;
 	tellme_priv.data = (const unsigned char *)tellme_blob_start;
 	tellme_priv.size = (size_t)(tellme_blob_end - tellme_blob_start);
@@ -1113,19 +1105,12 @@ void exec_space_init(void)
 	struct dentry *usr    = vfs_mkdir(vfs_root(), "usr");
 	struct dentry *usrbin = vfs_mkdir(usr, "bin");
 	{
-		static struct blob_priv model_priv, tokens_priv, minilm_priv, manual_priv;
-		model_priv.data  = (const unsigned char *)story_model_start;
-		model_priv.size  = (size_t)(story_model_end - story_model_start);
-		tokens_priv.data = (const unsigned char *)story_tokens_start;
-		tokens_priv.size = (size_t)(story_tokens_end - story_tokens_start);
+		static struct blob_priv minilm_priv, manual_priv;
 		minilm_priv.data = (const unsigned char *)minilm_start;
 		minilm_priv.size = (size_t)(minilm_end - minilm_start);
 		manual_priv.data = (const unsigned char *)manual_start;
 		manual_priv.size = (size_t)(manual_end - manual_start);
 		struct dentry *usrshare = vfs_mkdir(usr, "share");
-		struct dentry *share    = vfs_mkdir(usrshare, "story");
-		vfs_mknod_regfile(share, "model.q8",   &blob_fops, &model_priv);
-		vfs_mknod_regfile(share, "tokens.bin", &blob_fops, &tokens_priv);
 		vfs_mknod_regfile(vfs_mkdir(usrshare, "minilm"), "model.q8",
 		                  &blob_fops, &minilm_priv);
 		vfs_mknod_regfile(vfs_mkdir(usrshare, "man"), "manual",

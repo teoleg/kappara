@@ -115,7 +115,7 @@ all below 1 GB, where `virt` has no RAM.  `pmm_add_range(start, end)` can
 add further ranges.
 
 Every page is zeroed when it is handed out, so the speed of `kmemset`
-matters: `exec` allocates the 2 MB stack up front, and `story` maps
+matters: `exec` allocates the 2 MB stack up front, and `tellme` maps
 megabytes.  `kmemset` and `kmemcpy` (`uts/os/core/string.c`) work 8 bytes
 at a time when everything is aligned, as pages always are.  The kernel may
 not use wider registers, because it is built integer-only.
@@ -181,7 +181,7 @@ VA              Size    Purpose
 0x21200000      4 MB    exec heap          (EXEC_HEAP_VA)
                         Grows up, controlled by SYS_brk
 0x22000000    128 MB    anonymous mmap     (ANON_VA, INDIE.md stage 3)
-                        `story` and `tellme` keep their model here
+                        `tellme` keeps its model here
 0x30000000      1 MB    ld-kappara.so      (LD_VA, ET_EXEC loader,
                         DYNAMIC.md stage 5 -- only mapped for ET_DYN apps)
 0x38000000      2 MB    libc.so            (LIBC_VA, ET_DYN shared C library,
@@ -242,7 +242,7 @@ pages.
 
 `crt0.S` calls `main(argc, argv, envp)`.  A program finds the auxv behind
 `envp` with `getauxval_from(envp, type)` from `<sys/auxv.h>`; that is how
-`story` learns whether the CPU has SDOT.  EL0 cannot read the CPU's ID
+`tellme` learns whether the CPU has SDOT.  EL0 cannot read the CPU's ID
 registers itself.
 
 Where the programs come from:
@@ -250,8 +250,8 @@ Where the programs come from:
 | Path | Backing | Contents |
 |------|---------|----------|
 | `/usr/bin` | kfs on `ramdisk0`, filled at boot from `uts/aarch64/usrblobs.S` | the `cmd/*` programs |
-| `/bin` | blobs in the kernel image | `hello`, `story`, and `tellme`, `teach` and `man` (one program with three names) |
-| `/usr/share/story`, `/usr/share/minilm` | blobs | the model weights, 38 MB together |
+| `/bin` | blobs in the kernel image | `hello`, and `tellme`, `teach` and `man` (one program with three names) |
+| `/usr/share/minilm` | blob | the model weights, 22 MB |
 | `/usr/share/man` | blob | the manual pages, documents and source comments, packed (`docs/TELLME.md`) |
 | `/lib`, `/etc` | blobs | shared libraries; `motd` and `readme` |
 

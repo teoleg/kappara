@@ -7,8 +7,7 @@
  * in the same direction, whatever their words.  It knows nothing about kappara
  * and cannot write.
  *
- * Unlike the story model it lets every token look at all the others, adds a
- * learned shift after each matrix, and normalizes after each step.
+ * Every token can look at all the others.  The model adds a learned shift after each matrix, and normalizes after each step.
  *
  * tools/index-manual.c runs this same code when kappara is built.
  */

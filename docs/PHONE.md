@@ -63,10 +63,6 @@ after a no it learns a better one.  `man`
 lists the manual.  [`TELLME.md`](TELLME.md) shows how
 to add a page, from the phone.
 
-`story` runs a small language model on the phone and prints the story as it
-is written, after a second or so of loading.  `story Tom had a red car`
-continues your words.
-
 ## What to expect
 
 - **It is slow.**  iOS does not let App Store apps generate machine code,
@@ -74,10 +70,9 @@ continues your words.
   (`--enable-tcg-interpreter`) on a PC, the prompt still comes up in about
   a second and `test all` passes 17/17.  Heavy math suffers most.
   What costs time is the number of instructions, not the work each one does,
-  so `story` packs 16 multiply-adds into one (SDOT).  That is why the VM's
-  CPU is a `cortex-a76`.  In that same QEMU on a PC it writes 2.6 words per
-  second.  An iPhone ran an earlier, smaller model at 27.1 words per second,
-  3 times faster than the PC did.
+  so the model behind `tellme` packs 16 multiply-adds into one (SDOT).  That is why
+  the VM's CPU is a `cortex-a76`.  In that same QEMU on a PC an answer takes 1.5 to 4
+  seconds.
 - **Networking is outbound only.**  The VM gets an address by DHCP and
   can open connections; no ports are forwarded into it.
 - iOS suspends UTM when it is in the background.

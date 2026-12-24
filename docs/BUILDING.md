@@ -68,8 +68,8 @@ A shallow clone cannot count commits and gives `0.0`; run
 | Target          | Behavior                                                      |
 |-----------------|---------------------------------------------------------------|
 | `make run`      | Boots `build/kernel.img` in QEMU `virt`, networking forwarded (FTP 2121, telnet 2323, FTP-PASV 30000-30007) |
-| `make test`     | Full health check: smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-story + smoke-tellme + smoke-disk + `cmd/test all 17/17` |
-| `make smoke-ftp` | One smoke test alone; also `smoke-sdk`, `smoke-linux`, `smoke-linux-mmap`, `smoke-tcp`, `smoke-story`, `smoke-tellme`, `smoke-disk` |
+| `make test`     | Full health check: smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-tellme + smoke-disk + `cmd/test all 17/17` |
+| `make smoke-ftp` | One smoke test alone; also `smoke-sdk`, `smoke-linux`, `smoke-linux-mmap`, `smoke-tcp`, `smoke-tellme`, `smoke-disk` |
 | `make sdk`      | Headers, `libc.so` and the `kappara-cc` wrapper, for building programs outside this tree (`docs/INDIE.md`); `make sdk-tarball` packs them |
 | `make ami`      | Build a GPT+ESP raw disk image at `build/kappara-ami.img` (AWS.md stage G) -- requires `parted`, `dosfstools`, `mtools` |
 | `make ami-run`  | Smoke-boot that image under QEMU + AAVMF -- requires `qemu-efi-aarch64` |
@@ -152,6 +152,6 @@ That's it — `-MMD -MP` picks up the header deps automatically.
 
 `/usr/bin` holds at most 26 programs of up to 32 KB, and all 26 places are
 taken.  Further programs go in `/bin`, which has neither limit: follow
-`story` through the `Makefile`, `usrblobs.S` and `exec_space_init()`.  A new
+`tellme` through the `Makefile`, `usrblobs.S` and `exec_space_init()`.  A new
 self-test needs no program of its own; add it to the registry in
 `cmd/test.c`.

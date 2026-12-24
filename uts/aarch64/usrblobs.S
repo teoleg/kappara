@@ -250,31 +250,6 @@ dhcpagent_blob_start:
 	.incbin "build/cmd/dhcpagent.elf"
 dhcpagent_blob_end:
 
-/* The story model: /bin/story and its two data files (models/stories15m). */
-	.section ".rodata.story_blob","a",%progbits
-	.balign 8
-	.global story_blob_start
-	.global story_blob_end
-story_blob_start:
-	.incbin "build/cmd/story.elf"
-story_blob_end:
-
-	.section ".rodata.story_model","a",%progbits
-	.balign 8
-	.global story_model_start
-	.global story_model_end
-story_model_start:
-	.incbin "models/stories15m/model.q8"
-story_model_end:
-
-	.section ".rodata.story_tokens","a",%progbits
-	.balign 8
-	.global story_tokens_start
-	.global story_tokens_end
-story_tokens_start:
-	.incbin "models/stories15m/tokens.bin"
-story_tokens_end:
-
 /* /bin/tellme, also /bin/teach and /bin/man, its model and the manual. */
 	.section ".rodata.tellme_blob","a",%progbits
 	.balign 16

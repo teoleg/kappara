@@ -47,7 +47,7 @@ def config(vm_name):
         },
         "System": {
             "Architecture": "aarch64", "Target": "virt", 
-            # Not cortex-a72: `story` needs SDOT to be fast.
+            # Not cortex-a72: `tellme` needs SDOT to be fast.
             "CPU": "cortex-a76",
             "CPUFlagsAdd": [], "CPUFlagsRemove": [], "CPUCount": 1,
             "ForceMulticore": False, "MemorySize": 256, "JITCacheSize": 0,

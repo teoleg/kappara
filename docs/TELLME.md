@@ -192,7 +192,8 @@ design, and the other rows only checked.  About the source, "wrong" is often a
 related text from another file.  With only the manual, before, `tellme` got 73 of the 106
 and 69 of the 80 right: more to find also means more to mix up.
 
-Other models of this kind did not do better, nor did one five times as big.  With only
+Other models of this kind did not do better.  Nor did one five times as big, with the manual
+alone or with all the texts: 195 of 364 right instead of 192.  With only
 the manual to search, `tellme` could answer hardly anything about the source: what helps is
 more to read, not a bigger model.
 
@@ -207,7 +208,7 @@ in the slow kind of QEMU that phones use, on a PC, and 3 to 4 when it has to loa
 | | |
 |---|---|
 | `cmd/meaning.h` | runs the model: text to direction |
-| `cmd/maths.h` | the 1-byte matrix product and other maths, shared with `story` |
+| `cmd/maths.h` | the 1-byte matrix product and other maths it needs |
 | `tools/collect-knowledge.py` | runs on the build machine: collects the texts from the documents and the source into `build/knowledge.txt` |
 | `tools/index-manual.c` | runs on the build machine: packs these and `man/*.txt` with the direction of each text into `build/manual`, on all CPUs.  `build/meanings` keeps the directions, so that only new texts take time |
 | `cmd/manual.h` | the format of that file |

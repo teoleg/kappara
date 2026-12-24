@@ -274,7 +274,7 @@ phone-run: $(UTM_ZIP)
 # Use this when you want to drive the shell over telnet -- the kernel
 # splash + boot trace go to /tmp/kappara-virt.log instead of stdout,
 # and stdin/stdout belong to the telnet session on tty4.
-.PHONY: run-telnet run-ftp smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-story smoke-tellme smoke-disk test
+.PHONY: run-telnet run-ftp smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-tellme smoke-disk test
 run-telnet: $(KERNEL)
 	@command -v nc >/dev/null 2>&1 || { \
 		echo "run-telnet: need 'nc' on PATH (apt install netcat-openbsd)"; \
@@ -528,26 +528,6 @@ smoke-disk: $(UTM_ZIP)
 	     || { echo "smoke-disk: the unknown disk was used"; tail -8 $$D/3; exit 1; }; \
 	 echo "==> smoke-disk PASS"
 
-# The language model, end to end: big blob files, mmap, user floating point
-# and AT_HWCAP.  Runs on a CPU with SDOT and on one without; the two code
-# paths must write the same story.
-STORY_TEXT := One day, she saw a big, red ball in the sky
-smoke-story: $(KERNEL)
-	@echo "==> generate a story, with and without SDOT"; \
-	 TMPDIR=$$(mktemp -d); trap "rm -rf $$TMPDIR" EXIT; \
-	 for cpu in cortex-a76 cortex-a72; do \
-	     ( sleep 4; echo "story -g -n 40"; sleep 9 ) \
-	       | timeout 14 $(QEMU) -M virt,gic-version=3 -cpu $$cpu -nographic \
-	         -m 256 -nic none -kernel $(KERNEL) > $$TMPDIR/$$cpu 2>&1 & \
-	 done; wait; \
-	 for cpu in cortex-a76 cortex-a72; do \
-	     grep -q '$(STORY_TEXT)' $$TMPDIR/$$cpu \
-	         || { echo "smoke-story: wrong story on $$cpu"; \
-	              tail -8 $$TMPDIR/$$cpu; exit 1; }; \
-	     echo "$$cpu $$(grep 'tokens/s' $$TMPDIR/$$cpu)"; \
-	 done; \
-	 echo "==> smoke-story PASS"
-
 # tellme, teach and man.  The questions are not listed anywhere in kappara; the
 # answers come from man/, the documents, the source, /proc, and what teach was
 # told.  Each asks whether it was good; the empty lines skip that, and one says no
@@ -629,7 +609,7 @@ smoke-tellme: $(KERNEL)
 
 # Unified test runner.  Runs every smoke target in sequence + cmd/test
 # all under QEMU.  This is the canonical "is HEAD healthy?" check.
-test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-story smoke-tellme smoke-disk
+test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-tellme smoke-disk
 	@TMPDIR=$$(mktemp -d); \
 	 trap "rm -rf $$TMPDIR" EXIT; \
 	 printf '#!/bin/sh\nsleep 5\necho "test all"\nsleep 14\n' \
@@ -860,8 +840,8 @@ CMD_BUILD  := build/cmd
 CMD_NAMES  := ps ping ifconfig netstat test tcpconnect ftpd \
               ls ll cat cp mv rm head tail wc grep echo uptime \
               nm ldd objdump host mount more dhcpagent
-# story and tellme go to /bin instead: the /usr/bin directory block is full.
-CMD_ELFS   := $(addprefix $(CMD_BUILD)/, $(addsuffix .elf, $(CMD_NAMES) story tellme))
+# tellme goes to /bin instead: the /usr/bin directory block is full.
+CMD_ELFS   := $(addprefix $(CMD_BUILD)/, $(addsuffix .elf, $(CMD_NAMES) tellme))
 
 CMD_CFLAGS := -Wall -Wextra -Werror -std=gnu11 \
               -ffreestanding -nostdlib -nostartfiles \
@@ -871,11 +851,10 @@ CMD_CFLAGS := -Wall -Wextra -Werror -std=gnu11 \
               -I$(LIBC_DIR)/include \
               -Iinclude
 
-# Only the language model commands use floating point (ADR-0002).
-$(CMD_BUILD)/story.o $(CMD_BUILD)/tellme.o: \
+# Only the language model command uses floating point (ADR-0002).
+$(CMD_BUILD)/tellme.o: \
     CMD_CFLAGS := $(filter-out -mgeneral-regs-only,$(CMD_CFLAGS)) \
                   -O3 -fno-math-errno -Ibuild
-$(CMD_BUILD)/story.o: cmd/model.h cmd/maths.h
 $(CMD_BUILD)/tellme.o: cmd/meaning.h cmd/manual.h cmd/maths.h cmd/look.h \
                        man/proc-words build/version.h
 
@@ -916,7 +895,7 @@ $(CMD_BUILD):
 	mkdir -p $@
 
 $(BUILD)/uts/aarch64/usrblobs.o: $(CMD_ELFS) $(LDK_ELF) $(LIBC_SO) $(DLTEST_SO) uts/aarch64/usrblobs.S \
-                                  $(wildcard models/stories15m/*) $(MINILM) build/manual
+                                  $(MINILM) build/manual
 	$(CC) $(ASFLAGS) -c uts/aarch64/usrblobs.S -o $@
 
 # Tell make that userblob.o / helloblob.o depend on the files they incbin.

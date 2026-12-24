@@ -1,7 +1,7 @@
 # CI: build + test on every push and pull request.
 #
 # Runs the cross-compiler + QEMU smoke suite (smoke-ftp, smoke-sdk,
-# smoke-linux, smoke-linux-mmap, smoke-tcp, smoke-story, smoke-tellme, smoke-disk, cmd/test all 17/17) on x86 GitHub
+# smoke-linux, smoke-linux-mmap, smoke-tcp, smoke-tellme, smoke-disk, cmd/test all 17/17) on x86 GitHub
 # runners.  No AWS secrets required.
 #
 # When the tests pass on main or the development branch, the `phone` job
@@ -44,7 +44,7 @@ jobs:
       - name: Build
         run: make -j$(nproc)
 
-      # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-story + smoke-tellme + smoke-disk + cmd/test 17/17
+      # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-tellme + smoke-disk + cmd/test 17/17
       - name: Test
         run: make test
 

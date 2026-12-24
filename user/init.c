@@ -424,7 +424,6 @@ static void cmd_help(void)
 	"  man [page]             the manual; alone, a list of its pages\r\n"
 	"  tellme [question]      ask about this system in plain words\r\n"
 	"  teach [question = answer]  teach tellme something new\r\n"
-	"  story [first words]    a tiny language model writes a story\r\n"
 	"  <name>                 anything else runs /usr/bin/<name>\r\n"
 	"                         (ps uptime wc grep head tail cp mv\r\n"
 	"                          nm ldd objdump mount test <x>|all)\r\n");

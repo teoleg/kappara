@@ -1,6 +1,6 @@
 /*
- * cmd/maths.h -- vectors, 1-byte matrices and model files, for the programs
- * that run a language model: cmd/model.h (story) and cmd/meaning.h (tellme)
+ * cmd/maths.h -- vectors, 1-byte matrices and model files, for running the
+ * language model of tellme (cmd/meaning.h)
  *
  * tools/index-manual.c runs cmd/meaning.h on the machine that builds kappara,
  * which may not be ARM.  The loops for that give the same results.

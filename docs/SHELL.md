@@ -116,27 +116,6 @@ is the mtu`, it looks up in `/proc`.  `teach question = answer` adds an answer,
 
 A command line can have 32 words, as many as `execve` takes.
 
-### `story`: a language model
-
-`story [-g] [-n tokens] [-s seed] [first words...]` writes a short
-children's story, continuing the first words if you give any:
-
-```
-story
-story Tom had a red car
-```
-
-`-g` always takes the likeliest next token, so it gives the same story every
-time; `-n` limits the length; `-s` repeats a random story.  The last line
-reports the speed.  Stories end by about 200 words, the longest the model
-can handle.  The program is `cmd/story.c`, in `/bin` because the `/usr/bin`
-directory block is full.  Its weights (15 MB, `models/stories15m/`) are
-read-only files in `/usr/share/story`, served from the kernel image because
-a kfs file holds at most 32 KB.
-
-It is much faster on a CPU with the SDOT instruction (`cortex-a76` or newer
-in QEMU; Graviton2 or newer) and writes the same text without it.
-
 ---
 
 `/usr/bin` is capped at `KFS_DIRENTS=26` per dirent block; bump
@@ -215,7 +194,6 @@ kappara:/# ll /bin
 reg    59824 man
 reg    59824 teach
 reg    59824 tellme
-reg    17968 story
 reg     4688 hello
 kappara:/# test malloc
 malloc: PASS

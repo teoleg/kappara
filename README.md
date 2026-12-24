@@ -18,8 +18,8 @@ on it and knows it](#ai-inside-the-operating-system).  It runs
 
 ## AI inside the operating system
 
-Two neural networks are built into the kernel image and run on kappara itself: no
-cloud, no API key, no network, no GPU and no AI library.  They work on an iPhone too, inside
+A neural network is built into the kernel image and runs on kappara itself: no
+cloud, no API key, no network, no GPU and no AI library.  It works on an iPhone too, inside
 an emulator without a just-in-time compiler.
 
 **Ask the system about itself.**  `tellme` answers from the manual with live numbers, from
@@ -40,21 +40,13 @@ Good answer? (y, n or Enter) y
 Learned.
 ```
 
-**Let it write a story.**  `story` makes one up, word by word:
-
-```
-kappara:/# story -g -n 60 Tom had a red car
-Tom had a red car. He liked to play with it in the park. He made it go fast and slow.
-He made it go up and down the hills. He made it jump over the swings and the slide. ...
-```
-
-| | `tellme` | `story` |
-|---|---|---|
-| Model | [all-MiniLM-L6-v2](models/minilm/README.md) | [stories15M](models/stories15m/README.md) |
-| What it does | turns a text into 384 numbers that stand for its meaning | predicts the next piece of a word, again and again |
-| Size | 22 million weights, 22 MB | 15 million weights, 15 MB |
-| Trained by | sentence-transformers, on a billion pairs of sentences | Andrej Karpathy, on the TinyStories dataset |
-| Program | `cmd/tellme.c`, `cmd/meaning.h` | `cmd/story.c`, `cmd/model.h` |
+| | |
+|---|---|
+| Model | [all-MiniLM-L6-v2](models/minilm/README.md), made by the sentence-transformers project |
+| What it does | turns a text into 384 numbers that stand for its meaning |
+| Size | 22 million weights, 22 MB |
+| Trained on | a billion pairs of English sentences |
+| Code | `cmd/tellme.c`, `cmd/meaning.h`, `cmd/maths.h` |
 
 How it works:
 
@@ -65,12 +57,12 @@ How it works:
   works out what each passage means.  A better comment in the source is a better answer.
 - **It learns from you.**  After a no it takes the right answer from you, or its next guess that
   you say yes to, and uses it for other questions that mean the same.
-- **It is written from scratch in C**: about 800 lines for both networks (`cmd/meaning.h`,
-  `cmd/model.h`, `cmd/maths.h`).  Each weight takes 1 byte instead of 4, and the innermost
+- **It is written from scratch in C**: about 500 lines for the network (`cmd/meaning.h`,
+  `cmd/maths.h`).  Each weight takes 1 byte instead of 4, and the innermost
   loop does 16 multiply-adds per instruction with NEON SDOT, or an older way on CPUs
   without it.
-- **They are ordinary programs.**  They run in user mode, and the kernel gives them what they
-  need: files mapped into memory, and floating point registers that are saved only for
+- **It is an ordinary program.**  It runs in user mode, and the kernel gives it what it
+  needs: files mapped into memory, and floating point registers that are saved only for
   threads that use them ([ADR-0002](docs/adr/0002-fp-state-allocated-on-first-use.md)).
 
 It is a small model, and it shows: of 62 test questions about the source code, 32 got the
@@ -155,7 +147,7 @@ To quit, type `halt`.  If the shell doesn't answer:
 To verify the tree is healthy:
 
 ```
-make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-story + smoke-tellme + smoke-disk
+make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-tellme + smoke-disk
                 # + cmd/test all 17/17.  ~1 minute, all from one make.
 ```
 
@@ -167,7 +159,7 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `make run`        | Boot under default QEMU args (virt, gic v3, cortex-a72, headless)  |
 | `make run-telnet` | Boot with telnetd reachable on `localhost:2323`                    |
 | `make run-ftp`    | Boot, then open an `ftp` session to `/home`                        |
-| `make test`       | Full regression: 8 smoke tests + `cmd/test` (17 cases)             |
+| `make test`       | Full regression: 7 smoke tests + `cmd/test` (17 cases)             |
 | `make phone`      | Pack the kernel as an iPhone virtual machine (`docs/PHONE.md`)     |
 | `make phone-run`  | Boot that virtual machine here, with the phone's settings          |
 | `make sdk`        | Headers, libc and `kappara-cc` for building programs elsewhere     |
@@ -225,8 +217,8 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `user/init.c`                  | Userspace shell (ksh) — runs at EL0                               |
 | `user/syscall.h`               | User-side syscall numbers + inline asm wrappers                   |
 | `models/`                      | Language model weights built into the kernel image, with their license |
-| `cmd/`                         | `/usr/bin` programs: `ps`, `ping`, `ifconfig`, `netstat`, `test`, `nm`, `ldd`, `objdump`, ...; `story`, `tellme`, `teach` and `man` in `/bin` |
-| `cmd/meaning.h`, `cmd/model.h`, `cmd/maths.h` | The two neural networks and their arithmetic       |
+| `cmd/`                         | `/usr/bin` programs: `ps`, `ping`, `ifconfig`, `netstat`, `test`, `nm`, `ldd`, `objdump`, ...; `tellme`, `teach` and `man` in `/bin` |
+| `cmd/meaning.h`, `cmd/maths.h` | The neural network of `tellme` and its arithmetic                |
 | `man/`                         | The manual pages, which `man` and `tellme` show (`docs/TELLME.md`) |
 | `lib/libc/`                    | Freestanding libc: crt0, printf, malloc, FILE*, string, io        |
 | `lib/ld-kappara/`              | User-space dynamic linker (relocates DT_NEEDED + DT_HASH)         |
@@ -234,7 +226,6 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `attic/raspi3b/`               | Retired Raspberry Pi 3 sources (kept for history)                 |
 | `tools/gen_kallsyms.sh`        | nm + awk producing the symbol-table .S after pass-1 link          |
 | `tools/kappara-cc.in`          | SDK wrapper compiler used by `smoke-sdk`; `--fp` allows float/NEON |
-| `tools/quantize-model.py`      | Turns the story model's weights into 1-byte numbers               |
 | `tools/collect-knowledge.py`   | Collects documents and source comments for `tellme`; the build runs it |
 | `tools/index-manual.c`         | Packs these and `man/` for `tellme`; the build runs it            |
 | `tools/convert-minilm.py`      | Turns the `tellme` model's weights into 1-byte numbers            |

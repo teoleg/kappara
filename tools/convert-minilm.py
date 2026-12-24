@@ -12,7 +12,10 @@ Layout, little endian:
   float scale[vocab], int8 embedding[vocab][dim]
   uint16 rank[vocab]: the smaller, the more common the word is in English
   the tokens in the order of strcmp(), each with a NUL at the end
-A matrix is stored as in tools/quantize-model.py.  Tokens that cannot come up
+A matrix is one float scale per row and then its weights as int8, stored
+[column / 4][row][4]: the order in which the SDOT instruction, which adds up
+4 products per row, wants them.  weight = scale[row] * int8.
+Tokens that cannot come up
 in small ASCII letters are left out, which saves a quarter of the file.
 """
 import json

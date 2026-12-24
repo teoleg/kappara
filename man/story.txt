@@ -1,4 +1,0 @@
-story - a tiny model writes a story
-
-story writes a short story for children: story. Give it the first words to go
-on from: story Tom had a red car.
