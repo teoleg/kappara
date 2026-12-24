@@ -8,20 +8,19 @@
  *
  * Boot flow
  * ---------
- *   user_spawn() (kernel/user.c) creates a kthread whose first run
+ *   user_spawn() (uts/os/user/user.c) creates a kthread whose first run
  *   eret's into EL0 at USER_VA (= 0x10000000), which is _start
  *   below (forced first by user/linker.ld).  _start opens
- *   /dev/console, prints a welcome line, and falls into the
+ *   its terminal, /dev/ttyN, prints a welcome line, and falls into the
  *   read-line / parse / dispatch loop.
  *
  * I/O model
  * ---------
  *   The shell holds two file descriptors throughout its life:
- *     fd_console -- opened on /dev/console; used for input and
- *                   echoing typed characters back, and for any
- *                   command output.  The first open of /dev/console
- *                   becomes console_active in the kernel, so the
- *                   uart_rx kthread feeds bytes into our read queue.
+ *     fd_console -- opened on /dev/ttyN, the terminal of this shell;
+ *                   used for input and echoing typed characters
+ *                   back, and for any command output.  The uart_rx
+ *                   kthread feeds keys to the terminal on screen.
  *     fd_user    -- a "current" fd updated by `open`; commands like
  *                   `read`, `write`, `push`, `pop`, `close` operate
  *                   on this one.
@@ -32,9 +31,8 @@
  *
  * Commands
  * --------
- *   help / pid / ls / open / close / read / write / push / pop
- *   (No `tree` -- the kernel-only vfs_dump_tree isn't exposed via
- *   syscall yet.)
+ *   dispatch() at the end of this file has the list.  Any other name
+ *   is a program in /usr/bin or /bin.
  */
 
 #include "syscall.h"
@@ -623,7 +621,7 @@ static void cmd_cat(int argc, char *argv[])
 /* vc <n> <text...>  -- write text to /dev/tty<n> without doing the
  * resolve_path / open dance the echo command does.  Lets you put
  * something into an INACTIVE tty's cell buffer; the bytes show up
- * when you switch to that tty via Ctrl-A N. */
+ * when you switch to that tty via Ctrl-X N. */
 static void cmd_vc(int argc, char *argv[])
 {
 	if (argc < 3) {
@@ -1583,8 +1581,9 @@ static void resolve_cmd_path(const char *name, char *out, size_t cap)
  *   - right child: fd 0 (stdin)  -> pipe read end
  * Both children run in parallel.  Shell holds the original
  * stdin/stdout in saved fds and restores them between the two
- * execves.  Both pipe ends are closed in the shell after the
- * spawns so the right child sees EOF when the left one exits.
+ * execves.  The shell closes the write end before it starts the right
+ * child: a child gets a copy of every fd, and with a write end of its
+ * own the right one would wait for itself and never see EOF.
  *
  * Single pipe only -- `a | b | c` is a future extension; the
  * iterative version of this same dance generalises trivially.
@@ -1616,6 +1615,8 @@ static void run_pipeline(int argc_l, char **argv_l,
 		return;
 	}
 
+	sys_close(fds[1]);
+
 	/* Stage right: stdin -> pipe read end (fds[0]). */
 	long saved_in = sys_dup(0);
 	sys_dup2(fds[0], 0);
@@ -1624,18 +1625,13 @@ static void run_pipeline(int argc_l, char **argv_l,
 	sys_close((int)saved_in);
 	if (tid_r < 0) {
 		cwrite(argv_r[0]); cwrite(": command not found\r\n");
-		sys_close(fds[0]); sys_close(fds[1]);
+		sys_close(fds[0]);
 		sys_kill((int)tid_l, SIGTERM);
 		sys_wait((int)tid_l);
 		return;
 	}
 
-	/* Close the shell's copies of the pipe ends.  Critical for
-	 * right-child EOF semantics: with the shell still holding
-	 * fds[1], even after left exits the write side stays open
-	 * and the reader would block forever. */
 	sys_close(fds[0]);
-	sys_close(fds[1]);
 
 	/* Wait for both.  Ctrl-C still forwards to whichever the
 	 * sigint handler last latched (left); right will die when

@@ -1,5 +1,5 @@
 /*
- * kernel/vfs.c -- in-memory VFS + fd table + file-syscall dispatch
+ * uts/os/fs/vfs.c -- in-memory VFS + fd table + file-syscall dispatch
  * ================================================================
  *
  * Three jobs in one file:
@@ -67,7 +67,7 @@
 #include "kappara/core/uaccess.h"
 #include "kappara/fs/vfs.h"
 
-/* The single chrdev file_ops table -- defined in kernel/stream_head.c.
+/* The single chrdev file_ops table -- defined in uts/os/io/stream_head.c.
  * All STREAMS chrdev inodes hang their VFS dispatch off this one
  * vtable; the per-driver behavior is reached through cdevsw[MAJOR(rdev)]
  * inside the stream_*  methods.  See include/kappara/io/cdevsw.h. */
@@ -626,24 +626,24 @@ int sys_open_impl(const char *path, int flags)
 /*
  * Resolve a path into (parent dentry, basename).  Used by every
  * "operate on a name in a directory" syscall (creat, mkdir, unlink,
- * rmdir).  Copies the user pointer if syscall_from_user is set;
- * writes the parent name into dirbuf and points *base into the
- * original (kernel-side) string.
+ * rmdir).  Copies the user pointer if syscall_from_user is set, and
+ * joins a relative path to the caller's cwd, as sys_open does.  The
+ * full path goes into pathbuf, with *base pointing into it, and the
+ * parent's name into dirbuf.
  */
 static int resolve_parent(const char *path, char *dirbuf, size_t dirsz,
 			  const char **base_out, char *pathbuf,
 			  size_t pathsz)
 {
-	const char *p;
+	char given[128];
+	const char *p = path;
 	if (syscall_from_user) {
-		if (strncpy_from_user(pathbuf, path, pathsz) < 0)
+		if (strncpy_from_user(given, path, sizeof(given)) < 0)
 			return -1;
-		p = pathbuf;
-	} else {
-		if (!path) return -1;
-		p = path;
+		p = given;
 	}
-	if (p[0] != '/') return -1;
+	p = resolve_path_kva(p, pathbuf, pathsz);
+	if (!p || p[0] != '/') return -1;
 
 	const char *last = p;
 	for (const char *q = p; *q; q++)
@@ -911,50 +911,13 @@ long sys_seek_impl(int fd, long offset, int whence)
 	return f->f_ops->seek(f, offset, whence);
 }
 
-/*
- * Split a path like "/etc/foo" into the parent dentry "/etc" and the
- * basename "foo".  Returns 0 on success.  Lives at the bottom of
- * sys_creat_impl since that's the only caller today.
- */
-static int split_parent(const char *path, char *dir, size_t dirsz,
-			const char **base)
-{
-	if (!path || path[0] != '/')
-		return -1;
-	const char *last = path;
-	for (const char *p = path; *p; p++)
-		if (*p == '/')
-			last = p;
-	size_t dirlen = (size_t)(last - path);
-	if (dirlen == 0) dirlen = 1;	/* parent is "/" itself */
-	if (dirlen >= dirsz)
-		return -1;
-	for (size_t i = 0; i < dirlen; i++)
-		dir[i] = path[i];
-	dir[dirlen] = '\0';
-	*base = last + 1;
-	return 0;
-}
-
 int sys_creat_impl(const char *path)
 {
-	char kpath[128];
-	const char *p;
-	if (syscall_from_user) {
-		if (strncpy_from_user(kpath, path, sizeof(kpath)) < 0) {
-			kprintf("sys_creat: rejected user path\n");
-			return -1;
-		}
-		p = kpath;
-	} else {
-		if (!path) return -1;
-		p = path;
-	}
-
-	char dirbuf[128];
+	char dirbuf[128], pathbuf[128];
 	const char *basename;
-	if (split_parent(p, dirbuf, sizeof(dirbuf), &basename) < 0) {
-		kprintf("sys_creat: bad path '%s'\n", p);
+	if (resolve_parent(path, dirbuf, sizeof(dirbuf), &basename,
+			   pathbuf, sizeof(pathbuf)) < 0) {
+		kprintf("sys_creat: bad path\n");
 		return -1;
 	}
 	if (!*basename) {
