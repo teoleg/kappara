@@ -48,16 +48,16 @@ the same question again replaces its answer; `rm /home/taught` forgets all.
 
 `tools/train-ask.py --check models/ask/facts.txt` hides a quarter of the
 questions, trains on the rest and asks the hidden ones.  Over two different
-quarters, 282 questions in all:
+quarters, 322 questions in all:
 
 | | |
 |---|---|
 | The right answer was the closest | 71% |
-| The right answer was among the closest three | 89% |
-| Matching shared words only, no model | 57% |
+| The right answer was among the closest three | 86% |
+| Matching shared words only, no model | 53% |
 
-With the limit below which `tellme` says it is not sure, it answered 63% rightly
-and 20% wrongly, and offered suggestions for the other 17%.  The questions were
+With the limit below which `tellme` says it is not sure, it answered 64% rightly
+and 17% wrongly, and offered suggestions for the other 19%.  The questions were
 all written by one author, so expect other numbers for yours.
 
 ## How it works

@@ -22,6 +22,7 @@ cores, cpu cores, processor cores
 memory, ram, free memory
 program, process, task, thread, app
 programs, processes, tasks, threads, apps
+drivers, device drivers, modules
 stop, end, kill, quit, terminate, close, force quit
 running, active, open
 network, connection, internet, wifi

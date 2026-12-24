@@ -5,7 +5,7 @@
 # different wordings per answer work well.
 #
 # kappara fills these in when it answers:
-#   $free_mb  $ip  $uptime  $threads  $cores  $ports  $version
+#   $free_mb  $ip  $uptime  $threads  $cores  $ports  $version  $drivers
 #
 # Saving this file on GitHub retrains the model and builds a new phone
 # version, which takes a few minutes.  See docs/TELLME.md.
@@ -163,6 +163,96 @@ is something listening
 port numbers
 can someone log in from outside
 which network ports are in use
+
+= $drivers stream drivers and modules are built in. Type cat /proc/streams to see them.
+how many drivers are loaded
+how many drivers loaded
+which drivers are loaded
+list the drivers
+show me the drivers
+what drivers do you have
+driver list
+drivers
+number of drivers
+is the network driver loaded
+which modules are loaded
+kernel modules
+how many modules are there
+show loaded modules
+what is built into the kernel
+do i need to install a driver
+can i load a driver
+count the drivers
+which device drivers exist
+streams modules
+
+= Type ll /dev to see all devices.
+what devices are there
+list the devices
+which devices do you have
+show me the hardware
+what hardware is connected
+device list
+devices
+how many devices are there
+what is in dev
+where are the device files
+is there a serial port
+what is attached to this machine
+show device numbers
+which hardware does the system see
+do you have a screen device
+
+= Type cat /proc/arp to see the machines on the local network it knows.
+arp
+arp table
+show the arp cache
+who else is on my network
+which machines are on the local network
+what is the mac address of the router
+show mac addresses
+hardware address of the gateway
+do you know your neighbours
+which computers are nearby
+list hosts on the network
+mac address
+other machines on the lan
+who are the neighbours on the network
+show me the router's hardware address
+
+= Type mount to see the disks and where they appear.
+which disks are there
+what disks do i have
+list the disks
+show mounted disks
+what is mounted
+where is the disk mounted
+mount points
+which file systems are there
+filesystem type
+is there a hard drive
+storage devices
+disks
+how many disks are there
+where is home stored
+show the mounts
+
+= Type netstat to see the network connections.
+show network connections
+who is connected
+is anyone connected to this machine
+list open connections
+active connections
+which connections are there
+tcp connections
+how many connections are open
+connection list
+is somebody logged in over the network
+show tcp state
+what is talking to the network
+network statistics
+netstat
+see current sessions
 
 = This is kappara $version.
 what version is this

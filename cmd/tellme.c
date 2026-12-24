@@ -457,6 +457,14 @@ static void value(const char *name, int len, char *out, size_t size)
 			if (*l >= '0' && *l <= '9') n++;
 		}
 		snprintf(out, size, "%d", n);
+	} else if (IS("drivers")) {
+		/* The registry comes first in the file, one name per line. */
+		int n = 0;
+		for (const char *l = read_proc("/proc/streams"); (l = next_line(l)); ) {
+			if (!strncmp(l, "open streams", 12)) break;
+			if (*l == ' ') n++;
+		}
+		snprintf(out, size, "%d", n);
 	} else if (IS("cores")) {
 		snprintf(out, size, "%ld", number("/proc/cpuload", "cores online:"));
 	} else if (IS("ports")) {
