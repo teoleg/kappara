@@ -17,9 +17,9 @@ Args: optional scenario command(s) to run between `ftrace on` and `ftrace dump`.
 
 1. **Verify TRACE build.** ftrace needs `-finstrument-functions`. Check the latest build log or just rebuild:
    ```sh
-   make ARCH=aarch64 TRACE=1 -j$(nproc)
+   make TRACE=1 -j$(nproc)
    ```
-   If the existing `build/aarch64/kernel8.img` was built without TRACE=1, the rings will stay empty — rebuild.
+   If the existing `build/kernel.img` was built without TRACE=1, the rings will stay empty — rebuild.
 
 2. **Compose the input script.** For a boot-trace (no args):
    ```sh

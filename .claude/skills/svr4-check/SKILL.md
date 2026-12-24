@@ -44,9 +44,9 @@ This skill audits the working-tree diff. It does **not** rubber-stamp — if not
 
 2. **`struct file_ops` growth without rebuild** breaks ABI between `.o` files. `-MMD -MP` catches it now, but if `kappara/file.h` (or whichever header defines it) changed and any `.o` is still old, expect crashes. Flag if you see header changes without a hint that callers were recompiled.
 
-3. **`context_switch` saves/restores DAIF per thread** (`arch/aarch64/switch.S`). The DAIF slot in the saved-register frame is load-bearing — sleep/wake depends on each thread carrying its own IRQ-mask state. Don't remove it. See `0929814`.
+3. **`context_switch` saves/restores DAIF per thread** (`uts/aarch64/switch.S`). The DAIF slot in the saved-register frame is load-bearing — sleep/wake depends on each thread carrying its own IRQ-mask state. Don't remove it. See `0929814`.
 
-4. **Secondary cores at `.Lpark` use `wfi`, not `wfe`** (`arch/aarch64/boot.S`). WFE wakes on barrier instructions anywhere in the system → in QEMU TCG that means one host CPU pinned per parked vCPU. Also: don't re-add `msr daifset` before the WFI — segfaults at least one QEMU version when secondaries are still at EL2. See `aa8759f`.
+4. **Secondary cores at `.Lpark` use `wfi`, not `wfe`** (`uts/virt/boot.S`). WFE wakes on barrier instructions anywhere in the system → in QEMU TCG that means one host CPU pinned per parked vCPU. Also: don't re-add `msr daifset` before the WFI — segfaults at least one QEMU version when secondaries are still at EL2. See `aa8759f`.
 
 5. **EL0 faults must NOT panic the kernel.**
    `trap_dispatch` must check `vec_id == VEC_SYNC_LO64` and route to `sys_exit_impl` with SIGSEGV. EL1 faults still panic — those are kernel bugs. If the diff touches trap routing, verify the EL0 branch is intact.

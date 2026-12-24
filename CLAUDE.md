@@ -45,7 +45,7 @@
 
 - Canonical "is HEAD healthy?": `make test`.  Runs `smoke-ftp +
   smoke-sdk + smoke-linux + smoke-linux-mmap` plus `cmd/test all
-  14/14` and reports a single "ALL TESTS PASS" line.
+  15/15` and reports a single "ALL TESTS PASS" line.
 - Run interactively: `make run` (Ctrl-A x to quit QEMU).
 - Drive specific shell commands:
   ```
@@ -112,34 +112,29 @@
   CPUs touch (a global queue, a hash table, etc.), pick a lock
   for it before the first SMP test, not after.
 
-## Git workflow — squash-merge drift (critical)
+## Git workflow
 
-This repo merges PRs via **squash-merge**.  Every squash-merge
-creates a new commit hash on `main` even if the content is
-identical to what was on the branch.  The result: the branch
-always looks "1 ahead" of main after a merge, and `git status`
-shows diverged history forever.
-
-**At the start of every session, before writing any code:**
+PRs are merged with true merge commits, so branch commits keep their
+hashes on `main`.  At the start of every session, before writing code:
 
 ```sh
 git fetch origin
-git log --oneline HEAD..origin/main   # anything new on main?
-git log --oneline origin/main..HEAD   # anything unmerged on branch?
+git log --oneline HEAD..origin/main   # merged since last time
+git log --oneline origin/main..HEAD   # not merged yet
 ```
 
-If `origin/main..HEAD` shows commits whose subject lines match
-recent merged PRs, reset the branch:
+If the second list is empty, fast-forward:
+`git merge --ff-only origin/main`, then push.  If it is not empty,
+those commits are unmerged work: keep them.  Only when a subject there
+matches an already-merged PR was that PR squashed; `/git-sync` covers it.
 
-```sh
-git checkout -B claude/custom-os-build-kUWVJ origin/main
-# cherry-pick only commits NOT yet in main (if any)
-git push -u origin claude/custom-os-build-kUWVJ --force-with-lease
-```
+## Decisions (ADRs)
 
-Never stack new commits on a branch that has already-merged
-history — the PR diff will show those old commits as new changes
-and confuse the reviewer.
+Choices that are expensive to reverse or span files (register-save
+policy, on-disk format, lock order, ABI) get an ADR in `docs/adr/`.
+Draft it as `proposed` and stop; only the owner accepts.  Accepting
+adds a link in `.claude/rules/`, which is what makes it load when the
+code it covers is opened.  See ADR-0001 for the format.
 
 **Plans and design notes** belong in `docs/` as `.md` files,
 following the same table in the "Always update the docs" rule

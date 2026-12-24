@@ -1,7 +1,7 @@
 ---
 id: ADR-0001
 title: An accepted ADR is a rule linked into .claude/rules
-status: proposed
+status: accepted
 date: 2026-12-24
 paths:
   - "docs/adr/**"

@@ -1,13 +1,13 @@
 ---
 name: test-telnet
-description: Run the kappara virt-arch QEMU + nc-over-telnet rig and report what happened. Use whenever the user wants to verify a change still lets external telnet reach the shell on tty4, or to drive shell commands through the in-kernel telnetd path. Boots `build/virt/kernel.img` headless in the background, waits for the "telnetd: listening" banner, then drives `nc localhost 2323` with the supplied commands.
+description: Run the kappara QEMU + nc-over-telnet rig and report what happened. Use whenever the user wants to verify a change still lets external telnet reach the shell on tty4, or to drive shell commands through the in-kernel telnetd path. Boots `build/kernel.img` headless in the background, waits for the "telnetd: listening" banner, then drives `nc localhost 2323` with the supplied commands.
 ---
 
-# Run kappara virt + nc-over-telnet
+# Run kappara + nc-over-telnet
 
-Companion to the raspi3b `/test` skill but exercises the virtio-net +
-TCP + telnetd path end-to-end.  The kernel image is `ARCH=virt` and
-the shell lives on `/dev/tty4` reached via host port 2323
+Companion to the `/test` skill, which drives the serial console; this
+one exercises the virtio-net + TCP + telnetd path end-to-end.  The
+shell lives on `/dev/tty4` reached via host port 2323
 (`hostfwd=tcp::2323-:23`).
 
 ## Inputs
@@ -19,8 +19,8 @@ Args are zero or more shell commands sent over the telnet session.
 
 ## Procedure
 
-1. **Verify build artifact exists.**  If `build/virt/kernel.img` is
-   absent, run `make ARCH=virt -j$(nproc)` first.  If that fails,
+1. **Verify build artifact exists.**  If `build/kernel.img` is
+   absent, run `make -j$(nproc)` first.  If that fails,
    stop and report the build error — don't proceed to QEMU.
 
 2. **Verify `nc` is on PATH.**  If not, suggest
@@ -37,7 +37,7 @@ Args are zero or more shell commands sent over the telnet session.
        -global virtio-mmio.force-legacy=false \
        -netdev user,id=n0,hostfwd=tcp::2323-:23 \
        -device virtio-net-device,netdev=n0 \
-       -kernel build/virt/kernel.img > /tmp/qemu_telnet.log 2>&1 &
+       -kernel build/kernel.img > /tmp/qemu_telnet.log 2>&1 &
    QPID=$!
    ```
    Use a unique-enough log path so concurrent runs don't trample
@@ -76,5 +76,5 @@ Args are zero or more shell commands sent over the telnet session.
   `\r` not `\n`.  ldterm converts `\r` → `\n` via ICRNL on the
   way to the shell.
 - If you only want to inspect kernel boot/init traces and don't
-  care about telnet, use `/test` (raspi3b) instead — that path
+  care about telnet, use `/test` instead — that path
   is faster.
