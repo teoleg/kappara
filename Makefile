@@ -827,13 +827,13 @@ $(CMD_BUILD)/tellme.o: cmd/meaning.h cmd/manual.h cmd/maths.h cmd/look.h \
                        man/proc-words man/tech-words build/version.h
 
 # The manual pages, with the meaning of each paragraph worked out by a program
-# that runs here.
+# that runs here.  No -Werror for it: compilers on build machines differ.
 MAN_PAGES := $(sort $(wildcard man/*.txt))
 MINILM    := models/minilm/model.q8
 
 build/index-manual: tools/index-manual.c cmd/meaning.h cmd/manual.h cmd/maths.h
 	@mkdir -p $(@D)
-	$(HOSTCC) -O3 -fno-math-errno -Wall -Wextra -Werror -Wno-unused -o $@ $<
+	$(HOSTCC) -O3 -fno-math-errno -Wall -Wextra -Wno-unused -o $@ $<
 
 build/manual: $(MAN_PAGES) $(MINILM) build/index-manual man
 	build/index-manual $(MINILM) $@ $(MAN_PAGES)

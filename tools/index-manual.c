@@ -75,7 +75,9 @@ int main(int argc, char **argv)
 		}
 	}
 
-	struct manual_header h = { "KKH1", MEANING_DIM, n, (int32_t)used };
+	struct manual_header h = { .dim = MEANING_DIM, .paragraphs = n,
+	                           .text_bytes = (int32_t)used };
+	memcpy(h.magic, "KKH1", 4);
 	FILE *f = fopen(argv[2], "wb");
 	if (!f || fwrite(&h, sizeof(h), 1, f) != 1
 	 || fwrite(list, MEANING_DIM, (size_t)n, f) != (size_t)n
