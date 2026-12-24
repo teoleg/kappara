@@ -78,10 +78,11 @@ for why not WFE).  Today only core 0 runs; see [SMP](#smp).
 10. `ramdisk_init`, `ramdisk_home_init` — zero the kfs backing stores.
     They must precede `exec_space_init`, which fills `/usr/bin`; the other
     order silently wipes it.
-11. `nvme_init` — probe for a disk (needs PCIe, so UEFI only).
+11. `nvme_init` — probe for a disk (needs PCIe, so UEFI only); then
+    `virtio_blk_init`, the disk of the iPhone bundle, except on Graviton.
 12. `exec_space_init` — create `/bin`, `/etc`, `/lib` and `/usr/share` from
     blobs in the kernel image, copy the cmd ELFs into a kfs on `/usr/bin`,
-    and mount `/home` from the NVMe disk or, without one, from `ramdisk1`.
+    and mount `/home` from the NVMe disk, the virtio disk, or `ramdisk1`.
 13. `process_init`, `sched_init` (make `main` tid 0), `timer_init(100)`.
 14. Self-tests for the tty, buffer cache, multiplexor, UDP and TCP, with
     `ip_init` in between, and the TCP retransmit thread.
@@ -709,6 +710,14 @@ Majors:
 - `BDEV_MAJ_RAM` (1) -- bram, the buffer-cache selftest disk
 - `BDEV_MAJ_RAMDISK` (3) -- ramdisk minors 0 (/usr/bin), 1 (/home)
 - `BDEV_MAJ_NVME` (4) -- nvme minors 0 (whole disk), 1 (`/home`, from 32 MB on)
+- `BDEV_MAJ_VIOBLK` (5) -- vioblk minor 0 (`/home` in the iPhone bundle)
+
+`uts/virt/virtio_blk.c` does one 512-byte request at a time and waits for it.  It
+turns down the device's write cache, so a write is on the disk when `bwrite`
+returns: iOS can end the app at any moment.  A virtio disk is formatted only when its
+first 64 KB are zeros.  One that holds something else is left alone, and `/home` is
+then in memory.  An NVMe disk is still formatted when mounting fails
+(ADR-0003, proposed, would change that).
 
 ## kfs
 

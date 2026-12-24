@@ -32,6 +32,7 @@ ARCH_OBJS   := \
     $(BUILD)/uts/virt/miniuart.o \
     $(BUILD)/uts/virt/slip-stubs.o \
     $(BUILD)/uts/virt/virtio_net.o \
+    $(BUILD)/uts/virt/virtio_blk.o \
     $(BUILD)/uts/virt/telnetd.o \
     $(BUILD)/uts/virt/efi_main.o \
     $(BUILD)/uts/virt/acpi.o \
@@ -273,7 +274,7 @@ phone-run: $(UTM_ZIP)
 # Use this when you want to drive the shell over telnet -- the kernel
 # splash + boot trace go to /tmp/kappara-virt.log instead of stdout,
 # and stdin/stdout belong to the telnet session on tty4.
-.PHONY: run-telnet run-ftp smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-story smoke-tellme test
+.PHONY: run-telnet run-ftp smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-story smoke-tellme smoke-disk test
 run-telnet: $(KERNEL)
 	@command -v nc >/dev/null 2>&1 || { \
 		echo "run-telnet: need 'nc' on PATH (apt install netcat-openbsd)"; \
@@ -507,6 +508,26 @@ smoke-tcp: $(KERNEL)
 	     || { echo "smoke-tcp: the router is not in /proc/arp"; exit 1; }; \
 	 echo "==> smoke-tcp PASS"
 
+# The disk of the iPhone bundle: files are there after QEMU was killed without a
+# warning, as iOS does, and a disk with something else on it is left alone.
+smoke-disk: $(UTM_ZIP)
+	@echo "==> /home of the iPhone bundle survives a kill; an unknown disk is not formatted"; \
+	 D=$$(mktemp -d); trap "rm -rf $$D" EXIT; \
+	 python3 tools/make-utm.py --args $(UTM_ZIP) $$D | tr '\n' '\0' > $$D/args; \
+	 boot() { ( sleep 4; for c in "$$@"; do echo "$$c"; sleep 1; done; sleep 1 ) \
+	     | xargs -0 -a $$D/args timeout -s KILL $$((6 + $$#)) $(QEMU) 2>&1 | tr -d '\0'; }; \
+	 boot "teach who is rex = A dog that survives." "cp /etc/motd /home/m2" > $$D/1 || true; \
+	 boot "teach -l" "ls /home" > $$D/2 || true; \
+	 python3 -c "open('$$D/other', 'w').write('Somebody\'s files. ' * 100000)"; \
+	 cp $$D/other $$D/$(UTM_NAME).utm/Data/home.qcow2; \
+	 boot "touch /home/x" "mount" > $$D/3 || true; \
+	 grep -q 'vioblk0 formatted' $$D/1 && ! grep -q formatted $$D/2 \
+	     && grep -q '^who is rex = A dog that survives' $$D/2 && grep -q '^m2' $$D/2 \
+	     || { echo "smoke-disk: files did not survive"; tail -8 $$D/1 $$D/2; exit 1; }; \
+	 grep -q '^ramdisk1  on  /home' $$D/3 && cmp $$D/other $$D/$(UTM_NAME).utm/Data/home.qcow2 \
+	     || { echo "smoke-disk: the unknown disk was used"; tail -8 $$D/3; exit 1; }; \
+	 echo "==> smoke-disk PASS"
+
 # The language model, end to end: big blob files, mmap, user floating point
 # and AT_HWCAP.  Runs on a CPU with SDOT and on one without; the two code
 # paths must write the same story.
@@ -529,21 +550,39 @@ smoke-story: $(KERNEL)
 
 # tellme, teach and man.  The questions are not listed anywhere in kappara; the
 # answers come from man/, the documents, the source, /proc, and what teach was
-# told.  Also a pipe, which has to end, and cp to a name without a directory.
+# told.  Each asks whether it was good; the empty lines skip that, and one says no
+# and gives the right answer.  Also a pipe, which has to end, and cp to a name without a directory.
 define TELLME_ASK
 tellme do u know what command to use to check network status
+
 tellme what schules this os uses
+
 tellme what are you capable of
+
 tellme how much ram is left
+
 tellme fix nginx 502 error
+
+
+
 tellme what is the mtu
+
 tellme what is the congestion window
+
 teach what do zebras like = Zebras like jazz, on days with $$version.
 tellme which music do zebras enjoy
+
 tellme me about this system
+
 tellme how is the scheduler implemented
+
 man
 man tail
+tellme whats my favourite colour
+Blue like the sky in $$version.
+tellme do you remember my favorite color
+
+tellme what is the mtu | more
 cd /home
 touch a
 cp a copied
@@ -560,6 +599,7 @@ I do not know that. I only know about this system.
 MTU is the biggest chunk of data
 looked for cwnd
 Zebras like jazz, on days with $(VERSION).
+Blue like the sky in $(VERSION).
 kappara is a small Unix-like operating system
 (uts/os/proc/sched.c, line
 These are not commands, only pages to read:
@@ -574,8 +614,8 @@ smoke-tellme: $(KERNEL)
 	 TMPDIR=$$(mktemp -d); trap "rm -rf $$TMPDIR" EXIT; \
 	 for cpu in cortex-a76,on cortex-a72,off; do \
 	     el2=$${cpu#*,}; cpu=$${cpu%,*}; \
-	     ( sleep 4; echo "$$TELLME_ASK" | while read -r q; do echo "$$q"; sleep 1; done; sleep 1 ) \
-	       | timeout 28 $(QEMU) -M virt,gic-version=3,virtualization=$$el2 -cpu $$cpu -nographic \
+	     ( sleep 4; echo "$$TELLME_ASK" | while read -r q; do echo "$$q"; sleep 0.8; done; sleep 2 ) \
+	       | timeout 45 $(QEMU) -M virt,gic-version=3,virtualization=$$el2 -cpu $$cpu -nographic \
 	         -m 256 -nic none -kernel $(KERNEL) 2>&1 | tr -d '\0' | tr '\r' '\n' > $$TMPDIR/$$cpu & \
 	 done; wait; \
 	 for cpu in cortex-a76 cortex-a72; do \
@@ -589,7 +629,7 @@ smoke-tellme: $(KERNEL)
 
 # Unified test runner.  Runs every smoke target in sequence + cmd/test
 # all under QEMU.  This is the canonical "is HEAD healthy?" check.
-test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-story smoke-tellme
+test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-story smoke-tellme smoke-disk
 	@TMPDIR=$$(mktemp -d); \
 	 trap "rm -rf $$TMPDIR" EXIT; \
 	 printf '#!/bin/sh\nsleep 5\necho "test all"\nsleep 14\n' \

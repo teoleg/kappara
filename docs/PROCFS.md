@@ -38,6 +38,7 @@ Other names people use for them go to `man/proc-words`.
 | `/dev/eth0`    | 29    | Raw Ethernet frames; see below                |
 | `/dev/ramdisk0`, `ramdisk1` | 3 (block) | The disks in memory behind `/usr/bin` and `/home` |
 | `/dev/nvme0n1`, `nvme0n1p1` | 4 (block) | The NVMe disk and its `/home` part, when there is one |
+| `/dev/vioblk0` | 5 (block) | The virtio disk behind `/home`, when there is one, as on the iPhone |
 
 `ll /dev` shows the major,minor tuple:
 
@@ -473,8 +474,8 @@ nvme0n1p1  on  /home  type kfs
 ```
 
 `nvme0n1p1` only shows up under UEFI boot when an NVMe controller
-is present (AWS.md stage F.1); the `-kernel` path falls back to
-`ramdisk1` for `/home`.  Runtime `mount` / `umount` (taking
+is present (AWS.md stage F.1).  The iPhone bundle has `vioblk0` for `/home`
+([`PHONE.md`](PHONE.md)), and without any disk it is `ramdisk1`, in memory.  Runtime `mount` / `umount` (taking
 device + path arguments) isn't wired yet -- the kernel's
 `kfs_mount` is only called from `exec_space_init` at boot.
 

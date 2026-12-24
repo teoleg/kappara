@@ -68,6 +68,7 @@
 #include "kappara/fs/blkdev.h"
 #include "kappara/abi/elf.h"
 #include "kappara/arch/nvme.h"
+#include "kappara/arch/virtio_blk.h"
 #include "kappara/fs/kfs.h"
 #include "kappara/core/kmem.h"
 #include "kappara/arch/mmu.h"
@@ -1137,42 +1138,39 @@ void exec_space_init(void)
 		        n_usrbin);
 
 	/* /home: writable kfs separate from /usr/bin so an FTP STOR can't
-	 * overwrite a binary mid-exec.  Prefer the NVMe namespace when
-	 * one was discovered at boot (AWS.md stage F/F.1 -- EBS or
-	 * QEMU's -device nvme), so files survive reboots.  Falls back to
-	 * a fresh in-RAM ramdisk1 when there's no NVMe.
+	 * overwrite a binary mid-exec.  On a disk when there is one, so that
+	 * files survive a restart: NVMe (docs/AWS.md stage F) or the virtio
+	 * disk of the iPhone bundle (docs/PHONE.md).  Otherwise in memory.
 	 *
-	 * NVMe path is "mount if a valid kfs is already on disk; format
-	 * + mount otherwise".  kfs_mount fails on bad magic (e.g. fresh
-	 * raw EBS volume / freshly-created qemu nvme.img); we then
-	 * mkimage and retry. */
+	 * A new disk has no filesystem yet, so mounting fails and it is
+	 * formatted.  The virtio disk only when it is blank: anything else may
+	 * be somebody's files, from another version of kfs for example. */
 	struct block_device *home_bd  = nvme_get();
 	const char          *home_src = "nvme0n1 (persistent)";
-	if (!home_bd) {
+	int                  format   = 1;
+	if (!home_bd && (home_bd = virtio_blk_get())) {
+		home_src = "vioblk0 (persistent)";
+		format   = virtio_blk_is_blank();
+	}
+	struct dentry *home = vfs_mkdir(vfs_root(), "home");
+	int mounted = home_bd && kfs_mount(home_bd, home) == 0;
+	if (home_bd && !mounted && format) {
+		kfs_mkimage(home_bd, NULL, 0);
+		mounted = kfs_mount(home_bd, home) == 0;
+		if (mounted) kprintf("exec: %s formatted\n", home_bd->bd_name);
+	}
+	if (!mounted) {
+		if (home_bd)
+			kprintf("exec: cannot read the filesystem on %s, so /home is "
+				"in memory. The disk was not changed.\n",
+				home_bd->bd_name);
 		home_bd  = ramdisk_home_get();
 		home_src = "ramdisk1 (volatile)";
 		kfs_mkimage(home_bd, NULL, 0);
+		mounted = kfs_mount(home_bd, home) == 0;
 	}
-	struct dentry *home = vfs_mkdir(vfs_root(), "home");
-	if (kfs_mount(home_bd, home) < 0) {
-		/* Likely a fresh NVMe namespace with no superblock yet --
-		 * format it and try once more.  Any persistent /home
-		 * content from a previous boot gets wiped here, which is
-		 * the right behavior for "first ever launch on this disk"
-		 * but would NOT be what we want once we ship to AWS -- a
-		 * future kfsck-style "is this our format?" probe will
-		 * keep us from clobbering a kfs that's just a different
-		 * version. */
-		kfs_mkimage(home_bd, NULL, 0);
-		if (kfs_mount(home_bd, home) < 0)
-			kprintf("exec: kfs_mount /home failed even after "
-				"mkimage\n");
-		else
-			kprintf("exec: /home formatted + mounted from %s\n",
-				home_src);
-	} else {
-		kprintf("exec: /home mounted from %s\n", home_src);
-	}
+	if (mounted) kprintf("exec: /home mounted from %s\n", home_src);
+	else         kprintf("exec: kfs_mount /home failed\n");
 }
 
 /* ---- ELF loader ---- */

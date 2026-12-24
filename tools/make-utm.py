@@ -8,17 +8,31 @@
         (serial goes to stdio instead of UTM's terminal), for `make phone-run`
 
 A .utm is a directory: config.plist (UTM configuration version 4) plus
-Data/ holding the images it names.  UTM installs one from a zip, and
+Data/ holding the images it names: the kernel, and an empty disk for /home.  UTM installs one from a zip, and
 only finds it if the zip has an explicit entry for the directory.  It then
 renames the directory to the VM's name, which fails if a VM of that name is
 already installed: NAME has to differ from one build to the next.
 """
-import plistlib, sys, uuid, zipfile
+import plistlib, struct, sys, uuid, zipfile
 from pathlib import Path
 
 KERNEL = "kernel.img"
+HOME = "home.qcow2"
+HOME_BYTES = 1 << 30  # the file only grows as the disk is used
 # Fixed date, UUIDs from the name: same kernel and name, same zip.
 DATE = (1980, 1, 1, 0, 0, 0)
+
+
+def empty_disk(size):
+    """A qcow2 image (version 2) with nothing in it: header, reference counts,
+    and the first-level table, 64 KB each."""
+    cluster = 1 << 16
+    header = struct.pack(">4sIQIIQIIQQIIQ", b"QFI\xfb", 2, 0, 0, 16, size, 0,
+                         -(-size // (cluster * cluster // 8)), 3 * cluster,
+                         cluster, 1, 0, 0)
+    clusters = [header, struct.pack(">Q", 2 * cluster),
+                struct.pack(">4H", 1, 1, 1, 1), b""]
+    return b"".join(c.ljust(cluster, b"\0") for c in clusters)
 
 
 def config(vm_name):
@@ -28,7 +42,8 @@ def config(vm_name):
         "ConfigurationVersion": 4,
         "Information": {
             "Name": vm_name, "IconCustom": False, "UUID": ident("vm"),
-            "Notes": "SVR4-flavored Unix-like kernel. /home is lost at power-off.",
+            "Notes": "SVR4-flavored Unix-like kernel. Files in /home are kept in "
+                     "this virtual machine; deleting it deletes them.",
         },
         "System": {
             "Architecture": "aarch64", "Target": "virt", 
@@ -42,8 +57,11 @@ def config(vm_name):
             "BalloonDevice": False, "TPMDevice": False, "Hypervisor": False,
             "TSO": False, "RTCLocalTime": False, "PS2Controller": False,
             "MachinePropertyOverride": "gic-version=3",
-            # The virtio-net driver speaks virtio-mmio v2 only.
-            "AdditionalArguments": ["-global virtio-mmio.force-legacy=false"],
+            # The virtio drivers speak virtio-mmio v2 only.  UTM would put
+            # the disk on PCI, which kappara finds only with UEFI, so the
+            # drive has no interface below and gets its device here.
+            "AdditionalArguments": ["-global virtio-mmio.force-legacy=false",
+                f"-device virtio-blk-device,drive=drive{ident('home')}"],
         },
         "Input": {"UsbBusSupport": "Disabled", "UsbSharing": False,
                   "MaximumUsbShare": 0},
@@ -53,7 +71,10 @@ def config(vm_name):
         "Sound": [],
         "Drive": [{"Identifier": ident("kernel"), "ImageName": KERNEL,
                    "ImageType": "LinuxKernel", "Interface": "None",
-                   "InterfaceVersion": 1, "ReadOnly": True}],
+                   "InterfaceVersion": 1, "ReadOnly": True},
+                  {"Identifier": ident("home"), "ImageName": HOME,
+                   "ImageType": "Disk", "Interface": "None",
+                   "InterfaceVersion": 1, "ReadOnly": False}],
         "Network": [{"Mode": "Emulated", "Hardware": "virtio-net-device",
                      "MacAddress": "52:54:00:12:34:56",
                      "IsolateFromHost": False, "PortForward": []}],
@@ -71,7 +92,8 @@ def pack(kernel, out, vm_name):
         for name, data in ((top, b""),
                            (top + "config.plist", plistlib.dumps(config(vm_name))),
                            (top + "Data/", b""),
-                           (top + "Data/" + KERNEL, Path(kernel).read_bytes())):
+                           (top + "Data/" + KERNEL, Path(kernel).read_bytes()),
+                           (top + "Data/" + HOME, empty_disk(HOME_BYTES))):
             info = zipfile.ZipInfo(name, DATE)
             isdir = name.endswith("/")
             info.external_attr = ((0o40755 << 16) | 0x10) if isdir else (0o100644 << 16)
@@ -94,7 +116,10 @@ def qemu_args(bundle, into):
             "-cpu", s["CPU"], "-smp", f"cpus={s['CPUCount']}",
             "-machine", f"{s['Target']},{q['MachinePropertyOverride']},virtualization=on",
             "-accel", "tcg", "-m", str(s["MemorySize"]), "-audio", "none",
-            "-kernel", str(vm / "Data" / c["Drive"][0]["ImageName"])]
+            "-kernel", str(vm / "Data" / c["Drive"][0]["ImageName"]),
+            "-drive", f"if=none,media=disk,id=drive{c['Drive'][1]['Identifier']},"
+                      f"file.filename={vm / 'Data' / c['Drive'][1]['ImageName']},"
+                      "discard=unmap,detect-zeroes=unmap,file.locking=off"]
     for extra in q["AdditionalArguments"]:
         args += extra.split()
     return args
