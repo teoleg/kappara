@@ -1,13 +1,13 @@
-# `ask`: questions about the system, and how to teach it
+# `tellme`: questions about the system, and how to teach it
 
 ```
-ask how much ram do i have left      You have 219 MB of memory free.
-ask                                  keeps asking; an empty line ends
-ask -v ...                           also shows the closest known questions
+tellme how much ram do i have left   You have 219 MB of memory free.
+tellme                               keeps asking; an empty line ends
+tellme -v ...                        also shows the closest known questions
 ```
 
 People write the answers, in [`models/ask/facts.txt`](../models/ask/facts.txt).
-The model only decides which answer a question is about, and `ask` fills in
+The model only decides which answer a question is about, and `tellme` fills in
 the live numbers.  It can pick the wrong answer, but it cannot invent a number.
 When nothing is close enough it says so and offers up to three questions it
 does know.
@@ -56,7 +56,7 @@ quarters, 282 questions in all:
 | The right answer was among the closest three | 89% |
 | Matching shared words only, no model | 57% |
 
-With the limit below which `ask` says it is not sure, it answered 63% rightly
+With the limit below which `tellme` says it is not sure, it answered 63% rightly
 and 20% wrongly, and offered suggestions for the other 17%.  The questions were
 all written by one author, so expect other numbers for yours.
 
@@ -68,7 +68,7 @@ numbers.  Training turns the lists of questions with the same answer in the same
 direction, and the others away.  While training, it swaps in words from
 `same-words.txt`, adds phrases like "can you tell me", and makes some typos.
 
-`cmd/ask.c` runs the question through the trained layers and compares its list
+`cmd/tellme.c` runs the question through the trained layers and compares its list
 with that of every known question.  It adds the share of words they have in
 common, where rare words count more, and takes the best.
 

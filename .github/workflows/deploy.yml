@@ -58,7 +58,7 @@ jobs:
 
       # Copies models/ask/model.ask.  When models/ask/facts.txt was edited
       # since, that fails for lack of jax; then install it and train.
-      - name: Train ask, if its facts changed
+      - name: Train tellme, if its facts changed
         run: |
           make build/model.ask 2> /dev/null || {
             python3 -m venv "$RUNNER_TEMP/jax"

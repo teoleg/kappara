@@ -1,5 +1,5 @@
 /*
- * cmd/model.h -- run a small language model: shared by story and ask
+ * cmd/model.h -- run a small language model: shared by story and tellme
  *
  * A Llama-2 style transformer: per layer, attention over all earlier tokens
  * and then a gated feed-forward network, each added to a running vector.

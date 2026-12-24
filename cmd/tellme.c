@@ -1,9 +1,9 @@
 /*
- * cmd/ask.c -- answer questions about this system; also the teach command
+ * cmd/tellme.c -- answer questions about this system; also the teach command
  *
- *   ask how much memory is free     one answer
- *   ask                             keep asking, an empty line ends
- *   ask -v ...                      also show the closest known questions
+ *   tellme how much memory is free     one answer
+ *   tellme                             keep asking, an empty line ends
+ *   tellme -v ...                      also show the closest known questions
  *   teach                           asks for a question and its answer
  *   teach who am i = You are Ann.   the same on one line
  *   teach -l                        list what was taught here
@@ -11,7 +11,7 @@
  * The answers are written by people, in models/ask/facts.txt.  The model
  * only decides which one is meant: tools/train-ask.py trained the layers of
  * the story model so that its state, averaged over the words of a question,
- * points in the same direction for questions with the same answer.  ask takes the answer
+ * points in the same direction for questions with the same answer.  tellme takes the answer
  * of the known question whose direction is closest, helped a little by the
  * words they share, and fills in live numbers itself.  So it can pick the
  * wrong answer, but it cannot make up an address or a number.
@@ -418,7 +418,7 @@ static long number(const char *path, const char *label)
 
 static long free_kb(void) { return number("/proc/meminfo", "pmm_free_KiB:"); }
 
-static long own_kb;		/* memory that ask itself takes */
+static long own_kb;		/* memory that tellme itself takes */
 
 static void value(const char *name, int len, char *out, size_t size)
 {
@@ -576,13 +576,13 @@ int main(int argc, char **argv, char **envp)
 	int teaching = !strcmp(slash ? slash + 1 : argv[0], "teach");
 	int verbose = 0, listing = 0, i = 1;
 
-	prog = teaching ? "teach" : "ask";
+	prog = teaching ? "teach" : "tellme";
 	if (i < argc && !strcmp(argv[i], teaching ? "-l" : "-v")) {
 		if (teaching) listing = 1; else verbose = 1;
 		i++;
 	} else if (i < argc && argv[i][0] == '-') {
 		printf(teaching ? "usage: teach [-l | question = answer]\n"
-		                : "usage: ask [-v] [question]\n");
+		                : "usage: tellme [-v] [question]\n");
 		return 1;
 	}
 	size_t len = 0;

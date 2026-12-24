@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Teach the story model to recognise questions, for `ask`.
+"""Teach the story model to recognise questions, for `tellme`.
 
-  train-ask.py facts.txt out          write what ask loads
+  train-ask.py facts.txt out          write what tellme loads
   train-ask.py --check facts.txt [seed]   hold back a quarter, print the score
 
 The first form copies model.ask from next to facts.txt when that was made
@@ -10,7 +10,7 @@ needs numpy and jax.  Nothing is downloaded: it starts from models/stories15m.
 
 The model reads a question, and its state averaged over the words becomes a
 list of numbers.  Training makes the lists of questions with the same answer
-point the same way, and the others apart.  `ask` then takes the answer of the
+point the same way, and the others apart.  `tellme` then takes the answer of the
 known question that is closest, plus some weight for the words they share.
 Only the layers are trained; the embedding, two thirds of the weights, stays
 shared with `story`.
@@ -44,10 +44,10 @@ except ImportError:
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL = os.path.join(HERE, "..", "models", "stories15m")
 SAME_WORDS = os.path.join(HERE, "..", "models", "ask", "same-words.txt")
-MAX = 32            # tokens in a question; ask.c has the same limit
+MAX = 32            # tokens in a question; tellme.c has the same limit
 STEPS, BATCH, RATE, SHARP = 400, 32, 3e-4, 8.0
 WORDS = 1.0         # weight of shared words next to closeness
-SURE = 1.1          # below this total, ask says it is not sure
+SURE = 1.1          # below this total, tellme says it is not sure
 MATS = "q k v o w1 w2 w3".split()
 
 
@@ -69,12 +69,12 @@ def parse(text):
     if not facts:
         sys.exit("no answers with questions found")
     if sum(len(qs) for _, qs in facts) > 4000:
-        sys.exit("more than 4000 questions: raise KNOWN_MAX in cmd/ask.c")
+        sys.exit("more than 4000 questions: raise KNOWN_MAX in cmd/tellme.c")
     return facts
 
 
 def tidy(q):
-    """Small letters, digits and single spaces; ask.c does the same."""
+    """Small letters, digits and single spaces; tellme.c does the same."""
     q = re.sub("[A-Z]", lambda c: c[0].lower(), q)
     q = re.sub("['\u2018\u2019]", "", q)           # also the curly ones phones type
     q = re.sub("[\u2000-\u203f]", " ", q)
@@ -123,7 +123,7 @@ class Story:
 
     @functools.lru_cache(None)
     def tokens(self, q):
-        """BOS, the question, a newline: what ask.c feeds the model."""
+        """BOS, the question, a newline: what tellme.c feeds the model."""
         t = []
         for c in " " + tidy(q):
             b = c.encode()
@@ -271,7 +271,7 @@ def squeeze(w):
 
 
 def shared_words(new, known):
-    """Cosine of the two word lists; rare words count more.  As in ask.c."""
+    """Cosine of the two word lists; rare words count more.  As in tellme.c."""
     split = [set(tidy(q).split()) for q in known]
     uses = collections.Counter(w for ws in split for w in ws)
     weight = lambda w: math.log(1 + len(known) / uses.get(w, 0.5)) ** 2
@@ -364,12 +364,12 @@ def main():
         shutil.copyfile(ready, args[1])
         return
     if np is None:
-        sys.exit("models/ask changed, so ask must be trained again: pip install numpy jax")
+        sys.exit("models/ask changed, so tellme must be trained again: pip install numpy jax")
     if checking:
         check(text, *map(int, args[2:]))
         return
     t = Trainer(Story(), parse(text))
-    print(f"training ask: {len(t.facts)} answers, {len(t.pairs)} questions", flush=True)
+    print(f"training tellme: {len(t.facts)} answers, {len(t.pairs)} questions", flush=True)
     write(args[1], t, t.train(STEPS), made_from)
 
 

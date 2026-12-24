@@ -38,8 +38,8 @@ has.  That is also what happens when the link is opened twice for one build.
 
 ## Try it
 
-`ask what can i do here` answers questions about the system, and `teach` adds
-answers.  [`ASK.md`](ASK.md) shows how to teach it for good, from the phone.
+`tellme what can i do here` answers questions about the system, and `teach` adds
+answers.  [`TELLME.md`](TELLME.md) shows how to teach it for good, from the phone.
 
 `story` runs a small language model on the phone and prints the story as it
 is written, after a second or so of loading.  `story Tom had a red car`

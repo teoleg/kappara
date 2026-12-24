@@ -975,7 +975,7 @@ extern char libdltest_blob_end[];
 extern char story_blob_start[],   story_blob_end[];
 extern char story_model_start[],  story_model_end[];
 extern char story_tokens_start[], story_tokens_end[];
-extern char ask_blob_start[],     ask_blob_end[];
+extern char tellme_blob_start[],  tellme_blob_end[];
 extern char ask_model_start[],    ask_model_end[];
 
 static struct blob_priv hello_priv;
@@ -999,11 +999,11 @@ void exec_space_init(void)
 	vfs_mknod_regfile(bin, "story", &blob_fops, &story_priv);
 
 	/* One program under two names, told apart by argv[0]. */
-	static struct blob_priv ask_priv;
-	ask_priv.data = (const unsigned char *)ask_blob_start;
-	ask_priv.size = (size_t)(ask_blob_end - ask_blob_start);
-	vfs_mknod_regfile(bin, "ask",   &blob_fops, &ask_priv);
-	vfs_mknod_regfile(bin, "teach", &blob_fops, &ask_priv);
+	static struct blob_priv tellme_priv;
+	tellme_priv.data = (const unsigned char *)tellme_blob_start;
+	tellme_priv.size = (size_t)(tellme_blob_end - tellme_blob_start);
+	vfs_mknod_regfile(bin, "tellme", &blob_fops, &tellme_priv);
+	vfs_mknod_regfile(bin, "teach",  &blob_fops, &tellme_priv);
 
 	kprintf("exec: code=0x%lx stack_top=0x%lx, /bin/hello %lu bytes\n",
 		(unsigned long)EXEC_VA,

@@ -1,4 +1,4 @@
-# What `ask` knows.  Edit this file to teach kappara.
+# What `tellme` knows.  Edit this file to teach kappara.
 #
 # A line starting with "=" is an answer.  The lines under it are ways to ask
 # for it, one per line, small letters, no punctuation needed.  About 15
@@ -8,7 +8,7 @@
 #   $free_mb  $ip  $uptime  $threads  $cores  $ports  $version
 #
 # Saving this file on GitHub retrains the model and builds a new phone
-# version, which takes a few minutes.  See docs/ASK.md.
+# version, which takes a few minutes.  See docs/TELLME.md.
 
 = You have $free_mb MB of memory free.
 how much memory is free
