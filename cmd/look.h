@@ -170,10 +170,10 @@ static unsigned look_in(const char *s, int n)
 }
 
 /* Is what follows a word its explanation?  "X = ", "X means", "X -- ". */
-static int look_defines(const char *s, const char *end)
+static int look_defines(const char *s, const char *end, int quoted)
 {
 	static const char *const how[] = { "=", "means ", "is ", "are ", "(", "-- " };
-	if (s < end && *s == '\'') return 1;	/* new terms are in quotes */
+	if (s < end && *s == '\'' && quoted) return 1;	/* 'pages' */
 	if (s < end && *s == ':') return 1;
 	if (s == end || *s != ' ') return 0;
 	while (s < end && *s == ' ') s++;
@@ -193,7 +193,7 @@ static unsigned look_defined(const char *s, int n)
 		while (i + len < n && look_alnum(s[i + len])) len++;
 		/* An abbreviation in brackets counts too: "firmware (UEFI)". */
 		if ((i && s[i - 1] == '(' && i + len < n && s[i + len] == ')')
-		 || look_defines(s + i + len, s + n)) found |= look_in(s + i, len);
+		 || look_defines(s + i + len, s + n, i && s[i - 1] == '\'')) found |= look_in(s + i, len);
 		i += len;
 	}
 	return found;

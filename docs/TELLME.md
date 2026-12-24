@@ -53,7 +53,10 @@ how much ram do i have left
 
 The `=` line is the answer.  Below it is one way to ask per line; about 15 of
 them, worded as differently as possible, work well.  The start of the file
-lists the live values such as `$free_mb`.  `same-words.txt` next to it lists
+lists the live values such as `$free_mb`.  A line starting with `?` below an answer
+limits it to questions that have one of the words on it.  The answer "I am a small
+language model" has one, so that it is never given to a question about something
+else.  `same-words.txt` next to it lists
 words that mean the same, everyday ones and those people in tech use, such as
 `dir` for a folder or `daemon` for a service.  It helps only with subjects that
 `facts.txt` has questions about; words for things in `/proc` go to
@@ -77,34 +80,25 @@ the same question again replaces its answer; `rm /home/taught` forgets all.
 
 ## How well it works
 
-`tools/train-ask.py --check models/ask/facts.txt` hides a quarter of the
-questions, trains on the rest and asks the hidden ones.  Over two different
-quarters, 322 questions in all:
+Two sets of questions by a writer who had not seen `facts.txt`, `same-words.txt`
+or `proc-words.txt`, asked on kappara itself:
 
-| | |
-|---|---|
-| The right answer was the closest | 72% |
-| The right answer was among the closest three | 90% |
-| Matching shared words only, no model | 53% |
+| | right | wrong | not sure | quoted `/proc` |
+|---|---|---|---|---|
+| 80 about the design of the system, half of them typed badly | 53 | 7 | 17 | 3 |
+| 145 about everything else it was taught, in tech talk | 83 | 8 | 45 | 9 |
 
-With the limit below which `tellme` says it is not sure, it answered 64% rightly
-and 16% wrongly, and offered suggestions for the other 20%.
+When it is not sure it offers up to three questions it does know.  The search
+through `/proc` was tried with two more sets that nobody had taught it.  Of 38, it
+did what it should with 34, including all 8 about other things, where it must not
+show anything.  Of 25 by the other writer it found 15.
 
-Those questions were all written by one author.  Another one, who had not seen
-`facts.txt`, `same-words.txt` or `proc-words.txt`, wrote questions the way people
-in tech talk:
-
-| | before the tech words | with them |
-|---|---|---|
-| 145 on taught subjects: right / wrong | 82 / 17 | 90 / 9 |
-| 25 on details in `/proc`: right | 12 | 15 |
-
-The rest of the 145 it was not sure about, or it quoted `/proc`.
-
-The search through `/proc` was tried with 38 new questions that nobody had taught
-it: it did what it should with 33.  That is 25 of 30 about the system, and all 8
-about other things, where it must not show anything from `/proc`.  Of the 322
-questions above it takes over one that `tellme` would have answered rightly.
+`tools/train-ask.py --check models/ask/facts.txt` measures the model alone, while
+you change the training: it hides a quarter of the questions, trains on the rest
+and asks the hidden ones.  Over two different quarters, 388 questions, the right
+answer was the closest for 64% and among the closest three for 78%; shared words
+without the model find 53%.  More answers make this harder: it was 72% with 36
+answers instead of 46.
 
 ## How it works
 
@@ -117,6 +111,12 @@ direction, and the others away.  While training, it swaps in words from
 `cmd/tellme.c` runs the question through the trained layers and compares its list
 with that of every known question.  It adds the share of words they have in
 common, where rare words count more, and takes the best.
+
+Before that it repairs typing mistakes: a word of four letters or more that is in
+no question and not in the word lists becomes the closest one that is, if at most
+two letters differ (one in words of up to six), and it says so: `(reading schules
+as schedules)`.  A word that stays unknown may be the one that matters, as in "fix
+nginx", so each one lowers the closeness by 0.2.
 
 `cmd/look.h` searches `/proc`.  A word counts for more the fewer files have it,
 and more as a file's name, in its live data or where it is explained ("MTU is

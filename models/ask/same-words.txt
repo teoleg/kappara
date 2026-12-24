@@ -57,6 +57,9 @@ website, server, host, site
 find, look up, get
 big, large
 
+capable of, able to do, good at
+capabilities, abilities, features, functions, skills
+
 # ---- How people in tech talk ----
 delete, nuke, purge, rm, unlink, blow away
 edit, tweak, update, patch
@@ -121,5 +124,10 @@ help, docs, documentation, manual, man page, usage
 editor, text editor, vim, vi, nano, emacs
 current directory, working directory, cwd
 kernel, os, operating system
+scheduler, cpu scheduler, process scheduler, task scheduler
+scheduling algorithm, scheduling policy, scheduling scheme
+file system, filesystem, fs
+system calls, syscalls
+support, handle
 threads, tasks, lwps, jobs
 process list, process table, task list, task manager

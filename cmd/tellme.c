@@ -54,6 +54,7 @@ struct taught {
 
 struct known {
 	const char   *question, *answer;	/* end at '\n' or NUL */
+	const char   *only;	/* 0, or the question must have one of these */
 	const int8_t *list;
 };
 
@@ -103,7 +104,7 @@ static void tidy(char *out, size_t size, const char *in, int len)
 static void add_known(const char *question, const char *answer, const int8_t *l)
 {
 	if (n_known == KNOWN_MAX) die("too many questions");
-	known[n_known++] = (struct known){ question, answer, l };
+	known[n_known++] = (struct known){ question, answer, 0, l };
 }
 
 /* Has /home got it?  Opening would do, but the kernel logs failed opens. */
@@ -167,14 +168,18 @@ static void load(void)
 	need_memory();
 	load_tokens(TOKENS);
 
-	const char *answer = 0;
+	const char *answer = 0, *only = 0;
 	while (text < end && *text) {
 		int n = line_len(text);
 		if (*text == '=') {
 			answer = text + 1;
 			while (*answer == ' ') answer++;
+			only = 0;
+		} else if (*text == '?') {
+			only = text + 1;
 		} else if (n && *text != '#' && answer && n_known < a.questions) {
 			add_known(text, answer, lists + (long)n_known * DIM);
+			known[n_known - 1].only = only;
 		}
 		text += n;
 		while (text < end && (*text == '\n' || *text == '\r')) text++;
@@ -303,6 +308,138 @@ static int words_of(const char *s, unsigned *out, int max)
 	return n;
 }
 
+/* Two files of models/ask, each with a NUL at the end. */
+__asm__(".section .rodata\n"
+	"proc_words: .incbin \"models/ask/proc-words.txt\"\n"
+	"	.byte 0\n"
+	"same_words: .incbin \"models/ask/same-words.txt\"\n"
+	"	.byte 0\n"
+	".previous");
+extern const char proc_words[] __attribute__((visibility("hidden")));
+extern const char same_words[] __attribute__((visibility("hidden")));
+
+/* Every different word of the known questions and those two files. */
+#define WORDS_MAX	4096
+static struct { const char *s; int len; } vocab[WORDS_MAX];
+static int      n_vocab;
+static uint8_t  is_known[BUCKETS];
+
+static void add_words(const char *s)
+{
+	static char pool[32768];
+	static size_t used;
+	while (*s) {
+		const char *from = s;
+		unsigned w = next_word(&s);
+		while (*from == ' ') from++;
+		size_t len = (size_t)(s - from);
+		if (w == BUCKETS) return;
+		if (is_known[w] || n_vocab == WORDS_MAX || used + len > sizeof(pool)) continue;
+		is_known[w] = 1;
+		vocab[n_vocab].s = memcpy(pool + used, from, len);
+		vocab[n_vocab++].len = (int)len;
+		used += len;
+	}
+}
+
+static void add_file(const char *text)
+{
+	static char t[512];
+	for (const char *l = text; *l; ) {
+		int n = line_len(l);
+		tidy(t, sizeof(t), l, n);
+		if (*l != '#') add_words(t);
+		l += n + (l[n] == '\n');
+	}
+}
+
+/* The words of each known question, and how many questions have each. */
+static unsigned word[KNOWN_MAX][8];
+static uint8_t  count[KNOWN_MAX];
+
+static void index_words(void)
+{
+	static char t[128];
+	for (int i = 0; i < n_known; i++) {
+		tidy(t, sizeof(t), known[i].question, line_len(known[i].question));
+		count[i] = (uint8_t)words_of(t, word[i], 8);
+		for (int j = 0; j < count[i]; j++) uses[word[i][j]]++;
+		add_words(t);
+	}
+	add_file(same_words);
+	add_file(proc_words);
+}
+
+/* How many letters to add, drop, change or swap to get from a to b. */
+static int typos(const char *a, int n, const char *b, int m)
+{
+	int d[25][25];
+	if (n > 24 || m > 24 || n - m > 2 || m - n > 2) return 9;
+	for (int i = 0; i <= n; i++) d[i][0] = i;
+	for (int j = 0; j <= m; j++) d[0][j] = j;
+	for (int i = 1; i <= n; i++)
+		for (int j = 1; j <= m; j++) {
+			int k = d[i - 1][j - 1] + (a[i - 1] != b[j - 1]);
+			if (d[i - 1][j] + 1 < k) k = d[i - 1][j] + 1;
+			if (d[i][j - 1] + 1 < k) k = d[i][j - 1] + 1;
+			if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]
+			    && d[i - 2][j - 2] + 1 < k) k = d[i - 2][j - 2] + 1;
+			d[i][j] = k;
+		}
+	return d[n][m];
+}
+
+/*
+ * Copy the tidied question with its typing mistakes repaired: a word seen
+ * nowhere becomes the closest one that was, if that is close.  Returns how
+ * many words stay unknown.  Says what it changed.
+ */
+static int repair(char *out, size_t size, const char *in)
+{
+	int unknown = 0;
+	size_t n = 0;
+	for (const char *s = in; *s; ) {
+		const char *from = s;
+		unsigned w = next_word(&s);
+		while (*from == ' ') from++;
+		int len = (int)(s - from), best = -1, least = 9;
+		if (w == BUCKETS) break;
+		const char *put = from;
+		int put_len = len;
+		if (len == 1 && *from == 'u') { put = "you"; put_len = 3; }
+		else if (len == 2 && !memcmp(from, "ur", 2)) { put = "your"; put_len = 4; }
+		else if (len > 3 && !is_known[w]) {
+			for (int i = 0; i < n_vocab; i++) {
+				int d = typos(from, len, vocab[i].s, vocab[i].len)
+				      + (*from != vocab[i].s[0]);
+				if (d < least) { least = d; best = i; }
+			}
+			if (least <= (len < 7 ? 1 : 2)) {
+				put = vocab[best].s;
+				put_len = vocab[best].len;
+				/* Not worth a line: "levels" as "level". */
+				int both = len < put_len ? len : put_len;
+				if (memcmp(from, put, (size_t)both)
+				 || (len > both ? from : put)[both] != 's') {
+					printf("(reading ");
+					fwrite(from, 1, (size_t)len, stdout);
+					printf(" as ");
+					fwrite(put, 1, (size_t)put_len, stdout);
+					printf(")\n");
+				}
+			} else {
+				unknown++;
+			}
+		}
+		if (n + (size_t)put_len + 2 > size) break;
+		if (n) out[n++] = ' ';
+		memcpy(out + n, put, (size_t)put_len);
+		n += (size_t)put_len;
+	}
+	out[n] = 0;
+	return unknown;
+}
+
 /* ln(1 + a): split off the power of two, then a series. */
 static float log1(float a)
 {
@@ -328,6 +465,7 @@ struct match { int known; float close; };
 /* The BEST closest known questions, each with another answer. */
 #define BEST 3
 static struct match best[BEST];
+#define UNKNOWN 0.2f	/* closeness that each unknown word costs */
 
 static void keep(int i, float close)
 {
@@ -339,23 +477,36 @@ static void keep(int i, float close)
 	best[at] = (struct match){ i, close };
 }
 
+/* Has the tidied question one of the words of this line? */
+static int has_one(const char *question, const char *words)
+{
+	int n = line_len(words);
+	for (int i = 0; i < n; ) {
+		int len = 0;
+		while (i + len < n && words[i + len] != ' ') len++;
+		for (const char *q = question; len && *q; ) {
+			int k = 0;
+			while (q[k] && q[k] != ' ') k++;
+			if (k == len && !memcmp(q, words + i, (size_t)k)) return 1;
+			q += k + (q[k] == ' ');
+		}
+		i += len + 1;
+	}
+	return 0;
+}
+
 /* Fill best[] for this tidied question. */
 static void compare(const char *question)
 {
 	enum { W = 24 };
-	static char     t[128];
-	static unsigned word[KNOWN_MAX][8];
-	static uint8_t  count[KNOWN_MAX];
+	static char t[128];
 	unsigned mine[W];
 	int equal = -1;
 
 	for (int i = 0; i < BEST; i++) best[i] = (struct match){ -1, -9 };
-	memset(uses, 0, sizeof(uses));
 	for (int i = 0; i < n_known; i++) {
 		tidy(t, sizeof(t), known[i].question, line_len(known[i].question));
 		if (same(t, question)) equal = i;	/* taught ones come last */
-		count[i] = (uint8_t)words_of(t, word[i], 8);
-		for (int j = 0; j < count[i]; j++) uses[word[i][j]]++;
 	}
 	if (equal >= 0) {
 		keep(equal, 9);
@@ -366,6 +517,7 @@ static void compare(const char *question)
 	float all = 0;
 	for (int i = 0; i < n; i++) all += weight(mine[i]);
 	for (int i = 0; i < n_known; i++) {
+		if (known[i].only && !has_one(question, known[i].only)) continue;
 		float dot = 0, both = 0, its = 0;
 		for (int j = 0; j < DIM; j++) dot += list[j] * known[i].list[j];
 		for (int j = 0; j < count[i]; j++) {
@@ -525,13 +677,6 @@ static void show(const char *before, const char *line, const char *after)
 
 /* ---- Searching /proc ----------------------------------------------- */
 
-/* models/ask/proc-words.txt, with a NUL at the end. */
-__asm__(".section .rodata\n"
-	"proc_words: .incbin \"models/ask/proc-words.txt\"\n"
-	"	.byte 0\n"
-	".previous");
-extern const char proc_words[] __attribute__((visibility("hidden")));
-
 static void look_load(void)
 {
 	static char names[1024], text[65536];
@@ -565,13 +710,16 @@ static int is_taught(const char *word) { return uses[next_word(&word)] != 0; }
 
 static void answer(const char *text, int verbose)
 {
-	char question[128];
-	tidy(question, sizeof(question), text, (int)strlen(text));
-	if (!question[0]) return;
+	char typed[128], question[160];
+	tidy(typed, sizeof(typed), text, (int)strlen(text));
+	if (!typed[0]) return;
+	int unknown = repair(question, sizeof(question), typed);
 	understand(question);
 	compare(question);
 
-	int sure = best[0].close * 1000 >= (float)a.sure, file = -1;
+	/* A word it never saw may be the one that matters: "fix nginx". */
+	int sure = best[0].close - UNKNOWN * (float)unknown >= (float)a.sure / 1000;
+	int file = -1;
 	if (best[0].close < 9) {	/* not word for word a known one */
 		look_load();
 		file = look_find(text);
@@ -677,6 +825,7 @@ int main(int argc, char **argv, char **envp)
 	long before = free_kb();
 	load();
 	own_kb = before - free_kb();
+	index_words();
 
 	if (teaching) return teach(text, reply);
 	if (len) {

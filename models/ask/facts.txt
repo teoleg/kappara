@@ -4,6 +4,9 @@
 # for it, one per line, small letters, no punctuation needed.  About 15
 # different wordings per answer work well.
 #
+# A line starting with "?" under an answer is optional.  The answer is then only
+# given when the question has at least one of those words.
+#
 # kappara fills these in when it answers:
 #   $free_mb  $ip  $uptime  $threads  $cores  $ports  $version  $drivers
 #
@@ -228,8 +231,7 @@ show mounted disks
 what is mounted
 where is the disk mounted
 mount points
-which file systems are there
-filesystem type
+which file systems are mounted
 is there a hard drive
 storage devices
 disks
@@ -292,25 +294,170 @@ what kind of system are you
 explain kappara
 are you unix
 what is your name
-what does kappara mean
 is this unix
 are you a real operating system
 describe this system
 are you windows
 
+= The scheduler is preemptive, with 64 priorities, like in Unix SVR4. Kernel threads keep theirs. Programs lose priority while they use the CPU and get it back after waiting. Equal ones take turns, 100 times a second.
+what scheduler does this os use
+which scheduler do you use
+scheduler
+how does the scheduler work
+which scheduling algorithm is used
+is the kernel preemptive
+how are threads scheduled
+what schedules the threads
+is it round robin
+how do priorities work
+how is cpu time shared
+what is the time slice
+which scheduling classes are there
+does it support multitasking
+how does the system pick the next thread
+who decides which program runs next
+scheduling policy
+how do programs share the cpu
+does this system have a scheduler
+
+= The kernel is one program, like in classic Unix, in the style of SVR4: drivers, terminals and the network are STREAMS modules, and files go through vnodes.
+what kind of kernel is this
+is the kernel monolithic
+is it a microkernel
+how is the kernel designed
+how is this os built
+what design does the os have
+kernel architecture
+how does the kernel work
+is it based on linux
+which unix is it like
+what is it based on
+is it like bsd
+what style of unix is this
+how are drivers built into the os
+what does the os consist of
+os design
+how does this operating system work
+
+= I am written in C, with some 64-bit ARM assembly.
+what language are you written in
+which programming language is the os written in
+is the kernel written in c
+is it written in rust
+what is the kernel written in
+is there any assembly code
+what code is the os made of
+which language was used to write this system
+what are you programmed in
+how were you made
+source code language
+what compiler was used
+
+= This system is for 64-bit ARM processors (AArch64).
+what cpu architecture is this
+which architecture
+is this arm or intel
+is it 64 bit
+does it run on x86
+what processor type is this
+what kind of cpu is this
+which instruction set
+is this an arm machine
+what platform is this
+what cpu do you support
+aarch64
+arm64
+
+= Files are in kfs, my own simple file system. A file can be up to 32 KB, and a directory holds 26 names of up to 10 characters.
+what file system does this os use
+which filesystem do you use
+filesystem type
+file system
+what is kfs
+is it ext4
+how big can a file be
+maximum file size
+how many files fit in a directory
+how long can a file name be
+what are the limits of the file system
+does it support fat
+how are files stored on the disk
+what format is the disk
+
+= Memory is handed out in pages of 4 KB, and every program has its own page tables. There is no swap. Type cat /proc/meminfo or cat /proc/slabinfo for numbers.
+how does memory management work
+is there virtual memory
+do you have swap
+does it use paging
+how is memory managed
+are programs protected from each other
+does every program have its own memory
+which memory allocator does the kernel use
+memory allocator
+how does the kernel allocate memory
+is there memory protection
+page tables
+how does paging work
+
+= The network is my own TCP/IP, version 4 only: TCP, UDP, ICMP and ARP as STREAMS modules. The address comes from DHCP.
+what network stack does this os use
+which tcp ip stack is this
+how does networking work
+do you support ipv6
+is the tcp stack your own
+which network protocols are supported
+protocols
+does it support udp
+how does the network code work
+do you use dhcp
+network stack
+is there ip version 6
+
+= Programs start with fork and exec and talk through pipes and signals, as in Unix. Linux programs for 64-bit ARM work when they are static and simple.
+can it run linux programs
+can i run my own programs
+what programs can this os run
+does it have fork
+how are processes created
+does it support signals
+do you have pipes
+which system calls are there
+how many system calls
+is it posix compatible
+what executable format does it use
+can i install software
+is there a package manager
+can i install apps here
+does it run elf files
+which c library is there
+
+= There are no user accounts or passwords. Everybody who gets in can do everything.
+which users are there
+is there a root user
+does it support multiple users
+how do i log in as another user
+what is the password
+how do i change my password
+who am i
+which user am i
+is it secure
+are there file permissions
+user accounts
+do i need a password
+can i add a user
+is this system safe to put on the internet
+
 = I am a small language model with 15 million weights, running inside kappara.
+? ai robot chatbot human person model models intelligent intelligence smart think alive weights chatgpt gpt llm neural
 are you an ai
 are you a robot
-how do you work
 are you a chatbot
 are you human
-how do you answer questions
 what model are you
 are you a language model
 is this artificial intelligence
 how big is your model
 are you intelligent
-how do you know things
 how many weights do you have
 are you a real person
 what kind of ai is this
@@ -319,6 +466,34 @@ how smart are you
 are you like chatgpt
 which ai is this
 are you alive
+
+= I can tell you about this system: its memory, network, disks, files and programs. I can also learn answers (type teach) and tell stories (type story). Type help for all commands.
+what are you capable of
+what is it capable of
+what is this system capable of
+what is kappara capable of
+what are your capabilities
+what can you do
+what can it do
+what can this system do
+what can kappara do
+show me what you can do
+tell me what you can do
+what can you help me with
+what are you able to do
+what do you do
+what are your features
+what features do you have
+what is it good for
+what kind of questions can i ask
+what can you tell me
+what topics do you know about
+your skills
+capabilities
+what is your purpose
+how can you help me
+what can i ask you
+what are you for
 
 = Type teach to teach me an answer. To keep it for good, add it to models/ask/facts.txt on GitHub.
 how do i teach you
@@ -598,8 +773,6 @@ give me a list of commands
 i need help
 commands
 how do i start
-what can this system do
-show me what you can do
 instructions
 
 = Type halt to shut down.

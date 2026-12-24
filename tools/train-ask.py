@@ -22,7 +22,7 @@ File, little endian:
   float rms_att[layers][dim], rms_ffn[layers][dim], rms_final[dim]
   per layer the matrices q k v o w1 w2 w3, as in quantize-model.py
   int8 list[questions][dim]: 127 * the unit vector of each known question
-  text: "= answer" lines, each followed by its question lines, in the same
+  text: "= answer" lines, each followed by its "?" line and question lines, in the same
   order as the lists
 """
 import collections
@@ -51,6 +51,14 @@ SURE = 1.1          # below this total, tellme says it is not sure
 MATS = "q k v o w1 w2 w3".split()
 
 
+ONLY = {}           # answer: the words of its "?" line
+
+
+def allowed(answer, q):
+    """May this answer be given to this question?  See "?" in facts.txt."""
+    return answer not in ONLY or bool(ONLY[answer] & set(tidy(q).split()))
+
+
 def parse(text):
     """[(answer, [question, ...]), ...] in file order."""
     facts = []
@@ -62,7 +70,11 @@ def parse(text):
             facts.append((line[1:].strip(), []))
         elif not facts:
             sys.exit(f"line {n}: a question before the first '=' answer")
+        elif line[0] == "?":
+            ONLY[facts[-1][0]] = set(tidy(line).split())
         else:
+            if not allowed(facts[-1][0], line):
+                sys.exit(f"line {n}: has none of the words on the '?' line of its answer")
             if tidy(line):
                 facts[-1][1].append(line)
     facts = [f for f in facts if f[1]]
@@ -296,7 +308,7 @@ def write(path, trainer, p, made_from):
             p[m][i] = back
             body += scale.tobytes() + b.tobytes()
     lists = np.rint(127 * trainer.lists(p, [q for q, _ in trainer.pairs])).astype("i1")
-    text = "".join(f"= {a}\n" + "".join(q + "\n" for q in qs) for a, qs in trainer.facts).encode()
+    text = "".join(f"= {a}\n" + (f"? {' '.join(sorted(ONLY[a]))}\n" if a in ONLY else "") + "".join(q + "\n" for q in qs) for a, qs in trainer.facts).encode()
     with open(path + ".tmp", "wb") as f:
         f.write(b"KKA1" + np.array([s.layers, s.dim, len(lists), len(text),
                                     round(1000 * SURE), round(1000 * WORDS), 0], "<i4").tobytes() + made_from)
@@ -321,6 +333,7 @@ def check(text, seed=1):
     known, new = t.lists(p, [q for q, _ in t.pairs]), t.lists(p, [q for q, _ in test])
     word = shared_words([q for q, _ in test], [q for q, _ in t.pairs])
     near = new @ known.T + WORDS * word
+    near -= 9 * np.array([[not allowed(facts[i][0], q) for _, i in t.pairs] for q, _ in test])
     kind = np.array([i for _, i in t.pairs])
     want = np.array([i for _, i in test])
     per = np.stack([near[:, kind == i].max(1) for i in range(len(facts))], 1)
