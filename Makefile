@@ -140,7 +140,13 @@ LIBGCC  := $(shell $(CC) -print-libgcc-file-name)
 OBJS := $(ARCH_OBJS) $(KERNEL_OBJS)
 DEPS := $(OBJS:.o=.d)
 
-.PHONY: all run clean
+# Version: 0.<number of commits>, so every push is newer than the last.  A
+# shallow clone cannot count them (CI checks out with fetch-depth 0); it and
+# a tree without git say 0.0 rather than something wrong.
+VERSION := 0.$(shell [ "$$(git rev-parse --is-shallow-repository 2>/dev/null)" = false ] \
+                     && git rev-list --count HEAD || echo 0)
+
+.PHONY: all run clean FORCE
 
 # Pin the default goal explicitly -- the `-include $(DEPS)` below would
 # otherwise promote whichever .d file loads first to be the default
@@ -148,6 +154,15 @@ DEPS := $(OBJS:.o=.d)
 .DEFAULT_GOAL := all
 
 all: $(KERNEL)
+
+# Rewritten only when the version changed, so nothing rebuilds otherwise.
+$(BUILD)/version.h: FORCE
+	@mkdir -p $(BUILD)
+	@echo '#define KAPPARA_VERSION "$(VERSION)"' | cmp -s - $@ \
+	    || echo '#define KAPPARA_VERSION "$(VERSION)"' > $@
+
+$(BUILD)/uts/os/main.o: $(BUILD)/version.h
+$(BUILD)/uts/os/main.o: CFLAGS += -I$(BUILD)
 
 $(BUILD)/%.o: %.S
 	@mkdir -p $(dir $@)
@@ -235,11 +250,15 @@ ami-run: $(AMI_IMG)
 # with the QEMU arguments UTM would use.  See docs/PHONE.md.
 UTM_ZIP := $(BUILD)/kappara.utm.zip
 
+# The version is part of the VM name because UTM refuses to install a
+# second VM under a name it already has.
+UTM_NAME := kappara-$(VERSION)
+
 .PHONY: phone phone-run
 phone: $(UTM_ZIP)
 $(UTM_ZIP): $(KERNEL) tools/make-utm.py
-	@python3 tools/make-utm.py $(KERNEL) $@
-	@echo "$@: $$(du -h $@ | cut -f1)"
+	@python3 tools/make-utm.py $(KERNEL) $@ $(UTM_NAME)
+	@echo "$@: $$(du -h $@ | cut -f1), VM $(UTM_NAME)"
 
 phone-run: $(UTM_ZIP)
 	@rm -rf $(BUILD)/phone && mkdir -p $(BUILD)/phone
@@ -530,8 +549,8 @@ USER_CFLAGS := -Wall -Wextra -Werror -std=gnu11 \
                -mcpu=cortex-a53 -mgeneral-regs-only \
                -O2 -g
 
-$(USER_BUILD)/init.o: user/init.c user/syscall.h user/kc.c | $(USER_BUILD)
-	$(USER_CC) $(USER_CFLAGS) -c $< -o $@
+$(USER_BUILD)/init.o: user/init.c user/syscall.h user/kc.c $(BUILD)/version.h | $(USER_BUILD)
+	$(USER_CC) $(USER_CFLAGS) -I$(BUILD) -c $< -o $@
 
 $(USER_BUILD)/init.elf: $(USER_BUILD)/init.o user/linker.ld
 	$(USER_LD) -nostdlib -static -T user/linker.ld -o $@ $<

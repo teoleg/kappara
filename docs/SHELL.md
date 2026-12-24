@@ -21,8 +21,8 @@ so the three background shells sit BLOCKED in `sys_read` until you
 `Ctrl-X N` to switch the active console.
 
 Each shell prints a prompt with its current working directory:
-`kappara:/#`.  The opening banner names the tty, e.g.
-`kappara shell on tty0 -- type 'help' for commands`.
+`kappara:/#`.  The opening banner names the version and the tty, e.g.
+`kappara 0.392 shell on tty0 -- type 'help' for commands`.
 
 Line editing supports backspace and **up/down arrow** for command
 history (last 16 lines).  Globals like `cwd`, `ked`/`vi` state, etc.

@@ -21,15 +21,20 @@ virtual machine of about 170 KB.  Either way of getting it into UTM works:
   `.github/workflows/build.yml`).
 - **From a file.**  Save the zip to the Files app and tap it to unzip; UTM
   cannot open the zip itself.  Then, in UTM, tap `+`, choose "Open..." at the
-  bottom under "Existing", and pick `kappara.utm`.  If that fails, use Files
-  to move `kappara.utm` into "On My iPhone" > "UTM SE" and reopen UTM: it
+  bottom under "Existing", and pick the `.utm`.  If that fails, use Files
+  to move it into "On My iPhone" > "UTM SE" and reopen UTM: it
   lists every VM in that folder.
 
 Press play in UTM, and the boot log and the `kappara:/#` prompt appear in
 its terminal.
 
-To update, delete the old VM in UTM and open the link again.  UTM keeps
-both otherwise, naming the second one `kappara (2)`.
+To update, open the link again.  Every build has its own name, such as
+`kappara-0.392`, so it installs next to the old one; the higher number is
+the newer build, and the shell prints the same number when it starts.  Once it works, delete the old VM: stop it,
+then touch and hold it in the list and choose Delete.
+
+UTM does not replace a VM, and refuses to install one whose name it already
+has.  That is also what happens when the link is opened twice for one build.
 
 ## What to expect
 

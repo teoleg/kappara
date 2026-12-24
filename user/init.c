@@ -38,6 +38,7 @@
  */
 
 #include "syscall.h"
+#include "version.h"
 
 /* -------- tiny libc-substitute -------- */
 
@@ -1778,7 +1779,7 @@ void _start(long my_tty)
 
 	{
 		char banner[80];
-		const char *p = "\r\nkappara shell on tty";
+		const char *p = "\r\nkappara " KAPPARA_VERSION " shell on tty";
 		char *q = banner;
 		while (*p) *q++ = *p++;
 		*q++ = (char)('0' + (my_tty & 0xf));

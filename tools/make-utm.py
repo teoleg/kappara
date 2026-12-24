@@ -1,31 +1,33 @@
 #!/usr/bin/env python3
 """Pack kernel.img into a UTM virtual machine for iPhone / iPad / Mac.
 
-  make-utm.py build/kernel.img build/kappara.utm.zip   write the bundle
+  make-utm.py build/kernel.img build/kappara.utm.zip NAME
+        write the bundle; NAME is what UTM lists the VM as
   make-utm.py --args build/kappara.utm.zip DIR         unpack it into DIR and
         print the QEMU arguments UTM derives from its config, one per line
         (serial goes to stdio instead of UTM's terminal), for `make phone-run`
 
 A .utm is a directory: config.plist (UTM configuration version 4) plus
 Data/ holding the images it names.  UTM installs one from a zip, and
-only finds it if the zip has an explicit entry for the directory.
+only finds it if the zip has an explicit entry for the directory.  It then
+renames the directory to the VM's name, which fails if a VM of that name is
+already installed: NAME has to differ from one build to the next.
 """
 import plistlib, sys, uuid, zipfile
 from pathlib import Path
 
-NAME = "kappara"
 KERNEL = "kernel.img"
-# Fixed date and UUIDs: the same kernel always gives the same zip.
+# Fixed date, UUIDs from the name: same kernel and name, same zip.
 DATE = (1980, 1, 1, 0, 0, 0)
 
 
-def config():
-    ident = lambda what: str(uuid.uuid5(uuid.NAMESPACE_URL, "kappara/" + what)).upper()
+def config(vm_name):
+    ident = lambda what: str(uuid.uuid5(uuid.NAMESPACE_URL, f"{vm_name}/{what}")).upper()
     return {
         "Backend": "QEMU",
         "ConfigurationVersion": 4,
         "Information": {
-            "Name": NAME, "IconCustom": False, "UUID": ident("vm"),
+            "Name": vm_name, "IconCustom": False, "UUID": ident("vm"),
             "Notes": "SVR4-flavored Unix-like kernel. /home is lost at power-off.",
         },
         "System": {
@@ -61,11 +63,11 @@ def config():
     }
 
 
-def pack(kernel, out):
-    top = f"{NAME}.utm/"
+def pack(kernel, out, vm_name):
+    top = f"{vm_name}.utm/"
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for name, data in ((top, b""),
-                           (top + "config.plist", plistlib.dumps(config())),
+                           (top + "config.plist", plistlib.dumps(config(vm_name))),
                            (top + "Data/", b""),
                            (top + "Data/" + KERNEL, Path(kernel).read_bytes())):
             info = zipfile.ZipInfo(name, DATE)
@@ -79,7 +81,7 @@ def qemu_args(bundle, into):
     """What UTM's UTMQemuConfiguration+Arguments.swift does with our config."""
     with zipfile.ZipFile(bundle) as z:
         z.extractall(into)
-    vm = Path(into) / f"{NAME}.utm"
+        vm = Path(into) / z.namelist()[0]
     c = plistlib.loads((vm / "config.plist").read_bytes())
     s, q, net = c["System"], c["QEMU"], c["Network"][0]
     args = ["-nodefaults", "-vga", "none",
@@ -99,7 +101,7 @@ def qemu_args(bundle, into):
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "--args":
         print("\n".join(qemu_args(sys.argv[2], sys.argv[3])))
-    elif len(sys.argv) == 3:
-        pack(sys.argv[1], sys.argv[2])
+    elif len(sys.argv) == 4:
+        pack(*sys.argv[1:])
     else:
         sys.exit(__doc__)

@@ -60,6 +60,7 @@
 #include "kappara/proc/sched.h"
 #include "kappara/proc/user.h"
 #include "platform.h"
+#include "version.h"
 
 extern char __kernel_end[];
 
@@ -338,7 +339,7 @@ void kmain(void)
 	 * apart from zeroing four small ring buffers. */
 	ftrace_init();
 
-	kprintf("\nkappara: hello from aarch64\n");
+	kprintf("\nkappara " KAPPARA_VERSION ": hello from aarch64\n");
 	kprintf("        no soup for you, only streams\n");
 	kprintf("        running at EL%u on %s\n",
 		current_el(), PLAT_NAME);

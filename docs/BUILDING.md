@@ -50,6 +50,13 @@ the Makefile.  Touching a header forces a rebuild of every `.o` that
 includes it — no more silent ABI mismatches across stale .o files
 (the bug from commit `3c2189b`).
 
+## Version
+
+The version is `0.<number of commits>`, printed at boot and by each shell,
+and used in the iPhone VM's name.  `make` writes it to `build/version.h`.
+A shallow clone cannot count commits and gives `0.0`; run
+`git fetch --unshallow` to fix that.
+
 ## Run
 
 | Target          | Behavior                                                      |
