@@ -512,7 +512,7 @@ smoke-story: $(KERNEL)
 	@echo "==> generate a story"; \
 	 OUT=$$( ( sleep 4; echo "story -g -n 60"; sleep 4 ) \
 	     | timeout 9 $(QEMU) -M virt,gic-version=3 -cpu cortex-a72 -nographic \
-	         -m 256 -kernel $(KERNEL) 2>&1 ); \
+	         -m 256 -nic none -kernel $(KERNEL) 2>&1 ); \
 	 echo "$$OUT" | grep -q 'One day, she saw a big, red ball. She wanted to play with it, but it was too high' \
 	     || { echo "smoke-story: wrong story"; echo "$$OUT" | tail -8; exit 1; }; \
 	 echo "$$OUT" | grep 'tokens/s'; \
