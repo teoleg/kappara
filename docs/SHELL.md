@@ -208,8 +208,8 @@ bin
 proc
 dev
 kappara:/# ll /bin
-reg    38624 teach
-reg    38624 tellme
+reg    46816 teach
+reg    46816 tellme
 reg    17968 story
 reg     4688 hello
 kappara:/# test malloc

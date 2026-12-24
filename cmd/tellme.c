@@ -525,12 +525,20 @@ static void show(const char *before, const char *line, const char *after)
 
 /* ---- Searching /proc ----------------------------------------------- */
 
+/* models/ask/proc-words.txt, with a NUL at the end. */
+__asm__(".section .rodata\n"
+	"proc_words: .incbin \"models/ask/proc-words.txt\"\n"
+	"	.byte 0\n"
+	".previous");
+extern const char proc_words[] __attribute__((visibility("hidden")));
+
 static void look_load(void)
 {
 	static char names[1024], text[65536];
 	size_t used = 0;
 	long n = ls("/proc", names, sizeof(names) - 1);
 	look_files = 0;
+	look_groups = proc_words;
 	names[n > 0 ? n : 0] = 0;
 	for (const char *p = names; *p && look_files < LOOK_FILES; ) {
 		struct look_file *f = &look_file[look_files];

@@ -1,0 +1,64 @@
+# Other words for what is in /proc, one group a line, small letters.
+# tellme looks for a phrase from a question under the other names on its line:
+# a question about the congestion window finds cwnd in /proc/tcp.
+#
+# This needs no training: tellme has the file built in.
+
+congestion window, cwnd
+slow start threshold, ssthresh
+round trip time, roundtrip, latency, rtt, srtt
+retransmit timeout, retransmission timeout, resend timer, rto
+retransmit, retransmission, resend, tcp_rtx
+send window, transmit window, swnd
+receive window, advertised window, rwnd
+send buffer, transmit buffer, sbuf
+bad checksums, checksum errors, checksum failures, badcsum, ip_badcsum
+dropped, discarded, lost, drops
+local port, source port, lport
+remote end, remote address, other end, peer
+accepting connections, waiting for connections, waiting for callers, listen
+connected session, live connection, established
+maximum transmission unit, max packet size, maximum packet size, largest packet, frame size, mtu
+subnet mask, subnet, netmask
+nic, network adapter, ethernet, ethernet card, network card, eth0
+localhost, loopback interface, loopback, lo0
+network interfaces, network adapters, nics, interfaces, interface
+hardware address, physical address, hwaddr, mac address, mac
+serial line, serial link, serial port, uart, serial
+scheduler priority, nice value, niceness, priority, pri
+sleeping, asleep, waiting, idle, block
+runnable, ready to run, ready
+process id, thread id, pid, tid
+scheduling class, scheduler class, cl
+timesharing, time sharing, user threads, ts
+kernel threads, system threads, sys
+run queue, runqueue, ready queue, dispatch queue, dispq
+bytes free, free bytes, free kb, pmm_free_kib
+free page frames, free frames, unused pages, pmm_free_pages
+page size, size of a page, 4096
+memory leak, memory leaks, leaks
+kernel heap, kmalloc, object allocator, slab allocator, slab
+object caches, slab caches, memory pools, pools, caches
+object size, slot size, objsz
+message blocks, mblks, mblk
+data blocks, dblks, dblk
+protocol stack, protocol layers, pipeline, stack
+line discipline, terminal discipline, ldterm
+packet filter, firewall, pktfilter
+framebuffer, frame buffer, graphical console, fbcon
+kernel log, dmesg, syslog, system log, klog
+reference count, refcount, references, refs
+terminals, ttys, pty, tty
+pci express, expansion slots, pcie, pci
+gpu, video card, graphics card, graphics
+solid state drive, solid state disk, flash drive, ssd, nvme
+sector size, block size, 512
+bios, uefi, firmware
+firmware tables, hardware tables, acpi tables, acpi
+physical memory map, memory regions, reserved memory, memory map
+filesystem type, file system type, format, fstype
+mount point, mountpoint, where it is mounted
+ram disk, ramdisk, ramdisk0, ramdisk1
+file transfer, file server, ftp server, ftp daemon, ftpd
+remote login, remote shell, telnet server, telnet daemon, telnetd
+kernel trace, function trace, tracing, tracer, ftrace

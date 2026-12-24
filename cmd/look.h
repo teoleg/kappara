@@ -9,6 +9,9 @@
  * for more the fewer files have it, and more in a file's name or data than in
  * its explanation, unless it is explained there ("LISTEN means ...").  What is
  * shown is copied from the file.
+ *
+ * models/ask/proc-words.txt helps with words /proc does not use: a question
+ * about the congestion window finds cwnd.
  */
 
 #ifndef LOOK_H
@@ -16,6 +19,7 @@
 
 #define LOOK_FILES	24
 #define LOOK_WORDS	16
+#define LOOK_OTHERS	16	/* phrases with the same meaning */
 #define LOOK_ROWS	8	/* most rows of data to show */
 
 struct look_file {
@@ -32,8 +36,16 @@ static struct look_word {
 	int  whole;		/* a name like uart_rx or 10.0.2.2 */
 	int  weight;
 	int  in[LOOK_FILES];	/* where: LOOK_TEXT and so on */
+	/* Set when proc-words.txt is used: the phrases that count as this one. */
+	int  others;
+	const char *other[LOOK_OTHERS];
+	const char *asked;	/* what the question had, asked_len long */
+	int  asked_len;
 } look_word[LOOK_WORDS];
 static int look_words;
+
+/* proc-words.txt: lines of phrases with commas between them. */
+static const char *look_groups = "";
 
 enum { LOOK_TEXT = 1, LOOK_DATA = 2, LOOK_NAME = 4, LOOK_DEFINED = 8 };
 
@@ -51,7 +63,8 @@ static const char look_skip[] =
 	" these they thing this to too under up us use used uses using very was"
 	" we were what whats when where which while who whose why will with"
 	" would you your"
-	" d doesn don isn ll re s t ve ";	/* what's, don't */
+	" d doesn don isn ll re s t ve"	/* what's, don't */
+	" doesnt dont isnt wasnt whats arent ";
 
 static char look_low(char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; }
 
@@ -98,6 +111,39 @@ static int look_whole(const struct look_word *w, const char *s, int n)
 	return 0;
 }
 
+/*
+ * Does s[0..n) start with this phrase, which ends at a comma or the end of its
+ * line?  Compares word by word, so "tcp rtx" is tcp_rtx.  Returns the length
+ * matched in s, or 0.
+ */
+static int look_starts(const char *phrase, const char *s, int n)
+{
+	int i = 0, end = 0;
+	for (;;) {
+		int a = 0, b = 0;
+		while (*phrase && *phrase != ',' && *phrase != '\n' && !look_alnum(*phrase)) phrase++;
+		if (!look_alnum(*phrase)) return end;
+		while (look_alnum(phrase[a])) a++;
+		while (i < n && !look_alnum(s[i])) i++;
+		while (i + b < n && look_alnum(s[i + b])) b++;
+		int k = look_stem(phrase, a);
+		if (!b || look_stem(s + i, b) != k) return 0;
+		for (int j = 0; j < k; j++)
+			if (look_low(phrase[j]) != look_low(s[i + j])) return 0;
+		phrase += a;
+		end = i += b;
+	}
+}
+
+/* Where in s[0..n) is this phrase?  -1 when it is not. */
+static int look_phrase(const char *phrase, const char *s, int n, int *len)
+{
+	for (int i = 0; i < n; i++)
+		if (look_alnum(s[i]) && (i == 0 || !look_alnum(s[i - 1]))
+		 && (*len = look_starts(phrase, s + i, n - i))) return i;
+	return -1;
+}
+
 /* Which of the question's words are in s[0..n)?  One bit each. */
 static unsigned look_in(const char *s, int n)
 {
@@ -107,12 +153,19 @@ static unsigned look_in(const char *s, int n)
 		if (!look_alnum(s[i])) { i++; continue; }
 		while (i + len < n && look_alnum(s[i + len])) len++;
 		for (int w = 0; w < look_words; w++)
-			if (!look_word[w].whole && look_same(&look_word[w], s + i, len)) found |= 1u << w;
+			if (!look_word[w].whole && !look_word[w].others
+			 && look_same(&look_word[w], s + i, len)) found |= 1u << w;
 		i += len;
 	}
 	for (int w = 0; w < look_words; w++)
 		if (look_word[w].whole && look_whole(&look_word[w], s, n))
 			found |= 1u << w;
+	for (int w = 0; w < look_words; w++)
+		for (int o = 0, len; o < look_word[w].others; o++)
+			if (look_phrase(look_word[w].other[o], s, n, &len) >= 0) {
+				found |= 1u << w;
+				break;
+			}
 	return found;
 }
 
@@ -185,6 +238,7 @@ static void look_take(const char *question)
 			w->s[n] = 0;
 			w->len = n;
 			w->whole = 1;
+			w->others = 0;
 			look_words++;
 		}
 		p = after;
@@ -203,21 +257,16 @@ static void look_take(const char *question)
 			spaced[n + 1] = ' ';
 			w->len = look_stem(w->s, n);
 			w->whole = 0;
+			w->others = 0;
 			if (!strstr(look_skip, spaced) && !look_in(w->s, n)) look_words++;
 		}
 		p += n;
 	}
 }
 
-/*
- * The file that fits the question, or -1 when too few of its words are
- * anywhere in /proc.
- */
-static int look_find(const char *question)
+/* Fill in[] of each word: where it is. */
+static void look_scan(void)
 {
-	int best = -1, best_score = 0, all = 0;
-
-	look_take(question);
 	for (int f = 0; f < look_files; f++) {
 		unsigned in[3] = { 0, 0, look_in(look_file[f].name,
 		                                 (int)strlen(look_file[f].name)) };
@@ -234,6 +283,97 @@ static int look_find(const char *question)
 			                   | (in[2] >> w & 1 ? LOOK_NAME : 0)
 			                   | (defined >> w & 1 ? LOOK_DEFINED : 0);
 	}
+}
+
+static int look_where(const struct look_word *w)
+{
+	int in = 0;
+	for (int f = 0; f < look_files; f++) in |= w->in[f];
+	return in;
+}
+
+/* Is it a phrase of several words from proc-words.txt? */
+static int look_term(const struct look_word *w)
+{
+	return w->others && memchr(w->asked, ' ', (size_t)w->asked_len);
+}
+
+/*
+ * Replace the words of a phrase that has others with the same meaning by one
+ * that stands for all of them.  Not for a single word that /proc has itself.
+ */
+static int look_others(const char *question)
+{
+	int n = (int)strlen(question), changed = 0, k;
+	for (const char *g = look_groups; *g; g += k + (g[k] == '\n')) {
+		int len = 0, at = -1;
+		k = look_line(g);
+		for (const char *p = *g == '#' ? 0 : g; p && at < 0; ) {
+			at = look_phrase(p, question, n, &len);
+			p = memchr(p, ',', (size_t)(g + k - p));
+			if (p) p++;
+		}
+		if (at < 0) continue;
+		const char *a = question + at;
+		int own = -1;		/* the word that stands for the phrase */
+		unsigned of = 0;	/* the words it consists of */
+		for (int w = 0; w < look_words; w++) {
+			struct look_word *l = &look_word[w];
+			if (l->others && l->asked == a && l->asked_len == len) own = w;
+			else if (!l->others && !l->whole)
+				for (int i = 0; i < len; i++)
+					if (look_alnum(a[i]) && (i == 0 || !look_alnum(a[i - 1]))) {
+						int m = 0;
+						while (i + m < len && look_alnum(a[i + m])) m++;
+						if (look_same(l, a + i, m)) of |= 1u << w;
+					}
+		}
+		int several = memchr(a, ' ', (size_t)len) != 0;
+		if (own < 0 && of && !several)
+			for (int w = 0; w < look_words; w++)
+				if (of >> w & 1 && look_where(&look_word[w]) & LOOK_NEW) of = 0;
+		if (own < 0 && of) {
+			for (int w = 0; w < look_words; w++) {
+				if (!(of >> w & 1)) continue;
+				if (own < 0) { own = w; continue; }
+				look_word[w].len = -1;		/* part of it now */
+			}
+			look_word[own].others = 0;
+			look_word[own].asked = a;
+			look_word[own].asked_len = len;
+			int to = 0;
+			for (int w = 0; w < look_words; w++) {
+				if (look_word[w].len < 0) continue;
+				if (w == own) own = to;
+				if (to != w) look_word[to] = look_word[w];
+				to++;
+			}
+			look_words = to;
+		}
+		if (own >= 0) {
+			struct look_word *l = &look_word[own];
+			for (const char *p = g; p && l->others < LOOK_OTHERS; ) {
+				l->other[l->others++] = p;
+				p = memchr(p, ',', (size_t)(g + k - p));
+				if (p) p++;
+			}
+			changed = 1;
+		}
+	}
+	return changed;
+}
+
+/*
+ * The file that fits the question, or -1 when too few of its words are
+ * anywhere in /proc.
+ */
+static int look_find(const char *question)
+{
+	int best = -1, best_score = 0, all = 0;
+
+	look_take(question);
+	look_scan();
+	if (look_others(question)) look_scan();
 	for (int w = 0; w < look_words; w++) {
 		int files = 0;
 		for (int f = 0; f < look_files; f++) files += look_word[w].in[f] != 0;
@@ -243,21 +383,24 @@ static int look_find(const char *question)
 		all += look_word[w].weight;
 	}
 	for (int f = 0; f < look_files; f++) {
-		int score = 0, found = 0, words = 0, about = 0;
+		int score = 0, found = 0, words = 0, about = 0, term = 0;
 		for (int w = 0; w < look_words; w++) {
 			int in = look_word[w].in[f];
 			if (!in) continue;
 			found += look_word[w].weight;
 			words++;
 			about |= in & LOOK_NEW;
+			term |= look_term(&look_word[w]);
 			score += look_word[w].weight * ((in & LOOK_NAME ? 4 : in & LOOK_DATA ? 3 : 2)
 			                                + (in & LOOK_DEFINED ? 2 : 0));
 		}
 		/*
 		 * Half of the question must be there.  One ordinary word out of
-		 * an explanation says nothing: "where should i travel".
+		 * an explanation says nothing: "where should i travel".  But a
+		 * phrase from proc-words.txt is enough.
 		 */
-		if (found * 2 < all || found < 2 || (!about && words < 2)) continue;
+		if (!term && (found * 2 < all || found < 2 || (!about && words < 2)))
+			continue;
 		if (score > best_score) { best = f; best_score = score; }
 	}
 	return best;
@@ -268,9 +411,8 @@ static int look_new(int (*taught)(const char *))
 {
 	for (int w = 0; w < look_words; w++) {
 		const char *s = look_word[w].s;
-		int in = 0;
-		for (int f = 0; f < look_files; f++) in |= look_word[w].in[f];
-		if (!(in & LOOK_NEW)) continue;
+		int in = look_where(&look_word[w]);
+		if (!(in & LOOK_NEW) && !(in && look_term(&look_word[w]))) continue;
 		if (look_word[w].whole || ((s[0] < '0' || s[0] > '9') && !taught(s)))
 			return 1;
 	}
@@ -360,9 +502,29 @@ static void look_rows(const char *text)
 	if (more) printf("  ...\n");
 }
 
+/* Say so when the file has another word than the question. */
+static void look_note(const struct look_word *w, const char *text)
+{
+	int n = (int)strlen(text), len;
+	for (int o = 0; o < w->others; o++)
+		if (look_starts(w->other[o], w->asked, w->asked_len)
+		 && look_phrase(w->other[o], text, n, &len) >= 0) return;
+	for (int o = 0; o < w->others; o++) {
+		int at = look_phrase(w->other[o], text, n, &len);
+		if (at < 0) continue;
+		printf("(looked for ");
+		fwrite(text + at, 1, (size_t)len, stdout);
+		printf(" because of ");
+		fwrite(w->asked, 1, (size_t)w->asked_len, stdout);
+		printf(")\n");
+		return;
+	}
+}
+
 static void look_show(int f)
 {
 	printf("Nobody taught me that, but /proc/%s says:\n", look_file[f].name);
+	for (int w = 0; w < look_words; w++) look_note(&look_word[w], look_file[f].text);
 	look_explain(look_file[f].text);
 	look_rows(look_file[f].text);
 }

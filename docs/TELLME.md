@@ -34,9 +34,11 @@ It searches when no taught answer is close enough, and also when the question ha
 a word that `/proc` lists or explains and that is in no taught question.  So a new
 `/proc` file, or a new name in one, is found without teaching.
 
-This matches words, not meaning: `what is dispq` works, `what is the congestion
-window` does not, because `/proc/tcp` calls it `cwnd`.  It also shows the rows
-rather than answering yes or no.
+This matches words, not meaning, and shows the rows rather than answering yes or
+no.  [`models/ask/proc-words.txt`](../models/ask/proc-words.txt) lists other names
+for what is in `/proc`, so `what is the congestion window` finds `cwnd`, and the
+answer says that it looked for that.  A line there is a group of phrases with the
+same meaning.  Adding one needs a new build but no training.
 
 ## Teach it for good
 
@@ -52,7 +54,10 @@ how much ram do i have left
 The `=` line is the answer.  Below it is one way to ask per line; about 15 of
 them, worded as differently as possible, work well.  The start of the file
 lists the live values such as `$free_mb`.  `same-words.txt` next to it lists
-words that mean the same.
+words that mean the same, everyday ones and those people in tech use, such as
+`dir` for a folder or `daemon` for a service.  It helps only with subjects that
+`facts.txt` has questions about; words for things in `/proc` go to
+`proc-words.txt`.
 
 CI then trains a new model, tests it and publishes a new phone version, which
 you install as in [`PHONE.md`](PHONE.md).
@@ -78,16 +83,26 @@ quarters, 322 questions in all:
 
 | | |
 |---|---|
-| The right answer was the closest | 71% |
-| The right answer was among the closest three | 86% |
+| The right answer was the closest | 72% |
+| The right answer was among the closest three | 90% |
 | Matching shared words only, no model | 53% |
 
 With the limit below which `tellme` says it is not sure, it answered 64% rightly
-and 17% wrongly, and offered suggestions for the other 19%.  The questions were
-all written by one author, so expect other numbers for yours.
+and 16% wrongly, and offered suggestions for the other 20%.
+
+Those questions were all written by one author.  Another one, who had not seen
+`facts.txt`, `same-words.txt` or `proc-words.txt`, wrote questions the way people
+in tech talk:
+
+| | before the tech words | with them |
+|---|---|---|
+| 145 on taught subjects: right / wrong | 82 / 17 | 90 / 9 |
+| 25 on details in `/proc`: right | 12 | 15 |
+
+The rest of the 145 it was not sure about, or it quoted `/proc`.
 
 The search through `/proc` was tried with 38 new questions that nobody had taught
-it: it did what it should with 34.  That is 26 of 30 about the system, and all 8
+it: it did what it should with 33.  That is 25 of 30 about the system, and all 8
 about other things, where it must not show anything from `/proc`.  Of the 322
 questions above it takes over one that `tellme` would have answered rightly.
 
