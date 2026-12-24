@@ -1,8 +1,8 @@
 /*
- * include/kappara/pmm.h -- physical page allocator
+ * include/kappara/core/pmm.h -- physical page allocator
  *
  * Vending machine for raw 4 KB pages of RAM.  All sized in PAGE_SIZE
- * chunks; no contiguous-N-pages allocator yet.  See kernel/pmm.c for
+ * chunks; no contiguous-N-pages allocator yet.  See uts/os/core/pmm.c for
  * the freelist implementation and how the caller picks [start, end)
  * so that both the SoC peripheral window and the GPU's reserve stay
  * out of the freelist.

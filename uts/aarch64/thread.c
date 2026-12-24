@@ -1,11 +1,11 @@
 /*
- * arch/aarch64/thread.c -- AArch64 per-thread initial frame
+ * uts/aarch64/thread.c -- AArch64 per-thread initial frame
  * =========================================================
  *
- * Same job as arch/arm/thread.c, different register file: builds
+ * Same job as uts/aarch64/thread.c, different register file: builds
  * the synthetic frame (12 x 8-byte slots for callee-saved regs +
  * 2 x 8-byte slots for saved DAIF + alignment pad, 112 bytes
- * total) that arch/aarch64/switch.S's context_switch will pop
+ * total) that uts/aarch64/switch.S's context_switch will pop
  * the first time the scheduler picks a freshly-created thread.
  * See switch.S for the layout diagram.
  */

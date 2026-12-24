@@ -1,5 +1,5 @@
 /*
- * include/kappara/syscall.h -- syscall numbers and dispatcher
+ * include/kappara/abi/syscall.h -- syscall numbers and dispatcher
  *
  * Calling convention (matches the trap-frame layout each arch saves):
  *

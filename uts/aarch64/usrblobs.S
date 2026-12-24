@@ -1,12 +1,12 @@
 /*
- * arch/aarch64/usrblobs.S -- /usr/bin/ program blobs
+ * uts/aarch64/usrblobs.S -- /usr/bin/ program blobs
  *
  * Each cmd/ ELF is incbin'd into a named .rodata section.
- * kernel/user.c registers them in VFS at exec_space_init time.
+ * uts/os/user/user.c registers them in VFS at exec_space_init time.
  *
  * Going forward, prefer adding new selftests to cmd/test.c rather
  * than creating new top-level ELFs -- KFS_DIRENTS caps /usr/bin at
- * 14 files, and each new ELF burns kernel image space via incbin.
+ * 26 files, and each new ELF burns kernel image space via incbin.
  */
 
 	.section ".rodata.ps_blob","a",%progbits

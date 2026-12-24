@@ -1,5 +1,5 @@
 /*
- * arch/aarch64/vectors.S -- AArch64 EL1 exception vector table
+ * uts/aarch64/vectors.S -- AArch64 EL1 exception vector table
  * ============================================================
  *
  * What this file is
@@ -46,7 +46,7 @@
  *   [0x100..0x110)  elr_el1, spsr_el1          (return PC + saved PSTATE)
  *   [0x110..0x120)  esr_el1, far_el1           (syndrome + fault address)
  *
- * Matches `struct trap_frame` in include/kappara/trap.h.
+ * Matches `struct trap_frame` in include/kappara/arch/trap.h.
  *
  * Macros
  * ------

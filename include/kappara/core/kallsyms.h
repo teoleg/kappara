@@ -1,5 +1,5 @@
 /*
- * include/kappara/kallsyms.h -- kernel symbol table + backtrace
+ * include/kappara/core/kallsyms.h -- kernel symbol table + backtrace
  *
  * After link, a post-build pass runs `nm` on the kernel ELF and
  * emits a sorted table of every text symbol's (address, name).

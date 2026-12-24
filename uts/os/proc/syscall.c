@@ -1,11 +1,11 @@
 /*
- * kernel/syscall.c -- syscall table + dispatcher
+ * uts/os/proc/syscall.c -- syscall table + dispatcher
  * ==============================================
  *
  * What this file is
  * -----------------
  * The portable middle of the syscall path.  Architecture-specific
- * trap dispatchers (arch/aarch64/trap.c, arch/arm/trap.c) decode
+ * trap dispatchers (uts/aarch64/trap.c, uts/aarch64/trap.c) decode
  * their saved trap frame, pull the syscall number and arguments
  * out of the right registers, and call syscall_dispatch().  This
  * file owns the table that maps numbers to handler functions and
@@ -507,7 +507,7 @@ static long sys_execve(long a0, long a1, long a2, long a3, long a4, long a5)
 
 /*
  * SYS_sigreturn is intentionally NOT in this table.  It needs to
- * mutate the trap frame in place, so arch/aarch64/trap.c special-
+ * mutate the trap frame in place, so uts/aarch64/trap.c special-
  * cases it before reaching the generic dispatch path.  Putting a
  * stub here would silently shadow the real handler.
  */

@@ -1,30 +1,31 @@
 /*
- * kernel/sched.c -- round-robin kernel-thread scheduler
- * =====================================================
+ * uts/os/proc/sched.c -- thread scheduler: priorities, one queue set per CPU
+ * =========================================================================
  *
  * What this file is
  * -----------------
- * The portable scheduler.  Knows about threads, the ready queue, and
+ * The portable scheduler.  Knows about threads, the dispatch queues, and
  * cooperative + preemptive yields.  Knows nothing about timers,
  * interrupts, or CPU-specific register layouts -- that all lives in
- * the arch tree (timer driver + context_switch in arch/aarch64/).
+ * the arch tree (timer driver + context_switch in uts/aarch64/).
  *
- * One ready queue, FIFO, no priorities (yet)
- * ------------------------------------------
+ * 64 priorities, one FIFO queue for each, per CPU
+ * -----------------------------------------------
+ * The next thread is the first one in the highest priority that has any.
+ * A bitmap of the priorities in use finds it in one step.  Threads of the
+ * same priority take turns:
  *
- *     ready_head -> A -> B -> C -> NULL <- ready_tail
- *
- *     cur = M   (whoever's currently running)
+ *     queue of one priority:  A -> B -> C      cur = M
  *
  *     M calls kthread_yield():
- *        next = ready_pop()      ; next = A,   ready = B->C->NULL
- *        ready_push(M)           ; ready = B->C->M->NULL
- *        cur = A
+ *        M goes to the end of its queue:  A -> B -> C -> M
+ *        A is taken from the front:       B -> C -> M,  cur = A
  *        context_switch(&M->sp, A->sp)
  *
- *     A runs.  Eventually it yields and round-robin continues:
- *
- *        B->C->M->A->B->C->M->A->...
+ * Kernel threads keep a fixed priority (SCLASS_SYS).  User threads age
+ * (SCLASS_TS): one that uses up its quantum of 5 ticks loses priority, and
+ * one that wakes up after waiting gets it back, so programs that wait for
+ * keys or packets are served before those that only compute.
  *
  * Per-thread state
  * ----------------
@@ -34,7 +35,7 @@
  *       const char *name;  // for diagnostics
  *       unsigned tid;
  *       enum   state;      // READY / RUNNING / BLOCKED
- *       struct kthread *next;  // ready-queue link
+ *       struct kthread *next;  // dispatch-queue link
  *   };
  *
  * Each thread gets one 4 KB page (carved from pmm) for its kernel
@@ -75,7 +76,7 @@
  *                       +-----------+
  *
  * After context_switch's ldp's, x19 holds fn, x20 holds arg, and the
- * `ret` jumps to thread_trampoline (arch/aarch64/switch.S) which
+ * `ret` jumps to thread_trampoline (uts/aarch64/switch.S) which
  * unmasks IRQs and tail-calls fn(arg).
  */
 
@@ -1189,7 +1190,7 @@ void sched_tick(void)
 
 /*
  * Per-secondary-CPU scheduler bring-up.  Called from secondary_main
- * (kernel/main.c) once the core is in EL1 with MMU on and VBAR_EL1
+ * (uts/os/main.c) once the core is in EL1 with MMU on and VBAR_EL1
  * installed.
  *
  * The current execution context (running on the stack allocated by

@@ -6,11 +6,10 @@
  *            SYN-ACK -> ACK -> ESTABLISHED + T_CONN_CON), plus the
  *            symmetric passive path (BOUND -> SYN_RECEIVED ->
  *            ESTABLISHED) so we can self-test the full handshake
- *            against ourselves over lo0.  No accept queue yet --
- *            a "bound" tcb acts as a single-connection listener
- *            and morphs into the established connection on first
- *            SYN.  T1d will split LISTEN from accepted connections
- *            via a proper accept queue.
+ *            against ourselves over lo0.  A
+ *            "bound" tcb serves one connection and becomes it on
+ *            the first SYN.  A server uses LISTEN instead (T1d),
+ *            which queues up to 8 connections to be accepted.
  * Phase T1c: data send/recv (T_TCP_DATA_REQ / _IND) with in-order
  *            sequence/ack tracking.  Out-of-order segments are
  *            dropped; T1f's reorder buffer + retransmit lights up

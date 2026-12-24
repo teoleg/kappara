@@ -1,5 +1,5 @@
 /*
- * include/kappara/proc.h -- procfs (Linux-flavored introspection over STREAMS)
+ * include/kappara/fs/proc.h -- procfs (Linux-flavored introspection over STREAMS)
  *
  * /proc on kappara is not its own filesystem -- it's a directory of
  * STREAMS chrdevs, each one a tiny read-only driver whose

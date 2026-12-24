@@ -1,5 +1,5 @@
 /*
- * include/kappara/fbcon.h -- framebuffer console "tee" entry points
+ * include/kappara/io/fbcon.h -- framebuffer console "tee" entry points
  *
  * The /dev/fbcon STREAMS driver is the user-facing way to write to
  * the framebuffer.  This header exposes a smaller back door used by

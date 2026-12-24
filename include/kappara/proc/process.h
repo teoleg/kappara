@@ -91,7 +91,7 @@ struct process {
 
 /*
  * The bootstrap process all kthreads belong to until R1c2 lands a
- * real execve.  Defined in kernel/process.c; init_vm_map points at
+ * real execve.  Defined in uts/os/proc/process.c; init_vm_map points at
  * the boot l0_table.
  */
 extern struct process init_process;

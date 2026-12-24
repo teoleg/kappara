@@ -1,5 +1,5 @@
 /*
- * include/kappara/font8x8.h -- 8x8 ASCII font data
+ * include/kappara/arch/font8x8.h -- 8x8 ASCII font data
  *
  * One byte per row, eight rows per glyph, bit 0 = leftmost pixel.
  * Indexed by ASCII code; entries outside 0x20..0x7E are all-zero

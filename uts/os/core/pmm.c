@@ -1,5 +1,5 @@
 /*
- * kernel/pmm.c -- physical page allocator
+ * uts/os/core/pmm.c -- physical page allocator
  * =======================================
  *
  * What this file is
@@ -37,7 +37,7 @@
  *     [align_up(__kernel_end, 4K)  ..  align_down(end, 4K))
  *
  * and frees it.  __kernel_end comes from the linker script, just
- * past BSS and rounded up to a page.  The caller (kernel/main.c)
+ * past BSS and rounded up to a page.  The caller (uts/os/main.c)
  * picks `end` so that two things stay out of the freelist:
  *
  *   - the SoC peripheral window (0x3F000000 on Pi 3, 0xFE000000 on

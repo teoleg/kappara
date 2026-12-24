@@ -1,10 +1,9 @@
 /*
- * kernel/io/bdevsw.c -- block-device switch
+ * uts/os/io/bdevsw.c -- block-device switch
  *
  * Trivial parallel to cdevsw.c: 16-entry table, register + lookup.
  * Real I/O dispatch happens in the buffer cache (buf.c) which calls
- * into bdev_entry::read_block / ::write_block as cache misses
- * happen.
+ * bdev_entry::d_strategy for both reads and writes.
  *
  * Phase S1.
  */

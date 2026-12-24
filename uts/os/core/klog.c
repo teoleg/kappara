@@ -1,5 +1,5 @@
 /*
- * kernel/klog.c -- kernel log ring buffer
+ * uts/os/core/klog.c -- kernel log ring buffer
  * =======================================
  *
  * A small RAM-resident buffer that holds every byte kprintf has
@@ -8,7 +8,7 @@
  *
  *      kprintf("foo")
  *          |
- *          v   (kernel/printk.c)
+ *          v   (uts/os/core/printk.c)
  *     for each byte:
  *         uart_putc(b)     -- immediate, to PL011 TX
  *         klog_putc(b)     -- linger here for later replay

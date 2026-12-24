@@ -1,5 +1,5 @@
 /*
- * include/kappara/blkdev.h -- block device handle (SVR4-style)
+ * include/kappara/fs/blkdev.h -- block device handle (SVR4-style)
  *
  * `struct block_device` is the high-level handle filesystems carry
  * around: a name + size + dev_t.  Actual I/O goes through the

@@ -1,5 +1,5 @@
 /*
- * kernel/tty.c -- multi-minor TTY (virtual console) driver
+ * uts/os/io/tty.c -- multi-minor TTY (virtual console) driver
  *
  * Phase 3 of the virtual-console roadmap.  See kappara/io/tty.h for
  * the big picture and what's deferred.
@@ -20,9 +20,8 @@
  * `tty_switch(minor)` clears the host terminal and replays the cell
  * buffer as ANSI.
  *
- * The read side isn't wired yet -- nothing pushes bytes UP into the
- * stream because UART rx still feeds `console_active` directly.
- * Phase 6 (multi-shell spawn) is where that becomes a real path.
+ * Keys go the other way: they are sent up the stream of the active
+ * minor with putnext on its driver read queue.
  */
 
 #include <stdint.h>

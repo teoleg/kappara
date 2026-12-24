@@ -1,5 +1,5 @@
 /*
- * include/kappara/klog.h -- kernel log ring buffer
+ * include/kappara/core/klog.h -- kernel log ring buffer
  *
  * kprintf tees every byte it emits into klog_buf via klog_putc, so
  * the boot log lives in RAM after the bytes have scrolled off the

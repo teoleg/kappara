@@ -1,5 +1,5 @@
 /*
- * kernel/io/buf.c -- block-IO buffer cache
+ * uts/os/io/buf.c -- block-IO buffer cache
  *
  * SVR4 verbs: getblk / brelse / bread / bwrite / bdwrite.  See
  * include/kappara/fs/buf.h for the API + flag set.
@@ -8,8 +8,8 @@
  *
  * Data structures:
  *   - bufs[BUF_POOL_SIZE]: pool of struct buf headers
- *     allocated at buf_init time.  Each carries a 4 KiB data page
- *     pulled from pmm.
+ *     set up at buf_init time.  Each carries one 512-byte block
+ *     from kmalloc.
  *   - hash[BUF_HASH_BUCKETS]: bucket-per-hash chain.  Hash is
  *     dev * 31 + blkno, masked to BUF_HASH_BUCKETS-1.
  *   - lru: doubly-linked list of buffers NOT currently B_BUSY.

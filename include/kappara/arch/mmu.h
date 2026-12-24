@@ -1,10 +1,10 @@
 /*
- * include/kappara/mmu.h -- MMU bring-up entry point
+ * include/kappara/arch/mmu.h -- MMU bring-up entry point
  *
  * After mmu_init() the CPU is translating every address through the
  * identity-mapped page tables and has its caches on.  Until then,
  * the kernel runs uncached on raw physical addresses.  See
- * arch/aarch64/mmu.c for the page-table tree and attribute encoding.
+ * uts/aarch64/mmu.c for the page-table tree and attribute encoding.
  */
 #ifndef KAPPARA_MMU_H
 #define KAPPARA_MMU_H
@@ -48,8 +48,8 @@ unsigned long mmu_boot_l0_phys(void);
  *   ... swap back ...
  *   mmu_vmap_destroy(&vm);                 // free pages
  *
- * Defined in arch/aarch64/mmu.c; struct vm_map's storage for L0/L1/L2
- * physical addresses lives in include/kappara/process.h. */
+ * Defined in uts/aarch64/mmu.c; struct vm_map's storage for L0/L1/L2
+ * physical addresses lives in include/kappara/proc/process.h. */
 struct vm_map;	/* fwd; defined in kappara/process.h */
 int  mmu_vmap_create     (struct vm_map *vm);
 void mmu_vmap_destroy    (struct vm_map *vm);

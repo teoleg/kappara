@@ -1,5 +1,5 @@
 /*
- * include/kappara/user.h -- AArch64 userspace bring-up
+ * include/kappara/proc/user.h -- AArch64 userspace bring-up
  *
  * Tiny first-cut user mode: one 2 MB region remapped to be EL0-RW
  * via mmu_map_user_2mb, populated with a hand-coded user program
@@ -15,11 +15,11 @@
  *                  re-enters via svc.
  *
  *   exec_space_init -- map the exec VA windows (0x20000000 code,
- *                  0x20200000 stack) and register /bin blobs in VFS.
+ *                  0x21000000 stack) and register /bin blobs in VFS.
  *                  Called from kmain after user_init.
  *
  *   sys_execve_impl -- kernel-side execve: load an ELF from VFS,
- *                  copy segments into exec_storage, spawn a new
+ *                  copy segments into fresh pages, spawn a new
  *                  kthread that ertes into the ELF entry point.
  *                  Returns the new tid, or -1 on error.
  */

@@ -1,26 +1,16 @@
 /*
- * include/kappara/ipi.h -- inter-processor interrupts (BCM2836 mailbox)
+ * include/kappara/arch/ipi.h -- inter-processor interrupts (GIC SGI 0)
  *
  * What this is
  * ------------
- * Four cores, four mailboxes per core, four pending bits in each
- * core's local IRQ_SOURCE.  Writing to a peer's mailbox-0-set
- * register raises an IRQ on that peer (if the peer enabled mailbox 0
- * in its MBOX_IRQ_CTL).  That's all an IPI is here: a kick to wake
- * the target from WFI so it re-enters the dispatcher.
+ * A kick from one core to another: it wakes the target from WFI so that
+ * it looks at its dispatch queue again.  On the GIC that is a
+ * software-generated interrupt (SGI), sent by uts/virt/ipi.c.
  *
- * We don't (yet) encode a reason in mailbox payload bits.  The IPI
- * IS the reason: "look at your runqueue, somebody might have parked
- * work on it, or you should re-check whether you can steal."  The
- * scheduler already does the right thing on return from idle.
- *
- * Pi 4 / GIC port note
- * --------------------
- * The Pi 4 has a real GICv2; IPIs there are SGIs (software-generated
- * interrupts) instead of mailbox writes.  The API (ipi_send /
- * ipi_handle / ipi_init_this_cpu) is shaped to be portable so the
- * BCM2836 backend can be swapped for a GIC backend without touching
- * the scheduler.
+ * It carries no reason.  The IPI IS the reason: "look at your runqueue,
+ * somebody might have parked work on it, or you should re-check whether
+ * you can steal."  The scheduler already does the right thing on return
+ * from idle.
  */
 #ifndef KAPPARA_IPI_H
 #define KAPPARA_IPI_H

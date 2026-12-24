@@ -1,5 +1,5 @@
 /*
- * arch/aarch64/platform/virt.h -- QEMU `virt` machine layout
+ * uts/aarch64/platform/virt.h -- QEMU `virt` machine layout
  *
  * The virt machine is QEMU's generic aarch64 virtual board: GIC v2,
  * PL011 UART, virtio-mmio bus, PSCI for SMP, no firmware mailbox or

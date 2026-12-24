@@ -1,5 +1,5 @@
 /*
- * arch/aarch64/mmu.c -- AArch64 stage-1 MMU bring-up
+ * uts/aarch64/mmu.c -- AArch64 stage-1 MMU bring-up
  * ==================================================
  *
  * What this file is

@@ -1108,8 +1108,8 @@ For an active opener the negotiation happens in the SYN_SENT
 handler when the SYN-ACK arrives.  For a passive opener the
 peer's MSS is stashed in `pending_q[].peer_mss` at SYN time, and
 `tcp_accept_into` consumes it when the user `T_CONN_RES`s.  The
-helper also resets `cwnd = 2 * mss` (RFC 5681 IW) so a
-1460-byte MSS doesn't keep the old 1072-byte initial window.
+helper also sets `cwnd` to the initial window for that MSS
+(`tcp_rfc6928_iw`, RFC 6928).
 
 T1m window scale (RFC 7323 sec 2).  Adds the 3-byte WSCALE option
 (`kind=3, len=3, shift`) alongside MSS on SYN segments.  Total

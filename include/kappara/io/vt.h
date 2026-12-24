@@ -1,5 +1,5 @@
 /*
- * include/kappara/vt.h -- VT100/ANSI terminal emulator
+ * include/kappara/io/vt.h -- VT100/ANSI terminal emulator
  *
  * A self-contained terminal emulator with per-VT cell-buffer state.
  * Takes a stream of bytes from a user program (writes to /dev/ttyN)

@@ -1,5 +1,5 @@
 /*
- * kernel/ftrace.c -- per-CPU function tracer (cyg-profile based)
+ * uts/os/core/ftrace.c -- per-CPU function tracer (cyg-profile based)
  * ==============================================================
  *
  * See include/kappara/core/ftrace.h for the contract.  This TU is always

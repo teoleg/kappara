@@ -1,5 +1,5 @@
 /*
- * kernel/kfs.c -- mount / mkimage for the v2 kappara filesystem
+ * uts/os/fs/kfs.c -- mount / mkimage for the v2 kappara filesystem
  * =============================================================
  *
  * See include/kappara/fs/kfs.h for the on-disk layout.  This file:

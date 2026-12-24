@@ -1,5 +1,5 @@
 /*
- * kernel/cdevsw.c -- SVR4 character-device switch
+ * uts/os/io/cdevsw.c -- SVR4 character-device switch
  *
  * Tiny fixed-size table indexed by major.  Drivers register at boot
  * via cdev_register; the VFS open path calls cdev_lookup to find

@@ -1,5 +1,5 @@
 /*
- * kernel/uaccess.c -- bounds-checked copy between user and kernel
+ * uts/os/core/uaccess.c -- bounds-checked copy between user and kernel
  * ===============================================================
  *
  * See include/kappara/core/uaccess.h for the contract.  This file is
@@ -37,13 +37,11 @@
 #include "kappara/core/uaccess.h"
 
 /*
- * Recognised user windows.  Keep in sync with kernel/user.c.
- *
- *   init window  0x10000000 .. 0x10200000  (2 MB: code + spawn stacks)
- *   exec window  0x20000000 .. 0x20400000  (4 MB: 2 MB code + 2 MB stack)
- *
- * When we grow to per-process page tables this becomes a per-task
- * range check; for now two static windows is correct.
+ * The address ranges a user program may pass to the kernel: init, then
+ * code + stack + heap of a program, its anonymous mmaps, the dynamic
+ * linker, libc.so and dlopen'd libraries.  Keep in sync with
+ * uts/os/user/user.c.  Every process has its own page tables, but all
+ * use the same ranges, so one fixed list is enough.
  */
 #define USER_VA		0x10000000UL
 /* DYNAMIC.md + INDIE.md windows -- keep in sync with

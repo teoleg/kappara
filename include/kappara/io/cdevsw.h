@@ -1,5 +1,5 @@
 /*
- * include/kappara/cdevsw.h -- SVR4-style character-device switch
+ * include/kappara/io/cdevsw.h -- SVR4-style character-device switch
  *
  * In System V Unix, character drivers don't hang their entry points
  * off the inode the way Linux does.  Instead the kernel keeps a

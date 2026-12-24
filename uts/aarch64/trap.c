@@ -1,10 +1,10 @@
 /*
- * arch/aarch64/trap.c -- AArch64 exception dispatch
+ * uts/aarch64/trap.c -- AArch64 exception dispatch
  * =================================================
  *
  * What this file is
  * -----------------
- * The C side of the exception path.  arch/aarch64/vectors.S has just
+ * The C side of the exception path.  uts/aarch64/vectors.S has just
  * saved a 288-byte struct trap_frame on the kernel stack and called
  * trap_dispatch(tf, vec_id).  This file decides whether it's an IRQ
  * (route to irq_dispatch in the timer driver) or a synchronous fault

@@ -1,7 +1,7 @@
 /*
- * include/kappara/printk.h -- kernel printf + panic
+ * include/kappara/core/printk.h -- kernel printf + panic
  *
- * Freestanding implementation lives in kernel/printk.c; see the file
+ * Freestanding implementation lives in uts/os/core/printk.c; see the file
  * header there for the supported format directives.
  */
 #ifndef KAPPARA_PRINTK_H

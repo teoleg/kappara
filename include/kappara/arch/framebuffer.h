@@ -1,5 +1,5 @@
 /*
- * include/kappara/framebuffer.h -- framebuffer / monitor output
+ * include/kappara/arch/framebuffer.h -- framebuffer / monitor output
  *
  * Allocates a linear framebuffer through the VideoCore GPU mailbox
  * and exposes it as a flat pixel array.  Works on:

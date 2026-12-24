@@ -2,7 +2,7 @@
 #define LIBC_INTERNAL_H
 #include <sys/types.h>
 
-/* Syscall numbers — must match include/kappara/syscall.h */
+/* Syscall numbers — must match include/kappara/abi/syscall.h */
 #define __NR_getpid      1
 #define __NR_open        3
 #define __NR_close       4

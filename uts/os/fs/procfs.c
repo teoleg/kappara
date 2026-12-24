@@ -1,5 +1,5 @@
 /*
- * kernel/proc.c -- procfs STREAMS chrdevs for introspection
+ * uts/os/fs/procfs.c -- procfs STREAMS chrdevs for introspection
  * =========================================================
  *
  * Each /proc entry is a STREAMS driver with a single trick: its
@@ -391,7 +391,7 @@ static int proc_stream_qopen(queue_t *q)
  * One row per CPU: id, idle/busy, current dispatch-queue depth, and
  * the name of the thread that CPU is currently running.  Useful for
  * observing the push-side load balancer (`sched_get_cpu_info` in
- * kernel/sched.c) and noticing if one CPU is doing all the work.
+ * uts/os/proc/sched.c) and noticing if one CPU is doing all the work.
  *
  * Snapshots are unlocked single-word reads -- a sample may be stale
  * by one instruction, which is fine for a diagnostic dump.

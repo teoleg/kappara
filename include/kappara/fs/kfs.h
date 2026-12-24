@@ -12,12 +12,12 @@
  *   block 2   root dirent table   up to KFS_DIRENTS entries
  *   block 3.. data + subdir dirent tables
  *
- *   each dirent (36 bytes):
- *     char     name[24];
+ *   each dirent (19 bytes):
+ *     char     name[11];      // up to 10 letters and a NUL
  *     uint32_t start_block;   // file: first data block
  *                             // dir:  the subdir's own dirent table
+ *                             // the top bit is set for a directory
  *     uint32_t size_bytes;
- *     uint32_t type;          // KFS_TYPE_FILE / KFS_TYPE_DIR
  *
  * v2 vs v1
  * --------
@@ -90,7 +90,7 @@ static inline int kfs_de_isdir(const struct kfs_dirent *e)
 
 /* Each file is given a fixed number of contiguous blocks at mkimage
  * time so it has room to grow when written.  Real on-disk filesystems
- * use a free-block bitmap + indirect blocks; we cheat.  32 blocks =
+ * use a free-block bitmap + indirect blocks; we cheat.  64 blocks =
  * 32 KB per file -- bumped from 16 KB when cmd/test consolidated
  * all selftests into one ~20 KB binary. */
 #define KFS_BLOCKS_PER_FILE	64

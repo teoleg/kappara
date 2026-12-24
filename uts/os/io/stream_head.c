@@ -1,5 +1,5 @@
 /*
- * kernel/stream_head.c -- STREAMS stream head, modules, drivers
+ * uts/os/io/stream_head.c -- STREAMS stream head, modules, drivers
  * =============================================================
  *
  * What's in here
@@ -13,7 +13,7 @@
  *     the inode's dev_t to look up cdevsw[MAJOR(rdev)], finds the
  *     driver's streamtab there, and builds a head + driver queue
  *     stack -- pure SVR4 cdevsw, not Linux's "f_ops on every inode."
- *     The VFS (kernel/vfs.c) owns the fd table; this file owns the
+ *     The VFS (uts/os/fs/vfs.c) owns the fd table; this file owns the
  *     per-stream state under file->f_private.
  *
  *   * streams_head_init: at boot, register the demo modules/drivers
@@ -1938,7 +1938,7 @@ static struct streamtab klog_streamtab = {
 
 /* ---- Boot-time registration ------------------------------------------ */
 
-/* Defined in arch/aarch64/fbcon.c; not present on ARMv7 (no framebuffer yet).
+/* Defined in uts/virt/fbcon.c; not present on ARMv7 (no framebuffer yet).
  * Conditional on __aarch64__ so the ARMv7 build links cleanly. */
 #ifdef __aarch64__
 extern struct streamtab fbcon_streamtab;

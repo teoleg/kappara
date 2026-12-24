@@ -1,5 +1,5 @@
 /*
- * include/kappara/termios.h -- SVR4-flavored termios
+ * include/kappara/io/termios.h -- SVR4-flavored termios
  *
  * POSIX terminal-attribute struct used by the ldterm STREAMS module
  * and TCGETA/TCSETA ioctls.  The struct layout matches the historic

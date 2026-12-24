@@ -1,5 +1,5 @@
 /*
- * kernel/vt.c -- VT100/ANSI terminal emulator
+ * uts/os/io/vt.c -- VT100/ANSI terminal emulator
  *
  * The byte-stream-clean state machine described in the header.
  * Drives an 80x24 (struct vt_cell) grid.  No allocations, no locks,

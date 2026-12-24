@@ -1,9 +1,7 @@
 /*
- * include/kappara/arch/gic.h -- GIC v2 driver API (virt target)
+ * include/kappara/arch/gic.h -- GIC v3 interrupt controller, driver API
  *
- * Lives behind ARCH=virt; raspi3b uses the BCM2836 local-peripheral
- * block instead and never includes this.  Anyone touching IRQs on
- * virt -- the timer, the IPI backend, virtio probe -- goes through
+ * Anyone touching IRQs -- the timer, the IPI backend, virtio probe -- goes through
  * here so the GIC programming details don't leak.
  */
 

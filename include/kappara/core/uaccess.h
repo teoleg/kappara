@@ -1,5 +1,5 @@
 /*
- * include/kappara/uaccess.h -- user/kernel pointer safety helpers
+ * include/kappara/core/uaccess.h -- user/kernel pointer safety helpers
  *
  * Before this layer existed, a syscall like sys_log(ptr) would just
  * kprintf("%s", ptr) -- the kernel ran at EL1 with full TTBR0 access
@@ -9,10 +9,8 @@
  *
  * This header gives the kernel a way to say "this pointer came from
  * user mode, refuse it unless it points inside the user-accessible
- * window".  Today that window is the single 2 MB user region
- * (USER_VA .. USER_VA + USER_SIZE) we map in kernel/user.c; when we
- * grow to per-process address spaces this will become a per-task
- * predicate.
+ * windows".  Those are the fixed ranges for code, stack, heap, mmap
+ * and shared libraries listed in uts/os/core/uaccess.c.
  *
  *   syscall_from_user   set by the arch trap dispatcher (1 on SVC
  *                       from EL0/USR, 0 on SVC from EL1/SVC).

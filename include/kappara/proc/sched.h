@@ -1,9 +1,10 @@
 /*
  * include/kappara/proc/sched.h -- kernel thread + scheduler API
  *
- * kappara's threading model is intentionally tiny:
+ * kappara's threading model:
  *
- *   * One global ready queue, round-robin, no priorities yet.
+ *   * Each CPU has a queue for each of the 64 priorities; the highest one
+ *     that has a thread runs first, equals take turns.
  *   * One per-thread 4 KB kernel stack (allocated by pmm).
  *   * Cooperative kthread_yield() + preemptive sched_tick() (called
  *     from the timer IRQ handler) both end up doing the same thing.
@@ -255,7 +256,7 @@ struct kthread {
 	int            t_exit_status;
 	/* Per-thread open files.  Each entry is either NULL or a
 	 * struct file * whose f_refs counts how many fd slots (across
-	 * all threads) still point at it.  See kernel/vfs.c. */
+	 * all threads) still point at it.  See uts/os/fs/vfs.c. */
 	struct file   *fdt[KT_FD_MAX];
 };
 

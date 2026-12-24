@@ -1,5 +1,5 @@
 /*
- * kernel/ldterm.c -- SVR4 line discipline (ldterm STREAMS module)
+ * uts/os/io/ldterm.c -- SVR4 line discipline (ldterm STREAMS module)
  *
  * Pushed onto a tty stream stack via I_PUSH "ldterm".  Below the
  * stream head, above the tty driver.  Handles the four pieces of

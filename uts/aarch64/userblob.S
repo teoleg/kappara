@@ -1,5 +1,5 @@
 /*
- * arch/aarch64/userblob.S -- embed the linked user binary
+ * uts/aarch64/userblob.S -- embed the linked user binary
  *
  * .incbin sucks the raw bytes of build/user/init.bin into the kernel
  * image, bracketed by two global symbols the C side can use:
@@ -7,7 +7,7 @@
  *   user_blob_start
  *   user_blob_end
  *
- * kernel/user.c copies (user_blob_end - user_blob_start) bytes into
+ * uts/os/user/user.c copies (user_blob_end - user_blob_start) bytes into
  * the 2 MB user_storage region at user_init time.  The bytes start
  * with _start (linker.ld forces .text._start first), so the entry
  * point is just USER_VA + 0.

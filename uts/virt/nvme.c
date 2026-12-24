@@ -16,7 +16,7 @@
  *   7. Identify Controller (CNS=1).
  *   8. Identify Namespace (CNS=0, NSID=1).
  *   9. Create I/O CQ (admin opc 0x05), Create I/O SQ (admin opc 0x01).
- *  10. Register a struct block_device whose bd_read/bd_write submit
+ *  10. Register a block device whose d_strategy (nvme_strategy) submits
  *      NVM Read (0x02) / Write (0x01) and poll.
  *
  * QEMU testing:  -device nvme,drive=hd,serial=foo -drive id=hd,...
@@ -26,7 +26,7 @@
  * on -- not the vendor ID.
  *
  * Limitations on purpose (Stage F scope):
- *   - PRP1 only.  bd_read/write transfer 512 B, well under 4 KB, so
+ *   - PRP1 only.  Transfers are 512 B, well under 4 KB, so
  *     the buffer never straddles a page boundary -> PRP2 unused.
  *   - LBA size is read from the namespace but the block_device
  *     adapter only exposes 512 B.  If the namespace is 4 KB

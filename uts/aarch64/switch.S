@@ -1,5 +1,5 @@
 /*
- * arch/aarch64/switch.S -- AArch64 kernel thread context switch
+ * uts/aarch64/switch.S -- AArch64 kernel thread context switch
  * =============================================================
  *
  * What this file is

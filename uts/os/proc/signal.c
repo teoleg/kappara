@@ -1,5 +1,5 @@
 /*
- * kernel/signal.c -- DEC/BSD-style reliable signal delivery
+ * uts/os/proc/signal.c -- DEC/BSD-style reliable signal delivery
  *
  * Bottom layer (sys_kill + pending bitmap + check_signals at trap
  * return): unchanged in shape since the first signal commit.  This
@@ -20,7 +20,7 @@
  *                            SYS_sigreturn.
  *
  * The trampoline lives inside the sigframe itself.  The user binary's
- * 2 MB region is mapped RWX (see arch/aarch64/mmu.c) so executing
+ * 2 MB region is mapped RWX (see uts/aarch64/mmu.c) so executing
  * stack-resident instructions is legal here -- not portable, but for
  * a learning OS without a vDSO it keeps the design self-contained.
  * One DC CVAU + IC IVAU + DSB + ISB per frame keeps real hardware

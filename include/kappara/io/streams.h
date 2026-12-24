@@ -1,5 +1,5 @@
 /*
- * include/kappara/streams.h -- SVR4-style STREAMS framework
+ * include/kappara/io/streams.h -- SVR4-style STREAMS framework
  * =========================================================
  *
  * This is the first piece of the STREAMS subsystem.  The names and

@@ -1,5 +1,5 @@
 /*
- * kernel/kallsyms.c -- symbol lookup + frame-pointer backtrace
+ * uts/os/core/kallsyms.c -- symbol lookup + frame-pointer backtrace
  *
  * The symbol table lives in the .kallsyms section, populated by
  * tools/gen_kallsyms.sh after the first link.  Format is documented

@@ -1,6 +1,6 @@
 /*
- * kernel/string.c -- byte-wise mem* helpers
- * =========================================
+ * uts/os/core/string.c -- kmemset, kmemcpy and friends
+ * ================================================
  *
  * kmemset and kmemcpy work 8 bytes at a time when everything is aligned,
  * which page zeroing and page copies always are, and by the byte otherwise.

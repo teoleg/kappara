@@ -1,5 +1,5 @@
 /*
- * kernel/process.c -- Unix process bookkeeping
+ * uts/os/proc/process.c -- Unix process bookkeeping
  *
  * Phase R1 chunk 1.  See include/kappara/proc/process.h for the bigger
  * picture; this file implements:

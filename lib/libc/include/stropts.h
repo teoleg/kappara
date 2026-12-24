@@ -19,7 +19,7 @@ struct strbuf {
 
 #define RS_HIPRI	0x01	/* high-priority message flag */
 
-/* STREAMS ioctl commands -- must match include/kappara/stream_head.h. */
+/* STREAMS ioctl commands -- must match include/kappara/io/stream_head.h. */
 #define I_PUSH		1	/* arg = const char *modname */
 #define I_POP		2	/* arg = 0                   */
 #define I_LIST		3	/* arg = char* buffer        */

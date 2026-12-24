@@ -17,9 +17,7 @@
  *   E4  RX kthread: ena_rx_poll_one drains one RX CQ entry per call,
  *       dc ivac on both the CQ entry and the data buffer before reading;
  *       ena_rx_repost refills the slot.  ena_rx_thread yields when idle.
- *   E5  DHCP client: raw-Ethernet DISCOVER→OFFER→REQUEST→ACK state machine
- *       spin-polling the ENA RX CQ directly (no IRQ, no kthread yet).
- *       10-second timeout; no fallback on Graviton (no slirp).
+ *   E5  Was a DHCP client.  cmd/dhcpagent.c does that now, for every card.
  *   E6  STREAMS personality: ena_streamtab (ena_wq_putp / ena_rq_putp /
  *       ena_qopen).  Write side prepends Ethernet header, calls ena_eth_tx.
  *       Read side is a pass-through putnext.

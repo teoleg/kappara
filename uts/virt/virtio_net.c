@@ -4,11 +4,9 @@
  * Phase 2 of the road to telnet-from-anywhere: bring up eth0 on the
  * QEMU virt machine so IP has an interface other than lo0.
  *
- * This commit lands the virtio-mmio probe + ring bring-up + RX/TX
- * plumbing.  The IP integration (ip_attach_stream'ing eth0 under
- * /dev/ip so packets actually route) is the next commit -- once the
- * MMIO + ring path is proven solid against QEMU's virtio-net model,
- * the streamtab/I_LINK wiring follows the slip0 shape exactly.
+ * It finds the card on the virtio-mmio bus, sets up the receive and
+ * transmit rings, and links eth0 under IP (wire_eth0_into_ip), so that
+ * packets are routed to it.
  *
  * Layout (virtio v1.1 + virtio-mmio v2):
  *

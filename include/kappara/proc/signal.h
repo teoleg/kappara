@@ -1,5 +1,5 @@
 /*
- * include/kappara/signal.h -- BSD/DEC-style signals with POSIX numbering
+ * include/kappara/proc/signal.h -- BSD/DEC-style signals with POSIX numbering
  *
  * Numbering matches the POSIX/Linux convention so anything we ever
  * port can rely on the usual SIGTERM=15, SIGKILL=9, ...  layout.
@@ -128,11 +128,11 @@ long sys_sigsuspend_impl(uint32_t mask);
 /* sys_wait: block until tid has exited (or return immediately if the
  * tid is already gone).  Returns 0 on a clean observation, -1 if tid
  * is malformed or the wait was interrupted by a fatal signal.  Lives
- * in kernel/signal.c next to the other thread-state syscalls. */
+ * in uts/os/proc/signal.c next to the other thread-state syscalls. */
 long sys_wait_impl(int tid);
 
 /* SVR4 session / pgrp + controlling-tty foreground group.  See
- * sys_setpgid_impl and friends in kernel/signal.c for the bodies. */
+ * sys_setpgid_impl and friends in uts/os/proc/signal.c for the bodies. */
 long sys_setpgid_impl(int pid, int pgid);
 long sys_getpgrp_impl(void);
 long sys_setsid_impl(void);

@@ -1,5 +1,5 @@
 /*
- * kernel/user.c -- AArch64 EL0 userspace, first cut
+ * uts/os/user/user.c -- AArch64 EL0 userspace, first cut
  * =================================================
  *
  * What this file is
@@ -114,7 +114,7 @@ static unsigned char user_storage[USER_SIZE];
 
 /*
  * The user init binary, embedded into the kernel image by
- * arch/aarch64/userblob.S via .incbin "build/user/init.bin".  The
+ * uts/aarch64/userblob.S via .incbin "build/user/init.bin".  The
  * sources live in user/, the build rules in Makefile.  Bytes start
  * with _start (linker.ld in user/ forces .text._start first), so
  * entry is USER_VA + 0.
@@ -383,20 +383,18 @@ void sys_exit_impl(int status)
  * Exec address space and ELF loader
  * =========================================================================
  *
- * A second pair of 2 MB windows lets exec'd programs live separately from
- * init without per-process page tables.  Layout:
+ * Every program runs at the same addresses, in page tables of its own:
  *
- *   0x20000000 .. 0x20200000   EXEC_VA       code + data (exec_storage)
- *   0x20200000 .. 0x20400000   EXEC_STACK_VA stack backing (exec_stack_storage)
+ *   0x20000000   EXEC_VA        code + data, 16 MB
+ *   0x21000000   EXEC_STACK_VA  stack, 2 MB, grows down from EXEC_STACK_TOP
+ *   0x21200000   EXEC_HEAP_VA   heap, 4 MB, grows up with sys_brk
  *
- * Both windows are mapped once at exec_space_init time and reused for every
- * exec call (only one exec'd process at a time; the shell waits with
- * sys_wait before accepting the next command).
+ * "R6" below says how the memory behind them is managed.
  *
  * Blob file ops
  * -------------
  * /bin programs are NOT stored on the kfs ramdisk -- they're ELF files
- * incbin'd into the kernel image itself (arch/aarch64/helloblob.S) and
+ * incbin'd into the kernel image itself (uts/aarch64/helloblob.S) and
  * registered in the VFS as read-only blob inodes.  No ramdisk
  * block-size constraints, no bitmap management.
  *

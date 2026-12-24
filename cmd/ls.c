@@ -3,9 +3,8 @@
  *
  * Reads a directory listing through the SYS_ls syscall (which returns
  * names separated by '\n', NUL-terminated) and prints them one per
- * line.  Default path is "/" because we don't have per-process cwd
- * yet -- a future change adds chdir/getcwd and SYS_ls + sibling
- * syscalls will resolve relative paths against vm_map->cwd.
+ * line.  The kernel resolves a relative path against the cwd of the
+ * process (vm_map->cwd).
  *
  * See docs/SHELL.md for the migration to standalone.
  */

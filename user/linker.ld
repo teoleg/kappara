@@ -2,7 +2,7 @@
  * user/linker.ld -- link the user init binary at AArch64 EL0 VA
  *
  * The kernel publishes a 2 MB region at virtual address 0x10000000
- * with EL0-RW permissions (see USER_VA in kernel/user.c).  We link
+ * with EL0-RW permissions (see USER_VA in uts/os/user/user.c).  We link
  * the user program there so global addresses (string literals, the
  * stack frame buffer, ...) come out as constants pointing inside
  * that user-visible window.

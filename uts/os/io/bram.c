@@ -1,5 +1,5 @@
 /*
- * kernel/io/bram.c -- in-memory block device + S1 buf-cache selftest
+ * uts/os/io/bram.c -- in-memory block device + S1 buf-cache selftest
  *
  * A 64-block (256 KiB) ramdisk that registers under BDEV_MAJ_RAM.
  * Just enough to exercise the buffer cache end-to-end without

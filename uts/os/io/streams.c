@@ -1,5 +1,5 @@
 /*
- * kernel/streams.c -- SVR4 STREAMS framework, core
+ * uts/os/io/streams.c -- SVR4 STREAMS framework, core
  * ================================================
  *
  * What this file is
@@ -20,19 +20,12 @@
  *   putq               append mp to q's deferred message list
  *   getq               pop the head of q's deferred message list
  *   putnext            call q->q_next's put procedure
+ *   dupb / dupmsg      a second message for the same data, without a copy
+ *   qenable            put q on the CPU's list of service procedures to run
+ *   streams_run        run the service procedures on that list
  *
- * What's NOT in here yet
- * ----------------------
- *   * Service procedures (qenable / runqueues): putq currently never
- *     defers; the upstream module's putp is expected to call its
- *     downstream module's putp directly via putnext.  When we add
- *     real flow control and async drain we'll grow a tiny scheduler
- *     here.
- *   * dupb / dupmsg (cheap message copying via dblk refcount).  The
- *     ref-counting machinery is in place; just no wrapper yet.
- *   * pullupmsg / linkb / unlinkb -- the message-mutation helpers.
- *   * Stream head, open/close, I_PUSH/I_POP.  Higher-level work that
- *     sits on top of these primitives.
+ * The stream head, open/close and I_PUSH/I_POP sit on top of these, in
+ * stream_head.c.  pullupmsg / linkb / unlinkb do not exist.
  *
  * Why three slab caches
  * ---------------------
@@ -50,7 +43,7 @@
  *                free the mblk.
  *   freemsg      walk b_cont, freeb each link.
  *
- * Eventually a `dupb(mblk)` will return a NEW mblk pointing at the
+ * dupb(mblk) returns a NEW mblk pointing at the
  * SAME dblk (incrementing db_ref).  Two views of the same payload,
  * one buffer.  This is the SVR4 "message duplication is cheap"
  * property and it's what makes STREAMS' fan-out reasonable.

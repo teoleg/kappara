@@ -4,7 +4,7 @@
  * Three pieces live in this file:
  *
  *   1. miniuart_streamtab -- a leaf STREAMS driver that sits on top
- *      of the BCM2837 mini-UART hardware (arch/miniuart.c).  wput
+ *      of the BCM2837 mini-UART hardware (uts/virt/miniuart.c).  wput
  *      emits each M_DATA byte via miniuart_tx_byte().  No qopen --
  *      stateless byte stream.
  *
