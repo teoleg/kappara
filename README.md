@@ -3,16 +3,81 @@
 [![CI](https://github.com/teoleg/kappara/actions/workflows/build.yml/badge.svg)](https://github.com/teoleg/kappara/actions/workflows/build.yml)
 [![AMI deploy](https://github.com/teoleg/kappara/actions/workflows/deploy.yml/badge.svg?branch=main)](https://github.com/teoleg/kappara/actions/workflows/deploy.yml)
 
-A small SVR4-flavored Unix-like operating system for AArch64.  It runs
+A small SVR4-flavored Unix-like operating system for AArch64, with [AI that runs
+on it and knows it](#ai-inside-the-operating-system).  It runs
 
 - **on an iPhone**, in the free UTM SE app, which is where it is used today:
-  every tested build is published ready to install (`docs/PHONE.md`);
+  every tested build is published ready to install, with a disk for `/home`
+  (`docs/PHONE.md`);
 - **in QEMU** `virt` (`qemu-system-aarch64 -M virt,gic-version=3 -cpu
   cortex-a72`), for development;
 - **on AWS Graviton**.  The image from `make ami` has booted real
   EC2 instances, with network, telnet from the internet and a `/home`
   that survived reboots.  This is parked, and today's larger kernel no longer
   fits its disk layout; see the warning at the top of `docs/AWS.md`.
+
+## AI inside the operating system
+
+Two neural networks are built into the kernel image and run on kappara itself: no
+cloud, no API key, no network, no GPU and no AI library.  They work on an iPhone too, inside
+an emulator without a just-in-time compiler.
+
+**Ask the system about itself.**  `tellme` answers from the manual with live numbers, from
+the documents, from the comments in kappara's own source, and from `/proc`:
+
+```
+kappara:/# tellme how much memory is free
+You have 203 MB of memory (RAM) free. That is what is left of 256 MB in total. ...
+(man memory)
+
+kappara:/# tellme how does the kernel find a free page
+...
+Good answer? (y, n or Enter) n
+What is the right answer? (Enter: my next guess)
+The lowest layer of the memory manager: a free-list of 4 KB physical pages. ...
+(uts/os/core/pmm.c, line 7)
+Good answer? (y, n or Enter) y
+Learned.
+```
+
+**Let it write a story.**  `story` makes one up, word by word:
+
+```
+kappara:/# story -g -n 60 Tom had a red car
+Tom had a red car. He liked to play with it in the park. He made it go fast and slow.
+He made it go up and down the hills. He made it jump over the swings and the slide. ...
+```
+
+| | `tellme` | `story` |
+|---|---|---|
+| Model | [all-MiniLM-L6-v2](models/minilm/README.md) | [stories15M](models/stories15m/README.md) |
+| What it does | turns a text into 384 numbers that stand for its meaning | predicts the next piece of a word, again and again |
+| Size | 22 million weights, 22 MB | 15 million weights, 15 MB |
+| Trained by | sentence-transformers, on a billion pairs of sentences | Andrej Karpathy, on the TinyStories dataset |
+| Program | `cmd/tellme.c`, `cmd/meaning.h` | `cmd/story.c`, `cmd/model.h` |
+
+How it works:
+
+- **It cannot make up an answer.**  `tellme` does not write text.  It compares the meaning of the
+  question with that of about 3300 passages and shows the closest one and where it
+  is from.  It can pick the wrong one, and says so when nothing is close.
+- **Nobody lists questions.**  Every build collects the documents and the source comments and
+  works out what each passage means.  A better comment in the source is a better answer.
+- **It learns from you.**  After a no it takes the right answer from you, or its next guess that
+  you say yes to, and uses it for other questions that mean the same.
+- **It is written from scratch in C**: about 800 lines for both networks (`cmd/meaning.h`,
+  `cmd/model.h`, `cmd/maths.h`).  Each weight takes 1 byte instead of 4, and the innermost
+  loop does 16 multiply-adds per instruction with NEON SDOT, or an older way on CPUs
+  without it.
+- **They are ordinary programs.**  They run in user mode, and the kernel gives them what they
+  need: files mapped into memory, and floating point registers that are saved only for
+  threads that use them ([ADR-0002](docs/adr/0002-fp-state-allocated-on-first-use.md)).
+
+It is a small model, and it shows: of 62 test questions about the source code, 32 got the
+right text.  The numbers, what was tried and how to teach it are in
+[`docs/TELLME.md`](docs/TELLME.md).
+
+## How it is built
 
 The same `build/kernel.img` boots two ways:
 
@@ -55,12 +120,6 @@ User programs can use floating point and NEON.  A thread gets FP state at
 its first FP instruction, so everything else switches as cheaply as
 before; the kernel itself stays integer-only (`docs/adr/0002-*`).
 
-`story` runs a language model on it: 15 million weights that write short
-children's stories, also on an iPhone (`docs/PHONE.md`).  `tellme` finds the
-answer to a question about the system, how to use it or how it is made, in the
-manual, the documents and the source comments, by meaning, with another small
-model (`docs/TELLME.md`).
-
 kappara uses one CPU core today.  The scheduler and locks are written for
 four; starting the others is not done yet (`docs/ARCHITECTURE.md`, "SMP").
 
@@ -96,7 +155,7 @@ To quit, type `halt`.  If the shell doesn't answer:
 To verify the tree is healthy:
 
 ```
-make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-story + smoke-tellme
+make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-story + smoke-tellme + smoke-disk
                 # + cmd/test all 17/17.  ~1 minute, all from one make.
 ```
 
@@ -108,7 +167,7 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `make run`        | Boot under default QEMU args (virt, gic v3, cortex-a72, headless)  |
 | `make run-telnet` | Boot with telnetd reachable on `localhost:2323`                    |
 | `make run-ftp`    | Boot, then open an `ftp` session to `/home`                        |
-| `make test`       | Full regression: 7 smoke tests + `cmd/test` (17 cases)             |
+| `make test`       | Full regression: 8 smoke tests + `cmd/test` (17 cases)             |
 | `make phone`      | Pack the kernel as an iPhone virtual machine (`docs/PHONE.md`)     |
 | `make phone-run`  | Boot that virtual machine here, with the phone's settings          |
 | `make sdk`        | Headers, libc and `kappara-cc` for building programs elsewhere     |
@@ -132,6 +191,7 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `uts/virt/psci.c`              | Switches the machine off (`halt`)                                 |
 | `uts/virt/gic.c`               | GIC v3 distributor + redistributor + sysreg CPU interface         |
 | `uts/virt/virtio_net.c`        | virtio-mmio network driver                                        |
+| `uts/virt/virtio_blk.c`        | virtio-mmio disk driver: `/home` in the iPhone bundle             |
 | `uts/virt/efi_main.c`          | UEFI entry: ACPI 2.0 RSDP lookup + ExitBootServices               |
 | `uts/virt/acpi.c`              | Walk RSDP → XSDT → MADT/MCFG/GTDT/FADT (AWS.md stage C)           |
 | `uts/virt/pcie.c`              | ECAM bus enumeration; identifies AWS ENA + NVMe (AWS.md stage D)  |
@@ -166,6 +226,7 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `user/syscall.h`               | User-side syscall numbers + inline asm wrappers                   |
 | `models/`                      | Language model weights built into the kernel image, with their license |
 | `cmd/`                         | `/usr/bin` programs: `ps`, `ping`, `ifconfig`, `netstat`, `test`, `nm`, `ldd`, `objdump`, ...; `story`, `tellme`, `teach` and `man` in `/bin` |
+| `cmd/meaning.h`, `cmd/model.h`, `cmd/maths.h` | The two neural networks and their arithmetic       |
 | `man/`                         | The manual pages, which `man` and `tellme` show (`docs/TELLME.md`) |
 | `lib/libc/`                    | Freestanding libc: crt0, printf, malloc, FILE*, string, io        |
 | `lib/ld-kappara/`              | User-space dynamic linker (relocates DT_NEEDED + DT_HASH)         |
