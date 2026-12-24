@@ -657,8 +657,9 @@ USER_CFLAGS := -Wall -Wextra -Werror -std=gnu11 \
                -mcpu=cortex-a53 -mgeneral-regs-only \
                -O2 -g
 
-$(USER_BUILD)/init.o: user/init.c user/syscall.h user/kc.c $(BUILD)/version.h | $(USER_BUILD)
-	$(USER_CC) $(USER_CFLAGS) -I$(BUILD) -c $< -o $@
+$(USER_BUILD)/init.o: user/init.c user/syscall.h user/kc.c \
+                      include/kappara/io/termios.h $(BUILD)/version.h | $(USER_BUILD)
+	$(USER_CC) $(USER_CFLAGS) -I$(BUILD) -Iinclude -c $< -o $@
 
 $(USER_BUILD)/init.elf: $(USER_BUILD)/init.o user/linker.ld
 	$(USER_LD) -nostdlib -static -T user/linker.ld -o $@ $<

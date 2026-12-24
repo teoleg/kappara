@@ -37,6 +37,7 @@
 
 #include "syscall.h"
 #include "version.h"
+#include "kappara/io/termios.h"
 
 /* -------- tiny libc-substitute -------- */
 
@@ -1463,6 +1464,18 @@ static void cmd_halt(int argc, char *argv[])
 	sys_halt();
 }
 
+/* The shell edits its line itself, so its terminal passes on each key and shows
+ * nothing.  A program expects what Unix gives it: the terminal shows what is
+ * typed, Backspace works, and read() returns a line. */
+static void tty_for_program(int on)
+{
+	const unsigned line = ICANON | ECHO | ECHOE | ECHOK;
+	struct termios t;
+	if (sys_ioctl(fd_console, TCGETA, (long)(unsigned long)&t) < 0) return;
+	t.c_lflag = on ? t.c_lflag | line : t.c_lflag & ~line;
+	(void)sys_ioctl(fd_console, TCSETA, (long)(unsigned long)&t);
+}
+
 /* exec <path> [args] -- load and run an ELF from /bin (or any path).
  * Spawns a new thread for the ELF, inherits fds, then blocks until
  * the process exits.  Like a real shell's fork+exec+wait but without
@@ -1473,14 +1486,17 @@ static void cmd_exec(int argc, char *argv[])
 	char path[128];
 	resolve_path(argv[1], path, sizeof(path));
 	/* pass argv+1 so child's argv[0] = program name */
+	tty_for_program(1);
 	long tid = sys_execve(path, (const char *const *)(argv + 1));
 	if (tid < 0) {
+		tty_for_program(0);
 		cwrite("exec: failed to load '"); cwrite(path); cwrite("'\r\n");
 		return;
 	}
 	sigint_child_tid = tid;
 	sys_wait((int)tid);
 	sigint_child_tid = 0;
+	tty_for_program(0);
 }
 
 /* ftrace <on|off|reset|dump>  -- control the per-CPU function tracer.
@@ -1659,8 +1675,10 @@ static void dispatch(char *line)
 	for (int i = 1; i < argc - 1; i++) {
 		if (argv[i][0] == '|' && argv[i][1] == '\0') {
 			argv[i] = 0;	/* terminate left stage's argv */
+			tty_for_program(1);
 			run_pipeline(i, argv,
 				     argc - i - 1, &argv[i + 1]);
+			tty_for_program(0);
 			return;
 		}
 	}
@@ -1705,6 +1723,7 @@ static void dispatch(char *line)
 		/* pass argv so child's argv[0] = command name; argv is
 		 * NULL-terminated at the top of dispatch() so the kernel
 		 * doesn't read past the real argument list. */
+		tty_for_program(1);
 		long tid = sys_execve(path, (const char *const *)argv);
 		if (tid < 0) {
 			cwrite(argv[0]); cwrite(": command not found\r\n");
@@ -1713,6 +1732,7 @@ static void dispatch(char *line)
 			sys_wait((int)tid);
 			sigint_child_tid = 0;
 		}
+		tty_for_program(0);
 	}
 }
 

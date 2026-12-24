@@ -62,11 +62,10 @@ static void ldterm_set_default_termios(struct termios *t)
 	t->c_oflag = OPOST  | ONLCR;
 	t->c_cflag = CS8    | CREAD | CLOCAL;
 	/* Default to RAW + ISIG: signals on Ctrl-C / Ctrl-\, but no
-	 * line buffering, no echo.  The existing kappara shell does
-	 * its own per-byte read + arrow-key handling + echo, so
-	 * canonical mode would double-cook.  Programs that want
-	 * line-buffered input can flip ICANON+ECHO via TCSETA once
-	 * M_IOCTL flow lands. */
+	 * line buffering, no echo.  The kappara shell does its own
+	 * per-byte read + arrow-key handling + echo, so canonical
+	 * mode would double-cook.  The shell turns on ICANON+ECHO
+	 * while a program runs: tty_for_program() in user/init.c. */
 	t->c_lflag = ISIG;
 	t->c_cc[VINTR]  = CTRL('C');	/* 0x03 -- ^C SIGINT  */
 	t->c_cc[VQUIT]  = CTRL('\\');	/* 0x1c -- ^\ SIGQUIT */
@@ -103,17 +102,16 @@ static void ldterm_echo(queue_t *rq, struct ldterm *ld, uint8_t b)
 	if (!(ld->termios.c_lflag & ECHO))
 		return;
 	/* ECHOCTL would render control chars as "^X"; we keep it
-	 * simple for phase 2 -- the common case is just NL and
-	 * printable bytes. */
-	ldterm_putdown_byte(rq, b);
+	 * simple -- the common case is just NL and printable bytes. */
 	if (b == '\n' && (ld->termios.c_oflag & ONLCR)) {
 		/* When ONLCR fires on the write side it adds the CR;
 		 * but the echo of a literal NL goes through THIS path,
-		 * not OPOST -- so we tack the CR on here too so the
-		 * user sees the cursor return.  ECHONL would force
-		 * echo even when ECHO is off; we don't model it. */
+		 * not OPOST -- so we put the CR first here too.  ECHONL
+		 * would force echo even when ECHO is off; we don't
+		 * model it. */
 		ldterm_putdown_byte(rq, '\r');
 	}
+	ldterm_putdown_byte(rq, b);
 }
 
 static void ldterm_echo_erase(queue_t *rq, struct ldterm *ld)
@@ -339,6 +337,11 @@ static int ldterm_handle_ioctl(queue_t *q, struct ldterm *ld, mblk_t *mp)
 		           >= sizeof(struct termios)) {
 			kmemcpy(&ld->termios, mp->b_cont->b_rptr,
 			        sizeof(ld->termios));
+			/* Leaving canonical mode: a line that was begun goes
+			 * up as it is, so that no key gets lost. */
+			if (!(ld->termios.c_lflag & ICANON) && ld->canon_len > 0
+			    && q->q_link)
+				ldterm_deliver_line(q->q_link, ld, 0);
 			ldterm_ioc_ack(q, mp, 0, NULL, 0);
 		} else {
 			ldterm_ioc_ack(q, mp, -1, NULL, 0);
@@ -568,7 +571,7 @@ void ldterm_selftest(void)
 
 	/* (1) Canonical mode: type "hi\n"; head should get "hi\n",
 	 *     driver should see the echo of all three bytes (h, i,
-	 *     and the NL with CR appended). */
+	 *     and the NL with CR before it). */
 	ldterm_st_up_sink.len = 0;
 	ldterm_st_down_sink.len = 0;
 	ldterm_st_feed(&ld_rq, "hi\n", 3);
@@ -580,19 +583,19 @@ void ldterm_selftest(void)
 			ldterm_st_up_sink.len);
 		ok = 0;
 	}
-	/* Echo: h, i, \n, \r (ECHO + ONLCR-on-echo). */
+	/* Echo: h, i, \r, \n (ECHO + ONLCR-on-echo). */
 	if (ldterm_st_down_sink.len != 4
 	    || ldterm_st_down_sink.buf[0] != 'h'
 	    || ldterm_st_down_sink.buf[1] != 'i'
-	    || ldterm_st_down_sink.buf[2] != '\n'
-	    || ldterm_st_down_sink.buf[3] != '\r') {
+	    || ldterm_st_down_sink.buf[2] != '\r'
+	    || ldterm_st_down_sink.buf[3] != '\n') {
 		kprintf("ldterm: SELFTEST FAIL canon-echo len=%d\n",
 			ldterm_st_down_sink.len);
 		ok = 0;
 	}
 
 	/* (2) Erase: type "ax", DEL, "\n" -> head gets "a\n", driver
-	 *     sees echo 'a','x', then BS-SP-BS for erase, then '\n','\r'. */
+	 *     sees echo 'a','x', then BS-SP-BS for erase, then '\r','\n'. */
 	ldterm_st_up_sink.len = 0;
 	ldterm_st_down_sink.len = 0;
 	ldterm_st_feed(&ld_rq, "ax\x7f\n", 4);

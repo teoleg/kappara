@@ -20,6 +20,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <termios.h>
 #include <unistd.h>
 
 #define PAGE_LINES	20
@@ -44,7 +45,16 @@ static int prompt_continue(void)
 	int fd = tty_open();
 	if (fd < 0) return -1;
 	char c;
+	/* One key, without Enter and without showing it. */
+	struct termios was, key;
+	int set = tcgetattr(fd, &was) == 0;
+	if (set) {
+		key = was;
+		key.c_lflag &= ~(unsigned)(ICANON | ECHO);
+		tcsetattr(fd, TCSANOW, &key);
+	}
 	long n = read(fd, &c, 1);
+	if (set) tcsetattr(fd, TCSANOW, &was);
 	/* Erase the "--More--" prompt by overwriting with spaces + CR
 	 * so the next page starts at column 0 without the artifact. */
 	write(1, "\r        \r", 10);

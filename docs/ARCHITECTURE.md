@@ -1408,6 +1408,12 @@ which signals the foreground process group of the active `/dev/ttyN`
 open, it falls back to the reader of `/dev/console`.  Over telnet the same
 is done by `ldterm`, the line discipline on the stream (its `ISIG` flag).
 
+`ldterm` starts raw, because the shell edits its line itself.  The shell sets
+`ICANON | ECHO | ECHOE | ECHOK` with `TCSETA` while a program runs, as Unix
+shells with line editing do.  When `ICANON` goes off, a line that was begun is
+sent up as it is, so typing ahead loses nothing.  Programs use
+`tcgetattr` and `tcsetattr` from `<termios.h>`.
+
 `kthread_signal` does the work: it sets the pending bit and, if the
 target is `KT_BLOCKED`, surgically extracts it from the wait queue
 and marks it READY.  The blocked `stream_read` returns -1 (EINTR

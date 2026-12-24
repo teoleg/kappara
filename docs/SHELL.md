@@ -332,6 +332,12 @@ signal model.
   read wait queue.  The arrival wakes it; the byte gets echoed by the
   shell as it appends to the line buffer.
 
+While a program runs, the terminal does this work instead of the shell.  Before it
+starts one, the shell turns on `ICANON` and `ECHO` in `ldterm` (`tty_for_program()` in
+`user/init.c`).  The terminal then shows what is typed, Backspace and Ctrl-U work, Ctrl-D
+ends the input, and the program gets whole lines.  The shell turns both off again when the
+program ends.  `more` turns them off for its one key.
+
 The whole input path is SVR4 STREAMS — `uart_rx_main` is just a tiny
 driver-shaped feeder, and a module pushed on the tty (such as `upper`)
 would change every keystroke on its way to the shell.
