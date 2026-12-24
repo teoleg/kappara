@@ -274,3 +274,20 @@ story_model_end:
 story_tokens_start:
 	.incbin "models/stories15m/tokens.bin"
 story_tokens_end:
+
+/* /bin/ask, also /bin/teach, and the layers trained for it (models/ask). */
+	.section ".rodata.ask_blob","a",%progbits
+	.balign 16
+	.global ask_blob_start
+	.global ask_blob_end
+ask_blob_start:
+	.incbin "build/cmd/ask.elf"
+ask_blob_end:
+
+	.section ".rodata.ask_model","a",%progbits
+	.balign 16
+	.global ask_model_start
+	.global ask_model_end
+ask_model_start:
+	.incbin "build/model.ask"
+ask_model_end:

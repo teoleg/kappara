@@ -975,6 +975,8 @@ extern char libdltest_blob_end[];
 extern char story_blob_start[],   story_blob_end[];
 extern char story_model_start[],  story_model_end[];
 extern char story_tokens_start[], story_tokens_end[];
+extern char ask_blob_start[],     ask_blob_end[];
+extern char ask_model_start[],    ask_model_end[];
 
 static struct blob_priv hello_priv;
 
@@ -995,6 +997,13 @@ void exec_space_init(void)
 	story_priv.data = (const unsigned char *)story_blob_start;
 	story_priv.size = (size_t)(story_blob_end - story_blob_start);
 	vfs_mknod_regfile(bin, "story", &blob_fops, &story_priv);
+
+	/* One program under two names, told apart by argv[0]. */
+	static struct blob_priv ask_priv;
+	ask_priv.data = (const unsigned char *)ask_blob_start;
+	ask_priv.size = (size_t)(ask_blob_end - ask_blob_start);
+	vfs_mknod_regfile(bin, "ask",   &blob_fops, &ask_priv);
+	vfs_mknod_regfile(bin, "teach", &blob_fops, &ask_priv);
 
 	kprintf("exec: code=0x%lx stack_top=0x%lx, /bin/hello %lu bytes\n",
 		(unsigned long)EXEC_VA,
@@ -1103,14 +1112,19 @@ void exec_space_init(void)
 	struct dentry *usr    = vfs_mkdir(vfs_root(), "usr");
 	struct dentry *usrbin = vfs_mkdir(usr, "bin");
 	{
-		static struct blob_priv model_priv, tokens_priv;
+		static struct blob_priv model_priv, tokens_priv, ask_priv;
 		model_priv.data  = (const unsigned char *)story_model_start;
 		model_priv.size  = (size_t)(story_model_end - story_model_start);
 		tokens_priv.data = (const unsigned char *)story_tokens_start;
 		tokens_priv.size = (size_t)(story_tokens_end - story_tokens_start);
-		struct dentry *share = vfs_mkdir(vfs_mkdir(usr, "share"), "story");
+		ask_priv.data    = (const unsigned char *)ask_model_start;
+		ask_priv.size    = (size_t)(ask_model_end - ask_model_start);
+		struct dentry *usrshare = vfs_mkdir(usr, "share");
+		struct dentry *share    = vfs_mkdir(usrshare, "story");
 		vfs_mknod_regfile(share, "model.q8",   &blob_fops, &model_priv);
 		vfs_mknod_regfile(share, "tokens.bin", &blob_fops, &tokens_priv);
+		vfs_mknod_regfile(vfs_mkdir(usrshare, "ask"), "model.ask",
+		                  &blob_fops, &ask_priv);
 	}
 	if (kfs_mount(ramdisk_get(), usrbin) < 0)
 		kprintf("exec: kfs_mount /usr/bin failed\n");

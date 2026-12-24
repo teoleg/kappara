@@ -1,0 +1,657 @@
+# What `ask` knows.  Edit this file to teach kappara.
+#
+# A line starting with "=" is an answer.  The lines under it are ways to ask
+# for it, one per line, small letters, no punctuation needed.  About 15
+# different wordings per answer work well.
+#
+# kappara fills these in when it answers:
+#   $free_mb  $ip  $uptime  $threads  $cores  $ports  $version
+#
+# Saving this file on GitHub retrains the model and builds a new phone
+# version, which takes a few minutes.  See docs/ASK.md.
+
+= You have $free_mb MB of memory free.
+how much memory is free
+how much ram do i have left
+free memory
+am i running out of memory
+is there enough ram
+how much memory is available
+what is my memory usage
+show me the free ram
+do i have memory left
+memory status
+how full is the memory
+ram left
+can i fit more programs in memory
+check memory
+is my memory full
+how many megabytes are free
+how much ram is unused
+memory
+ram
+do you have enough memory
+
+= Your IP address is $ip.
+what is my ip address
+what's my ip
+ip address
+which address does this machine have
+show my network address
+how do i reach this machine over the network
+what address did i get
+my ip please
+what is the address of eth0
+tell me my internet address
+what ip am i using
+network address
+where can other computers find me
+address of this computer
+ip
+which ip did dhcp give me
+what is this machine's address
+show ip
+what number am i on the network
+what is my local address
+
+= The system has been up for $uptime.
+how long has the system been up
+uptime
+when did you start
+how long have you been running
+how long since the last boot
+time since boot
+when was the last restart
+how long is this machine on
+since when are you running
+how old is this boot
+how long ago did we boot
+running time
+did you just restart
+how much time since startup
+how long have you been awake
+when did the system boot
+how long has this been on
+when were you turned on
+how many minutes since boot
+time since last reboot
+
+= $threads threads are running. Type ps to see them.
+how many threads are running
+what is running
+which programs are running
+show me the processes
+list processes
+what is the computer doing
+how many processes are there
+running programs
+what tasks are active
+is anything running
+number of threads
+what programs are open
+see all threads
+which processes exist
+show running tasks
+what runs in the background
+process list
+what are you doing right now
+threads
+count the running programs
+
+= CPU cores online: $cores.
+how many cores do i have
+how many cpus are there
+cpu count
+number of cores
+how many processors
+is this a multi core machine
+does this machine have more than one cpu
+how many cpu cores are online
+cores
+count the processors
+do i have two cores
+how many cores does kappara use
+processor count
+how many cores are active
+are all cores running
+is it single core or dual core
+how many cpu
+number of processors
+cpu cores
+do you use more than one core
+
+= Type cat /proc/cpuload to see what each core is doing.
+how busy is the cpu
+is the cpu busy
+cpu load
+what is the load
+is the system slow
+how hard is the processor working
+cpu usage
+is the machine idle
+load average
+is the processor idle
+how loaded is the system
+why is it slow
+processor load
+is the cpu under load
+show cpu activity
+what is using the cpu
+how much cpu is used
+is the system overloaded
+what keeps the processor busy
+cpu percent
+
+= Open ports: $ports.
+which ports are open
+open ports
+what is listening
+list listening ports
+is any port open
+what ports do you listen on
+show tcp ports
+who is listening on the network
+network services
+which services are on the network
+what can people connect to
+ports
+is telnet open
+is the ftp port open
+which servers are running
+what services do you offer
+is something listening
+port numbers
+can someone log in from outside
+which network ports are in use
+
+= This is kappara $version.
+what version is this
+version
+which version am i running
+what release is this
+kappara version
+which build is this
+build number
+what version of kappara do i have
+is this the latest version
+show version
+tell me the version
+what kernel version
+release number
+which kernel am i running
+how new is this build
+what number is this release
+which version is installed
+version number
+what build do i have
+current version
+
+= I am kappara, a small Unix-like system written from scratch.
+what is kappara
+who are you
+what are you
+tell me about yourself
+what system is this
+what is this
+which operating system is this
+what os is this
+are you linux
+is this linux
+introduce yourself
+what kind of system are you
+explain kappara
+are you unix
+what is your name
+what does kappara mean
+is this unix
+are you a real operating system
+describe this system
+are you windows
+
+= I am a small language model with 15 million weights, running inside kappara.
+are you an ai
+are you a robot
+how do you work
+are you a chatbot
+are you human
+how do you answer questions
+what model are you
+are you a language model
+is this artificial intelligence
+how big is your model
+are you intelligent
+how do you know things
+how many weights do you have
+are you a real person
+what kind of ai is this
+can you think
+how smart are you
+are you like chatgpt
+which ai is this
+are you alive
+
+= Type teach to teach me an answer. To keep it for good, add it to models/ask/facts.txt on GitHub.
+how do i teach you
+can you learn
+how can i train you
+can i teach you something
+learn something new
+i want to teach you
+how do you learn
+how to add an answer
+can you remember things
+remember this
+how do i train the model
+how can you get smarter
+add a new fact
+teach
+training
+how do i change your answers
+can i add my own questions
+you are wrong
+that is not right
+how do i fix your answer
+
+= Type ls to list files.
+how do i list files
+show files
+what files are here
+list the directory
+how can i see my files
+what is in this folder
+which command lists files
+directory listing
+see files
+where are my files
+show me the folder
+how to look at a directory
+contents of this directory
+command to list files
+what files do i have
+list files
+browse files
+show folder contents
+view my files
+what is stored here
+
+= Type cd and a directory name to go there, and pwd to see where you are.
+how do i change directory
+go to another folder
+where am i
+which folder am i in
+change folder
+how do i open a folder
+what is the current directory
+move to another directory
+how do i go back a folder
+how do i go up one level
+current folder
+switch directory
+go to home
+how to enter a directory
+what directory is this
+how do i navigate folders
+go back
+leave this folder
+path of this folder
+how do i move around
+
+= Type mkdir and a name to make a directory.
+how do i make a directory
+create a folder
+new folder
+make a new directory
+how to create a directory
+add a folder
+i need a new folder
+command to make a folder
+create directory
+how do i make a folder
+start a new folder
+make folder
+can i create folders
+new directory
+build a directory
+set up a folder
+
+= Type ked and a file name to edit a file.
+how do i edit a file
+is there an editor
+open an editor
+how can i change a file
+which editor do you have
+text editor
+edit text
+how do i write a file
+i want to edit something
+how to modify a file
+command to edit a file
+write a text file
+create a document
+change a text file
+do you have vi
+how do i type notes
+editor
+edit
+where can i write text
+how do i save some text
+
+= Type cat and a file name to read a file.
+how do i read a file
+show the contents of a file
+print a file
+how can i see what is in a file
+display a file
+view a text file
+open a file to read
+which command prints a file
+look inside a file
+read a document
+how to view a file
+command to show a file
+see the text in a file
+output a file
+show a text file
+how do i open a file
+what does this file say
+read text
+view file
+dump a file
+
+= Type cp, the file and the new name to copy a file.
+how do i copy a file
+copy a file
+duplicate a file
+make a copy
+how to copy files
+command to copy
+back up a file
+copy
+i need a second copy of a file
+how can i copy something
+clone a file
+make a backup of a file
+which command copies files
+copy file to another folder
+save a copy
+
+= Type mv, the file and the new name to rename or move a file.
+how do i rename a file
+move a file
+rename a file
+change the name of a file
+how to move files
+put a file in another folder
+command to rename
+give a file a new name
+rename
+which command moves files
+how can i move something
+move file to another directory
+new name for a file
+how do i change a filename
+relocate a file
+
+= Type rm and a file name to delete a file. There is no undo.
+how do i delete a file
+remove a file
+delete a file
+erase a file
+how to get rid of a file
+command to delete files
+delete
+throw away a file
+which command removes files
+i want to delete something
+how can i remove a file
+trash a file
+clean up files
+how do i erase something
+wipe a file
+
+= Files in /home are in memory on the phone, so they are lost at restart.
+are my files saved
+do files survive a reboot
+will i lose my files
+where are files stored
+is there a disk
+is my data safe
+do you save files after restart
+what happens to my files when i reboot
+permanent storage
+how much disk space do i have
+disk space
+where is my home directory
+does home persist
+are files kept after shutdown
+do i have a hard drive
+storage
+are my notes lost when i restart
+is anything saved to disk
+
+= Type ping and a host name to test the network.
+is the network working
+how do i test the network
+am i online
+check my connection
+is the internet up
+how can i check the internet
+test internet connection
+does the network work
+can i reach the internet
+is my network ok
+how to test a connection
+am i connected
+network test
+check if a host is up
+is the internet working
+no internet
+ping
+is my connection alive
+can you reach google
+why is the network not working
+
+= Type host and a name to look up its address.
+how do i look up a host name
+find the address of a website
+dns lookup
+resolve a name
+what is the ip of a website
+which command does dns
+dns
+look up a domain
+get the address of a server
+how to find a server's ip
+domain name lookup
+translate a name to an address
+how do i query dns
+host lookup
+find ip of google
+
+= Type kill and the thread number to stop a program.
+how do i stop a program
+kill a process
+how can i end a process
+stop a running program
+terminate a program
+a program hangs what do i do
+close a program
+how to kill a thread
+end a task
+quit a stuck program
+which command stops a process
+a process is stuck
+get rid of a process
+command to stop a program
+force quit
+kill
+how do i close something
+abort a program
+make it stop
+stop a thread
+
+= Type help to see all commands.
+what commands are there
+help
+what can i type
+list commands
+show all commands
+what can i do here
+which commands do you have
+how do i use this
+i am lost
+available commands
+command list
+what should i type
+how does the shell work
+give me a list of commands
+i need help
+commands
+how do i start
+what can this system do
+show me what you can do
+instructions
+
+= Type halt to shut down.
+how do i shut down
+turn off the computer
+power off
+shutdown
+how to exit
+switch off the machine
+how do i stop the system
+quit kappara
+turn it off
+halt
+how do i leave
+close the system
+end the session
+how to power down
+stop everything
+
+= Type story to hear a story.
+tell me a story
+can you write a story
+i want a story
+story please
+make up a tale
+read me a story
+tell a tale
+i am bored
+write something fun
+entertain me
+bedtime story
+do you know any stories
+once upon a time
+say something nice
+story
+tell me something funny
+write a fairy tale
+tell me a joke
+make me laugh
+story about a dog
+
+= Hello! Ask me about this system.
+hello
+hi
+hey
+good morning
+good evening
+hi there
+hello there
+hey kappara
+greetings
+how are you
+nice to meet you
+good day
+hello kappara
+howdy
+good night
+yo
+what's up
+how is it going
+good afternoon
+welcome
+
+= You are welcome.
+thank you
+thanks
+thanks a lot
+thank you very much
+great
+good job
+well done
+that helped
+perfect
+nice
+awesome
+cool
+good answer
+you are great
+ok thanks
+
+= Bye!
+bye
+goodbye
+see you later
+see you
+bye bye
+talk to you later
+i am done
+that is all
+farewell
+see you tomorrow
+good bye kappara
+i have to go
+
+= I do not know that. I only know about this system.
+what is the capital of france
+who won the world cup
+how do i bake bread
+what is two plus two
+what is the weather today
+who is the president
+translate this to spanish
+how tall is mount everest
+what is the meaning of life
+give me a recipe
+how far is the moon
+what time is it in tokyo
+who wrote hamlet
+what should i eat
+how old is the earth
+recommend a movie
+what is love
+solve this equation
+who invented the telephone
+how do i tie a tie
+what is the price of gold
+when is my birthday
+do you like music
+how do planes fly
+who is the richest person
+what is seven times eight
+how do i cook rice
+where is my phone
+what day is it
+what is the date today
+who are my friends
+how many people live in china
+why is the sky blue
+what is the best car
+play some music
+send an email
+call my mother
+set an alarm
+what is the news
+how do i lose weight
+where should i travel
+what is python
+write a poem
+who is einstein
+how many legs does a spider have
+what color is the sea
+is it going to rain
+what is photosynthesis
+how do i learn english
+do dogs dream

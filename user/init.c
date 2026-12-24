@@ -423,6 +423,8 @@ static void cmd_help(void)
 	"open); /dev/eth0 is the raw datalink (mini-DLPI); /dev/nvme0n1\r\n"
 	"backs the persistent /home; tty0-4, console, klog, ksyms, loop.\r\n"
 	"\r\n"
+	"  ask [question]         ask about this system in plain words\r\n"
+	"  teach [question = answer]  teach ask something new\r\n"
 	"  story [first words]    a tiny language model writes a story\r\n"
 	"  <name>                 anything else runs /usr/bin/<name>\r\n"
 	"                         (ps uptime wc grep head tail cp mv\r\n"

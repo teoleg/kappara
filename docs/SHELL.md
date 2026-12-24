@@ -98,6 +98,13 @@ unrecognised command.  Source lives in `cmd/`.
 | `ldd <elf>`             | List `DT_NEEDED` entries of an ELF -- typically just `libc.so`. |
 | `objdump [-h\|-p\|-x] <elf>` | Dump ELF header, program headers, and/or section headers (subset of GNU objdump). |
 
+### `ask` and `teach`: questions about the system
+
+`ask [-v] [question]` answers questions such as `ask how much memory is free`;
+without a question it keeps asking.  `teach question = answer` adds an answer,
+`teach -l` lists them.  Both are `cmd/ask.c`, in `/bin`.  See
+[`ASK.md`](ASK.md).
+
 A command line can have 32 words, as many as `execve` takes.
 
 ### `story`: a language model

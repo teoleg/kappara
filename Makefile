@@ -274,7 +274,7 @@ phone-run: $(UTM_ZIP)
 # Use this when you want to drive the shell over telnet -- the kernel
 # splash + boot trace go to /tmp/kappara-virt.log instead of stdout,
 # and stdin/stdout belong to the telnet session on tty4.
-.PHONY: run-telnet run-ftp smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-story test
+.PHONY: run-telnet run-ftp smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-story smoke-ask test
 run-telnet: $(KERNEL)
 	@command -v nc >/dev/null 2>&1 || { \
 		echo "run-telnet: need 'nc' on PATH (apt install netcat-openbsd)"; \
@@ -526,9 +526,38 @@ smoke-story: $(KERNEL)
 	 done; \
 	 echo "==> smoke-story PASS"
 
+# ask and teach.  The first question of the first three answers in facts.txt
+# must get its answer (up to the first live value), so that this keeps
+# passing when facts.txt changes.  Then teach a new answer, and ask for it.
+smoke-ask: $(KERNEL)
+	@echo "==> ask and teach, with and without SDOT"; \
+	 TMPDIR=$$(mktemp -d); trap "rm -rf $$TMPDIR" EXIT; \
+	 awk '/^=/ { a = substr($$0, 3); sub(/[$$].*/, "", a); new = 1; next } \
+	      /^#/ || !NF { next } \
+	      new && n < 3 { print > q; print a > e; n++; new = 0 }' \
+	     q=$$TMPDIR/questions e=$$TMPDIR/expect models/ask/facts.txt; \
+	 echo "Zebras like jazz" >> $$TMPDIR/expect; \
+	 for cpu in cortex-a76 cortex-a72; do \
+	     ( sleep 4; while read q; do echo "ask $$q"; sleep 1; done < $$TMPDIR/questions; \
+	       echo "teach what do zebras like = Zebras like jazz, on days with \$$version."; \
+	       sleep 1; echo "ask what do zebras like"; sleep 1 ) \
+	       | timeout 12 $(QEMU) -M virt,gic-version=3 -cpu $$cpu -nographic \
+	         -m 256 -nic none -kernel $(KERNEL) 2>&1 | tr -d '\r\0' > $$TMPDIR/$$cpu & \
+	 done; wait; \
+	 for cpu in cortex-a76 cortex-a72; do \
+	     while read want; do \
+	         grep -qF "$$want" $$TMPDIR/$$cpu \
+	             || { echo "smoke-ask: no \"$$want\" on $$cpu"; \
+	                  tail -20 $$TMPDIR/$$cpu; exit 1; }; \
+	     done < $$TMPDIR/expect || exit 1; \
+	     grep -q '^Zebras like jazz, on days with $(VERSION)' $$TMPDIR/$$cpu \
+	         || { echo "smoke-ask: teach failed on $$cpu"; tail -8 $$TMPDIR/$$cpu; exit 1; }; \
+	 done; \
+	 echo "==> smoke-ask PASS"
+
 # Unified test runner.  Runs every smoke target in sequence + cmd/test
 # all under QEMU.  This is the canonical "is HEAD healthy?" check.
-test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-story
+test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-story smoke-ask
 	@TMPDIR=$$(mktemp -d); \
 	 trap "rm -rf $$TMPDIR" EXIT; \
 	 printf '#!/bin/sh\nsleep 5\necho "test all"\nsleep 14\n' \
@@ -758,8 +787,8 @@ CMD_BUILD  := build/cmd
 CMD_NAMES  := ps ping ifconfig netstat test tcpconnect ftpd \
               ls ll cat cp mv rm head tail wc grep echo uptime \
               nm ldd objdump host mount more dhcpagent
-# story goes to /bin instead: the /usr/bin directory block is full.
-CMD_ELFS   := $(addprefix $(CMD_BUILD)/, $(addsuffix .elf, $(CMD_NAMES) story))
+# story and ask go to /bin instead: the /usr/bin directory block is full.
+CMD_ELFS   := $(addprefix $(CMD_BUILD)/, $(addsuffix .elf, $(CMD_NAMES) story ask))
 
 CMD_CFLAGS := -Wall -Wextra -Werror -std=gnu11 \
               -ffreestanding -nostdlib -nostartfiles \
@@ -769,9 +798,18 @@ CMD_CFLAGS := -Wall -Wextra -Werror -std=gnu11 \
               -I$(LIBC_DIR)/include \
               -Iinclude
 
-# The language model is the one command that uses floating point (ADR-0002).
-$(CMD_BUILD)/story.o: CMD_CFLAGS := $(filter-out -mgeneral-regs-only,$(CMD_CFLAGS)) \
-                                    -O3 -fno-math-errno
+# Only the language model commands use floating point (ADR-0002).
+$(CMD_BUILD)/story.o $(CMD_BUILD)/ask.o: \
+    CMD_CFLAGS := $(filter-out -mgeneral-regs-only,$(CMD_CFLAGS)) \
+                  -O3 -fno-math-errno -Ibuild
+$(CMD_BUILD)/story.o $(CMD_BUILD)/ask.o: cmd/model.h
+$(CMD_BUILD)/ask.o: build/version.h
+
+# What ask knows.  Copies the model in models/ask, or trains a new one (some
+# minutes, needs numpy and jax) when facts.txt has changed since.
+build/model.ask: models/ask/facts.txt models/ask/model.ask tools/train-ask.py
+	@mkdir -p $(@D)
+	python3 tools/train-ask.py models/ask/facts.txt $@
 
 $(CMD_BUILD)/%.o: cmd/%.c | $(CMD_BUILD)
 	$(USER_CC) $(CMD_CFLAGS) -c $< -o $@
@@ -786,7 +824,7 @@ $(CMD_BUILD):
 	mkdir -p $@
 
 $(BUILD)/uts/aarch64/usrblobs.o: $(CMD_ELFS) $(LDK_ELF) $(LIBC_SO) $(DLTEST_SO) uts/aarch64/usrblobs.S \
-                                  $(wildcard models/stories15m/*)
+                                  $(wildcard models/stories15m/*) build/model.ask
 	$(CC) $(ASFLAGS) -c uts/aarch64/usrblobs.S -o $@
 
 # Tell make that userblob.o / helloblob.o depend on the files they incbin.

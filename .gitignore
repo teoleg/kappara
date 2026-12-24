@@ -3,3 +3,4 @@
 *.elf
 *.img
 /tmp/
+__pycache__/

@@ -56,7 +56,9 @@ its first FP instruction, so everything else switches as cheaply as
 before; the kernel itself stays integer-only (`docs/adr/0002-*`).
 
 `story` runs a language model on it: 15 million weights that write short
-children's stories, also on an iPhone (`docs/PHONE.md`).
+children's stories, also on an iPhone (`docs/PHONE.md`).  `ask` uses the same
+model to answer questions about the system, and you can teach it more
+(`docs/ASK.md`).
 
 No soup for you.
 
@@ -90,7 +92,7 @@ To quit:
 To verify the tree is healthy:
 
 ```
-make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-story
+make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-story + smoke-ask
                 # + cmd/test all 17/17.  ~1 minute, all from one make.
 ```
 
@@ -196,6 +198,7 @@ The last four are populated only under the UEFI boot path; on
 | `docs/adr/`              | Architecture Decision Records: one file per hard-to-reverse choice |
 | `docs/ARCHITECTURE.md`   | Kernel internals: boot, MMU, scheduler, STREAMS, VFS, signals |
 | `docs/BUILDING.md`       | Toolchain, build flags, run modes, QEMU quirks            |
+| `docs/ASK.md`            | `ask` and `teach`: questions about the system, and training |
 | `docs/PHONE.md`          | Running on an iPhone in UTM SE (`make phone`)             |
 | `docs/FTRACE.md`         | Per-CPU function tracer (`make TRACE=1`)                  |
 | `docs/AWS.md`            | Staged path from QEMU virt to AWS EC2 Graviton via UEFI   |

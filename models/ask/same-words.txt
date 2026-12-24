@@ -1,0 +1,53 @@
+# Words that mean the same in questions about this system.  While training,
+# tools/train-ask.py swaps a word for another one on its line, so that the
+# model learns to treat them alike.  Phrases work too.
+delete, remove, erase, get rid of, wipe, trash
+folder, directory
+folders, directories
+file, document, text file
+files, documents
+show, display, view, see, print, look at, give me
+list, show, show me, display
+show me, give me, let me see, display, list
+how do i, how can i, how to, how would i, what is the way to, command to, which command do i use to, i want to
+make, create, add
+edit, change, modify, write
+copy, duplicate, clone
+rename, change the name of
+computer, machine, system, device
+this machine, this computer, this system, this device, kappara
+cpu, processor
+cpus, processors
+cores, cpu cores, processor cores
+memory, ram, free memory
+program, process, task, thread, app
+programs, processes, tasks, threads, apps
+stop, end, kill, quit, terminate, close, force quit
+running, active, open
+network, connection, internet, wifi
+internet, network, web
+online, connected
+ip address, ip, network address, address
+ports, tcp ports, network ports
+boot, start, restart, reboot, startup
+turn off, shut down, power off, switch off
+busy, loaded, overloaded
+slow, laggy
+version, release, build
+commands, instructions
+free, left, available, unused
+is there, do i have, do you have
+how much, how many
+tell me, say, explain
+who are you, what are you, tell me who you are
+story, tale
+hello, hi, hey
+thanks, thank you
+bye, goodbye
+teach, train
+disk, drive, storage
+save, keep, store
+saved, kept, stored
+website, server, host, site
+find, look up, get
+big, large
