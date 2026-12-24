@@ -100,7 +100,7 @@ What landed:
   for musl's startup printf path.
 - `tools/sdk-test/linux-hello.c` -- proof binary using raw
   Linux syscall numbers via `svc #0`.  No libc, no SDK.
-- `make ARCH=virt smoke-linux` -- end-to-end test: builds
+- `make smoke-linux` -- end-to-end test: builds
   the binary with `aarch64-linux-gnu-gcc -static-pie`, FTP-
   uploads, exec's via telnet, greps for the expected message.
 
@@ -117,7 +117,7 @@ Limitations:
 - mprotect is a no-op.  RELRO is silently un-enforced.  Real
   W^X requires page-table flag flips.
 - We don't yet handle Linux auxv conventions (AT_RANDOM,
-  AT_PAGESZ, etc.).  Plain static-pie binaries don't read them;
+  AT_PAGESZ, etc.), except `AT_HWCAP` and `AT_ENTRY`.  Plain static-pie binaries don't read them;
   musl-linked ones will once stages 4-6 land.
 
 ### Stage 2 -- Bigger / flexible exec window
@@ -184,7 +184,7 @@ What landed:
 - `tools/sdk-test/linux-mmap.c` -- proof: SYS_mmap then write a
   magic string then SYS_write the string back via the new page
   then SYS_munmap then SYS_exit.  Verified by
-  `make ARCH=virt smoke-linux-mmap`.
+  `make smoke-linux-mmap`.
 
 Verified: smoke-linux PASS, smoke-linux-mmap PASS, cmd/test all
 14/14, smoke-ftp 3/3.
@@ -266,7 +266,7 @@ breaks.
 
 Stage 1 of the previous INDIE plan shipped a working SDK +
 `kappara-cc`.  That still exists -- the build targets (`make
-sdk`, `make sdk-tarball`, `make ARCH=virt smoke-sdk`) stay in
+sdk`, `make sdk-tarball`, `make smoke-sdk`) stay in
 the Makefile and the tarball still ships.  It's just no longer
 *the* path -- it's the fallback for "I specifically want to
 build against kappara, not against Linux."

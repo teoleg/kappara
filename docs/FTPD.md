@@ -9,6 +9,8 @@ the developer's host into a running kappara instance.  The end goal:
     kappara:/# /home/foo
     hello from foo!
 
+Steps 1 to 4 are done and this works; go to "Operating recipe" to use it.
+
 It is **not** a finished design doc; it is a roadmap that gets
 checked off as each step lands.  When a step is complete, its
 status line flips from `[ ]` to `[x]` and a one-line summary plus
@@ -154,7 +156,7 @@ What landed:
   before entering the shell loop, so ftpd comes up as a sibling
   process and the shell keeps working.  Only fires for `my_tty==0`
   so we don't spawn five copies.
-- `Makefile`: ARCH=virt QEMU_ARGS grew `hostfwd=tcp::2121-:21`
+- `Makefile`: QEMU_ARGS grew `hostfwd=tcp::2121-:21`
   plus `hostfwd=tcp::3000N-:3000N` for N=0..7.
 
 Bugs flushed by writing this:
@@ -226,11 +228,11 @@ Carry-overs:
 Status: `[x]` -- shipped.
 
 What landed:
-- `make ARCH=virt run-ftp`: boots virt headless in the background,
+- `make run-ftp`: boots virt headless in the background,
   waits for `ftpd: listening`, then drops you into `ftp -p 127.0.0.1
   2121` with USER/PASS/cd/put hints printed.  Ctrl-C tears the
   background QEMU down via the trap on EXIT.
-- `make ARCH=virt smoke-ftp`: scripted gate.  Boots virt, STORs a
+- `make smoke-ftp`: scripted gate.  Boots virt, STORs a
   small text file, RETRs it back, byte-compares, then STORs
   `build/cmd/ifconfig.elf` and verifies `exec /home/foo` over
   telnet prints the expected `eth0` line.  Exits non-zero on any
@@ -259,8 +261,8 @@ Status: `[ ]`
 Once steps 1-4 are green, the natural extensions:
 - Real auth (USER lookup against an etc/passwd, even fake one).
 - `chmod`/permission concept so STOR'd files start non-executable.
-- Persist `/home` across reboot (needs real storage -- SD/EMMC
-  driver on raspi3b, virtio-blk on virt).
+- Persist `/home` across reboot.  Done where there is an NVMe disk
+  (`AWS.md` stage F.1); elsewhere it is in memory.
 - `ls` over LIST -- proper "drwxr-xr-x  ..."  output instead of
   bare names.
 - TLS (FTPS) -- well, no.  This is a learning kernel.
@@ -274,14 +276,14 @@ Host packages needed once:
 End-to-end push-and-run:
 
     # Build everything (kernel + userland + ftpd ELF embedded in /usr/bin)
-    make ARCH=virt -j$(nproc)
+    make -j$(nproc)
 
     # Terminal A: boot kappara + drop into ftp(1)
-    make ARCH=virt run-ftp
+    make run-ftp
     ftp> user anonymous any
     ftp> binary
     ftp> cd /home
-    ftp> put my_program             # lands at /home/my_program
+    ftp> put my_program             # lands at /home/my_program, 32 KB at most
     ftp> bye
 
     # Terminal B: telnet to kappara's shell and exec what you just put
@@ -290,7 +292,7 @@ End-to-end push-and-run:
 
 Scripted gate (CI / pre-commit):
 
-    make ARCH=virt smoke-ftp        # exits 0 on PASS, non-zero on any step's failure
+    make smoke-ftp        # exits 0 on PASS, non-zero on any step's failure
 
 If `run-ftp` says `ftpd did not come up`, tail
 `/tmp/kappara-virt.log` -- that's where the headless QEMU's

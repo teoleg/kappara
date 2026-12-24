@@ -40,51 +40,58 @@ order, so each section assumes only the layers above it.
 
 ## Boot
 
-`uts/aarch64/boot.S` is the reset vector.  All four raspi3b cores
-enter at `_start`.  Core 0 (MPIDR_EL1.Aff0 == 0) proceeds; cores 1-3
-park in `.Lpark` at WFI (see commit `aa8759f` for why not WFE).
+`uts/virt/boot.S` holds two entry points, because the same `kernel.img`
+boots two ways:
 
-Core 0 walks the EL ladder.  raspi3b drops us at EL2, so we set
-SPSR_EL2 = EL1h, ELR_EL2 = continuation, eret.  Now at EL1 with all
-DAIF masked, we zero `.bss`, set up an initial stack, and `bl kmain`.
+- **`-kernel`** (QEMU, and UTM on a phone): QEMU jumps to `_start`.  The
+  code steps down from EL3 or EL2 to EL1 if it was entered there (UTM
+  enters at EL2), clears `.bss`, sets the stack and calls `kmain`.
+- **UEFI** (AWS Graviton, or QEMU with AAVMF): the firmware calls
+  `efi_pe_entry`.  `efi_main` saves the ACPI pointer and the memory map,
+  leaves boot services and continues at `kmain`.  It skips the `.bss`
+  clearing, which would wipe what it just saved.
+
+Any core other than core 0 parks in `.Lpark` at WFI (see commit `aa8759f`
+for why not WFE).  Today only core 0 runs; see [SMP](#smp).
 
 `kmain` (in `uts/os/main.c`) runs a fixed init sequence:
 
-1. `uart_init` — PL011 ready for prints.
-2. `trap_init` — `msr vbar_el1`.
-3. `mmu_init` — build identity-map L0/L1/L2 tables, set TTBR0/TCR/MAIR,
-   enable M+C+I in SCTLR.
-4. `discover_gpu_reserve` — calls `framebuffer_init` (VC mailbox) so we
-   know where the firmware put the framebuffer, then trims pmm's upper
-   bound to leave that block alone.  Prevents the "boots in QEMU, dies
-   on Pi" failure mode where kmalloc hands out a page the GPU also
-   uses.
-5. `pmm_init` — enrol [__kernel_end, gpu_trim) onto the freelist.
-6. `kmem_init` — build the eight size-cache slabs.
-7. `vfs_init` — root dentry/inode.
-8. `streams_head_init` — register STREAMS modules + create `/dev`.
-9. `proc_init` — register `/proc/*` cdevs.
-10. `user_init` — copy the embedded user blob into the EL0 2 MB
-    region, ic iallu, mmu_map_user_2mb.
-11. `ramdisk_init` — zero the kfs backing store.  Must precede
-    `exec_space_init` because the latter calls `kfs_mkimage` to
-    populate `/usr/bin`; reversing the order silently wipes the
-    fresh content.
-12. `exec_space_init` — map the EL0 exec/stack/heap 2 MB windows,
-    register `/bin/hello` (in-kernel blob), build a `kfs_payload`
-    table from the cmd ELFs and call `kfs_mkimage` + `kfs_mount` to
-    publish `/usr/bin` on the ramdisk.
-13. Draw the splash on the framebuffer (one-time write; the kprintf
-    tee that used to compete with QEMU's display thread is disabled
-    by default — see commit `0cd91fd`).
-14. `sched_init` (make `main` tid 0), `timer_init(100)`.
-15. Spawn `uart_rx` and one `user-init-N` kthread per `/dev/ttyN`
-    (4 shells total).  Each shell enters EL0 with x0 = N so its
-    `_start` can open `/dev/ttyN` as fds 0/1/2.  `uart_rx_main`
-    routes UART bytes only to the active tty, so the three
-    background shells sit `BLOCKED` in `sys_read` until `Ctrl-X N`
-    switches the active minor.
-16. Drop into the idle loop: `kthread_yield(); wfi;` forever.
+1. `uart_init`, `trap_init` — PL011 ready for prints, `msr vbar_el1`.
+   `ftrace_init` arms the tracer.
+2. `mmu_init` — build the identity-map tables, set TTBR0/TCR/MAIR, enable
+   M+C+I in SCTLR.
+3. `acpi_init`, `pcie_init` — read the ACPI tables and list PCIe devices.
+   Both do nothing on `-kernel`, where there is no ACPI.
+4. `pmm_init` — put `[__kernel_end, PLAT_RAM_END)` on the page freelist.
+5. `kmem_init` — build the eight size-cache slabs.
+6. `gic_dist_init` — before `user_init`, which remaps a 2 MB window that
+   may hold the interrupt controller on Graviton.
+7. `buf_init`, `vfs_init` — buffer cache, root dentry/inode.
+8. `streams_head_init`, `proc_init` — register the STREAMS modules, create
+   `/dev` and `/proc/*`.
+9. `user_init` — copy the shell (`user/init.c`) into its 2 MB EL0 region
+   and map it.
+10. `ramdisk_init`, `ramdisk_home_init` — zero the kfs backing stores.
+    They must precede `exec_space_init`, which fills `/usr/bin`; the other
+    order silently wipes it.
+11. `nvme_init` — probe for a disk (needs PCIe, so UEFI only).
+12. `exec_space_init` — create `/bin`, `/etc`, `/lib` and `/usr/share` from
+    blobs in the kernel image, copy the cmd ELFs into a kfs on `/usr/bin`,
+    and mount `/home` from the NVMe disk or, without one, from `ramdisk1`.
+13. `process_init`, `sched_init` (make `main` tid 0), `timer_init(100)`.
+14. Self-tests for the tty, buffer cache, multiplexor, UDP and TCP, with
+    `ip_init` in between, and the TCP retransmit thread.
+15. `ena_init` or `virtio_net_init` — `eth0`; then `telnetd_init`.
+16. Spawn `uart_rx` and one `user-init-N` kthread per `/dev/ttyN` (5
+    shells).  Each enters EL0 with x0 = N so its `_start` can open
+    `/dev/ttyN` as fds 0/1/2.  `uart_rx_main` routes UART bytes only to the
+    active tty, so the other shells sit `BLOCKED` in `sys_read`: tty1..tty3
+    until `Ctrl-X N` switches to them, tty4 until telnetd feeds it.  The
+    shell on tty0 starts `dhcpagent` and `ftpd`.
+17. Drop into the idle loop: `kthread_yield(); wfi;` forever.
+
+`kmain` still asks for a framebuffer and draws a splash if there is one;
+on `virt` the framebuffer functions are stubs that say there is none.
 
 ## Memory
 
@@ -96,17 +103,17 @@ no metadata table.
 
 `pmm_init(start, end)` is told two boundaries:
 - `start` = `__kernel_end` (linker symbol, page-aligned past BSS)
-- `end` = `min(PLAT_RAM_END, framebuffer_base)` — the GPU reserve trim
+- `end` = `PLAT_RAM_END` (256 MB of RAM starting at `0x40000000`)
 
-`pmm_add_range(start, end)` enrolls an additional non-contiguous chunk
-onto the freelist after `pmm_init`.  This is what carves the
-user-mapped VA windows (`0x10000000..0x10200000` and
-`0x20000000..0x20400000`) out of the kernel-stack pool: those PAs would
-otherwise have their identity VAs silently aliased by the L2-entry
-overwrites that `mmu_map_user_2mb` performs in `user_init` /
-`exec_space_init`, and a kthread whose kernel stack landed in one of
-those windows would find its saved-register frame trampled by EL0
-writes to the same physical bytes.
+The user windows need no holes in this range: their virtual addresses are
+all below 1 GB, where `virt` has no RAM.  `pmm_add_range(start, end)` can
+add further ranges.
+
+Every page is zeroed when it is handed out, so the speed of `kmemset`
+matters: `exec` allocates the 2 MB stack up front, and `story` maps
+megabytes.  `kmemset` and `kmemcpy` (`uts/os/core/string.c`) work 8 bytes
+at a time when everything is aligned, as pages always are.  The kernel may
+not use wider registers, because it is built integer-only.
 
 The freelist + counter are guarded by a single `pmm_lock`.  Without
 it, two CPUs racing in `pmm_alloc` could pop the same head and hand
@@ -125,7 +132,7 @@ that fits and pops an object; `kfree(p)` pushes it back.
 The slab header lives at the very top of the page; a magic byte lets
 `kfree` validate the pointer.
 
-Memory recycling is **not zeroed** on alloc.  Callers that need clean
+Unlike pages, slab objects are **not zeroed** on alloc.  Callers that need clean
 memory (struct kthread, sometimes new_inode) explicitly `kmemset`.
 This is the bug from earlier in the project's history — see commit
 `983e1c2` for why we now zero struct kthread.
@@ -137,17 +144,17 @@ path acquires them in the reverse order, so deadlock is impossible.
 
 ### MMU
 
-Single TTBR0 covering 0..2 GiB by default (L1[0] through L2 covers
-0..1 GiB; L1[1] covers the 1 GiB block at 0x40000000 -- Normal cacheable
-on virt where it holds RAM, Device on the retired Pi path where it held
-local peripherals).  L0/L1/L2 with the L2 split into 2 MB blocks.  Most
-L2 blocks are Normal cacheable inner-shareable; the peripheral window
-(`PLAT_PERIPH_BASE`..`PLAT_PERIPH_END`, 0x08000000..0x40000000 on
-virt) is Device-nGnRE.
+Single TTBR0 covering 0..2 GiB by default, as an identity map of 2 MB
+blocks: L1[0] through one L2 table covers 0..1 GiB, and L1[1] through a
+second one covers 0x40000000..0x80000000, where `virt` has its RAM.  RAM is
+Normal cacheable inner-shareable; the peripheral window
+(`PLAT_PERIPH_BASE`..`PLAT_PERIPH_END`, 0x08000000..0x40000000) is
+Device-nGnRE.
 
 `mmu_map_user_2mb(va, pa)` overrides one L2 block with user-accessible
-attributes (AP[2:1] = 01).  That's the userspace 2 MB at VA
-0x10000000.
+attributes (AP[2:1] = 01).  That's the shells' 2 MB at VA
+0x10000000.  Everything started with `exec` has page tables of its own; see
+"Processes" below.
 
 `mmu_map_device_1gb(va)` installs a 1 GB Device-nGnRE L1 block for
 high-mem MMIO outside the default 0..2 GB window -- e.g. QEMU virt's
@@ -160,31 +167,34 @@ don't trip an Address Size Fault at the L1 walk.
 
 ```
 VA              Size    Purpose
-0x10000000      2 MB    init binary (user_storage BSS + mmu_map_user_2mb)
-                        Stack top = 0x10200000; spawned threads share this window
-0x20000000      2 MB    exec code      (exec_storage[slot])
-0x20200000      2 MB    exec stack     (exec_stack_storage[slot])
-                        Stack top = 0x20400000
-0x20400000      2 MB    exec heap      (exec_heap_storage[slot])
-                        Grows up from EXEC_HEAP_VA, controlled by SYS_brk
-0x30000000      1 MB    ld-kappara.so  (LD_VA, ET_EXEC bootstrap loader,
+0x10000000      2 MB    init binary (user_storage BSS + mmu_map_user_2mb),
+                        shared by all shells and the threads they spawn.
+                        Stack top = 0x10200000, 64 KB per thread
+0x20000000     16 MB    exec code + data   (EXEC_VA)
+0x21000000      2 MB    exec stack         (EXEC_STACK_VA)
+                        Stack top = 0x21200000
+0x21200000      4 MB    exec heap          (EXEC_HEAP_VA)
+                        Grows up, controlled by SYS_brk
+0x22000000    128 MB    anonymous mmap     (ANON_VA, INDIE.md stage 3)
+                        `story` and `tellme` keep their model here
+0x30000000      1 MB    ld-kappara.so      (LD_VA, ET_EXEC loader,
                         DYNAMIC.md stage 5 -- only mapped for ET_DYN apps)
-0x38000000      2 MB    libc.so        (LIBC_VA, ET_DYN shared C library,
-                        DYNAMIC.md stage 6 -- only mapped for ET_DYN apps.
-                        Inside the first 1 GB so it fits the vm_map's
-                        single L2; 0x40000000+ is the peripheral block.)
-0x39000000      2 MB    dlopen slot    (DLOPEN_VA, DYNAMIC.md stage 7 --
-                        SYS_dlopen maps a runtime-loaded .so here, one
-                        slot per process.)
+0x38000000      2 MB    libc.so            (LIBC_VA, ET_DYN shared C library,
+                        DYNAMIC.md stage 6 -- only mapped for ET_DYN apps)
+0x39000000      2 MB    dlopen             (DLOPEN_VA, DYNAMIC.md stage 7 --
+                        four slots of 512 KB per process)
 ```
+
+All of it is below 1 GB, because a process has a single L2 table for user
+pages.
 
 ### ELF loader (sys_execve)
 
-`sys_execve_impl` in `uts/os/user.c`:
+`sys_execve_impl` in `uts/os/user/user.c`:
 
 1. Opens the VFS path via `read_file_kernel` (bypasses the fd table so
-   the 256 KB static `elf_read_buf` can be written directly without a
-   `copy_to_user` round-trip).
+   the 256 KB static `elf_read_buf`, the limit for a program's file, can be
+   written directly without a `copy_to_user` round-trip).
 2. Validates the ELF64 header: magic, ELF64 class, LE, `EM_AARCH64`,
    `ET_EXEC` or `ET_DYN` (PIE).
 3. Picks `load_base`: `EXEC_VA` for ET_DYN (cmd/* are static PIE since
@@ -193,14 +203,12 @@ VA              Size    Purpose
    at `p_vaddr + load_base` via `vmap_alloc_pages` + `vmap_copyin`.
    Segments whose relocated VA falls outside `[EXEC_VA, EXEC_VA+EXEC_SIZE)`
    are rejected.
-5. For ET_DYN: walks `PT_DYNAMIC` for `DT_RELA / DT_RELASZ`, applies each
-   `R_AARCH64_RELATIVE` by writing `load_base + r_addend` at user VA
-   `load_base + r_offset`.  `GLOB_DAT` / `JUMP_SLOT` / `DT_NEEDED` are
-   hard errors -- they show up once libc.so is split out (stage 6+).
-6. For ET_DYN: loads `ld-kappara.so` (stage 5 user-space dynamic linker)
-   into the same vm_map at `LD_VA = 0x30000000` via `load_static_elf`.
-   ld.so is itself `ET_EXEC` (deliberately not PIE -- it's the bootstrap)
-   so the loader just memcpy's PT_LOAD and records `e_entry`.
+5. For ET_DYN: copies `ld-kappara.so` to `LD_VA = 0x30000000` and
+   `libc.so` to `LIBC_VA = 0x38000000` in the same vm_map.  ld.so is itself
+   `ET_EXEC` (deliberately not PIE -- it's the bootstrap).  The kernel
+   applies no relocations; ld.so does that in user space
+   (docs/DYNAMIC.md stage 8).
+6. Allocates the whole 2 MB stack.
 7. `dsb ish; ic iallu; dsb ish; isb` — D→I cache coherence.
 8. Builds the exec stack with POSIX shape: argv strings packed from
    `EXEC_STACK_TOP` downward, then:
@@ -208,50 +216,49 @@ VA              Size    Purpose
    [auxv AT_NULL    ]   16 bytes
    [auxv AT_HWCAP=16]   16 bytes (CPU features user code may use)
    [auxv AT_ENTRY=9 ]   16 bytes (a_val = app's e_entry + load_base)
-   [envp[0] = NULL  ]    8 bytes
+   [auxv LIBC_BASE  ]   16 bytes (0x101, AT_KAPPARA_LIBC_BASE)
+   [auxv APP_BASE   ]   16 bytes (0x100, AT_KAPPARA_APP_BASE)
+   [envp[0] = NULL  ]    8 bytes (there is no environment yet)
    [argv[argc] = NUL]    8 bytes
    [argv[argc-1]    ]
    ...
    [argv[0]         ]
    [argc            ]   <-- SP, 16-byte aligned
    ```
-   Total from SP up to the strings: `104 + 8*argc` bytes, counting the two
-   `AT_KAPPARA_*` entries `docs/DYNAMIC.md` describes; pad 8 when argc
+   That is `104 + 8*argc` bytes from SP up to the strings; pad 8 when argc
    is even to keep SP 16-byte aligned (AArch64 ABI at call boundaries).
-9. Spawns an `exec` kthread with `kthread_inherit_fds` (so fd 0/1/2 are
-   all `/dev/console`) and calls `aarch64_enter_userspace(entry, sp, 0)`,
+   At most 32 arguments.
+9. Spawns a kthread named after the program with `kthread_inherit_fds` (so
+   fd 0/1/2 are the shell's tty) and calls `aarch64_enter_userspace(entry, sp, 0)`,
    where `entry` is ld.so's `_start` (`LD_VA`) for ET_DYN and the app's
    `e_entry` for ET_EXEC.  ld.so reads `auxv[AT_ENTRY]` and tail-calls
    the application; the app's `crt0.S` sees the same `argc`/`argv`
    layout it always did.
 
-Exec stack frame at entry (grows down from `EXEC_STACK_TOP = 0x20400000`):
-```
-[argv string data, NUL-terminated, 8-byte aligned, packed from top]
-[optional 8-byte alignment pad if (argc+2) is odd]
-[NULL pointer   — argv[argc]]
-[argv[argc-1]   — user VA of last string]
-…
-[argv[0]        — user VA of program name]
-[argc (uint64_t)] ← SP, 16-byte aligned
-```
-`crt0.S` reads `ldr x0, [sp]` (argc) and `add x1, sp, #8` (argv) then
-calls `main(argc, argv)`.
+`crt0.S` calls `main(argc, argv, envp)`.  A program finds the auxv behind
+`envp` with `getauxval_from(envp, type)` from `<sys/auxv.h>`; that is how
+`story` learns whether the CPU has SDOT.  EL0 cannot read the CPU's ID
+registers itself.
 
-Programs in `/bin` are ELF blobs incbin'd into the kernel image
-(`uts/aarch64/helloblob.S`) and registered via `blob_fops` in the VFS.
-Programs in `/usr/bin` are embedded via `uts/aarch64/usrblobs.S`
-(source lives in `cmd/`) and copied at boot into the kfs ramdisk by
-`exec_space_init` — at runtime `/usr/bin` is a kfs mount, not a
-collection of in-memory inodes.  The exec loader doesn't care which
-shape it's reading: `read_file_kernel` goes through `f_ops->read`,
-which fans out to `blob_read` for `/bin` and `regfile_read` (through
-the block device) for `/usr/bin`.
+Where the programs come from:
 
-The shell opens `/dev/console` three times at startup to fill fds 0
+| Path | Backing | Contents |
+|------|---------|----------|
+| `/usr/bin` | kfs on `ramdisk0`, filled at boot from `uts/aarch64/usrblobs.S` | the `cmd/*` programs |
+| `/bin` | blobs in the kernel image | `hello`, `story`, `tellme` and `teach` (one program with two names) |
+| `/usr/share/story`, `/usr/share/ask` | blobs | the model weights, 22 MB together |
+| `/lib`, `/etc` | blobs | shared libraries; `motd` and `readme` |
+
+A blob is a read-only file served straight from the kernel image through
+`blob_fops`, without a copy.  It is the way around kfs's limits of 32 KB per
+file and 26 names per directory.  The exec loader doesn't care which kind it
+is reading: `read_file_kernel` goes through `f_ops->read`, which ends in
+`blob_read` or in kfs's `regfile_read`.
+
+Each shell opens its `/dev/ttyN` three times at startup to fill fds 0
 (stdin), 1 (stdout), and 2 (stderr).  Exec'd programs inherit these so
-`sys_write(1, ...)` works without the exec'd binary needing to open the
-console itself.
+`sys_write(1, ...)` works without the exec'd binary needing to open
+anything itself.
 
 Exec-space programs can call `sys_spawn` to create sub-threads.
 `sys_spawn_impl` detects the entry-point range and chooses the correct
@@ -259,25 +266,22 @@ stack pool:
 
 - Entry in `[0x10000000, 0x10200000)` → init-space stacks, counter
   `spawn_next`.
-- Entry in `[0x20000000, 0x20200000)` → exec-space stacks from
-  `exec_stack_storage`, counter `exec_spawn_next`.  Slot 1 gets
-  SP = `0x203F0000`, slot 2 `0x203E0000`, etc.
+- Entry in `[0x20000000, 0x21000000)` → a slot in the process's own 2 MB
+  exec stack, counter `vm_map.spawn_next`.  Slot 1 gets SP = `0x211F0000`,
+  slot 2 `0x211E0000`, etc.
 
-`exec_spawn_next` is reset to 0 at the start of each `sys_execve` call
-so every exec'd program starts with a fresh pool.  Convention: exec'd
-programs must `sys_wait` for sub-threads before exiting to avoid a race
-where the next `sys_execve` zeroes the exec stack storage while a stale
-sub-thread is still running.
+The counter belongs to the process and starts at 0 with each `exec`, so
+programs that run at the same time do not take each other's slots.
 
 ### lib/libc — freestanding C library
 
-Source: `lib/libc/`.  Built as a static archive `build/cmd/libc.a` and
-linked into every `/usr/bin` binary.  Uses `-ffreestanding -nostdlib`
+Source: `lib/libc/`.  Built as a shared library, `/lib/libc.so`, which
+every `cmd/*` program uses (docs/DYNAMIC.md stage 6).  Uses `-ffreestanding -nostdlib`
 so it has no host-OS dependencies.
 
 | Module                  | What it provides                                             |
 |-------------------------|--------------------------------------------------------------|
-| `aarch64/crt0.S`        | `_start`: loads argc/argv from exec stack, calls `main`, then `sys_exit`. |
+| `aarch64/crt0.S`        | `_start`: loads argc/argv/envp from exec stack, calls `main`, then `sys_exit`. |
 | `aarch64/internal.h`    | `__syscall1/__syscall3`, syscall numbers, `ssize_t`.          |
 | `src/string.c`          | `strlen`, `strcmp`, `strncmp`, `strcpy`, `strncpy`, `strcat`, `strncat`, `strchr`, `strrchr`, `strstr`, `strdup`, `strtok`, `memcpy`, `memset`, `memmove`, `memcmp`, `memchr`. |
 | `src/printf.c`          | `printf`, `vprintf`, `sprintf`, `snprintf`, `vsnprintf`.      |
@@ -287,27 +291,65 @@ so it has no host-OS dependencies.
 | `src/time.c`            | `clock_gettime(CLOCK_MONOTONIC, ts)` + `time(NULL)` via `SYS_clock_gettime`. |
 | `src/malloc.c`          | `malloc`, `free`, `calloc`, `realloc` — free-list allocator backed by `SYS_brk`.  `heap_grow()` calls `brk(0)` + `brk(cur+n)` (rounded up to 4 KB) to extend the heap on demand. |
 | `src/file.c`            | `FILE*` layer: `fopen/fclose/fread/fwrite/fgets/fputs/fputc/fgetc`, `fprintf/vfprintf`, `puts/putchar/getchar`, `getline`, `perror`, `fflush` (no-op).  `stdin/stdout/stderr` backed by fd 0/1/2. |
+| `src/dlfcn.c`           | `dlopen`, `dlsym`, `dlclose`, `dlerror`.                      |
+| `src/signal.c`          | `sigaction`, `sigprocmask`, `sigsuspend`, `kill` wrappers.    |
+| `src/resolv.c`          | `dns_lookup`, `host_to_ip`: DNS over `/dev/udp`.              |
 | `src/io.c`              | `read`, `write`, `open`, `close`, `pipe`, `_exit`.            |
 | `aarch64/setjmp.S`      | `setjmp`/`longjmp` — saves x19-x30, SP and d8-d15.  libc itself is integer-only, but the caller may not be (see "FP/SIMD state"). |
-| `include/`              | `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<ctype.h>`, `<errno.h>`, `<setjmp.h>`, `<time.h>`, `<unistd.h>`, `<stddef.h>`, `<stdarg.h>`, `<sys/types.h>`. |
+| `include/`              | `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<ctype.h>`, `<errno.h>`, `<setjmp.h>`, `<time.h>`, `<unistd.h>`, `<signal.h>`, `<stropts.h>`,
+`<netdb.h>`, `<dlfcn.h>`, `<sys/types.h>`, `<sys/mman.h>`, `<sys/auxv.h>`;
+`<stddef.h>` and `<stdarg.h>` come from the compiler. |
 
-The malloc heap lives in a dedicated 2 MB user-VA window at
-`EXEC_HEAP_VA = 0x20400000` mapped to `exec_heap_storage` in kernel
-BSS.  `SYS_brk(addr)` advances the break within `[EXEC_HEAP_VA,
-EXEC_HEAP_VA+2MB)`; `sys_execve_impl` resets the break to
-`EXEC_HEAP_VA` and zeroes `exec_heap_storage` so every program starts
-with a fresh heap.  Because the heap window's user VA is remapped to
-the BSS PA, the matching kernel-VA range
-`[0x20400000, 0x20600000)` is excluded from the PMM (see the
-`EXEC_HOLE_END` carve-out in `main.c`).
+The malloc heap lives in a 4 MB user-VA window at
+`EXEC_HEAP_VA = 0x21200000`.  `SYS_brk(addr)` moves the break inside it,
+allocating and freeing pages as it goes; every program starts with an empty
+heap.  Anything bigger uses `mmap` with `MAP_ANONYMOUS` (128 MB window).
 
 `FILE*` wraps an `int fd` and delegates to the raw `read`/`write`
 syscall wrappers in `io.c`.  It has no knowledge of STREAMS; the
 STREAMS machinery is transparent at the syscall boundary.
 
+### Processes
+
+Each exec'd process owns its own vm_map (L0/L1/L2/L3 page
+tables) with EXEC_VA/EXEC_STACK_VA/EXEC_HEAP_VA mapped 4 KB at a
+time onto PMM-allocated pages.  User VA space lives entirely under
+1 GB (L1[0]); `mmu_vmap_create` inherits every boot L1 entry above
+it (L1[1] = RAM, L1[2+] = the 1 GB device blocks
+`mmu_map_device_1gb` wires for ACPI-discovered MMIO) plus every
+high-mem L0[1+] entry.  Both copies matter: AWS Nitro places the
+NVMe/ENA BARs at 0x80000000 (L1[2]) while local AAVMF places them
+at 0x8000000000 (L0[1]) -- missing either one means kernel code on
+a syscall path from an exec'd process data-aborts on the first
+MMIO doorbell write (seen as an L1 translation fault in
+`nvme_io_submit_and_wait` during the mmap test on Graviton).  There is no
+fixed slot pool; the number of
+concurrent processes is bounded only by PMM size (every exec
+consumes roughly 2 MB of stack + a few KB of code + L3/L2/L1/L0
+tables).  `sys_execve` allocates code pages while copying PT_LOAD
+bytes and the full 2 MB stack range upfront.  `sys_fork` walks the
+parent's L3 tables and allocates a fresh PMM page for each
+already-mapped user page, kmemcpying parent->child before installing
+the mapping in the child's L3.  Same EL0 VAs, different physical
+pages -- real Unix fork semantics.  `vm_map_put` -> `mmu_vmap_destroy`
+walks the L3 tables and `pmm_free`'s every user page on the last
+reference.
+
+`sys_brk` lives in the kernel's per-process `vm_map.heap_brk`.
+Growing the break allocates PMM pages and installs 4 KB mappings;
+shrinking unmaps + frees them.  malloc and friends just call
+`brk(0)` / `brk(addr)` as before; the libc layer is unchanged.
+
+The init window (USER_VA at 0x10000000) is still mapped once at
+boot as a single shared 2 MB block (all five shells share
+`user_storage`).  fork is only available to exec'd processes; init
+shells trying to fork get rejected.  A shell waits (`sys_wait`)
+for a program, or for all programs of a pipeline, before it accepts the
+next command.
+
 ## Scheduling
 
-`struct kthread` lives in `include/kappara/sched.h`.  Each has:
+`struct kthread` lives in `include/kappara/proc/sched.h`.  Each has:
 
 - `sp` — saved kernel SP (resumed by `context_switch`)
 - `stack_base` — the page allocated for the kernel stack
@@ -315,17 +357,17 @@ STREAMS machinery is transparent at the syscall boundary.
 - `state` — READY / RUNNING / BLOCKED / DEAD
 - `next` — link in whatever queue we're on (ready, wait queue, to_reap)
 - `sig_pending`, `waiting_on` — signal bookkeeping
+- `t_pri`, `t_cid` — dispatch priority and scheduling class
+- `t_proc` — the process it belongs to, and so its page tables
+- `t_session`, `t_pgrp` — session and process group
+- `t_fp` — saved FP registers, if it ever used them
 - `fdt[KT_FD_MAX]` — per-thread fd table (POSIX fork-style inherit)
 
-The scheduler is round-robin FIFO.  `kthread_yield()` does:
-
-```
-prev = cur
-next = ready_pop()
-ready_push(prev)
-prev->state = READY; next->state = RUNNING; cur = next
-context_switch(&prev->sp, next->sp)
-```
+The highest priority runs first, first in first out within a priority; the
+queues and the two scheduling classes are described under
+[SMP](#dispatch-queues-push-side-balance-and-idle-steal).  `kthread_yield()`
+puts the running thread back on its queue and `switch_to_next` picks the
+next one, switching page tables too when the process differs.
 
 `context_switch` (in `uts/aarch64/switch.S`) saves callee-saved regs
 plus DAIF, swaps SP, restores callee-saved + DAIF from the new
@@ -596,7 +638,7 @@ counter, the same way Solaris's `atomic_inc_uint` / `atomic_dec_uint_nv`,
 Linux's `refcount_inc` / `refcount_dec_and_test`, and FreeBSD's
 `refcount_acquire` / `refcount_release` all do it.
 
-Our primitives live in `include/kappara/atomic.h`:
+Our primitives live in `include/kappara/core/atomic.h`:
 
 - `atomic_inc(int *p)` — increment with ACQUIRE (LDAXR / STLXR loop).
 - `atomic_dec_and_test(int *p)` — decrement with RELEASE; returns 1 if
@@ -605,7 +647,7 @@ Our primitives live in `include/kappara/atomic.h`:
   subsequent cleanup reads see every other CPU's prior RELEASE drop.
 
 Both are hand-rolled inline asm in the same style as
-`include/kappara/spinlock.h` rather than C11 `__atomic_*` builtins.
+`include/kappara/core/spinlock.h` rather than C11 `__atomic_*` builtins.
 Reason: AArch64 GCC ≥ 10 lowers `__atomic_*` to libgcc "outline
 atomics" helpers that internally call `__getauxval` to pick between
 LSE and LL/SC at runtime.  Freestanding kernels don't have glibc, and
@@ -661,7 +703,7 @@ cache and bdevsw -- the analog of a vnode for a disk.
 Majors:
 - `BDEV_MAJ_RAM` (1) -- bram, the buffer-cache selftest disk
 - `BDEV_MAJ_RAMDISK` (3) -- ramdisk minors 0 (/usr/bin), 1 (/home)
-- `BDEV_MAJ_NVME` (4) -- nvme namespace 1
+- `BDEV_MAJ_NVME` (4) -- nvme minors 0 (whole disk), 1 (`/home`, from 32 MB on)
 
 ## kfs
 
@@ -675,24 +717,27 @@ block 3+  data, subdir dirent tables
 ```
 
 Each file gets `KFS_BLOCKS_PER_FILE` contiguous blocks pre-allocated
-(32 blocks = 16 KB per file, sized for the cmd ELFs).  The bitmap
+(64 blocks = 32 KB, which is also the largest a file can be).  The bitmap
 supports alloc/free, so `rm` actually returns blocks to the pool
 (see commit `fb3f938`).
+
+Its other limits: one directory block holds 26 names of at most 10
+characters, and the bitmap is one block, so only the first 2 MB of a disk
+are used.  `docs/adr/0003-kfs-v3-extents-and-4k-blocks.md` proposes a format
+without these limits; it has not been accepted or built.
 
 `kfs_mkimage` is data-driven: callers pass a `struct kfs_payload[]`
 of `{name, data, size}` tuples and mkimage lays them out at root
 level.  `exec_space_init` builds such a table from the cmd-ELF
-blob symbols and mounts the result at `/usr/bin`.  Future on-disk
-storage (S2 SD/EMMC) plugs in by swapping the `block_device` —
-nothing else above the kfs layer changes.
+blob symbols and mounts the result at `/usr/bin`.  `/home` is a second
+mount, on the NVMe disk when there is one.
 
 ## Networking
 
 Pure SVR4 STREAMS: IP is a real multiplexor driver, each netif is a
 leaf STREAMS driver `I_LINK`ed underneath, and the data path is
 `putnext` end-to-end.  No direct calls between layers in the kernel
-hot path -- everything is queue-to-queue.  Why? See the doc-trail in
-`docs/ARCHITECTURE.md` history; short version is "if the protocol
+hot path -- everything is queue-to-queue.  Why?  "If the protocol
 stack isn't actually composable then there's no reason to use STREAMS
 at all."
 
@@ -729,7 +774,8 @@ at all."
 │ Netif leaf STREAMS drivers (one stream each):           │
 │   lo0 (loopback): wput putnexts OTHERQ(q) -- the I_LINK  │
 │         rewire points its q_next at IP's drv_rq          │
-│   slip0 (UART, future)                                  │
+│   eth0 (virtio-net or ENA): adds the Ethernet header,    │
+│         asks the ARP cache for the MAC address           │
 └─────────────────────────────────────────────────────────┘
 ```
 
@@ -747,41 +793,6 @@ shared kernel cache (`uts/os/net/arp.c`, `/proc/arp`): drivers call
 `arp_input` on RX and `arp_resolve` per TX packet (on-subnet dst
 directly, off-subnet via the gateway).  `I_SRDTMO` is a
 kappara-local stream-head read timeout standing in for poll(2).
-
-R6: each exec'd process owns its own vm_map (L0/L1/L2/L3 page
-tables) with EXEC_VA/EXEC_STACK_VA/EXEC_HEAP_VA mapped 4 KB at a
-time onto PMM-allocated pages.  User VA space lives entirely under
-1 GB (L1[0]); `mmu_vmap_create` inherits every boot L1 entry above
-it (L1[1] = RAM, L1[2+] = the 1 GB device blocks
-`mmu_map_device_1gb` wires for ACPI-discovered MMIO) plus every
-high-mem L0[1+] entry.  Both copies matter: AWS Nitro places the
-NVMe/ENA BARs at 0x80000000 (L1[2]) while local AAVMF places them
-at 0x8000000000 (L0[1]) -- missing either one means kernel code on
-a syscall path from an exec'd process data-aborts on the first
-MMIO doorbell write (seen as an L1 translation fault in
-`nvme_io_submit_and_wait` during the mmap test on Graviton).  No fixed slot pool; the number of
-concurrent processes is bounded only by PMM size (every exec
-consumes roughly 2 MB of stack + a few KB of code + L3/L2/L1/L0
-tables).  `sys_execve` allocates code pages while copying PT_LOAD
-bytes and the full 2 MB stack range upfront.  `sys_fork` walks the
-parent's L3 tables and allocates a fresh PMM page for each
-already-mapped user page, kmemcpying parent->child before installing
-the mapping in the child's L3.  Same EL0 VAs, different physical
-pages -- real Unix fork semantics.  `vm_map_put` -> `mmu_vmap_destroy`
-walks the L3 tables and `pmm_free`'s every user page on the last
-reference.
-
-`sys_brk` lives in the kernel's per-process `vm_map.heap_brk`.
-Growing the break allocates PMM pages and installs 4 KB mappings;
-shrinking unmaps + frees them.  malloc and friends just call
-`brk(0)` / `brk(addr)` as before; the libc layer is unchanged.
-
-The init window (USER_VA at 0x10000000) is still mapped once at
-boot as a single shared 2 MB block (all four init shells share
-`user_storage`).  fork is only available to exec'd processes; init
-shells trying to fork get rejected.  Only one exec'd program runs at
-a time per shell (the shell calls `sys_wait` before accepting the
-next command).
 
 ### IP M_PROTO primitives
 
@@ -908,18 +919,16 @@ encapsulation.
 |-------|-------|---------------------|------------------------------------------|
 | 16    | icmp  | `ip_streamtab` + autopush `"icmp"` module | ICMP raw-echo endpoint     |
 | 18    | udp   | `ip_streamtab` + autopush `"udp"` module  | UDP TPI datagram endpoint  |
-| 19    | tcp   | `ip_streamtab` + autopush `"tcp"` module  | TCP TPI connection endpoint (T1a: bind only) |
+| 19    | tcp   | `ip_streamtab` + autopush `"tcp"` module  | TCP TPI connection endpoint                  |
 
-### TCP -- planned in phases (currently T1a)
+### TCP
 
 Same architectural shape as UDP: a STREAMS module above IP with a
 TPI user ABI delivered via putmsg/getmsg.  The `key` field of
-`ip_bind_meta` packs `(local_port << 16) | remote_port` so IP's
-exact-match demux delivers a segment straight to the right TCP
-endpoint, no multicast needed once T1b lights up.
+`ip_bind_meta` packs `(local_port << 16) | remote_port`.
 
-TPI primitives (locked in across phases; see
-`include/kappara/net/tcp.h`):
+It was built in phases, all done, whose names appear in the code's comments
+and below.  The TPI primitives are in `include/kappara/net/tcp.h`:
 
 | Phase | Status | Primitives                                                       |
 |-------|--------|------------------------------------------------------------------|
@@ -1115,7 +1124,7 @@ Symmetric "echo to enable" semantics per the RFC:
   before sending the SYN-ACK, so we only echo WS if peer offered.
 
 We advertise shift = 0 (`TCP_LOCAL_WSCALE`) since
-`TCP_RCV_WND_MAX = 8192` fits in 16 bits.  The shift exists in
+`TCP_RCV_WND_MAX = 65535` fits in 16 bits.  The shift exists in
 the wire to let a peer with huge buffers scale ITS advertised
 window past 64 KB; we record their shift in `snd_wnd_shift` and
 apply it on every post-handshake segment: `s->snd_wnd = (h->window
@@ -1156,11 +1165,6 @@ callback sees stale state and drops the response.  Same shape ICMP
 already had to work around in N2c (icmp_arm_waiter before
 icmp_send_echo).
 
-At T1a unimplemented primitives bounce back with
-`T_DISCON_IND{reason=NOTSUP}` so users get a clear error rather
-than silent drops.  The header is the locked-in ABI; subsequent
-phases only fill in handler bodies.
-
 (Major 15 was a leaf-driver `/dev/lo0` for raw-IP user injection.
 Removed in N2b; the role belongs to a future `/dev/ip` once we
 expose the IP mux to user space.)
@@ -1200,80 +1204,30 @@ entirely -- a deliberate consequence of the multiplexor model.
 Inbound filtering belongs at a different hook point (a future
 `ip_hook_input` or a pktfilter pushed on `ip_ctl_sd` itself).
 
-`cmd/pktfilttest` exercises the full push-configure-drop-pop cycle
+`test pktfilt` exercises the full push-configure-drop-pop cycle
 and is the regression test that proves: a third-party STREAMS
 module written long after the stack was built can slot in at
 runtime, observe and modify outbound traffic, expose its own
 control protocol via M_PROTO, and unwind cleanly via I_POP.  That
 property is what justifies the per-packet putnext cost.
 
-### SLIP -- off-host connectivity over the mini-UART
+### SLIP (not built)
 
-SLIP follows the SVR4 / Solaris `slattach` shape: a STREAMS module
-pushed on top of a raw serial port, and the resulting stream is the
-netif from IP's POV after `I_LINK`.  Three pieces in
-`uts/os/net/slip.c`:
+`uts/os/net/slip.c` is a SLIP framing module (RFC 1055) pushed on a serial
+line and linked under IP, the way Solaris `slattach` does it.  It needs the
+second serial port of the Raspberry Pi 3, whose drivers are now in
+`attic/raspi3b/`.  On `virt`, `uts/virt/slip-stubs.c` takes its place, so
+there is no `slip0`, and `/proc/slip` says "slip not initialised".
 
-1. `miniuart_streamtab` -- a leaf STREAMS driver on the BCM2837
-   mini-UART hardware (`uts/aarch64/miniuart.c`).  wput emits each
-   M_DATA byte via `miniuart_tx_byte()`; rput is a passthrough that
-   the rx kthread feeds.
+`ip_attach_stream(struct stdata *, struct netif *)` in `ipv4.c`, written for
+it, is how `eth0` is linked under IP today: a driver builds its own stream
+and passes it in.
 
-2. `slip_streamtab` -- the SLIP framing module:
-   - `wput` accepts an outbound IP packet (M_DATA from IP via I_LINK),
-     byte-stuffs per RFC 1055 (END=0xC0, ESC=0xDB, ESC_END=0xDC,
-     ESC_ESC=0xDD), prefixes and suffixes with END, putnexts down.
-   - `rput` consumes byte-stream M_DATA from the mini-UART driver,
-     runs the unstuffing state machine into a per-instance frame
-     mblk (allocated to MTU=296 at qopen).  On every END byte the
-     accumulated frame is putnext'd up; after I_LINK that delivers
-     into IP's rput.
+### Not yet
 
-3. `slip_init()` (called from `main.c` after `ip_init`):
-   - `miniuart_init(115200)`
-   - `stream_build_kernel(&miniuart_streamtab, "slip0_serial", 0)`
-   - `stream_push_kernel(sd, "slip")` -- now `head -> slip -> miniuart`
-   - Spawns the `miniuart_rx` kthread; passes `sd->sd_drv_rq` so
-     each batch of received bytes is `allocb`'d + `putnext`'d up
-     into the SLIP module's rput
-   - `netif_register(slip0)` with `streamtab=NULL` (pre-built)
-   - `ip_attach_stream(sd, &slip0_nif)` -- I_LINK the slip stream
-     under IP's control stream and backfill the netif identity
-
-Default config: slip0 = 192.168.10.2/30, peer = 192.168.10.1,
-MTU = 296.  Once SLIP is up, an outbound packet to anything in
-`192.168.10.0/30` routes through slip0 automatically because IP's
-longest-prefix-match (`ip_route` over `ip_lowers[]`) picks the
-/30 over lo0's /8 for that subnet.
-
-Host-side smoke test on Linux:
-
-```
-qemu-system-aarch64 -M raspi3b -kernel build/aarch64/kernel8.img \
-    -serial mon:stdio -serial pty                       # second pty
-# QEMU prints: char device redirected to /dev/pts/N
-slattach -L -p slip -s 115200 /dev/pts/N &
-ifconfig sl0 192.168.10.1 pointopoint 192.168.10.2 up
-ping 192.168.10.2
-```
-
-`ip_attach_stream(struct stdata *, struct netif *)` is the new
-in-`ipv4.c` helper for drivers that build their own bottom stream
-(SLIP today; future Ethernet / virtio-net likewise).  Returns the
-muxid and backfills the netif's row in `ip_lowers[]`.
-
-UART rx is polled by the dedicated `miniuart_rx` kthread (same
-shape PL011's `uart_rx_main` uses) -- no interrupt handler yet.
-Switching all serial paths to interrupt-driven rx is a separate
-cleanup.
-
-Not yet:
-- Inbound filter hook (would mirror outbound for the symmetric
-  shape Solaris IPFilter has)
-- TCP transport and `/dev/tcp`
-- Interrupt-driven serial rx (replaces both PL011 and mini-UART
-  kthreads with proper IRQ-driven byte delivery)
-- ARP (only needed for Ethernet, not lo0 or SLIP)
+- Inbound filter hook (would mirror outbound for the symmetric shape Solaris
+  IPFilter has).
+- Interrupt-driven serial input: `uart_rx` looks at the PL011 once per tick.
 
 ## Signals
 
@@ -1375,10 +1329,11 @@ the default action.  The EL0 fault path uses this internally to
 deliver SIGSEGV one-shot (see below); user code can also set it on
 its own `sigaction()` if it wants the same semantics.
 
-### EL0 SIGSEGV is catchable
+### EL0 faults and SIGSEGV
 
-A real EL0 synchronous fault (NULL deref, unmapped access, etc.)
-no longer calls `sys_exit_impl` directly.  `trap_dispatch` checks
+A synchronous fault from EL0 (NULL deref, unmapped access, etc.) never
+panics the kernel; it becomes a SIGSEGV for that thread.  (A fault from
+EL1 is a kernel bug and does panic.)  `trap_dispatch` checks
 whether the thread installed a SIGSEGV handler and, if so, sets
 `SA_RESETHAND` on the action, marks SIGSEGV pending, and falls
 through into `check_signals(tf)`.  The handler runs exactly once
@@ -1387,20 +1342,20 @@ the saved `tf->elr`), the re-fault hits a fresh `check_signals`
 which sees `SIG_DFL` and kills the thread cleanly.  Without the
 auto-reset we'd loop in the fault forever.
 
-If no handler is installed, the behaviour is unchanged: `check_signals`
+If no handler is installed, `check_signals`
 takes the default action (terminate) on the still-pending SIGSEGV.
 
 ### `sys_wait(tid)` and `thread_exit_wq`
 
 Minimal "wait for a thread to exit" primitive.  A global
-`struct wait_queue thread_exit_wq` lives in `uts/os/sched.c`.
+`struct wait_queue thread_exit_wq` lives in `uts/os/proc/sched.c`.
 `kthread_exit` sets `me->state = KT_DEAD` under `to_reap_lock` and
 then calls `kthread_wake_all(&thread_exit_wq)` -- in that order, so
 a waiter racing `kthread_find` after the wake observes
 `state == KT_DEAD` (which `kthread_find` filters to `NULL`) and
-returns 0 instead of sleeping again with nobody left to wake it.
+returns instead of sleeping again with nobody left to wake it.
 `sys_wait_impl` loops: take `thread_exit_wq.sq_lock`, then
-`kthread_find` → if gone, return 0; if a fatal signal landed,
+`kthread_find` → if gone, return its exit status; if a fatal signal landed,
 return -1 (EINTR shape); otherwise
 `kthread_sleep_on_locked(&thread_exit_wq, flags)` -- which atomically
 links onto the queue and releases `sq_lock` after `context_switch`
@@ -1409,25 +1364,20 @@ waiters under the same `sq_lock`, so the check-then-sleep window is
 closed: a waiter either sees the new state under its `sq_lock`
 acquire or it sleeps and is woken under the exiter's `sq_lock`.
 
-This isn't a real `waitpid` -- no parent-child tracking, no exit
-status, no `WNOHANG` flag.  It's a `pthread_join`-shaped building
+The status comes from a table of the last 64 exits, so it survives the
+thread; a tid that never existed gives 0.
+
+This isn't a real `waitpid` -- no parent-child tracking, no `WNOHANG` flag.  It's a `pthread_join`-shaped building
 block to be used by the eventual proper `waitpid`.
 
 ### Ctrl-C → SIGINT
 
-A minimal TTY line-discipline lives inside `uart_rx_main`
-(`uts/os/stream_head.c`).  When the PL011 RX FIFO produces a 0x03
-byte, the kernel doesn't push it upstream as data — it sends SIGINT
-to the foreground reader of `/dev/console` instead.
-
-Target selection has a two-tier fallback to ride out the typical
-race where the shell is mid-loop processing the previous byte:
-
-1.  The first thread on `sd->sd_readwait` if there is one (the
-    blocked reader is unambiguously "foreground").
-2.  Otherwise `sd->sd_last_reader` — the tid recorded by
-    `stream_read` on entry, so the most recent reader is still
-    findable even when the wait queue is momentarily empty.
+`uart_rx_main` (`uts/os/io/stream_head.c`) does not pass a 0x03 byte
+upstream as data.  It calls `tty_signal_fg_pgrp(tty_active(), SIGINT)`,
+which signals the foreground process group of the active `/dev/ttyN`
+(`SYS_tcsetpgrp`), or its last reader when no group was set.  Until a tty is
+open, it falls back to the reader of `/dev/console`.  Over telnet the same
+is done by `ldterm`, the line discipline on the stream (its `ISIG` flag).
 
 `kthread_signal` does the work: it sets the pending bit and, if the
 target is `KT_BLOCKED`, surgically extracts it from the wait queue
@@ -1443,27 +1393,14 @@ the top of every loop iteration, clears its buffer, and re-prompts
 
 Current limitations (worth flagging):
 
-- Only one foreground reader concept per stream; no SVR4 sessions or
-  process groups yet.  Job control (`Ctrl-Z`, `bg`/`fg`) is not on
-  the roadmap until pgrps land.
+- Sessions and process groups exist (`setsid`, `setpgid`, `tcsetpgrp`), but
+  the shell doesn't use them: there is no job control (`Ctrl-Z`, `bg`/`fg`).
 - vi / ked / kc share the SIGINT handler with the shell (they live
   in the same address space and same kthread).  Ctrl-C while editing
   will print "^C" over the editor's display.  Workaround: don't
   press Ctrl-C inside an editor; use the editor's own quit command.
   Proper fix is to save/restore SIGINT disposition around each
   editor invocation -- a small follow-up.
-
-### EL0 faults
-
-EL0 synchronous faults (page faults from user code) route through
-`trap_dispatch`, which sets SIGSEGV pending on the offending thread
-and calls `sys_exit_impl` directly — the kernel stays alive, the
-thread dies.  A caught SIGSEGV handler installed via `sigaction`
-would currently never run on a real EL0 fault; making that path
-delivery-aware is straightforward (set pending, return into
-`check_signals`) but raises livelock concerns (the faulting
-instruction re-executes on handler return) so it's left for a
-follow-up.
 
 ### Trap-exit IRQ masking (a sharp edge worth knowing)
 
@@ -1510,7 +1447,7 @@ unhandled faults so the panic dump tells you the function + offset.
 
 ## ftrace
 
-`uts/os/ftrace.c` implements GCC `-finstrument-functions` hooks
+`uts/os/core/ftrace.c` implements GCC `-finstrument-functions` hooks
 (`__cyg_profile_func_{enter,exit}`) backed by a per-CPU 256-event
 ring in BSS.  When the kernel is built with `make TRACE=1` every
 non-excluded C function entry/exit becomes one event:
@@ -1535,47 +1472,27 @@ verbs.  See `docs/FTRACE.md`.
 
 ## SMP
 
-All four Cortex-A53 cores run in EL1 with the MMU on, sharing the
-single set of page tables built by core 0.  Each core has its own
-`struct cpu` (the Solaris `cpu_t` shape) stored in the static
-`cpus[4]` array in `uts/os/sched.c`; TPIDR_EL1 on each core holds
-the address of its slot.  `curcpu()` is a single `mrs` instruction.
+**kappara runs on one core today.**  The scheduler, locks and wake-up
+interrupts below are written for four (`KSCHED_NCPU`), and ran on four on
+the Raspberry Pi 3.  On `virt` and Graviton the firmware keeps the other
+cores switched off until the kernel asks for them with a PSCI `CPU_ON` call,
+and that call is not written yet.  `smp_wake_secondary` and
+`secondary_main` in `uts/os/main.c` are compiled out there.  So
+`/proc/cpuload` lists one CPU, whatever `-smp` says.
 
-### Wake sequence
+Each core has its own `struct cpu` (the Solaris `cpu_t` shape) stored in the
+static `cpus[4]` array in `uts/os/proc/sched.c`; TPIDR_EL1 on each core
+holds the address of its slot.  `curcpu()` is a single `mrs` instruction.
 
-`smp_wake_secondary(cpu)` in `uts/os/main.c`:
-1. `pmm_alloc`s a 4 KB kernel stack for the new core.
-2. Stores the stack top in `smp_stacks[cpu]`.
-3. Writes `secondary_start` into both our own `smp_release[cpu]`
-   table and the QEMU/BCM2837 spin-table at `0xE0 + (cpu-1)*8`.
-4. `dc cvac` flushes the cache lines so the secondary (MMU/cache
-   off at this point) reads the freshest value from RAM.
-5. `dsb sy; sev` wakes any WFE-blocked core.
-
-### Secondary core boot (`uts/aarch64/boot.S` — `secondary_start`)
-
-1. Read MPIDR to get `cpu_id` into x0.
-2. Load stack top from `smp_stacks[cpu_id]` into x2.
-3. Check CurrentEL: raspi3b QEMU drops secondaries at EL2.
-4. If EL2: set `sp_el1 = x2`, program CNTHCTL_EL2, HCR_EL2.RW,
-   SCTLR_EL1 (res1 bits, MMU off), SPSR_EL2 = EL1h+DAIF, ERET to
-   `.Lsec_el1_entry`.
-5. At `.Lsec_el1_entry`: x0 = cpu_id (GPRs not banked per EL in
-   AArch64, so x0 survives the ERET), call `secondary_main(cpu_id)`.
-
-### `secondary_main` (`uts/os/main.c`)
-
-```
-mmu_enable_this_cpu()   -- point TTBR0_EL1 at shared tables, enable M+C+I
-trap_init()             -- msr vbar_el1 (same vector table as core 0)
-sched_secondary_init()  -- struct cpu, idle kthread, set_curcpu()
-msr daifclr, #2         -- unmask IRQs
-for (;;) { kthread_yield(); wfi; }   -- idle loop
-```
+What starting a second core needs: the PSCI call with an entry point in
+`uts/virt/boot.S` that sets the stack and drops to EL1, then the steps
+`secondary_main` already has: `mmu_enable_this_cpu`, `trap_init`,
+`sched_secondary_init`, the per-CPU timer and GIC interface, and the idle
+loop.
 
 ### Per-CPU scheduler state
 
-`sched_secondary_init(cpu_id)` in `uts/os/sched.c`:
+`sched_secondary_init(cpu_id)` in `uts/os/proc/sched.c`:
 - Allocates a `kthread` for the idle thread (via `kmalloc`); this
   kthread represents the current execution context on this CPU.
 - Sets `c->cpu_id`, `c->cpu_thread = idle`, `c->cpu_idle = idle`.
@@ -1607,7 +1524,7 @@ classes ship today:
   forever -- the dispatch queue always has a pri-60 entry available
   so the pri-30 user-init shells never get scheduled.  This was the
   canonical "telnet-shell never responds" bug.  Pollers
-  (`tcp_rtx`, `uart_rx`, `miniuart_rx`/`slip_rx`) now sleep on
+  (`tcp_rtx`, `uart_rx`) now sleep on
   `sched_tick_wq` -- a broadcast wait queue woken once per
   `sched_tick` (100 Hz).  They run at most once per tick when
   there's work to do, leaving the rest of the tick for TS threads.
@@ -1741,7 +1658,7 @@ per-CPU via the redistributor SGI bank; `irq_dispatch` matches on
 1. Calls `gic_cpu_init()` + `gic_enable_irq(PLAT_TIMER_PPI)`.
 2. Writes `CNTP_TVAL_EL0 = tick_cycles` and sets `CNTP_CTL_EL0 = 1`.
 
-Core 0 calls it from `timer_init(hz)`; each secondary calls it from
+Core 0 calls it from `timer_init(hz)`; a second core would call it from
 `secondary_main` after MMU + traps are up.
 
 ### IPI (GIC SGI 0)
@@ -1776,7 +1693,7 @@ steal turn up real work.
 
 ### UART kprintf lock
 
-`uts/os/printk.c` holds `kprintf_lock` (IRQ-save spinlock) for the
+`uts/os/core/printk.c` holds `kprintf_lock` (IRQ-save spinlock) for the
 duration of one `kprintf` call.  Without it, every CPU writes to
 `uart_putc` concurrently and bytes from different lines interleave.
 `kpanic` deliberately bypasses the lock and writes via `uart_puts`
@@ -1788,5 +1705,5 @@ the panic message must get out.
 | Gap                             | Notes                                       |
 |---------------------------------|---------------------------------------------|
 | Per-thread CPU affinity         | No affinity: push-side balancer picks the least-loaded CPU; idle steal redistributes |
-| Pi 4 GICv2 backend              | The Pi 3 BCM2836 mailbox/timer-routing block is replaced by a real GIC on Pi 4 |
+| Starting the other cores        | Needs a PSCI `CPU_ON` call; see the top of this section |
 | Per-CPU `printk_buffered`       | The kprintf lock serialises but a CPU spinning waiting for the lock burns cycles -- per-CPU ring + a flusher would be lock-free |

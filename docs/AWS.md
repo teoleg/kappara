@@ -1,6 +1,19 @@
 # Porting kappara to AWS Graviton
 
-This is the roadmap for getting kappara to boot on an EC2
+> **Parked, and do not deploy the current kernel this way.**  kappara is
+> used on an iPhone now (`PHONE.md`).  Since the language models were added,
+> `kernel.img` is 31.5 MB, and on the disk made by `make ami` it ends at
+> 34.5 MB.  `/home` still starts at 32 MB of the same disk
+> (`NVME_HOME_FIRST_LBA` in `uts/virt/nvme.c`), so using `/home` overwrites
+> the end of the kernel, and the next boot loads the damaged copy.  Before
+> deploying again, `/home` must start after the whole boot partition.
+> `.github/workflows/deploy.yml` deploys on every push to `main` if the
+> repository variable `HAS_AWS_DEPLOY` is `true`.
+
+All stages are done, and kappara has run on real Graviton instances.  The
+text of each stage was written when it landed.
+
+This was the roadmap for getting kappara to boot on an EC2
 `a1.medium` / `t4g.nano` style instance.  We're not trying to be
 Linux; we just need to satisfy the same UEFI + ACPI + PCIe
 contract real Linux satisfies, because that's what the platform
@@ -30,10 +43,8 @@ lands.
 
 ## Architecture choices (locked)
 
-- **One arch dir: `arch/aws64/`** (eventually).  Reuses every line
-  of `uts/os/` that's not platform-specific (sched, vfs, streams,
-  the whole TCP stack, every cmd binary).  Same shape as
-  `arch/virt/` vs `arch/aarch64/` today.
+- **No separate arch.**  The Graviton drivers sit next to QEMU's in
+  `uts/virt/`, and one image runs on both.  All of `uts/os/` is shared.
 - **No DTB.**  AWS doesn't publish one; firmware passes ACPI.
 - **Boot as a Linux ARM64 Image** (the PE32+ stub flavour) so
   GRUB picks us up unmodified.  Our `kernel.img` grows a 64-byte
@@ -261,15 +272,13 @@ they had to ship together to actually exercise the UEFI path:
 
 ### Stage E -- ENA network driver
 
-Status: `[~]` (register offsets and admin protocol verified against
-Linux `ena_regs_defs.h` / `ena_admin_defs.h`; reset + admin queue +
-GET_FEATURE + I/O queue creation should be correct; TX/RX packet
-paths are skeletons -- see "What remains" below).
+Status: `[x]` (verified on Graviton: network, DHCP lease, telnet, and the
+EC2 reachability checks)
 
 ENA = AWS Elastic Network Adapter; PCI vendor 0x1d0f, device
 0xec20 (or 0xec21 on some VFs), class 0x0200.  Lives in
-`uts/virt/ena.c`; entry point `ena_init()` runs from kmain right
-after `nvme_init()`.
+`uts/virt/ena.c`; entry point `ena_init()` runs from kmain after the IP
+stack is up, instead of `virtio_net_init()` when an ENA device is present.
 
 Structural shape (matches the upstream Linux driver in
 `drivers/net/ethernet/amazon/ena/`):
@@ -291,13 +300,6 @@ Structural shape (matches the upstream Linux driver in
 9. Pre-fill the RX SQ with PMM-backed buffers; ring the RX
    doorbell.
 10. Register a `struct netif` named `eth0` so the IP layer sees us.
-
-What WORKS (mechanically -- not tested on hardware yet):
-- Probe + reset + admin queue + GET_FEATURE + queue creation
-  paths all compile + run on the non-ENA fallback path (init
-  is a no-op when the device is absent).
-- `-kernel` boot under QEMU virt is unchanged; ENA never
-  matches because QEMU has no ENA emulation.
 
 #### Verified register constants
 
@@ -342,15 +344,14 @@ against `torvalds/linux drivers/net/ethernet/amazon/ena/`:
 - DHCP message sizes cut both ways.  TX: RFC 2131 requires a
   DHCP message be at least 300 octets -- the EC2 VPC responder
   silently drops shorter DISCOVERs (slirp accepts anything), so
-  clients must pad.  RX: QEMU slirp pads BOOTP replies to the full
+  clients must pad (`cmd/dhcpagent.c` does).  RX: QEMU slirp pads BOOTP replies to the full
   312-byte options field; the EC2 VPC responder sends compact
   frames (~300 bytes total).  The RX filter must only require the
   fixed BOOTP header through the magic cookie (240 bytes past
   UDP) and bound the options walk by the received length --
   requiring `sizeof(struct dhcp_pkt)` silently rejects every real
-  OFFER while passing all slirp-based tests.  On DHCP failure the
-  driver prints tx sent/done + rx got and hexdumps the first
-  unmatched frame.
+  OFFER while passing all slirp-based tests.  DHCP itself has since
+  moved out of the driver into `cmd/dhcpagent.c` (`DLPI.md`).
 - Ethernet minimum frame: real networks pad short frames to 60
   bytes on RX (slirp doesn't), so `ip_rput` must trim the mblk to
   the IP `total_len` before L4 checksum verification or every
@@ -359,18 +360,13 @@ against `torvalds/linux drivers/net/ethernet/amazon/ena/`:
   reachability check is an ARP probe, and unanswered probes keep
   instance status stuck at "initializing".
 
-Once the offsets are pinned, what remains for "real packet
-I/O" (not just queue creation):
-- RX kthread that drains the CQ, hands each completion's
-  buffer up to the IP stack as an mblk, refills the SQ.
-- TX path: build TX descriptor from an mblk's b_rptr/b_wptr,
-  ring the doorbell, free the mblk on completion.
-- DHCP wire-up (currently `ip = 0` -- DHCP discovery runs in
-  the virtio-net path; needs lifting into a shared helper).
+The driver is a STREAMS driver linked under IP, like virtio-net: a kernel
+thread drains received packets and refills the queue, and `ena_eth_tx`
+sends.
 
 ### Stage F -- NVMe block driver
 
-Status: `[x]` (driver live; kfs-on-NVMe mount comes later)
+Status: `[x]`
 
 Polled NVMe 1.4 driver.  Lives in `uts/virt/nvme.[ch]`; entry
 point `nvme_init()` called from kmain after `ramdisk_*_init` and
@@ -428,9 +424,6 @@ where there's no NVMe device (driver is a no-op).
 
 What's still missing (next iteration, not blocking stage G):
 
-- kfs-on-nvme mount (boot `/usr/bin` + `/home` off EBS instead
-  of in-RAM ramdisks).  The block_device is registered; it
-  just isn't wired into `kfs_mount` yet.
 - MSI-X interrupts.  We poll today; on a real Graviton workload
   we'd want to sleep on completion via a per-queue wait queue.
 - Multi-block transfers + PRP2 / SGL.  Today's bd_read/write
@@ -440,7 +433,8 @@ What's still missing (next iteration, not blocking stage G):
 
 Status: `[x]` (mount + first-boot mkimage; persistent across reboots)
 
-Mount kfs on top of `nvme0n1` for `/home`.  Stays on the in-RAM
+Mount kfs on top of `nvme0n1p1` for `/home`: the part of the disk from
+32 MB on, so that a single volume can hold both the kernel and `/home`.  Stays on the in-RAM
 `ramdisk0` for `/usr/bin` (those are immutable kernel-embedded
 ELFs; persistence there is meaningless until we move the build
 to "ship binaries via AMI" in stage G).
@@ -525,8 +519,8 @@ normal `make`; only when you explicitly ask for an AMI.
 
 #### Pushing to AWS
 
-The repo doesn't automate this end-to-end yet -- the assumption
-is you'd run these by hand once per release.  Pseudo-recipe:
+`tools/upload-ami.sh` does steps 2 to 5, and `.github/workflows/deploy.yml`
+runs it on a push to `main` when AWS is configured.  By hand:
 
 ```
 # 1. Build the disk image
@@ -561,9 +555,6 @@ What's intentionally left for later:
 - A real `boot-mode=uefi-preferred` story so the AMI also works
   on instance types that allow legacy fallback (unlikely to
   matter -- Graviton is UEFI-native).
-- ENA driver (stage E) -- without it the AMI runs but has no
-  network on the instance.  QEMU virt papers over this with
-  virtio-net; EC2 doesn't.
 
 ## Dependency chain
 
@@ -592,8 +583,8 @@ the other, so we can interleave by appetite.
 
 ## What this is NOT
 
-- A Linux compatibility layer.  Nothing built for Linux runs
-  here.  No `binfmt_misc`, no `libc.so` ABI compatibility.
+- A Linux compatibility layer.  Simple static Linux programs do run
+  (`INDIE.md`), but there is no glibc and no `binfmt_misc`.
 - A POSIX-conformant OS.  We have a kappara-specific syscall
   ABI; running OpenSSH or PostgreSQL is way beyond scope.
 - Multi-architecture.  AWS x86 isn't a goal; only Graviton (ARM).

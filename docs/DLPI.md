@@ -73,7 +73,7 @@ struct arp_entry { uint32_t ip; uint8_t mac[6]; const char *ifname;
   drop-and-let-upper-layers-retransmit shape hung one-shot UDP
   clients (host's DNS query).
 - Entries age: older than 300 s -> re-request on next resolve.
-  `/proc/arp` shows `IP  MAC  IF  AGE  STATE`.
+  `/proc/arp` shows `IP  MAC  IF  AGE`.
 
 Drivers choose the next hop per packet: destination on-subnet ->
 ARP the destination itself; off-subnet -> ARP `nif->gateway`.

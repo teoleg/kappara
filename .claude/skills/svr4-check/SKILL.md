@@ -42,7 +42,7 @@ This skill audits the working-tree diff. It does **not** rubber-stamp — if not
    - **every** caller sets the new field.
    Canonical regression: commit `983e1c2`.
 
-2. **`struct file_ops` growth without rebuild** breaks ABI between `.o` files. `-MMD -MP` catches it now, but if `kappara/file.h` (or whichever header defines it) changed and any `.o` is still old, expect crashes. Flag if you see header changes without a hint that callers were recompiled.
+2. **`struct file_ops` growth without rebuild** breaks ABI between `.o` files. `-MMD -MP` catches it now, but if `kappara/fs/vfs.h` changed and any `.o` is still old, expect crashes. Flag if you see header changes without a hint that callers were recompiled.
 
 3. **`context_switch` saves/restores DAIF per thread** (`uts/aarch64/switch.S`). The DAIF slot in the saved-register frame is load-bearing — sleep/wake depends on each thread carrying its own IRQ-mask state. Don't remove it. See `0929814`.
 

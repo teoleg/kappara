@@ -6,11 +6,10 @@ description: Run the kappara QEMU boot+shell test rig and report what happened. 
 # Run kappara on QEMU virt
 
 Single-arch test rig.  `make` produces `build/kernel.img`; that
-image boots in QEMU `virt` today and is the basis for the AWS
-Graviton port (see docs/AWS.md).  Boot to prompt is ~3s in QEMU TCG.
+image boots in QEMU `virt` and on an iPhone in UTM (docs/PHONE.md).  Boot to prompt is ~3s in QEMU TCG.
 
 For the canonical "is HEAD healthy?" check, prefer `make test` --
-it runs all four smoke targets plus `cmd/test all` 17/17 and
+it runs all seven smoke targets plus `cmd/test all` 17/17 and
 reports a single "ALL TESTS PASS" line.  Use this skill when you
 want to drive specific commands into the shell or inspect a
 particular boot transcript.
@@ -69,7 +68,7 @@ Args are zero or more shell commands to feed `init` after boot.
 - `timeout` exits 124 on hit. That's the expected exit code -- not a failure signal.
 - The kernel prints to UART (`-nographic` serial) only.
 - Useful diagnostic targets:
-  - `cat /proc/ps` -- thread list, see all idle CPUs
+  - `cat /proc/ps` -- thread list
   - `cat /proc/meminfo` -- slab + pmm health
   - `cat /proc/ftrace` -- captured trace (needs TRACE=1 build)
 - The shell prompt is `kappara:/# `.

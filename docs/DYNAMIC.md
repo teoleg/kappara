@@ -9,7 +9,13 @@ line that flips from `[ ]` to `[x]` when the work lands.  The
 prerequisite chain matters -- skipping ahead is how you end up
 debugging relocations in a kernel that can't apply them.
 
-## What we have today
+All eight stages are done: every `cmd/*` program is position-independent and
+uses the shared `/lib/libc.so`, and `/lib/ld-kappara.so` applies the
+relocations in user space.  The text of each stage was written when it
+landed, so addresses and limits in it can be older than the code;
+`ARCHITECTURE.md` has the current ones.
+
+## Where it started
 
 - **libc**: ~25 functions across `lib/libc/src/{string,printf,stdlib,
   io,signal,malloc,file}.c`.  Real-binary-shaped surface but lots of
@@ -110,7 +116,7 @@ exposes the pre-existing TCP send-buffer race -- smoke-ftp now
 PASS 5/5 instead of the 2/5 baseline.  The race is still there
 in tcp.c; we just stopped hitting it in this test rig.
 
-Test: `cmd/test all` 13/13, `make ARCH=virt smoke-ftp` PASS 5/5.
+Test: `cmd/test all` 13/13, `make smoke-ftp` PASS 5/5.
 
 ### Stage 3 -- Convert cmd binaries to PIE
 
@@ -171,7 +177,7 @@ Verified end-to-end:
 - `/bin/hello` (ET_EXEC, no libc) still exec's cleanly at the
   old fixed `0x20000000` entry -- proves the ET_EXEC branch
   isn't regressed.
-- `make ARCH=virt smoke-ftp` PASS 5/5 with the now-PIE ftpd.elf
+- `make smoke-ftp` PASS 5/5 with the now-PIE ftpd.elf
   (entry at `EXEC_VA + 0x200`).
 - Distinct PIE binaries land at distinct entry offsets:
   ftpd=0x200, uptime=0x140, test=0x470 -- proves e_entry is
@@ -226,7 +232,8 @@ Kernel changes in `sys_execve_impl` (`uts/os/user/user.c`):
   the same vm_map.
 - Exec stack now carries the POSIX shape:
   `[argc | argv... NULL | envp_NULL | auxv... AT_NULL ]`.
-  The auxv has one entry today: `AT_ENTRY = app_entry`.
+  The auxv had one entry then, `AT_ENTRY = app_entry`; the full list is in
+  `ARCHITECTURE.md`.
 - Trap-frame entry point becomes `ld.so._start` (LD_VA) for
   ET_DYN; ET_EXEC binaries enter directly at their `e_entry`.
 
@@ -237,7 +244,7 @@ ELF entry-point handoff observed in boot logs:
     exec: code=0x20000000, /bin/hello 4688 bytes   <-- ET_EXEC: direct
 
 Verified: `cmd/test all` 13/13 (control flows
-shell -> ld.so -> app -> exit, every cmd binary), `make ARCH=virt
+shell -> ld.so -> app -> exit, every cmd binary), `make
 smoke-ftp` 8/10 PASS (matches pre-stage-5 noise band -- TCP race
 unrelated), `/bin/hello` still loads via the ET_EXEC path.
 
@@ -289,7 +296,7 @@ Binary size impact:
 
 Each cmd binary shrinks by 4-5 KB (no embedded printf / malloc).
 
-Verified: `cmd/test all` 13/13, `make ARCH=virt smoke-ftp` 4/5
+Verified: `cmd/test all` 13/13, `make smoke-ftp` 4/5
 PASS (within noise), `/bin/hello` ET_EXEC unchanged.
 
 ### Stage 8 -- Move the dynamic linker out of the kernel
@@ -346,7 +353,7 @@ What didn't move (yet):
 
 Verified: `cmd/test all` 14/14 (every cmd binary now goes
 kernel -> ld.so._start -> ld_main -> reloc walk -> app._start),
-`make ARCH=virt smoke-ftp` 3/3 PASS, `/bin/hello` ET_EXEC still
+`make smoke-ftp` 3/3 PASS, `/bin/hello` ET_EXEC still
 loads via the direct path (no ld.so involvement for ET_EXEC).
 
 ### Stage 7 -- `dlopen` / `dlsym`
@@ -401,7 +408,10 @@ What landed:
   resolves both symbols, calls them, checks `answer == 42` and
   `strcmp(label, "dltest") == 0`.
 
-Limitations (deferred to stage 8 / open questions):
+Since then: four objects per process (512 KB each), a working `dlclose`
+and a `dlerror` that says what went wrong.
+
+Limitations when this stage landed:
 
 - Dlopen'd objects can't `DT_NEEDED libc.so` -- cross-DSO
   resolution for runtime-loaded modules would need either the
@@ -413,14 +423,10 @@ Limitations (deferred to stage 8 / open questions):
   no SONAME-based dedup.
 
 Verified: `cmd/test all` 14/14 (the new `dl` test passes), boot
-unchanged, `make ARCH=virt smoke-ftp` 5/5 PASS.
+unchanged, `make smoke-ftp` 5/5 PASS.
 
 ## Open questions
 
-- **Where does `ld-kappara.so` live?**  Currently `/bin` is blob
-  files registered at boot; `/lib` doesn't exist.  Decide whether
-  to create `/lib` as a new blob-mounted directory or expand `/bin`'s
-  scope.
 - **PLT lazy resolution**: skipped initially.  Wire the trampoline
   if any later workload needs it.
 - **TLS** (`R_AARCH64_TLSDESC`, `__tls_get_addr`): completely
@@ -433,7 +439,7 @@ unchanged, `make ARCH=virt smoke-ftp` 5/5 PASS.
 ## What this is NOT
 
 - A POSIX-conformant `ld.so`.
-- An attempt to load Linux ELFs.  Kappara's syscall ABI is its
-  own; nothing built for Linux will load here.
+- A way to load Linux programs.  That is `INDIE.md`, which runs static
+  ones; this linker is only for programs built for kappara.
 - A general dynamic linker for any architecture.  Aarch64-only,
   ELF64-only, kappara-only.

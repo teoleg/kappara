@@ -12,13 +12,15 @@ CLAUDE.md is explicit: "a commit that changes a public-facing command, a syscall
 | Touched files / change                                              | Required doc                |
 |---------------------------------------------------------------------|-----------------------------|
 | `user/init.c` — new/changed shell command, help text                | `docs/SHELL.md`             |
-| `user/ked.c`, `user/ked_*.c` — editor behavior                      | `docs/KED.md`               |
+| `user/init.c` — `ked` / `vi` editor behavior                        | `docs/KED.md`, `docs/VI.md` |
 | `uts/os/fs/procfs.c`, new `/proc/*` STREAMS cdev                    | `docs/PROCFS.md`            |
 | New `/dev/*` major (touches `include/kappara/io/cdevsw.h`)          | `docs/PROCFS.md`            |
 | `uts/os/proc/sched.c`, `uts/os/fs/vfs.c`, `uts/os/io/stream*.c`, `uts/os/proc/signal.c`, `uts/os/core/pmm.c`, `uts/aarch64/mmu.c`, `uts/virt/boot.S`, `uts/virt/gic.c`, `uts/virt/timer.c` | `docs/ARCHITECTURE.md` |
 | `uts/virt/ena.c`, `uts/virt/nvme.c`, `uts/virt/acpi.c`, `uts/virt/pcie.c`, `uts/virt/efi_main.c` — AWS/Graviton driver changes | `docs/AWS.md` |
 | `Makefile` (build targets, CFLAGS, ARCH), QEMU rig changes          | `docs/BUILDING.md`          |
 | Top-level structure, status, what-works list                         | `README.md`                 |
+| `cmd/tellme.c`, `cmd/model.h`, `tools/train-ask.py`, `models/ask/`  | `docs/TELLME.md`            |
+| `tools/make-utm.py`, the `phone` CI job                             | `docs/PHONE.md`             |
 | ftrace API or workflow                                              | `docs/FTRACE.md`            |
 | New syscall number (`include/kappara/abi/syscall.h`)                | `docs/ARCHITECTURE.md` (Syscall section) |
 

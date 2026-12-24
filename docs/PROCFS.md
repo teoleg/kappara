@@ -25,37 +25,62 @@ flag filters `# ` lines in the reader (`proc_cat` in libc).
 | `/dev/null`    | 2     | Sink: writes drop, reads return 0             |
 | `/dev/console` | 3     | UART TX + RX through the stream head          |
 | `/dev/klog`    | 4     | Kernel log buffer (replay on open)            |
-| `/dev/fbcon`   | 7     | Framebuffer text console (write-only)         |
+| `/dev/fbcon`   | 7     | Text on a framebuffer.  Nothing behind it on `virt`, which has none; reading it hangs |
+| `/dev/tty0`..`tty4` | 14 | Virtual consoles; `Ctrl-X 0`..`3` switches, tty4 belongs to telnet |
+| `/dev/icmp`    | 16    | Ping requests (`cmd/ping`)                    |
+| `/dev/udp`     | 18    | UDP endpoint; also takes the `SIOCSIF*` ioctls |
+| `/dev/tcp`     | 19    | TCP endpoint                                  |
+| `/dev/ksyms`   | 27    | Kernel symbol table                           |
+| `/dev/eth0`    | 29    | Raw Ethernet frames; see below                |
+| `/dev/ramdisk0`, `ramdisk1` | 3 (block) | The disks in memory behind `/usr/bin` and `/home` |
+| `/dev/nvme0n1`, `nvme0n1p1` | 4 (block) | The NVMe disk and its `/home` part, when there is one |
 
-`lsl /dev` shows the major,minor tuple:
+`ll /dev` shows the major,minor tuple:
 
 ```
-kappara:/# lsl /dev
+kappara:/# ll /dev
+chr   29,  0 eth0
+blk    3,  1 ramdisk1
+blk    3,  0 ramdisk0
+chr   30, 19 tcp
+chr   30, 18 udp
+chr   30, 16 icmp
+chr   14,  4 tty4
+...
+chr   14,  0 tty0
 chr    7,  0 fbcon
-chr    4,  0 klog
+chr   30, 27 ksyms
+chr   30,  4 klog
 chr    3,  0 console
 chr    2,  0 null
-chr    1,  0 loop
+chr   30,  1 loop
 ```
 
-The major number IS the index into `cdevsw[]`.
+For a character device the major number IS the index into `cdevsw[]`, for a
+block device into `bdevsw[]`.  Major 30 is the clone driver: the minor is
+then the major of the real driver, and each open gets a stream of its own.
 
 ## /proc — kernel state
 
-All read-only.  Each `cat /proc/X` produces a fresh snapshot.
+All read-only, except `/proc/ftrace`.  Each `cat /proc/X` produces a fresh
+snapshot.  The examples leave out the `# ` preamble.
 
 ### /proc/ps
 
 ```
-kappara:/# cat /proc/ps
+kappara:/# cat - /proc/ps
   TID  STATE  PRI  CL   NAME
     0  RUN      -  SYS  main
-    1  RUN     60  SYS  uart_rx
-    2  RUN     30  TS   user-init
-    3  RUN      -  SYS  idle
-    4  RUN      -  SYS  idle
-    5  RUN      -  SYS  idle
-    9  RUN     30  TS   ps
+    1  BLOCK   60  SYS  tcp_rtx
+    2  BLOCK   60  SYS  telnetd
+    3  BLOCK   60  SYS  uart_rx
+    4  BLOCK   30  TS   user-init-0
+    5  BLOCK   30  TS   user-init-1
+    6  BLOCK   30  TS   user-init-2
+    7  BLOCK   30  TS   user-init-3
+    8  BLOCK   30  TS   user-init-4
+   10  BLOCK   30  TS   ftpd
+   11  RUN     30  TS   cat
 ```
 
 Columns:
@@ -69,7 +94,8 @@ Columns:
   demotes them on quantum expiry (see ARCHITECTURE.md scheduling).
 - **CL** — scheduling class: `SYS` (kernel threads, fixed priority)
   or `TS` (EL0 user threads, priority ages with CPU consumption).
-- **NAME** — thread name passed to `kthread_create`
+- **NAME** — thread name; for a program, its file name.  `main` is the
+  thread that booted the kernel and is now the idle thread
 
 DEAD threads stay visible until the next `switch_to_next` runs the
 reap path; usually you don't see them at all.
@@ -77,12 +103,12 @@ reap path; usually you don't see them at all.
 ### /proc/meminfo
 
 ```
-kappara:/# cat /proc/meminfo
-pmm_free_pages:    243957
-pmm_free_KiB:      975828
-slab_objs_used:        58
-slab_objs_free:       432
-slab_bytes_tot:     19968
+kappara:/# cat - /proc/meminfo
+pmm_free_pages:     56172
+pmm_free_KiB:      224688
+slab_objs_used:       469
+slab_objs_free:       335
+slab_bytes_tot:     84256
 ```
 
 - `pmm_free_*` — the page-frame freelist (kfree/pmm_free return here)
@@ -139,12 +165,13 @@ showing refcount + the module name walk from the stream head down.
 ```
 kappara:/# cat /proc/streams
 registered modules/drivers:
-  fbcon
-  delay
-  upper
-  klog
-  console
-  null
+  pktfilter
+  tcp
+  udp
+  icmp
+  tty
+  ldterm
+  ...
   loop
 
 open streams:
@@ -177,7 +204,7 @@ and `lo0` look free-standing without the tag:
   ip_ctl     refs= 1  stack: strhead -> ip
 ```
 
-You can correlate this with `lsl /dev` and `lsl /proc` — every chrdev
+You can correlate this with `ll /dev` and `ll /proc` — every chrdev
 inode under those is *potentially* an open here, but only the ones
 someone has called `sys_open` on (or which the pipe constructor
 built) show up.
@@ -203,28 +230,27 @@ empty and the verbs are no-ops; the entry still exists.
 
 ### /proc/cpuload
 
-One row per CPU.  Snapshot of the scheduler's per-CPU dispatcher
-state: who's running right now, whether the CPU is on its idle
-thread, and how many runnable threads are waiting in that CPU's
-dispatch queue.  Useful for watching the push-side load balancer
-do its thing.
+One row per running CPU, which today is one (ARCHITECTURE.md, "SMP").
+Snapshot of the scheduler's per-CPU state: who's running right now, whether
+the CPU is on its idle thread, and how many runnable threads are waiting in
+that CPU's dispatch queue.
 
 ```
 kappara:/# spawn
 kappara:/# spawn
-kappara:/# spawn
-kappara:/# cat /proc/cpuload
+kappara:/# cat - /proc/cpuload
+cores online: 1
+
 CPU  STATE  DISPQ  CURRENT
-  0  BUSY       0  user-init
-  1  BUSY       0  spawn
-  2  BUSY       0  spawn
-  3  BUSY       0  spawn
+  0  BUSY       2  cat
 ```
 
-`STATE = IDLE` means that core is parked on its `cpu_idle` thread
+The CPU is always `BUSY` here, because it is running the `cat`.
+
+`STATE = IDLE` means that a core is parked on its `cpu_idle` thread
 (WFI'd, waiting for an IPI or a tick).  `DISPQ` is the length of
 the CPU's per-CPU dispatch queue at sample time — non-zero only
-when more runnable threads exist than cores.  Single-word reads,
+when more threads want to run than there are cores.  Single-word reads,
 no locks — the sample may be stale by one instruction, which is
 fine for a diagnostic.
 
@@ -240,6 +266,7 @@ we add the kernel state to back them.
 ```
 kappara:/# cat /proc/netif
 NAME    FLAGS  MTU     IP              NETMASK
+eth0    UP      1500  10.0.2.15       255.255.255.0
 lo0     UP      1500  127.0.0.1       255.0.0.0
 ```
 
@@ -311,8 +338,8 @@ State names match the RFC 793 graph:
 ```
 kappara:/# cat /proc/tcp
 STATE         LPORT  PEER             EXTRAS
-LISTEN         24680  -                sbuf=0  swnd=0 rwnd=8192  cwnd=1072 ssthresh=65535  srtt=0ms rto=0ms backlog=2
-ESTABLISHED    49152  127.0.0.1:24680  sbuf=0  swnd=8192 rwnd=8192  cwnd=2680 ssthresh=65535  srtt=10ms rto=40ms
+LISTEN         24680  -                sbuf=0  swnd=0 rwnd=65535  cwnd=1072 ssthresh=65535  srtt=0ms rto=0ms backlog=2
+ESTABLISHED    49152  127.0.0.1:24680  sbuf=0  swnd=65535 rwnd=65535  cwnd=2680 ssthresh=65535  srtt=10ms rto=40ms
 ```
 
 The user-facing tool is `cmd/netstat`, which concatenates
@@ -320,8 +347,9 @@ The user-facing tool is `cmd/netstat`, which concatenates
 
 ### /proc/slip
 
-Per-line counters for `slip0`: total UART bytes received, plus SLIP
-framing counters (rx_frames, rx_runts, rx_overflow, tx_frames).
+Counters for `slip0`, IP over a serial line.  The driver needs the second
+serial port of a Raspberry Pi 3, so on `virt` this always says
+`(slip not initialised)`.
 
 ### /proc/acpi
 
@@ -435,10 +463,10 @@ command.
 kappara:/# mount
 DEVICE     MOUNTPOINT     FSTYPE
 ramdisk0  on  /usr/bin  type kfs
-nvme0n1   on  /home     type kfs
+nvme0n1p1  on  /home  type kfs
 ```
 
-`nvme0n1` only shows up under UEFI boot when an NVMe controller
+`nvme0n1p1` only shows up under UEFI boot when an NVMe controller
 is present (AWS.md stage F.1); the `-kernel` path falls back to
 `ramdisk1` for `/home`.  Runtime `mount` / `umount` (taking
 device + path arguments) isn't wired yet -- the kernel's
@@ -448,8 +476,8 @@ device + path arguments) isn't wired yet -- the kernel's
 
 Three steps:
 
-1. **Claim a major** in `include/kappara/cdevsw.h` (`CDEV_MAJ_PROC_*`).
-2. **Write the snapshot generator** in `uts/os/proc.c`.  Pattern:
+1. **Claim a major** in `include/kappara/io/cdevsw.h` (`CDEV_MAJ_PROC_*`).
+2. **Write the snapshot generator** in `uts/os/fs/procfs.c`.  Pattern:
    ```c
    static struct procbuf foo_pb;
 
@@ -467,7 +495,7 @@ Three steps:
 3. **Register** in `proc_init`:
    ```c
    cdev_register(CDEV_MAJ_PROC_FOO, "proc-foo", &foo_streamtab);
-   vfs_mknod_chrdev(proc, "foo", MKDEV(CDEV_MAJ_PROC_FOO, 0));
+   vfs_mknod_chrdev(proc, "foo", MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_FOO));
    ```
 
 `pb_flush_to_q` automatically appends an `M_HANGUP` message so `cat`

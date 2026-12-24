@@ -13,20 +13,21 @@ The `/proc`-reading commands (`cat`, `ps`, `netstat`, `ifconfig`,
 `# ` preamble -- `cat - /proc/tcp`, `ps -` -- for bare data.
 
 `ksh` is the userspace shell, running at EL0.  The kernel spawns one
-instance per `/dev/ttyN` (4 by default), so there's a separate shell
+instance per `/dev/ttyN` (five), so there's a separate shell
 PID waiting on each virtual console: `user-init-0` on tty0,
 `user-init-1` on tty1, etc.  Each shell opens its own `/dev/ttyN` as
 fds 0/1/2.  `uart_rx_main` routes UART bytes only to the active tty,
-so the three background shells sit BLOCKED in `sys_read` until you
-`Ctrl-X N` to switch the active console.
+so the background shells sit BLOCKED in `sys_read` until you
+`Ctrl-X N` (0 to 3) to switch the active console.  The fifth, on tty4, is the
+one you get over telnet.
 
 Each shell prints a prompt with its current working directory:
 `kappara:/#`.  The opening banner names the version and the tty, e.g.
 `kappara 0.392 shell on tty0 -- type 'help' for commands`.
 
 Line editing supports backspace and **up/down arrow** for command
-history (last 16 lines).  Globals like `cwd`, `ked`/`vi` state, etc.
-are shared across all four shells; since only the active tty drives
+history (last 8 lines).  Globals like `cwd`, `ked`/`vi` state, etc.
+are shared across all five shells; since only the active tty drives
 input, this matters in practice only if you `Ctrl-X` mid-edit.
 
 ## File system
@@ -34,7 +35,7 @@ input, this matters in practice only if you `Ctrl-X` mid-edit.
 | Command                    | What it does                                                |
 |----------------------------|-------------------------------------------------------------|
 | `ls [path]`                | List directory entries.  Standalone `/usr/bin/ls`.           |
-| `ll [path]`                | "ls -l": each row is `type size name`.  Still a shell builtin -- standalone version pending. |
+| `ll [path]`                | "ls -l": each row is `type size name`.  Standalone `/usr/bin/ll`. |
 | `cd [path]`                | Change directory.  `.`, `..`, mixed `..` are all canonicalized.  No arg = `/`.  The target is probed with `sys_ls` first -- non-existent paths and regular files are rejected without mutating cwd.  Builtin (cwd lives in the shell process). |
 | `pwd`                      | Print working directory.  Builtin.                          |
 | `cat <path> [...]`         | Dump file bytes to stdout.  Standalone `/usr/bin/cat`.       |
@@ -55,10 +56,11 @@ input, this matters in practice only if you `Ctrl-X` mid-edit.
 
 | Command                    | What it does                                                |
 |----------------------------|-------------------------------------------------------------|
+| `help`                     | List the commands.                                          |
 | `pid`                      | Print the current thread id.                                |
 | `spawn [arg]`              | Spawn a long-running worker thread in init space (returns its tid). |
 | `kill <tid> [sig]`         | Send a signal (POSIX numbers).  Default is `SIGTERM=15`.    |
-| `exec <path> [args...]`    | Load an ELF64 executable into the exec address space (VA 0x20000000), spawn an exec thread, and `sys_wait` for it.  The exec'd program inherits the shell's fd table so stdout (fd 1) goes to `/dev/console`.  Trailing words are passed through as `argv` to the child's `main(argc, argv)`; `argv[0]` is the resolved path. |
+| `exec <path> [args...]`    | Load an ELF64 executable into the exec address space (VA 0x20000000), spawn an exec thread, and `sys_wait` for it.  The exec'd program inherits the shell's fd table so stdout (fd 1) goes to the same tty.  Trailing words are passed through as `argv` to the child's `main(argc, argv)`; `argv[0]` is the resolved path. |
 | `halt`                     | Ask QEMU to exit (semihosting SYS_EXIT). Run targets in the Makefile pass `-semihosting-config enable=on,target=native`. |
 | `ftrace [on\|off\|reset\|dump]` | Per-CPU function tracer.  No arg = `dump` (alias for `cat /proc/ftrace`).  Only meaningful when the kernel was built with `make TRACE=1`.  See `docs/FTRACE.md`. |
 | *(unknown)*                | If a command is not a builtin, the shell runs `/bin/<name>` if `/bin` lists it and `/usr/bin/<name>` otherwise, with the original `argv` (so the program's `argv[0]` is the bare command name, not the full path).  Type any `/usr/bin/` binary name without the `exec` prefix. |
@@ -93,7 +95,9 @@ unrecognised command.  Source lives in `cmd/`.
 | `wc <file> [...]`       | Print line / word / byte counts for each file plus a totals row. |
 | `grep <pattern> <file> [...]` | Print lines containing the fixed-string pattern.  Case-sensitive; no regex. |
 | `echo <args...>`        | Print args separated by space, then a newline.  Reachable via `/usr/bin/echo` -- the bare `echo` resolves to the shell builtin (which writes to a file, different semantics). |
-| `uptime`                | Print monotonic seconds since boot.  Output shape: `up 42s` / `up 5m 03s` / `up 1h 23m 45s`.  Exercises the new `SYS_clock_gettime` syscall + `<time.h>` end-to-end. |
+| `uptime`                | Print monotonic seconds since boot.  Output shape: `up 42s` / `up 5m 03s` / `up 1h 23m 45s`.  Exercises the `SYS_clock_gettime` syscall + `<time.h>` end-to-end. |
+| `more <file> [...]`     | Show files a screen at a time.                          |
+| `mount`                 | Show what is mounted (`/proc/mounts`).                  |
 | `nm <elf>`              | Dump dynamic symbols of an ELF, one per line: `value type name`.  T=text, D=data, U=undefined.  Covers `.dynsym` (stripped libraries hide `.symtab`). |
 | `ldd <elf>`             | List `DT_NEEDED` entries of an ELF -- typically just `libc.so`. |
 | `objdump [-h\|-p\|-x] <elf>` | Dump ELF header, program headers, and/or section headers (subset of GNU objdump). |
@@ -159,21 +163,18 @@ registry, not a new ELF -- the registry shares one slab.
 | `tcpmulti`     | multi-accept proof: two clients connect to one listener, listener stays in LISTEN, both accepted onto separate responder fds, cross-traffic verified. |
 | `tcpbig`       | RFC 5681 slow-start proof: ship 2000 bytes from C to R (well over IW=2*MSS), drain on the receiver until everything arrives intact.  Exercises MSS segmentation + cwnd growth across multiple RTTs. |
 | `dl`           | DYNAMIC.md stage 7 smoke: dlopen `/lib/libdltest.so`, resolve `dltest_answer` + `dltest_get_label`, check `answer == 42` and the RELATIVE-relocated string pointer reads "dltest". |
+| `mmap`         | map a file and anonymous memory, check the contents, unmap. |
 | `fp`           | per-thread FP/SIMD state (ADR-0002): two processes hold different values in all 32 registers across yields and timer preemption; also fork inheritance, zeroed registers in a new thread, a signal handler that uses FP, and `longjmp`. |
 
-The `crash` shell builtin is unchanged: `crash` from the shell prompt
-derefs NULL directly and the EL0 fault path SIGSEGVs the calling
-thread.  See `docs/ARCHITECTURE.md` for the trap dispatch.
+To see what the kernel does with a crashing program, run `test segv`.
 
-Exec-space programs can call `sys_spawn` to create sub-threads.  The
-kernel allocates their stacks from `exec_stack_storage` starting at
-`EXEC_STACK_TOP − slot × 64 KB` (same layout as the init-space spawn
-pool).  `exec_spawn_next` resets to 0 at the start of each `sys_execve`
-call so every exec'd program gets a fresh pool.
+Exec-space programs can call `sys_spawn` to create sub-threads.  Their
+stacks are 64 KB apart in the program's own 2 MB stack area, below
+`EXEC_STACK_TOP`.
 
 `/usr/bin` programs are linked against the freestanding `lib/libc` (see
 `docs/ARCHITECTURE.md`).  `crt0.S` parses the exec stack and calls
-`int main(int argc, char **argv)`; `argv[0]` is the resolved path (or
+`int main(int argc, char **argv, char **envp)`; `argv[0]` is the resolved path (or
 the command name for PATH-fallback dispatch).  The libc provides
 `printf`/`puts`, `FILE*` (`fopen`/`fread`/`fwrite`/`fprintf`,
 `stdin`/`stdout`/`stderr` on fds 0/1/2), and `malloc`/`free` against
@@ -198,29 +199,33 @@ A small session that exercises most of it:
 
 ```
 kappara:/# ls
+home
 usr
+lib
 etc
 bin
 proc
 dev
-kappara:/# ll /usr/bin
-reg   17920 test
-reg    9456 netstat
-reg    9712 ifconfig
-reg   10144 ping
-reg    9456 ps
+kappara:/# ll /bin
+reg    30368 teach
+reg    30368 tellme
+reg    17968 story
+reg     4688 hello
 kappara:/# test malloc
 malloc: PASS
-kappara:/# test tcp
-tcp: PASS
-kappara:/# netstat
-NAME    FLAGS  MTU     IP              NETMASK
-lo0     UP      1500  127.0.0.1       255.0.0.0
-slip0   UP       296  192.168.10.2    255.255.255.252
-iface:  slip0  (mini-UART at 0x3F215040)
-rx_bytes_total:         0
-...
-STATE         LPORT  PEER             EXTRAS
+kappara:/# open /dev/loop
+fd=3
+kappara:/# push upper
+push: 0
+kappara:/# write hello
+5 bytes
+kappara:/# read
+HELLO
+kappara:/# close
+kappara:/# ping 10.0.2.2 1
+PING 10.0.2.2
+PONG from 10.0.2.2: seq=1 rtt=0ms
+1 transmitted, 1 received
 ```
 
 ## `kc` — Norton Commander-style file manager
@@ -313,18 +318,18 @@ something exotic.
   size-2048 slab; bigger writes get rejected with
   `kmalloc(N): too large`).  Without the buffer, each `cputc`
   was its own `sys_write` and a full repaint took multiple seconds.
-- `kc` is invoked as a function call, not an exec — there is no
-  fork/exec yet.  When it returns, control goes back to the shell's
+- `kc` is part of the shell and is invoked as a function call, not an
+  exec.  When it returns, control goes back to the shell's
   dispatch loop.
 
 ## Ctrl-C handling
 
 The shell installs a SIGINT handler at startup.  Pressing Ctrl-C
 (byte 0x03) gets intercepted in `uart_rx_main` before the byte
-reaches the stream -- the kernel SIGINTs whichever thread is the
-foreground reader of `/dev/console` (the one blocked on the read
-wait queue, or the last reader if nobody is blocked right now).
-The shell's handler prints `^C\r\n` and sets a flag; `read_line`
+reaches the stream -- the kernel SIGINTs the foreground process group
+of the active tty, or its last reader if none was set, which is the
+usual case.  The shell's handler prints `^C\r\n`, passes the signal on to
+the program it is waiting for, and sets a flag; `read_line`
 checks the flag on the next iteration, clears its partial input,
 and re-prompts.
 
@@ -336,13 +341,12 @@ signal model.
 ## How input is implemented
 
 - Every keystroke arrives in the PL011 RX FIFO.
-- `uart_rx_main` (a kernel thread) polls the FIFO, allocates an `mblk_t`,
-  and `putnext`s it into `/dev/console`'s STREAMS stack.
+- `uart_rx_main` (a kernel thread) empties the FIFO once per tick (100 Hz),
+  allocates an `mblk_t`, and `putnext`s it into the active `/dev/ttyN`.
 - The shell is blocked in `sys_read(fd_console)` on the stream head's
   read wait queue.  The arrival wakes it; the byte gets echoed by the
   shell as it appends to the line buffer.
 
 The whole input path is SVR4 STREAMS — `uart_rx_main` is just a tiny
-driver-shaped feeder, and you could `I_PUSH` a line discipline (e.g.
-the existing `upper` module) onto `/dev/console` to mangle every
-keystroke on its way to the shell.
+driver-shaped feeder, and a module pushed on the tty (such as `upper`)
+would change every keystroke on its way to the shell.

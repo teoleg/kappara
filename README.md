@@ -3,16 +3,16 @@
 [![CI](https://github.com/teoleg/kappara/actions/workflows/build.yml/badge.svg)](https://github.com/teoleg/kappara/actions/workflows/build.yml)
 [![AMI deploy](https://github.com/teoleg/kappara/actions/workflows/deploy.yml/badge.svg?branch=main)](https://github.com/teoleg/kappara/actions/workflows/deploy.yml)
 
-A small SVR4-flavored Unix-like operating system for AArch64.  Develops on
-QEMU `virt` (`qemu-system-aarch64 -M virt,gic-version=3 -cpu cortex-a72`)
-and **runs on AWS Graviton**: the AMI built by `make ami` boots real EC2
-instances via Nitro UEFI, brings eth0 up on the ENA adapter with a DHCP
-lease from the VPC, answers the EC2 reachability checks, serves telnet
-from the internet, and persists `/home` on an NVMe EBS volume across
-reboots.  `docs/AWS.md` records the staged transition (and every
-emulator-vs-real-hardware trap met along the way: GIC state at
-ExitBootServices, ENA descriptor formats, RFC 2131 minimum message
-sizes, Ethernet minimum frame padding).
+A small SVR4-flavored Unix-like operating system for AArch64.  It runs
+
+- **on an iPhone**, in the free UTM SE app, which is where it is used today:
+  every tested build is published ready to install (`docs/PHONE.md`);
+- **in QEMU** `virt` (`qemu-system-aarch64 -M virt,gic-version=3 -cpu
+  cortex-a72`), for development;
+- **on AWS Graviton**.  The image from `make ami` has booted real
+  EC2 instances, with network, telnet from the internet and a `/home`
+  that survived reboots.  This is parked, and today's larger kernel no longer
+  fits its disk layout; see the warning at the top of `docs/AWS.md`.
 
 The same `build/kernel.img` boots two ways:
 
@@ -32,15 +32,15 @@ persistent handlers, sigmask, sigaction).  Numbering is POSIX
 (SIGTERM=15, SIGKILL=9, ...).
 
 Networking is a STREAMS multiplexor: ip is the mux, ICMP / UDP / TCP are
-pushable modules above it, lo0 / virtio-net / ENA / SLIP are stream
+pushable modules above it, lo0 / virtio-net / ENA are stream
 drivers I_LINKed underneath.  Network configuration is userland-driven,
 the Solaris way: drivers are dumb datalinks exposing a mini-DLPI raw
 device (`/dev/eth0`), a userland `dhcpagent` runs the lease exchange
 over raw frames and plumbs the result with `SIOCSIF*` ioctls, ARP lives
 in a shared kernel cache (`/proc/arp`, with a BSD-style one-packet hold
 queue), and `/dev/tcp` & friends are SVR4 clone devices -- every open
-mints its own minor and stream.  See `docs/DLPI.md`.  TCP is the RFC 793 full state graph (LISTEN through
-TIME_WAIT) with a multi-accept backlog, RFC 6298 RTT estimation,
+mints its own minor and stream.  See `docs/DLPI.md`.  TCP is the RFC 793 full state
+graph (LISTEN through TIME_WAIT) with a multi-accept backlog, RFC 6298 RTT estimation,
 exponential-backoff retransmit, and real receive-window advertisement
 driven by STREAMS backpressure.  See `docs/ARCHITECTURE.md` for the TCP
 phase table.
@@ -59,6 +59,9 @@ before; the kernel itself stays integer-only (`docs/adr/0002-*`).
 children's stories, also on an iPhone (`docs/PHONE.md`).  `tellme` uses the same
 model to answer questions about the system, and you can teach it more
 (`docs/TELLME.md`).
+
+kappara uses one CPU core today.  The scheduler and locks are written for
+four; starting the others is not done yet (`docs/ARCHITECTURE.md`, "SMP").
 
 No soup for you.
 
@@ -80,8 +83,8 @@ make run        # boot under QEMU virt, headless, on stdio
 You'll get the `kappara:/#` shell.  Type `help` to see commands.  Boot
 to prompt is ~3 seconds on QEMU TCG.
 
-To run it on an iPhone, `make phone` packs the kernel for the free UTM SE
-app; see `docs/PHONE.md`.
+To install it on an iPhone, open the link in `docs/PHONE.md`; `make phone`
+builds the same package here.
 
 To quit:
 - **QEMU stdio escape:** `Ctrl-A` then `x` — note that if you're in
@@ -103,7 +106,11 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `make`            | Build `build/kernel.img` (single arch: QEMU virt → AWS Graviton)   |
 | `make run`        | Boot under default QEMU args (virt, gic v3, cortex-a72, headless)  |
 | `make run-telnet` | Boot with telnetd reachable on `localhost:2323`                    |
-| `make test`       | Full regression: 4 smoke binaries + `cmd/test` (17 cases)          |
+| `make run-ftp`    | Boot, then open an `ftp` session to `/home`                        |
+| `make test`       | Full regression: 7 smoke tests + `cmd/test` (17 cases)             |
+| `make phone`      | Pack the kernel as an iPhone virtual machine (`docs/PHONE.md`)     |
+| `make phone-run`  | Boot that virtual machine here, with the phone's settings          |
+| `make sdk`        | Headers, libc and `kappara-cc` for building programs elsewhere     |
 | `make stop`       | `pkill` any running QEMU process                                   |
 | `make clean`      | Remove `build/`                                                    |
 | `make TRACE=1 ...`| Build with the ftrace cyg-profile hooks enabled                    |
@@ -131,14 +138,14 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `uts/os/net/arp.c`             | Shared ARP cache (/proc/arp)                                      |
 | `uts/os/net/dl.c`              | Raw datalink provider (/dev/eth0, mini-DLPI)                      |
 | `cmd/dhcpagent.c`              | Userland DHCP client over raw datalink (docs/DLPI.md)             |
-| `/home` on NVMe                | When a controller is present, `/home` is mounted off `nvme0n1` and persists across reboots (AWS.md stage F.1) |
+| `/home` on NVMe                | When a controller is present, `/home` is mounted off `nvme0n1p1` and persists across reboots (AWS.md stage F.1) |
 | `tools/pad_pe.py`              | Pad `kernel.img` to PE SizeOfImage so EDK II accepts the load     |
 | `uts/os/core/pmm.c`            | 4 KB-page freelist allocator (spinlocked for SMP)                 |
 | `uts/os/core/kmem.c`           | Slab allocator + `kmalloc` size caches (lock order: kmem → pmm)   |
 | `uts/os/proc/sched.c`          | Per-CPU dispatcher, wait queues, reap path                        |
 | `uts/os/proc/signal.c`         | DEC/BSD reliable signals (sigaction, sigsuspend, sigprocmask)     |
 | `uts/os/io/streams.c`          | mblk_t / dblk_t / queue_t / putq / getq / service procs           |
-| `uts/os/io/stream_head.c`      | Stream head, drivers (loop/null/console/klog/fbcon), pipes        |
+| `uts/os/io/stream_head.c`      | Stream head, drivers (loop/null/console/klog), pipes              |
 | `uts/os/io/cdevsw.c`           | SVR4 character-device switch keyed by major number                |
 | `uts/os/io/tty.c`              | tty / ldterm line discipline                                      |
 | `uts/os/fs/vfs.c`              | In-memory dentry/inode tree, fd table, vnode v_count              |
@@ -147,7 +154,7 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `uts/os/fs/procfs.c`           | `/proc/*` STREAMS chrdevs (see list below)                        |
 | `uts/os/net/ipv4.c`            | IP multiplexor (`/dev/ip`), per-proto fan-out                     |
 | `uts/os/net/{icmp,udp,tcp}.c`  | Pushable TPI modules above IP                                     |
-| `uts/os/net/{lo,slip}.c`       | Stream drivers underneath IP (loopback, mini-UART SLIP)           |
+| `uts/os/net/lo.c`              | Loopback driver underneath IP                                     |
 | `uts/os/core/ftrace.c`         | Per-CPU function tracer (`make TRACE=1`)                          |
 | `uts/os/proc/syscall.c`        | Syscall table + dispatcher                                        |
 | `uts/os/core/kallsyms.c`       | Symbol-name lookup, frame-pointer backtrace                       |
@@ -156,13 +163,16 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `user/init.c`                  | Userspace shell (ksh) — runs at EL0                               |
 | `user/syscall.h`               | User-side syscall numbers + inline asm wrappers                   |
 | `models/`                      | Language model weights built into the kernel image, with their license |
-| `cmd/`                         | `/usr/bin` programs: `ps`, `ping`, `ifconfig`, `netstat`, `test`, `nm`, `ldd`, `objdump`, ... |
+| `cmd/`                         | `/usr/bin` programs: `ps`, `ping`, `ifconfig`, `netstat`, `test`, `nm`, `ldd`, `objdump`, ...; `story` and `tellme` in `/bin` |
 | `lib/libc/`                    | Freestanding libc: crt0, printf, malloc, FILE*, string, io        |
 | `lib/ld-kappara/`              | User-space dynamic linker (relocates DT_NEEDED + DT_HASH)         |
-| `lib/libdltest/`               | Sample shared library exercised by `cmd/dltest`                   |
+| `lib/libdltest/`               | Sample shared library exercised by `test dl`                      |
 | `attic/raspi3b/`               | Retired Raspberry Pi 3 sources (kept for history)                 |
 | `tools/gen_kallsyms.sh`        | nm + awk producing the symbol-table .S after pass-1 link          |
 | `tools/kappara-cc.in`          | SDK wrapper compiler used by `smoke-sdk`; `--fp` allows float/NEON |
+| `tools/quantize-model.py`      | Turns the story model's weights into 1-byte numbers               |
+| `tools/train-ask.py`           | Trains the `tellme` model (`docs/TELLME.md`)                      |
+| `tools/make-utm.py`            | Packs the iPhone virtual machine for `make phone`                 |
 | `docs/`                        | Reference documentation                                            |
 
 ### `/proc` entries
@@ -174,10 +184,11 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `/proc/slabinfo`  | Per-size-cache: name, obj_size, free / total                   |
 | `/proc/streams`   | Registered STREAMS modules and drivers                         |
 | `/proc/ftrace`    | Ring dump (read); `on`/`off`/`reset` (write)                   |
-| `/proc/cpuload`   | Per-CPU load + idle ratio                                      |
+| `/proc/cpuload`   | Per CPU: busy or idle, queue length, current thread            |
+| `/proc/mounts`    | Mounted disks: device, mountpoint, type                        |
 | `/proc/netif`     | Registered network interfaces + IP/netmask                     |
 | `/proc/arp`       | ARP cache: IP, MAC, interface, age                             |
-| `/proc/slip`      | slip0 byte/frame counters                                      |
+| `/proc/slip`      | "not initialised": the SLIP driver needs a Raspberry Pi 3      |
 | `/proc/tcp`       | TCB table: state, ports, srtt, cwnd, ...                       |
 | `/proc/acpi`      | ACPI RSDP / GIC bases / CPU MPIDRs / PCIe ECAM / timer GSIVs   |
 | `/proc/pci`       | PCIe enumeration: BDF, vid:did, class, header, MSI-X cap, BARs |
@@ -200,6 +211,8 @@ The last four are populated only under the UEFI boot path; on
 | `docs/BUILDING.md`       | Toolchain, build flags, run modes, QEMU quirks            |
 | `docs/TELLME.md`         | `tellme` and `teach`: questions about the system, and training |
 | `docs/PHONE.md`          | Running on an iPhone in UTM SE (`make phone`)             |
+| `docs/FTPD.md`           | The FTP server: getting files onto a running kappara      |
+| `docs/DLPI.md`           | ARP, `/dev/eth0` and DHCP in user space                   |
 | `docs/FTRACE.md`         | Per-CPU function tracer (`make TRACE=1`)                  |
 | `docs/AWS.md`            | Staged path from QEMU virt to AWS EC2 Graviton via UEFI   |
 | `docs/DYNAMIC.md`        | Dynamic linking roadmap (libc PIC → ld-kappara → dlopen)  |

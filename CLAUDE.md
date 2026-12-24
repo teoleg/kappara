@@ -30,8 +30,9 @@
 
 ## Build invariants
 
-- `make` produces `build/kernel.img`.  Single ARCH (QEMU `virt`,
-  which is also the AWS Graviton on-ramp -- see `docs/AWS.md`).
+- `make` produces `build/kernel.img`.  Single ARCH (QEMU `virt`),
+  used on an iPhone in UTM (`docs/PHONE.md`); AWS Graviton is parked
+  (`docs/AWS.md`).
   Pi-specific drivers moved to `attic/raspi3b/` and the
   `ARCH=aarch64` build path is retired.
 - Two-pass link populates `.kallsyms` for backtraces.  Don't reorder
@@ -98,7 +99,7 @@
   can race the increment/decrement — `struct file::f_refs`,
   `struct inode::i_count` today — goes through
   `atomic_inc(&p)` / `atomic_dec_and_test(&p)` in
-  `include/kappara/atomic.h`.  Never write raw `++` / `--`; one
+  `include/kappara/core/atomic.h`.  Never write raw `++` / `--`; one
   lost decrement either leaks the object or double-frees it,
   and the symptom (close hook running on already-freed memory)
   is delayed enough that it presents as random later corruption.

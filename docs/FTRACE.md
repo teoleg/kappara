@@ -7,8 +7,8 @@ order, during the parts of boot that are too early or too fast for
 ## TL;DR
 
 ```
-make ARCH=aarch64 TRACE=1
-make run
+make clean && make TRACE=1
+make TRACE=1 run
 ... boot ...
 kappara:/# ftrace off     # freeze the ring -- nothing new gets recorded
 kappara:/# ftrace dump    # dump the last 256 events per CPU
@@ -31,7 +31,7 @@ void some_function(args) {
 }
 ```
 
-`uts/os/ftrace.c` implements those two hooks. Each call writes one
+`uts/os/core/ftrace.c` implements those two hooks. Each call writes one
 event into a per-CPU ring buffer:
 
 ```c
@@ -60,14 +60,14 @@ about to print.
 
 ## Why it works pre-MMU / pre-pmm
 
-`ftrace_init()` is called as the very first line of `kmain`, before
-`mmu_init` or `pmm_init`. The hooks only touch:
+`ftrace_init()` is called near the top of `kmain`, after the UART and trap
+setup and before `mmu_init` or `pmm_init`. The hooks only touch:
 
 - BSS storage (zeroed by `boot.S`)
 - `CNTPCT_EL0` and `MPIDR_EL1` (system registers; no MMU, no caches)
 
-So instrumentation captures the very first C function entries after
-reset — including `mmu_init`, `pmm_init`, `kmem_init`. The ring
+So instrumentation captures nearly everything from reset on — including
+`mmu_init`, `pmm_init`, `kmem_init`. The ring
 keeps the **most recent** 256 events per CPU, so if you want to see
 those very-early entries you must freeze the trace before they roll
 out (see "Workflow", below).
@@ -81,17 +81,17 @@ would multiply event volume for no diagnostic value:
 
 | File                | Why                                        |
 |---------------------|--------------------------------------------|
-| `uts/os/ftrace.c`   | the tracer itself (would recurse on its own hooks) |
-| `uts/os/printk.c`   | the dump's `kprintf` path |
+| `uts/os/core/ftrace.c`   | the tracer itself (would recurse on its own hooks) |
+| `uts/os/core/printk.c`   | the dump's `kprintf` path |
 | `uts/aarch64/uart.c` | `uart_putc` called from `printk` |
-| `uts/os/string.c`   | `kmemset`/`kmemcpy` called from every code path |
-| `uts/os/kallsyms.c` | the dump's `ksym_lookup` resolves names |
+| `uts/os/core/string.c`   | `kmemset`/`kmemcpy` called from every code path |
+| `uts/os/core/kallsyms.c` | the dump's `ksym_lookup` resolves names |
 
 `.S` files are never instrumented (the flag is a C-only pass).
 
 ## Controlling the tracer
 
-The runtime API is small (`include/kappara/ftrace.h`):
+The runtime API is small (`include/kappara/core/ftrace.h`):
 
 | Call                  | Effect                                          |
 |-----------------------|-------------------------------------------------|
@@ -105,7 +105,7 @@ From userspace, `/proc/ftrace` exposes the same surface:
 
 - `read` (e.g. `cat /proc/ftrace` or `ftrace dump`) — formats the
   ring as `[ts] e|x fn+off <- caller+off` lines.
-- `write` (e.g. `ftrace off` or `echo on > /proc/ftrace`) — parses
+- `write` (e.g. `ftrace off` or `echo /proc/ftrace off`) — parses
   `on` / `off` / `reset`.
 
 ## Workflow: capture early-boot events
@@ -117,7 +117,7 @@ need to **freeze the trace** before the noise rolls it out:
 1. Edit the bring-up code: add `ftrace_disable()` (or `ftrace_reset()`
    followed by `ftrace_disable()`) at the exact point you want a
    snapshot. Example: right after `pmm_init` returns.
-2. `make ARCH=aarch64 TRACE=1 && make run`
+2. `make clean && make TRACE=1 && make TRACE=1 run`
 3. Wait for the shell prompt.
 4. `ftrace dump` — shows the 256 events leading up to your
    `ftrace_disable()` call.
@@ -144,8 +144,8 @@ ftrace: enabled  ring_per_cpu=256
 ```
 
 - `[ts]` — `CNTPCT_EL0` value at the hook. Subtracting two
-  consecutive timestamps gives a tick count; on the Pi 3 generic
-  timer (62.5 MHz nominal) one tick is 16 ns.
+  consecutive timestamps gives a tick count; QEMU's timer runs at 62.5 MHz,
+  so one tick is 16 ns.
 - `e`/`x` — function entry vs exit.
 - `fn` — instrumented function. Symbol via `kallsyms`; falls back to
   raw `0xADDR` if the symbol table can't resolve it.
@@ -157,10 +157,10 @@ ftrace: enabled  ring_per_cpu=256
 
 - **256 events per CPU is small.** Suited to "what just happened?"
   not "what was happening five seconds ago?". Bump `FT_RING_SZ` in
-  `uts/os/ftrace.c` if you need more (BSS cost: `4 * FT_RING_SZ * 32`
+  `uts/os/core/ftrace.c` if you need more (BSS cost: `4 * FT_RING_SZ * 32`
   bytes).
 - **Per-CPU only.** Cross-CPU correlation requires reading several
-  rings and sorting by `ts` (CNTPCT_EL0 is system-wide on the Pi 3,
+  rings and sorting by `ts` (CNTPCT_EL0 is system-wide,
   so timestamps are comparable between cores).
 - **`static inline` functions are de-inlined by `-finstrument-functions`**
   so the hook can fire. Expect `spin_lock`/`spin_unlock` etc. to

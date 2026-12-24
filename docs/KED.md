@@ -19,6 +19,8 @@ Limits: **64 lines x 120 chars** per buffer.  Files larger than that
 get truncated on load.  Long-term, this grows; for now it's enough for
 short config files.
 
+Save under `/home`.  `/etc`, `/bin` and `/lib` are read-only.
+
 ## Commands
 
 ### Addresses
@@ -78,11 +80,11 @@ after line N (`0a` inserts at the very top).
 ## Example session
 
 ```
-kappara:/# cd /etc
-kappara:/etc# touch poem
-kfs_creat: 'poem' in dir_block=2 slot=3 blocks=15..18
-kappara:/etc# ked poem
-ked: /etc/poem (0 lines)
+kappara:/# cd /home
+kappara:/home# touch poem
+kfs_creat: 'poem' in dir_block=2 slot=0 blocks=3..66
+kappara:/home# ked poem
+ked: /home/poem (0 lines)
 * a
 the quick brown fox
 jumps over the lazy dog
@@ -99,7 +101,7 @@ and lives happily ever after
 * w
 49 bytes
 * q
-kappara:/etc# cat poem
+kappara:/home# cat poem
 the quick brown fox
 and lives happily ever after
 ```
@@ -109,15 +111,13 @@ and lives happily ever after
 Ed's command grammar is tiny — a single character per command, plus
 an optional address.  No screen-update logic, no terminfo, no escape
 sequences.  Insert mode reads lines until a lone `.`, which is the
-classic Unix idiom and the only sentinel that's safe in a kernel where
-the only display is the same byte stream as input.  When kappara
-eventually has terminal modes (raw / cooked / line discipline), `vi`
-becomes plausible.  Until then `ed` is the right shape.
+classic Unix idiom and works over any byte stream.  `ked` came first; the
+full-screen editor followed, see [VI.md](VI.md).
 
 ## Implementation notes
 
-- The buffer is a fixed 64x120 static array in `user/init.c`; no
-  allocator in userspace yet.
+- The buffer is a fixed 64x120 static array in `user/init.c`; the shell is
+  built without libc, so it has no `malloc`.
 - The command-line and insert-mode line readers are a stripped-down
   `simple_read_line()` that doesn't support history or arrow keys —
   ed-mode shouldn't store stray VT100 escape bytes in your file.

@@ -30,8 +30,9 @@ its terminal.
 
 To update, open the link again.  Every build has its own name, such as
 `kappara-0.392`, so it installs next to the old one; the higher number is
-the newer build, and the shell prints the same number when it starts.  Once it works, delete the old VM: stop it,
-then touch and hold it in the list and choose Delete.
+the newer build, and the shell prints the same number when it starts.  Once
+it works, delete the old VM: stop it, then touch and hold it in the list and
+choose Delete.
 
 UTM does not replace a VM, and refuses to install one whose name it already
 has.  That is also what happens when the link is opened twice for one build.
