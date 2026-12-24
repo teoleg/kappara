@@ -206,6 +206,7 @@ VA              Size    Purpose
    `EXEC_STACK_TOP` downward, then:
    ```
    [auxv AT_NULL    ]   16 bytes
+   [auxv AT_HWCAP=16]   16 bytes (CPU features user code may use)
    [auxv AT_ENTRY=9 ]   16 bytes (a_val = app's e_entry + load_base)
    [envp[0] = NULL  ]    8 bytes
    [argv[argc] = NUL]    8 bytes
@@ -214,7 +215,8 @@ VA              Size    Purpose
    [argv[0]         ]
    [argc            ]   <-- SP, 16-byte aligned
    ```
-   Total below SP from strings: `56 + 8*argc` bytes; pad 8 when argc
+   Total from SP up to the strings: `104 + 8*argc` bytes, counting the two
+   `AT_KAPPARA_*` entries `docs/DYNAMIC.md` describes; pad 8 when argc
    is even to keep SP 16-byte aligned (AArch64 ABI at call boundaries).
 9. Spawns an `exec` kthread with `kthread_inherit_fds` (so fd 0/1/2 are
    all `/dev/console`) and calls `aarch64_enter_userspace(entry, sp, 0)`,

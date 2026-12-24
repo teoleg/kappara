@@ -31,7 +31,9 @@ def config(vm_name):
             "Notes": "SVR4-flavored Unix-like kernel. /home is lost at power-off.",
         },
         "System": {
-            "Architecture": "aarch64", "Target": "virt", "CPU": "cortex-a72",
+            "Architecture": "aarch64", "Target": "virt", 
+            # Not cortex-a72: `story` needs SDOT to be fast.
+            "CPU": "cortex-a76",
             "CPUFlagsAdd": [], "CPUFlagsRemove": [], "CPUCount": 1,
             "ForceMulticore": False, "MemorySize": 256, "JITCacheSize": 0,
         },

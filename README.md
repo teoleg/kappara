@@ -55,7 +55,7 @@ User programs can use floating point and NEON.  A thread gets FP state at
 its first FP instruction, so everything else switches as cheaply as
 before; the kernel itself stays integer-only (`docs/adr/0002-*`).
 
-`story` runs a language model on it: 260 thousand weights that write short
+`story` runs a language model on it: 15 million weights that write short
 children's stories, also on an iPhone (`docs/PHONE.md`).
 
 No soup for you.

@@ -1109,7 +1109,7 @@ void exec_space_init(void)
 		tokens_priv.data = (const unsigned char *)story_tokens_start;
 		tokens_priv.size = (size_t)(story_tokens_end - story_tokens_start);
 		struct dentry *share = vfs_mkdir(vfs_mkdir(usr, "share"), "story");
-		vfs_mknod_regfile(share, "model.bin",  &blob_fops, &model_priv);
+		vfs_mknod_regfile(share, "model.q8",   &blob_fops, &model_priv);
 		vfs_mknod_regfile(share, "tokens.bin", &blob_fops, &tokens_priv);
 	}
 	if (kfs_mount(ramdisk_get(), usrbin) < 0)
@@ -1194,6 +1194,19 @@ static long read_file_kernel(const char *path, void *buf, size_t maxsz)
 	vfs_iput(ino);
 	kfree(f);
 	return (long)pos;
+}
+
+/* AT_HWCAP: the CPU features user programs may use, with Linux's bit values
+ * because Linux-ABI binaries get this vector too.  EL0 cannot read the ID
+ * registers itself.  A feature with register state of its own (SVE) must
+ * not be listed before the kernel saves that state. */
+static uint64_t user_hwcap(void)
+{
+	uint64_t isar0;
+	__asm__ volatile ("mrs %0, id_aa64isar0_el1" : "=r"(isar0));
+	uint64_t cap = (1UL << 0) | (1UL << 1);		/* FP, ASIMD */
+	if ((isar0 >> 44) & 0xf) cap |= 1UL << 20;	/* ASIMDDP: SDOT */
+	return cap;
 }
 
 /* Per-exec thread launch arguments. */
@@ -1684,7 +1697,7 @@ long sys_execve_impl(const char *path, int argc, const char *const argv[])
 	 *
 	 * Padding test: total bytes from SP to strings is
 	 * 8 (argc) + 8*argc (argv slots) + 8 (argv NUL) + 8 (envp NUL)
-	 * + 4 * 16 (auxv: 3 entries + NULL terminator) = 88 + 8*argc.
+	 * + 5 * 16 (auxv: 4 entries + NULL terminator) = 104 + 8*argc.
 	 * SP must be 16-aligned, so we pad with 8 bytes when argc is odd. */
 	int effective_argc = (argc > EXEC_MAX_ARGS) ? EXEC_MAX_ARGS : argc;
 	uint64_t sp = EXEC_STACK_TOP;
@@ -1707,8 +1720,8 @@ long sys_execve_impl(const char *path, int argc, const char *const argv[])
 	sp &= ~(uint64_t)15;
 
 	/* Pad before auxv when argc is even.  Total below SP from strings:
-	 * 8(argc) + 8*argc + 8(argv NUL) + 8(envp NUL) + 64 (4 auxv slots)
-	 * = 88 + 8*argc.  88 mod 16 = 8, so for SP 16-aligned: need an
+	 * 8(argc) + 8*argc + 8(argv NUL) + 8(envp NUL) + 80 (5 auxv slots)
+	 * = 104 + 8*argc.  104 mod 16 = 8, so for SP 16-aligned: need an
 	 * extra 8 bytes of padding when 8*argc is also 0 mod 16 (= argc
 	 * even). */
 	if (!(effective_argc & 1)) {
@@ -1721,6 +1734,7 @@ long sys_execve_impl(const char *path, int argc, const char *const argv[])
 	 * object.  Order doesn't matter -- ld_main walks all entries; we
 	 * just terminate with AT_NULL.  Layout pushed top-down:
 	 *   AT_NULL                  | terminator
+	 *   AT_HWCAP                 | CPU features, see user_hwcap()
 	 *   AT_ENTRY = app's _start  | where ld.so jumps after relocs
 	 *   AT_KAPPARA_LIBC_BASE     | libc.so load_base (0 for ET_EXEC)
 	 *   AT_KAPPARA_APP_BASE      | app load_base (0 for ET_EXEC)
@@ -1729,6 +1743,11 @@ long sys_execve_impl(const char *path, int argc, const char *const argv[])
 		uint64_t at_null[2] = { 0, 0 };
 		sp -= sizeof(at_null);
 		vmap_copyin(vm, sp, at_null, sizeof(at_null));
+	}
+	{
+		uint64_t at_hwcap[2] = { 16 /* AT_HWCAP */, user_hwcap() };
+		sp -= sizeof(at_hwcap);
+		vmap_copyin(vm, sp, at_hwcap, sizeof(at_hwcap));
 	}
 	{
 		uint64_t at_entry[2] = { 9 /* AT_ENTRY */,

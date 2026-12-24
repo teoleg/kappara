@@ -506,16 +506,24 @@ smoke-tcp: $(KERNEL)
 	          echo "$$OUT" | tail -5; exit 1; }; \
 	 echo "==> smoke-tcp PASS"
 
-# The language model, end to end: big blob files, user floating point and
-# the heap.  Greedy output is fixed, and this is what llama2.c prints too.
+# The language model, end to end: big blob files, mmap, user floating point
+# and AT_HWCAP.  Runs on a CPU with SDOT and on one without; the two code
+# paths must write the same story.
+STORY_TEXT := One day, she saw a big, red ball in the sky
 smoke-story: $(KERNEL)
-	@echo "==> generate a story"; \
-	 OUT=$$( ( sleep 4; echo "story -g -n 60"; sleep 4 ) \
-	     | timeout 9 $(QEMU) -M virt,gic-version=3 -cpu cortex-a72 -nographic \
-	         -m 256 -nic none -kernel $(KERNEL) 2>&1 ); \
-	 echo "$$OUT" | grep -q 'One day, she saw a big, red ball. She wanted to play with it, but it was too high' \
-	     || { echo "smoke-story: wrong story"; echo "$$OUT" | tail -8; exit 1; }; \
-	 echo "$$OUT" | grep 'tokens/s'; \
+	@echo "==> generate a story, with and without SDOT"; \
+	 TMPDIR=$$(mktemp -d); trap "rm -rf $$TMPDIR" EXIT; \
+	 for cpu in cortex-a76 cortex-a72; do \
+	     ( sleep 4; echo "story -g -n 40"; sleep 9 ) \
+	       | timeout 14 $(QEMU) -M virt,gic-version=3 -cpu $$cpu -nographic \
+	         -m 256 -nic none -kernel $(KERNEL) > $$TMPDIR/$$cpu 2>&1 & \
+	 done; wait; \
+	 for cpu in cortex-a76 cortex-a72; do \
+	     grep -q '$(STORY_TEXT)' $$TMPDIR/$$cpu \
+	         || { echo "smoke-story: wrong story on $$cpu"; \
+	              tail -8 $$TMPDIR/$$cpu; exit 1; }; \
+	     echo "$$cpu $$(grep 'tokens/s' $$TMPDIR/$$cpu)"; \
+	 done; \
 	 echo "==> smoke-story PASS"
 
 # Unified test runner.  Runs every smoke target in sequence + cmd/test
@@ -778,7 +786,7 @@ $(CMD_BUILD):
 	mkdir -p $@
 
 $(BUILD)/uts/aarch64/usrblobs.o: $(CMD_ELFS) $(LDK_ELF) $(LIBC_SO) $(DLTEST_SO) uts/aarch64/usrblobs.S \
-                                  $(wildcard models/story260k/*.bin)
+                                  $(wildcard models/stories15m/*)
 	$(CC) $(ASFLAGS) -c uts/aarch64/usrblobs.S -o $@
 
 # Tell make that userblob.o / helloblob.o depend on the files they incbin.

@@ -65,6 +65,7 @@ What landed:
 | `<errno.h>`  | `int errno;` (global -- TLS deferred) + 35 standard `E*` constants |
 | `<stdio.h>`  | `perror`, `fflush` (no-op), `getchar`, `getline` (malloc-grow) |
 | `<setjmp.h>` | `setjmp` / `longjmp` in aarch64 asm; saves x19-x30, SP and d8-d15 |
+| `<sys/auxv.h>` | `getauxval_from(envp, type)`; `AT_HWCAP` says whether the CPU has SDOT.  `main` gets `envp` as its third argument |
 | `<netdb.h>`  | `dns_lookup` (A records via `/dev/udp`) and `host_to_ip` (address or name); shared by `host`, `ping` and `tcpconnect` |
 | `<time.h>`   | `clock_gettime(CLOCK_MONOTONIC, ts)` + `time(NULL)` via new `SYS_clock_gettime` (35), kernel reads CNTPCT_EL0 / CNTFRQ_EL0 |
 
