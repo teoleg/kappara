@@ -47,8 +47,8 @@ def config(vm_name):
         },
         "System": {
             "Architecture": "aarch64", "Target": "virt", 
-            # Not cortex-a72: `tellme` needs SDOT to be fast.
-            "CPU": "cortex-a76",
+            # The CPU with the widest vectors, for `tellme` (ADR-0004).
+            "CPU": "max",
             "CPUFlagsAdd": [], "CPUFlagsRemove": [], "CPUCount": 1,
             "ForceMulticore": False, "MemorySize": 256, "JITCacheSize": 0,
         },

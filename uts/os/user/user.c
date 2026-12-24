@@ -796,10 +796,18 @@ long sys_fork_impl(struct trap_frame *parent_tf)
 		process_put(cp);
 		return -1;
 	}
+	struct sve_state *csve;
+	if (sve_dup_current(&csve) < 0) {
+		kprintf("fork: no memory for SVE state\n");
+		if (cfp) kfree(cfp);
+		process_put(cp);
+		return -1;
+	}
 	struct kthread *ct = kthread_create_no_dispatch(parent_t->name,
 		fork_child_thunk, NULL);
 	if (!ct) {
 		if (cfp) kfree(cfp);
+		sve_free(csve);
 		process_put(cp);
 		return -1;
 	}
@@ -810,6 +818,7 @@ long sys_fork_impl(struct trap_frame *parent_tf)
 	process_put(ct->t_proc);
 	ct->t_proc = cp;
 	ct->t_fp   = cfp;
+	ct->t_sve  = csve;
 
 	/* Inherit fds from the parent thread (same SVR4 fork shape). */
 	kthread_inherit_fds(ct, parent_t);
@@ -1207,6 +1216,7 @@ static uint64_t user_hwcap(void)
 	__asm__ volatile ("mrs %0, id_aa64isar0_el1" : "=r"(isar0));
 	uint64_t cap = (1UL << 0) | (1UL << 1);		/* FP, ASIMD */
 	if ((isar0 >> 44) & 0xf) cap |= 1UL << 20;	/* ASIMDDP: SDOT */
+	if (sve_present()) cap |= 1UL << 22;		/* SVE */
 	return cap;
 }
 

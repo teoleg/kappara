@@ -1,7 +1,7 @@
 ---
 id: ADR-0004
 title: SVE state is allocated on a thread's first SVE instruction, beside its FP state
-status: proposed
+status: accepted
 date: 2026-12-24
 paths:
   - "uts/aarch64/fpsimd.c"

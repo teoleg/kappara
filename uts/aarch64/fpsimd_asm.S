@@ -2,7 +2,7 @@
  * uts/aarch64/fpsimd_asm.S -- save / load the FP/SIMD register file
  * =================================================================
  *
- * The only kernel code that touches v0..v31.  -mgeneral-regs-only
+ * The only kernel code that touches v0..v31 and the SVE registers.  -mgeneral-regs-only
  * binds the compiler, not the assembler, so these live here.
  * Layout: struct fpsimd_state in include/kappara/arch/fpsimd.h.
  *
@@ -60,4 +60,43 @@ fpsimd_load:
 	ldp	x1, x2, [x0]
 	msr	fpsr, x1
 	msr	fpcr, x2
+	ret
+
+.arch_extension sve
+
+/* void sve_save(struct sve_state *st): two page pointers, then p0..p15, ffr. */
+.global sve_save
+sve_save:
+	ldp	x1, x2, [x0], #16
+.irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+	str	z\n, [x1, #\n, mul vl]
+	str	p\n, [x0, #\n, mul vl]
+.endr
+.irp n, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+	str	z\n, [x2, #(\n - 16), mul vl]
+.endr
+	rdffr	p0.b
+	str	p0, [x0, #16, mul vl]
+	ldr	p0, [x0]
+	ret
+
+/* unsigned sve_rdvl(void): bytes in a z register */
+.global sve_rdvl
+sve_rdvl:
+	rdvl	x0, #1
+	ret
+
+/* void sve_load(const struct sve_state *st) */
+.global sve_load
+sve_load:
+	ldp	x1, x2, [x0], #16
+	ldr	p0, [x0, #16, mul vl]
+	wrffr	p0.b
+.irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+	ldr	z\n, [x1, #\n, mul vl]
+	ldr	p\n, [x0, #\n, mul vl]
+.endr
+.irp n, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+	ldr	z\n, [x2, #(\n - 16), mul vl]
+.endr
 	ret

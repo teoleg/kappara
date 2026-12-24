@@ -149,6 +149,7 @@ registry, not a new ELF -- the registry shares one slab.
 | `dl`           | DYNAMIC.md stage 7 smoke: dlopen `/lib/libdltest.so`, resolve `dltest_answer` + `dltest_get_label`, check `answer == 42` and the RELATIVE-relocated string pointer reads "dltest". |
 | `mmap`         | map a file and anonymous memory, check the contents, unmap. |
 | `fp`           | per-thread FP/SIMD state (ADR-0002): two processes hold different values in all 32 registers across yields and timer preemption; also fork inheritance, zeroed registers in a new thread, a signal handler that uses FP, and `longjmp`. |
+| `sve`          | the same for SVE state (ADR-0004): all z and p registers and FFR across switches, fork, first use in a new thread, and signal handlers.  Passes at once on a CPU without SVE. |
 
 To see what the kernel does with a crashing program, run `test segv`.
 

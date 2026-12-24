@@ -590,15 +590,15 @@ halt: switching off
 endef
 export TELLME_ASK TELLME_EXPECT
 smoke-tellme: $(KERNEL)
-	@echo "==> tellme, teach, man and halt; with SDOT entered at EL2 as on a phone, and without at EL1"; \
+	@echo "==> tellme, teach, man and halt; with SVE at EL2 as on a phone, with SDOT, and without at EL1"; \
 	 TMPDIR=$$(mktemp -d); trap "rm -rf $$TMPDIR" EXIT; \
-	 for cpu in cortex-a76,on cortex-a72,off; do \
+	 for cpu in max,on cortex-a76,on cortex-a72,off; do \
 	     el2=$${cpu#*,}; cpu=$${cpu%,*}; \
 	     ( sleep 4; echo "$$TELLME_ASK" | while read -r q; do echo "$$q"; sleep 0.8; done; sleep 2 ) \
 	       | timeout 45 $(QEMU) -M virt,gic-version=3,virtualization=$$el2 -cpu $$cpu -nographic \
 	         -m 256 -nic none -kernel $(KERNEL) 2>&1 | tr -d '\0' | tr '\r' '\n' > $$TMPDIR/$$cpu & \
 	 done; wait; \
-	 for cpu in cortex-a76 cortex-a72; do \
+	 for cpu in max cortex-a76 cortex-a72; do \
 	     echo "$$TELLME_EXPECT" | while read -r want; do \
 	         grep -v '^kappara:/[a-z]*# ' $$TMPDIR/$$cpu | grep -qF "$$want" \
 	             || { echo "smoke-tellme: no \"$$want\" on $$cpu"; \
@@ -615,13 +615,19 @@ test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-tellme sm
 	 printf '#!/bin/sh\nsleep 5\necho "test all"\nsleep 14\n' \
 	     > $$TMPDIR/in.sh; \
 	 chmod +x $$TMPDIR/in.sh; \
-	 echo "==> cmd/test all under QEMU"; \
-	 OUT=$$($$TMPDIR/in.sh | timeout 24 $(QEMU) $(QEMU_ARGS) \
-	         -kernel $(KERNEL) 2>&1); \
-	 echo "$$OUT" | grep -E '^test:' | tail -1; \
-	 echo "$$OUT" | grep -q 'test: 17 passed, 0 failed' \
-	     || { echo "test: cmd/test all did not pass 17/17"; \
-	          echo "$$OUT" | tail -20; exit 1; }; \
+	 echo "==> cmd/test all under QEMU, without and with SVE"; \
+	 $$TMPDIR/in.sh | timeout 24 $(QEMU) $(QEMU_ARGS) \
+	         -kernel $(KERNEL) > $$TMPDIR/default 2>&1 & \
+	 $$TMPDIR/in.sh | timeout 24 $(QEMU) -M virt,gic-version=3,virtualization=on \
+	         -cpu max -nographic -m 256 -nic none \
+	         -kernel $(KERNEL) > $$TMPDIR/max 2>&1 & \
+	 wait; \
+	 for cpu in default max; do \
+	     grep -aE '^test:' $$TMPDIR/$$cpu | tail -1; \
+	     grep -aq 'test: 18 passed, 0 failed' $$TMPDIR/$$cpu \
+	         || { echo "test: cmd/test all did not pass 18/18 ($$cpu)"; \
+	              tail -20 $$TMPDIR/$$cpu; exit 1; }; \
+	 done; \
 	 echo "==> ALL TESTS PASS"
 
 clean:

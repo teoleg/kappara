@@ -180,6 +180,8 @@ void trap_dispatch(struct trap_frame *tf, unsigned vec_id)
 	 * like any other EL0 fault. */
 	if (ec == 0x07 && vec_id == VEC_SYNC_LO64 && fpsimd_first_use() == 0)
 		return;
+	if (ec == 0x19 && vec_id == VEC_SYNC_LO64 && sve_first_use() == 0)
+		return;
 
 	kprintf("\n!! trap: %s  ec=0x%x (%s)  iss=0x%x\n",
 		vec_name(vec_id), ec, ec_name(ec), iss);

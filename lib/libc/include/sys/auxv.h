@@ -14,6 +14,7 @@
 #define HWCAP_FP	(1UL << 0)
 #define HWCAP_ASIMD	(1UL << 1)
 #define HWCAP_ASIMDDP	(1UL << 20)	/* SDOT / UDOT */
+#define HWCAP_SVE	(1UL << 22)
 
 /* Value of entry `type`, or 0. */
 static inline unsigned long getauxval_from(char **envp, unsigned long type)

@@ -22,6 +22,45 @@ struct fpsimd_state {
 	uint64_t fpcr;
 };
 
+/*
+ * SVE state (ADR-0004), from a thread's first SVE instruction on.  v0..v31
+ * are the low 128 bits of z0..z31, so a thread that has this also has a
+ * struct fpsimd_state, which holds fpsr and fpcr.
+ */
+#define SVE_VL_MAX	256			/* bytes in a z register */
+#define SVE_Z_BYTES	(16 * SVE_VL_MAX)	/* 16 of them: one page */
+#define SVE_P_BYTES	(17 * SVE_VL_MAX / 8)	/* p0..p15 and ffr */
+
+struct sve_state {
+	void   *z[2];			/* pages: z0..z15, z16..z31 */
+	uint8_t p[SVE_P_BYTES];
+};
+
+/* What a signal frame holds of it, after the struct fpsimd_state. */
+#define SVE_FRAME_BYTES	(2 * SVE_Z_BYTES + SVE_P_BYTES)
+
+/* IRQs masked: saving uses p0 for a moment. */
+void sve_save(struct sve_state *st);
+void sve_load(const struct sve_state *st);
+unsigned sve_rdvl(void);
+
+/* 1 if this CPU has SVE. */
+int sve_present(void);
+
+/* Bytes in the widest vector register programs can use: 16 without SVE. */
+unsigned sve_vector_bytes(void);
+
+/* EL0 SVE access trap (ESR EC 0x19), IRQs masked.  Like fpsimd_first_use. */
+int sve_first_use(void);
+
+int  sve_dup_current(struct sve_state **out);
+void sve_free(struct sve_state *st);
+long sve_copyout(void *udst);
+long sve_copyin(const void *usrc);
+
+/* Zero what curthread has beyond v0..v31. */
+void sve_clear_current(void);
+
 /* uts/aarch64/fpsimd_asm.S.  Offsets there match the struct above. */
 void fpsimd_save(struct fpsimd_state *st);
 void fpsimd_load(const struct fpsimd_state *st);

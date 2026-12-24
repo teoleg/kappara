@@ -10,6 +10,7 @@
 
 #ifdef __aarch64__
 #include <arm_neon.h>
+#include <arm_sve.h>
 #endif
 #ifdef __AVX2__
 #include <immintrin.h>
@@ -36,6 +37,7 @@ struct qmat {
 	int rows, cols;
 };
 
+static int has_sve;
 static int has_sdot;		/* set it before the first matvec */
 static int8_t *in8;		/* matvec input as 1-byte values */
 
@@ -159,6 +161,32 @@ static void mul_sdot(float *out, const struct qmat *a, float scale)
 	ROWS(1,  vdotq_s32)
 }
 
+/* The same with vectors as wide as the CPU has. */
+__attribute__((target("arch=armv8.2-a+sve+dotprod")))
+static void mul_sve(float *out, const struct qmat *a, float scale)
+{
+	long lanes = (long)svcntw(), rows = a->rows, step = 4L * rows;
+	for (long r = 0; r < rows; r += 4 * lanes) {
+		svbool_t p0 = svwhilelt_b32(r, rows), p1 = svwhilelt_b32(r + lanes, rows),
+		         p2 = svwhilelt_b32(r + 2 * lanes, rows), p3 = svwhilelt_b32(r + 3 * lanes, rows);
+		svint32_t s0 = svdup_s32(0), s1 = s0, s2 = s0, s3 = s0;
+		const int32_t *w = (const int32_t *)(a->w + 4 * r);
+#define S8(p, n) svreinterpret_s8(svld1_vnum_s32(p, w, n))
+		for (int c = 0; c < a->cols; c += 4, w = (const int32_t *)((const char *)w + step)) {
+			svint8_t x4 = svreinterpret_s8(svdup_s32(*(const int32_t *)(in8 + c)));
+			s0 = svdot_s32(s0, x4, S8(p0, 0));
+			if (r + lanes < rows) {
+				s1 = svdot_s32(s1, x4, S8(p1, 1));
+				s2 = svdot_s32(s2, x4, S8(p2, 2));
+				s3 = svdot_s32(s3, x4, S8(p3, 3));
+			}
+		}
+#define OUT(p, s, n) svst1_vnum_f32(p, out + r, n, svmul_x(p, svcvt_f32_x(p, s), \
+			svmul_x(p, svld1_vnum_f32(p, a->scale + r, n), scale)))
+		OUT(p0, s0, 0); OUT(p1, s1, 1); OUT(p2, s2, 2); OUT(p3, s3, 3);
+	}
+}
+
 /* The same sum on a CPU without SDOT.  Two products of values up to 127 fit
  * in 16 bits, so add in pairs there before widening. */
 static inline int32x4_t add4(int32x4_t sum, int8x16_t p, int8x16_t q)
@@ -196,7 +224,7 @@ static void matvec(float *out, const struct qmat *a, const float *in)
 		int8x8_t  b = vqmovn_s16(vcombine_s16(vqmovn_s32(n), vdup_n_s16(0)));
 		vst1_lane_s32((int32_t *)(in8 + i), vreinterpret_s32_s8(b), 0);
 	}
-	(has_sdot ? mul_sdot : mul_plain)(out, a, top / 127.0f);
+	(has_sve ? mul_sve : has_sdot ? mul_sdot : mul_plain)(out, a, top / 127.0f);
 }
 
 #else	/* the same sums on another CPU */

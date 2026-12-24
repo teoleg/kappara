@@ -27,6 +27,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "kappara/arch/fpsimd.h"
 #include "kappara/arch/acpi.h"
 #include "kappara/arch/efi.h"
 #include "kappara/arch/nvme.h"
@@ -408,7 +409,8 @@ static int proc_cpu_qopen(queue_t *q)
 	    "is resting; BUSY means it is running the thread named under\n"
 	    "CURRENT.  DISPQ is how many ready threads are queued waiting\n"
 	    "for that core -- a high number on one core means work isn't\n"
-	    "spread evenly.");
+	    "spread evenly.  The vector width is how much one instruction\n"
+	    "can calculate with; wide vectors make the AI model faster.");
 	/* State the online-vs-hardware split up front: kappara runs
 	 * single-core on the virt/AWS build (SMP secondary bring-up is
 	 * compiled out), so a machine the firmware reports as N cores
@@ -422,7 +424,9 @@ static int proc_cpu_qopen(queue_t *q)
 		pb_pad_dec(&cpu_pb, acpi_nr_cpus, 0);
 		pb_str(&cpu_pb, "; kappara schedules on one)");
 	}
-	pb_str(&cpu_pb, "\n\n");
+	pb_str(&cpu_pb, "\nvector width: ");
+	pb_pad_dec(&cpu_pb, sve_vector_bytes() * 8, 0);
+	pb_str(&cpu_pb, " bits\n\n");
 
 	pb_str(&cpu_pb, "CPU  STATE  DISPQ  CURRENT\n");
 	for (unsigned i = 0; i < online; i++) {

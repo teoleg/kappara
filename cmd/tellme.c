@@ -1031,6 +1031,7 @@ int main(int argc, char **argv, char **envp)
 		own_kb = before - free_kb();
 		return man(text);
 	}
+	has_sve  = (getauxval_from(envp, AT_HWCAP) & HWCAP_SVE) != 0;
 	has_sdot = (getauxval_from(envp, AT_HWCAP) & HWCAP_ASIMDDP) != 0;
 	if (len) thinking();
 	meaning_tick = thinking;

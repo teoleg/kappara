@@ -239,6 +239,7 @@ struct kthread {
 	 * them (ADR-0002).  Stale while the thread is running: the live
 	 * values are in the CPU.  Freed by the reaper. */
 	struct fpsimd_state *t_fp;
+	struct sve_state *t_sve;	/* the same for SVE */
 	/* The wait queue this thread is parked on, or NULL.  Lets
 	 * sys_kill surgically extract a sleeping thread from its
 	 * queue so it wakes and observes the signal. */

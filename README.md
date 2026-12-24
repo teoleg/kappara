@@ -59,11 +59,12 @@ How it works:
   you say yes to, and uses it for other questions that mean the same.
 - **It is written from scratch in C**: about 500 lines for the network (`cmd/meaning.h`,
   `cmd/maths.h`).  Each weight takes 1 byte instead of 4, and the innermost
-  loop does 16 multiply-adds per instruction with NEON SDOT, or an older way on CPUs
-  without it.
+  loop does up to 256 multiply-adds per instruction with SVE, 16 with NEON SDOT, or fewer
+  on CPUs without either.
 - **It is an ordinary program.**  It runs in user mode, and the kernel gives it what it
   needs: files mapped into memory, and floating point registers that are saved only for
-  threads that use them ([ADR-0002](docs/adr/0002-fp-state-allocated-on-first-use.md)).
+  threads that use them ([ADR-0002](docs/adr/0002-fp-state-allocated-on-first-use.md),
+  [ADR-0004](docs/adr/0004-sve-state-allocated-on-first-use.md)).
 
 It is a small model, and it shows: of 62 test questions about the source code, 32 got the
 right text.  The numbers, what was tried and how to teach it are in
@@ -108,7 +109,7 @@ the in-RAM kfs as PIE ELFs, dlopen works against `lib/libdltest`, and
 Linux-ABI static-pie binaries built with raw aarch64 syscalls run
 unmodified on top of the syscall shim.
 
-User programs can use floating point and NEON.  A thread gets FP state at
+User programs can use floating point, NEON and SVE.  A thread gets FP state at
 its first FP instruction, so everything else switches as cheaply as
 before; the kernel itself stays integer-only (`docs/adr/0002-*`).
 
@@ -148,7 +149,7 @@ To verify the tree is healthy:
 
 ```
 make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-tellme + smoke-disk
-                # + cmd/test all 17/17.  ~1 minute, all from one make.
+                # + cmd/test all 18/18.  ~1 minute, all from one make.
 ```
 
 ## Targets
@@ -159,7 +160,7 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `make run`        | Boot under default QEMU args (virt, gic v3, cortex-a72, headless)  |
 | `make run-telnet` | Boot with telnetd reachable on `localhost:2323`                    |
 | `make run-ftp`    | Boot, then open an `ftp` session to `/home`                        |
-| `make test`       | Full regression: 7 smoke tests + `cmd/test` (17 cases)             |
+| `make test`       | Full regression: 7 smoke tests + `cmd/test` (18 cases)             |
 | `make phone`      | Pack the kernel as an iPhone virtual machine (`docs/PHONE.md`)     |
 | `make phone-run`  | Boot that virtual machine here, with the phone's settings          |
 | `make sdk`        | Headers, libc and `kappara-cc` for building programs elsewhere     |
@@ -178,7 +179,7 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `uts/aarch64/trap.c`           | Trap dispatch, register dump, EL0-fault → SIGSEGV                 |
 | `uts/aarch64/mmu.c`            | Identity-map page tables (44-bit PA), MMU enable, vmap_*          |
 | `uts/aarch64/switch.S`         | `context_switch` with per-thread DAIF save/restore                |
-| `uts/aarch64/fpsimd.c`         | User FP/NEON state: allocated on first use, switched per thread   |
+| `uts/aarch64/fpsimd.c`         | User FP/NEON and SVE state: allocated on first use, switched per thread |
 | `uts/virt/timer.c`             | Generic timer @ 100 Hz                                            |
 | `uts/virt/psci.c`              | Switches the machine off (`halt`)                                 |
 | `uts/virt/gic.c`               | GIC v3 distributor + redistributor + sysreg CPU interface         |

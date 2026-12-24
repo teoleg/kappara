@@ -366,7 +366,7 @@ next command.
 - `t_pri`, `t_cid` — dispatch priority and scheduling class
 - `t_proc` — the process it belongs to, and so its page tables
 - `t_session`, `t_pgrp` — session and process group
-- `t_fp` — saved FP registers, if it ever used them
+- `t_fp` — saved FP registers, if it ever used them; `t_sve` the same for SVE
 - `fdt[KT_FD_MAX]` — per-thread fd table (POSIX fork-style inherit)
 
 The highest priority runs first, first in first out within a priority; the
@@ -449,6 +449,20 @@ reasoning: `docs/adr/0002-fp-state-allocated-on-first-use.md`.
   sigreturn) runs with IRQs masked.  Code that only reads them out
   (fork, sendsig) does not need to: a preemption saves and reloads the
   same values.
+
+**SVE** registers are up to 2048 bits wide, and v0..v31 are their low 128
+bits.  They are a second step of the same kind
+(`docs/adr/0004-sve-state-allocated-on-first-use.md`):
+
+- SVE starts out trapping too (`CPACR_EL1.ZEN`, exception class 0x19).
+  `sve_first_use` allocates a `struct sve_state` as `kthread::t_sve`: two
+  pages for z0..z31, and p0..p15 and FFR.  The thread keeps its v0..v31.
+- `fpsimd_switch` saves and loads it after the FP state, because loading
+  v0..v31 zeroes the rest of z0..z31.
+- `sve_save` always needs IRQs masked: it reads FFR through p0.
+- Boot sets the widest vectors the CPU has (`ZCR_EL1`, and `ZCR_EL2` when
+  entered at EL2).  `/proc/cpuload` shows the width.
+- Programs find SVE in `AT_HWCAP`.  `tellme` is the only one that uses it.
 
 ### Signal interlock (phase 6)
 
@@ -1295,6 +1309,7 @@ pending.
 If the thread has FP state, the frame is followed by a
 `struct fpsimd_state` copy (`sigframe::has_fp`), and sigreturn loads it
 back.  If only the handler used FP, sigreturn zeroes the registers.
+With SVE state (`has_fp` is 2) the SVE registers follow, 8736 bytes.
 
 The frame lives in user memory, so sigreturn trusts none of its
 privileged content: from the saved SPSR it takes only the NZCV flags.

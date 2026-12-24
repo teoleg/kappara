@@ -293,7 +293,16 @@ efi_pe_entry:
 	 * EL0 access is CPACR_EL1's job (uts/aarch64/fpsimd.c). */
 	mov	x0, #0x33ff
 	msr	cptr_el2, x0
-
+	/* With SVE, bit 8 (TZ) traps it, and ZCR_EL2 limits the vector length. */
+	mrs	x1, id_aa64pfr0_el1
+	ubfx	x1, x1, #32, #4
+	cbz	x1, 1f
+	bic	x0, x0, #(1 << 8)
+	msr	cptr_el2, x0
+	isb
+	mov	x1, #15
+	msr	s3_4_c1_c2_0, x1		/* ZCR_EL2 */
+1:
 	/* SCTLR_EL1: just the RES1 bits, MMU/caches OFF.  mmu_init() in
 	 * C turns them on. */
 	mov	x0, #0x0800

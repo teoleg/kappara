@@ -120,9 +120,10 @@ long sys_sigaction_impl(int sig,
 static int sendsig(struct trap_frame *tf, int sig, uint64_t handler)
 {
 	uint64_t sp = tf->sp_el0;
-	int has_fp = curthread->t_fp != NULL;
+	int has_fp = curthread->t_sve ? 2 : curthread->t_fp ? 1 : 0;
 	size_t need = sizeof(struct sigframe)
-		      + (has_fp ? sizeof(struct fpsimd_state) : 0);
+		      + (has_fp ? sizeof(struct fpsimd_state) : 0)
+		      + (has_fp == 2 ? SVE_FRAME_BYTES : 0);
 	if (sp < need) return -1;		/* underflow guard */
 	sp -= need;
 	sp &= ~0xFUL;				/* 16-byte align */
@@ -163,6 +164,9 @@ static int sendsig(struct trap_frame *tf, int sig, uint64_t handler)
 	if (copy_to_user((void *)(uintptr_t)sp, &fr, sizeof(fr)) < 0)
 		return -1;
 	if (has_fp && fpsimd_copyout((void *)(uintptr_t)(sp + sizeof(fr))) < 0)
+		return -1;
+	if (has_fp == 2 && sve_copyout((void *)(uintptr_t)(sp + sizeof(fr)
+	                               + sizeof(struct fpsimd_state))) < 0)
 		return -1;
 
 	/*
@@ -208,6 +212,15 @@ long sys_sigreturn_impl(struct trap_frame *tf)
 		if (!fr.has_fp)
 			fpsimd_clear_current();
 		else if (fpsimd_copyin((void *)(uintptr_t)(sp + sizeof(fr))) < 0)
+			return -1;
+	}
+
+	/* The same for SVE (ADR-0004), which only frames with has_fp == 2 hold. */
+	if (t->t_sve) {
+		if (fr.has_fp != 2)
+			sve_clear_current();
+		else if (sve_copyin((void *)(uintptr_t)(sp + sizeof(fr)
+		                    + sizeof(struct fpsimd_state))) < 0)
 			return -1;
 	}
 

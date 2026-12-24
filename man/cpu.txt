@@ -4,4 +4,7 @@ cat /proc/cpuload shows how busy the CPU is and what each core is doing.
 
 The number of CPU cores in use is $cores.
 
+One instruction can calculate with vectors as wide as cat /proc/cpuload says. Wide
+vectors (SVE) make the AI model behind tellme faster.
+
 kappara runs on 64-bit ARM processors (AArch64), not on Intel or AMD.

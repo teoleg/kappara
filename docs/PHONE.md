@@ -68,11 +68,11 @@ to add a page, from the phone.
 - **It is slow.**  iOS does not let App Store apps generate machine code,
   so UTM SE interprets every instruction.  In a QEMU built the same way
   (`--enable-tcg-interpreter`) on a PC, the prompt still comes up in about
-  a second and `test all` passes 17/17.  Heavy math suffers most.
+  a second and `test all` passes 18/18.  Heavy math suffers most.
   What costs time is the number of instructions, not the work each one does,
-  so the model behind `tellme` packs 16 multiply-adds into one (SDOT).  That is why
-  the VM's CPU is a `cortex-a76`.  In that same QEMU on a PC an answer takes 1.5 to 4
-  seconds.
+  so the model behind `tellme` packs up to 256 multiply-adds into one (SVE).  That is why
+  the VM's CPU is `max`, the one with the widest vectors; `cat - /proc/cpuload` shows
+  2048 bits.  In that same QEMU on a PC an answer takes 1.5 to 3 seconds.
 - **Networking is outbound only.**  The VM gets an address by DHCP and
   can open connections; no ports are forwarded into it.
 - iOS suspends UTM when it is in the background.

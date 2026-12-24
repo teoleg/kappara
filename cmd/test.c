@@ -839,6 +839,7 @@ static int test_dl(void)
 /* ---- mmap (anonymous + file-backed) -------------------------------- */
 
 #include <sys/mman.h>
+#include <sys/auxv.h>
 
 static int test_mmap(void)
 {
@@ -894,6 +895,8 @@ static int test_mmap(void)
 	puts("mmap: PASS");
 	return 0;
 }
+
+static int has_sve;
 
 /* ---- fp (per-thread FP/SIMD state, ADR-0002) --------------------- */
 
@@ -1078,6 +1081,173 @@ static int test_fp(void)
 	return 0;
 }
 
+/* ---- sve (per-thread SVE state, ADR-0004) -------------------------- */
+
+/*
+ * As with fp, the compiler leaves these registers alone.
+ *
+ *   sve_put(buf)  load z0..z31, then p0..p15, then FFR
+ *   sve_get(buf)  store them in the same order
+ *   sve_len()     bytes in a z register
+ */
+#define SVE_BUF	(256 * 32 + 32 * 17)	/* for 2048-bit vectors, the widest */
+void sve_put(const void *buf);
+void sve_get(void *buf);
+long sve_len(void);
+
+__asm__ (
+"	.arch_extension sve\n"
+"	.macro	allz op\n"
+"	.irp	n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31\n"
+"	\\op	z\\n, [x0, #\\n, mul vl]\n"
+"	.endr\n"
+"	rdvl	x1, #16\n"
+"	add	x0, x0, x1, lsl #1\n"
+"	.endm\n"
+"	.macro	allp op\n"
+"	.irp	n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15\n"
+"	\\op	p\\n, [x0, #\\n, mul vl]\n"
+"	.endr\n"
+"	.endm\n"
+"sve_put:\n"
+"	allz	ldr\n"
+"	ldr	p0, [x0, #16, mul vl]\n"
+"	wrffr	p0.b\n"
+"	allp	ldr\n"
+"	ret\n"
+"sve_get:\n"
+"	allz	str\n"
+"	allp	str\n"
+"	rdffr	p0.b\n"
+"	str	p0, [x0, #16, mul vl]\n"
+"	ldr	p0, [x0]\n"
+"	ret\n"
+"sve_len:\n"
+"	rdvl	x0, #1\n"
+"	ret\n"
+"	.arch_extension nosve\n"
+);
+
+static unsigned char sve_mine[SVE_BUF], sve_other[SVE_BUF], sve_got[SVE_BUF];
+static long sve_size;			/* bytes of the buffers in use */
+
+/* Different values everywhere.  FFR must be ones and then zeros. */
+static void sve_pattern(unsigned char *b, unsigned seed)
+{
+	long ffr = sve_len() / 8;
+	for (long i = 0; i < sve_size; i++)
+		b[i] = (unsigned char)((((unsigned)i + seed) * 40503u) >> 7);
+	for (long i = 0; i < ffr; i++)
+		b[sve_size - ffr + i] = i <= (long)(seed % (unsigned)ffr) ? 0xff : 0;
+}
+
+static int sve_differs(const unsigned char *want)
+{
+	sve_get(sve_got);
+	return memcmp(sve_got, want, (size_t)sve_size) != 0;
+}
+
+/* Like fp_hold. */
+static int sve_hold(const unsigned char *want)
+{
+	int bad = 0;
+	sve_put(want);
+	for (int i = 0; i < 100 && !bad; i++) {
+		sys_yield();
+		bad = sve_differs(want);
+	}
+	for (int i = 0; i < 40 && !bad; i++) {
+		for (volatile int k = 0; k < 200000; k++)
+			;
+		bad = sve_differs(want);
+	}
+	return bad;
+}
+
+/* 1 if everything beyond v0..v31 is zero. */
+static int sve_upper_zero(void)
+{
+	long vl = sve_len();
+	sve_get(sve_got);
+	for (long i = 0; i < sve_size; i++)
+		if (sve_got[i] && (i >= 32 * vl || i % vl >= 16)) return 0;
+	return 1;
+}
+
+/* A new thread uses NEON, and then SVE for the first time. */
+static void sve_fresh_worker(long arg)
+{
+	(void)arg;
+	fp_fill(FP_SEED_CHILD);
+	int zero = sve_upper_zero();
+	sys_exit(zero && !fp_check(FP_SEED_CHILD) ? 0 : 1);
+}
+
+static void sve_sig_handler(int sig)
+{
+	(void)sig;
+	sve_put(sve_other);
+	sys_yield();
+}
+
+/* The handler is the first to use SVE; what it interrupted has NEON values. */
+static void sve_sig_first_worker(long arg)
+{
+	(void)arg;
+	struct sigaction sa;
+	sa.sa_handler = sve_sig_handler; sa.sa_mask = 0; sa.sa_flags = 0;
+	if (sys_sigaction(SIGTERM, &sa, 0) < 0) sys_exit(2);
+	fp_fill(FP_SEED_CHILD);
+	sys_kill((int)sys_getpid(), SIGTERM);
+	if (fp_check(FP_SEED_CHILD)) sys_exit(3);
+	sys_exit(sve_upper_zero() ? 0 : 1);
+}
+
+static int test_sve(void)
+{
+	if (!has_sve) { puts("sve: PASS (this CPU has none)"); return 0; }
+	sve_size = sve_len() * 32 + sve_len() / 8 * 17;
+	sve_pattern(sve_mine, 1);
+	sve_pattern(sve_other, 1000);
+
+	sve_put(sve_mine);
+	pid_t kid = fork();
+	if (kid < 0) { puts("sve: FAIL fork"); return 1; }
+	if (kid == 0) {
+		if (sve_differs(sve_mine)) _exit(11);
+		_exit(sve_hold(sve_other) ? 12 : 42);
+	}
+	int bad = sve_differs(sve_mine) || sve_hold(sve_mine);
+	int rc = wait((int)kid);
+	if (bad) { puts("sve: FAIL parent lost its values"); return 1; }
+	if (rc != 42) {
+		printf("sve: FAIL child exit=%d (11=inherit 12=lost)\n", rc);
+		return 1;
+	}
+
+	sve_put(sve_mine);
+	long tid = sys_spawn(sve_fresh_worker, 0);
+	if (tid < 0) { puts("sve: FAIL spawn"); return 1; }
+	if (sys_wait((int)tid) != 0) { puts("sve: FAIL first use in a new thread"); return 1; }
+
+	struct sigaction sa, old;
+	sa.sa_handler = sve_sig_handler; sa.sa_mask = 0; sa.sa_flags = 0;
+	if (sys_sigaction(SIGTERM, &sa, &old) < 0) { puts("sve: FAIL sigaction"); return 1; }
+	sve_put(sve_mine);
+	sys_kill((int)sys_getpid(), SIGTERM);
+	bad = sve_differs(sve_mine);
+	sys_sigaction(SIGTERM, &old, 0);
+	if (bad) { puts("sve: FAIL signal lost values"); return 1; }
+
+	tid = sys_spawn(sve_sig_first_worker, 0);
+	if (tid < 0) { puts("sve: FAIL spawn 2"); return 1; }
+	rc = (int)sys_wait((int)tid);
+	if (rc != 0) { printf("sve: FAIL handler's first use, exit=%d\n", rc); return 1; }
+
+	printf("sve: PASS (%d-bit vectors)\n", (int)sve_len() * 8);
+	return 0;
+}
+
 static const struct test_entry tests[] = {
 	{ "fork",     test_fork },
 	{ "wait",     test_wait },
@@ -1096,6 +1266,7 @@ static const struct test_entry tests[] = {
 	{ "dl",       test_dl },
 	{ "mmap",     test_mmap },
 	{ "fp",       test_fp },
+	{ "sve",      test_sve },
 };
 
 #define N_TESTS (sizeof(tests) / sizeof(tests[0]))
@@ -1109,8 +1280,9 @@ static void print_list(void)
 	}
 }
 
-int main(int argc, char **argv)
+int main(int argc, char **argv, char **envp)
 {
+	has_sve = (getauxval_from(envp, AT_HWCAP) & HWCAP_SVE) != 0;
 	if (argc < 2 || strcmp(argv[1], "list") == 0) {
 		print_list();
 		return 0;

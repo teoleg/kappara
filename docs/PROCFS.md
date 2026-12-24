@@ -245,12 +245,16 @@ kappara:/# spawn
 kappara:/# spawn
 kappara:/# cat - /proc/cpuload
 cores online: 1
+vector width: 2048 bits
 
 CPU  STATE  DISPQ  CURRENT
   0  BUSY       2  cat
 ```
 
 The CPU is always `BUSY` here, because it is running the `cat`.
+
+`vector width` is what one instruction can calculate with: 128 bits with NEON alone, more
+with SVE.  The iPhone bundle's CPU has 2048; `cortex-a72` in `make run` has 128.
 
 `STATE = IDLE` means that a core is parked on its `cpu_idle` thread
 (WFI'd, waiting for an IPI or a tick).  `DISPQ` is the length of
