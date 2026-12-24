@@ -14,11 +14,9 @@
  *              return  in r0
  *              trap    svc #0   (lands at SVC vector, vec_id == 2)
  *
- * Today every call originates in the kernel (we do not have EL0/USR
- * mode yet) so the "user" pointer in sys_log et al. is a kernel
- * pointer.  When userspace lands, syscall_dispatch picks up
- * copy_from_user / copy_to_user wrappers for the ones that take
- * pointers and the calling convention above is unchanged.
+ * Programs run at EL0 and make these calls with svc.  The kernel reads and
+ * writes their pointers only through copy_from_user / copy_to_user, which
+ * refuse addresses outside of the program (kappara/core/uaccess.h).
  */
 #ifndef KAPPARA_SYSCALL_H
 #define KAPPARA_SYSCALL_H

@@ -1467,7 +1467,7 @@ static void cmd_halt(int argc, char *argv[])
 /* exec <path> [args] -- load and run an ELF from /bin (or any path).
  * Spawns a new thread for the ELF, inherits fds, then blocks until
  * the process exits.  Like a real shell's fork+exec+wait but without
- * the fork (single address space for now). */
+ * the fork: sys_execve makes a new process here. */
 static void cmd_exec(int argc, char *argv[])
 {
 	if (argc < 2) { cwrite("usage: exec <path> [args...]\r\n"); return; }

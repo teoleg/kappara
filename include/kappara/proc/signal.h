@@ -24,9 +24,10 @@
  * the VAX, just with an AArch64 trap frame instead of a VAX PSL+PC
  * sigcontext.
  *
- * For now the implementation only handles defaults: a fatal signal
- * makes the thread call sys_exit on its next syscall return.  User
- * handlers (sigaction + sendsig + sigreturn) land in the next pass.
+ * A fatal signal without a handler makes the thread call sys_exit when it
+ * returns to user mode.  A handler set with sigaction runs in user mode:
+ * sendsig prepares its stack, and sigreturn goes back to where the program
+ * was interrupted.
  */
 
 #ifndef KAPPARA_SIGNAL_H
