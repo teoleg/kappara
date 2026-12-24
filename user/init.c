@@ -423,6 +423,7 @@ static void cmd_help(void)
 	"open); /dev/eth0 is the raw datalink (mini-DLPI); /dev/nvme0n1\r\n"
 	"backs the persistent /home; tty0-4, console, klog, ksyms, loop.\r\n"
 	"\r\n"
+	"  man [page]             the manual; alone, a list of its pages\r\n"
 	"  tellme [question]      ask about this system in plain words\r\n"
 	"  teach [question = answer]  teach tellme something new\r\n"
 	"  story [first words]    a tiny language model writes a story\r\n"

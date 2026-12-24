@@ -1,0 +1,6 @@
+version - which version this is
+
+This is kappara $version.
+
+To update to a new version, open the install link in Safari again. The new
+version appears next to the old one in UTM.

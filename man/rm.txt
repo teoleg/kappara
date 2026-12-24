@@ -1,0 +1,5 @@
+rm - delete a file
+
+rm deletes (removes) a file: rm notes.
+
+A deleted file is gone. There is no undo, no trash and no way to recover it.

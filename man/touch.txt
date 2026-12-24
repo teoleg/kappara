@@ -1,0 +1,7 @@
+touch - make a new file
+
+touch creates a new, empty file: touch notes.
+
+echo writes a line of text to a file and replaces what was in it: echo notes
+hello. append adds a line at the end instead: append notes hello. The file
+must exist.

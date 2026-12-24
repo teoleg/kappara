@@ -1,0 +1,3 @@
+klog - messages of the kernel
+
+cat /dev/klog shows the kernel's log: the messages since boot, with errors.

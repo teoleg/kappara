@@ -1,0 +1,5 @@
+cd - go to another directory
+
+cd goes to another directory (folder): cd /home. cd .. goes one up.
+
+pwd shows which directory you are in now.

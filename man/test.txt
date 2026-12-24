@@ -1,0 +1,4 @@
+test - check that the system works
+
+test all checks that the system is healthy. It runs all tests and takes some
+seconds.

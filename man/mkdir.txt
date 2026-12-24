@@ -1,0 +1,5 @@
+mkdir - make or remove a directory
+
+mkdir makes a new directory (folder): mkdir work.
+
+rmdir removes a directory (folder). It must be empty: rmdir work.

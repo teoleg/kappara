@@ -1,0 +1,4 @@
+phone - kappara on an iPhone
+
+kappara runs inside the UTM app as a machine of its own. It cannot see the
+phone: not its battery, photos, contacts, camera or location.

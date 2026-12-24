@@ -1,0 +1,4 @@
+mount - show the disks
+
+mount shows the disks and file systems and the directory where each one
+appears.

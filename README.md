@@ -56,9 +56,9 @@ its first FP instruction, so everything else switches as cheaply as
 before; the kernel itself stays integer-only (`docs/adr/0002-*`).
 
 `story` runs a language model on it: 15 million weights that write short
-children's stories, also on an iPhone (`docs/PHONE.md`).  `tellme` uses the same
-model to answer questions about the system, and you can teach it more
-(`docs/TELLME.md`).
+children's stories, also on an iPhone (`docs/PHONE.md`).  `tellme` finds the
+answer to a question about the system in the manual pages, by meaning, with
+another small model (`docs/TELLME.md`).
 
 kappara uses one CPU core today.  The scheduler and locks are written for
 four; starting the others is not done yet (`docs/ARCHITECTURE.md`, "SMP").
@@ -164,7 +164,8 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `user/init.c`                  | Userspace shell (ksh) — runs at EL0                               |
 | `user/syscall.h`               | User-side syscall numbers + inline asm wrappers                   |
 | `models/`                      | Language model weights built into the kernel image, with their license |
-| `cmd/`                         | `/usr/bin` programs: `ps`, `ping`, `ifconfig`, `netstat`, `test`, `nm`, `ldd`, `objdump`, ...; `story` and `tellme` in `/bin` |
+| `cmd/`                         | `/usr/bin` programs: `ps`, `ping`, `ifconfig`, `netstat`, `test`, `nm`, `ldd`, `objdump`, ...; `story`, `tellme`, `teach` and `man` in `/bin` |
+| `man/`                         | The manual pages, which `man` and `tellme` show (`docs/TELLME.md`) |
 | `lib/libc/`                    | Freestanding libc: crt0, printf, malloc, FILE*, string, io        |
 | `lib/ld-kappara/`              | User-space dynamic linker (relocates DT_NEEDED + DT_HASH)         |
 | `lib/libdltest/`               | Sample shared library exercised by `test dl`                      |
@@ -172,7 +173,8 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `tools/gen_kallsyms.sh`        | nm + awk producing the symbol-table .S after pass-1 link          |
 | `tools/kappara-cc.in`          | SDK wrapper compiler used by `smoke-sdk`; `--fp` allows float/NEON |
 | `tools/quantize-model.py`      | Turns the story model's weights into 1-byte numbers               |
-| `tools/train-ask.py`           | Trains the `tellme` model (`docs/TELLME.md`)                      |
+| `tools/index-manual.c`         | Packs `man/` for `tellme`; the build runs it                      |
+| `tools/convert-minilm.py`      | Turns the `tellme` model's weights into 1-byte numbers            |
 | `tools/make-utm.py`            | Packs the iPhone virtual machine for `make phone`                 |
 | `docs/`                        | Reference documentation                                            |
 
@@ -210,7 +212,7 @@ The last four are populated only under the UEFI boot path; on
 | `docs/adr/`              | Architecture Decision Records: one file per hard-to-reverse choice |
 | `docs/ARCHITECTURE.md`   | Kernel internals: boot, MMU, scheduler, STREAMS, VFS, signals |
 | `docs/BUILDING.md`       | Toolchain, build flags, run modes, QEMU quirks            |
-| `docs/TELLME.md`         | `tellme` and `teach`: questions about the system, and training |
+| `docs/TELLME.md`         | `tellme`, `teach` and `man`: asking the manual, and writing pages |
 | `docs/PHONE.md`          | Running on an iPhone in UTM SE (`make phone`)             |
 | `docs/FTPD.md`           | The FTP server: getting files onto a running kappara      |
 | `docs/DLPI.md`           | ARP, `/dev/eth0` and DHCP in user space                   |

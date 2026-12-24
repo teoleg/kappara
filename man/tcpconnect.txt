@@ -1,0 +1,4 @@
+tcpconnect - open a connection to a port
+
+tcpconnect connects to a port of another machine by hand, to try a service:
+tcpconnect example.com 80.

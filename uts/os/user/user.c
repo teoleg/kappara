@@ -976,7 +976,8 @@ extern char story_blob_start[],   story_blob_end[];
 extern char story_model_start[],  story_model_end[];
 extern char story_tokens_start[], story_tokens_end[];
 extern char tellme_blob_start[],  tellme_blob_end[];
-extern char ask_model_start[],    ask_model_end[];
+extern char minilm_start[],       minilm_end[];
+extern char manual_start[],       manual_end[];
 
 static struct blob_priv hello_priv;
 
@@ -1004,6 +1005,7 @@ void exec_space_init(void)
 	tellme_priv.size = (size_t)(tellme_blob_end - tellme_blob_start);
 	vfs_mknod_regfile(bin, "tellme", &blob_fops, &tellme_priv);
 	vfs_mknod_regfile(bin, "teach",  &blob_fops, &tellme_priv);
+	vfs_mknod_regfile(bin, "man",    &blob_fops, &tellme_priv);
 
 	kprintf("exec: code=0x%lx stack_top=0x%lx, /bin/hello %lu bytes\n",
 		(unsigned long)EXEC_VA,
@@ -1112,19 +1114,23 @@ void exec_space_init(void)
 	struct dentry *usr    = vfs_mkdir(vfs_root(), "usr");
 	struct dentry *usrbin = vfs_mkdir(usr, "bin");
 	{
-		static struct blob_priv model_priv, tokens_priv, ask_priv;
+		static struct blob_priv model_priv, tokens_priv, minilm_priv, manual_priv;
 		model_priv.data  = (const unsigned char *)story_model_start;
 		model_priv.size  = (size_t)(story_model_end - story_model_start);
 		tokens_priv.data = (const unsigned char *)story_tokens_start;
 		tokens_priv.size = (size_t)(story_tokens_end - story_tokens_start);
-		ask_priv.data    = (const unsigned char *)ask_model_start;
-		ask_priv.size    = (size_t)(ask_model_end - ask_model_start);
+		minilm_priv.data = (const unsigned char *)minilm_start;
+		minilm_priv.size = (size_t)(minilm_end - minilm_start);
+		manual_priv.data = (const unsigned char *)manual_start;
+		manual_priv.size = (size_t)(manual_end - manual_start);
 		struct dentry *usrshare = vfs_mkdir(usr, "share");
 		struct dentry *share    = vfs_mkdir(usrshare, "story");
 		vfs_mknod_regfile(share, "model.q8",   &blob_fops, &model_priv);
 		vfs_mknod_regfile(share, "tokens.bin", &blob_fops, &tokens_priv);
-		vfs_mknod_regfile(vfs_mkdir(usrshare, "ask"), "model.ask",
-		                  &blob_fops, &ask_priv);
+		vfs_mknod_regfile(vfs_mkdir(usrshare, "minilm"), "model.q8",
+		                  &blob_fops, &minilm_priv);
+		vfs_mknod_regfile(vfs_mkdir(usrshare, "man"), "manual",
+		                  &blob_fops, &manual_priv);
 	}
 	if (kfs_mount(ramdisk_get(), usrbin) < 0)
 		kprintf("exec: kfs_mount /usr/bin failed\n");

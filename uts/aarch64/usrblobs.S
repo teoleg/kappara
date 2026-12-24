@@ -275,7 +275,7 @@ story_tokens_start:
 	.incbin "models/stories15m/tokens.bin"
 story_tokens_end:
 
-/* /bin/tellme, also /bin/teach, and the layers trained for it (models/ask). */
+/* /bin/tellme, also /bin/teach and /bin/man, its model and the manual. */
 	.section ".rodata.tellme_blob","a",%progbits
 	.balign 16
 	.global tellme_blob_start
@@ -284,10 +284,18 @@ tellme_blob_start:
 	.incbin "build/cmd/tellme.elf"
 tellme_blob_end:
 
-	.section ".rodata.ask_model","a",%progbits
+	.section ".rodata.minilm","a",%progbits
 	.balign 16
-	.global ask_model_start
-	.global ask_model_end
-ask_model_start:
-	.incbin "build/model.ask"
-ask_model_end:
+	.global minilm_start
+	.global minilm_end
+minilm_start:
+	.incbin "models/minilm/model.q8"
+minilm_end:
+
+	.section ".rodata.manual","a",%progbits
+	.balign 16
+	.global manual_start
+	.global manual_end
+manual_start:
+	.incbin "build/manual"
+manual_end:

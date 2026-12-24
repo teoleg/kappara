@@ -102,12 +102,13 @@ unrecognised command.  Source lives in `cmd/`.
 | `ldd <elf>`             | List `DT_NEEDED` entries of an ELF -- typically just `libc.so`. |
 | `objdump [-h\|-p\|-x] <elf>` | Dump ELF header, program headers, and/or section headers (subset of GNU objdump). |
 
-### `tellme` and `teach`: questions about the system
+### `man`, `tellme` and `teach`: the manual
 
-`tellme [-v] [question]` answers questions such as `tellme how much memory is free`;
-without a question it keeps asking.  What nobody taught it, such as `tellme what
+`man` lists the manual pages and `man vi` shows one.  `tellme [-v] [question]` finds the
+answer to a question in them by its meaning, such as `tellme how much memory is free`;
+without a question it keeps asking.  What the manual does not say, such as `tellme what
 is the mtu`, it looks up in `/proc`.  `teach question = answer` adds an answer,
-`teach -l` lists them.  Both are `cmd/tellme.c`, in `/bin`.  See
+`teach -l` lists them.  All are `cmd/tellme.c`, in `/bin`.  See
 [`TELLME.md`](TELLME.md).
 
 A command line can have 32 words, as many as `execve` takes.
@@ -208,8 +209,9 @@ bin
 proc
 dev
 kappara:/# ll /bin
-reg    55008 teach
-reg    55008 tellme
+reg    59824 man
+reg    59824 teach
+reg    59824 tellme
 reg    17968 story
 reg     4688 hello
 kappara:/# test malloc

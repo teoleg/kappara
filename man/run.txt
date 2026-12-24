@@ -1,0 +1,12 @@
+run - start a program
+
+To start a program, type its name. exec runs one by its path: exec
+/home/hello.
+
+ls /usr/bin and ls /bin list the programs that are installed.
+
+There is no package manager or app store. New programs come with a new version
+of kappara, or over FTP into /home.
+
+Linux programs work if they are for 64-bit ARM, static and simple. Windows,
+Mac and iPhone apps do not run.

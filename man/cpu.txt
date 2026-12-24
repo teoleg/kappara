@@ -1,0 +1,7 @@
+cpu - the processor
+
+cat /proc/cpuload shows how busy the CPU is and what each core is doing.
+
+The number of CPU cores in use is $cores.
+
+kappara runs on 64-bit ARM processors (AArch64), not on Intel or AMD.

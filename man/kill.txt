@@ -1,0 +1,7 @@
+kill - stop a program
+
+kill stops a running program, process or thread by its number (pid), which ps
+shows: kill 12. It sends the signal SIGTERM. If that does not help, kill 12 9
+forces it.
+
+Ctrl-C stops the program that is running in front of you.

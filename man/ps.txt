@@ -1,0 +1,4 @@
+ps - show the running programs
+
+ps lists the running programs, processes and threads with their number and
+state. $threads threads are running now.

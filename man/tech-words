@@ -1,0 +1,72 @@
+# Words that tellme takes as spelled right, besides those in the manual and the
+# common English ones it has from its model.  It also corrects typing mistakes to
+# them.  Any order; a new word needs only a new build.
+abilities able abort accepting acpi across active adapter adapters add addr
+address advertised after algorithm alive allocator android apache app apps are
+arm arp artificial ascii asleep attached available away awk back backtrace
+backup backups bad badcsum bash big binaries binary bios block blocks blow
+bluetooth boot bootloader bootup bounce bound box bring bsd buffer build built
+builtins busy bye bytes cache caches callers calls can capabilities capable
+capacity card cat change changelog chatgpt check checksum checksums chmod
+chown chroot clang class claude cli clone close cold command commands commit
+computer config configuration configure congestion connected connection
+connections connectivity console consumption copy coredump cores count cpu
+cpus crawling create cron css curl current cwd cwnd cycle daemon daemons data
+date dblk dblks deadlock deadlocked debian debug debugger default delete
+device devices dhcp diagnose dig dir directories directory dirs discarded
+discipline disk disks dispatch display dispq distro distros dma dmesg dns
+docker docs document documentation documents domain down download downloads
+dpkg drive driver drivers drives dropped drops dump duplicate durable edit
+editor elf emacs emulation emulator end endian enumerate erase errors
+established ethernet excel executing expansion explain exposed express
+failures faq fbcon features file filename filenames files filesystem
+filesystems filter find fine finetune firewall firmware flash flatpak folder
+folders footprint for force format fqdn frame framebuffer frames free frozen
+fsck fstab fstype ftp ftpd ftrace function functions gateway gcc gdb get gid
+gif git github gitlab give golang good goodbye gpio gpt gpu graphical graphics
+grep gzip halt handle hardlink hardware have hdmi headroom heap hello help hex
+hey homebrew host hostname hosts how html htop http https hung hwaddr
+hypervisor icmp idle ifconfig init inode inspect installed instance
+instructions intelligence interface interfaces internet ios ipad iphone irq
+java javascript jit jobs jpg json kappara keep kept kernel kib kill klog
+kmalloc ksh kubernetes lagging laggy lan language large largest latency latest
+layer layers ldterm leak leaks learning left let libc line link linked linux
+list listen listeners listening live lkm lkms lldb llm load loadable loaded
+local localhost log login logout logs lol look lookup loopback lost low lport
+ltrace lwps mac machine macos make makefile malloc man manager manual many map
+mapped mask max maxed maximum mblk mblks memory message metadata mkdir mmu
+model modify modules mount mounted mountpoint mounts mtu much multitasking
+multithreading mutex mysql name nano nat neighbors neighbours neon net netcat
+netmask netstat network networking neural new newest nginx nic nice niceness
+nics nmap node nodejs nodes npm nslookup nuke number nvme object objsz off
+offline online oom open operating other out overloaded packet pacman page
+pages parameters params partitions password passwords patch pci pcie pdf peer
+peers pegged peripherals persist persisted persistent physical pid pipeline
+pktfilter pmm png point policy pools port ports posix postgres power poweroff
+preemptive pri print printf priority process processes processor processors
+program programs protocol pty purge pwd python qemu query queue quit ram
+ramdisk reachable readme ready reboot reboots receive redis refactor refcount
+reference references refs regex regions registered release relocate remote
+remove rename resend reserved resolution resolve restart retrain
+retransmission retransmit revision rid riscv rmdir rom root round roundtrip
+route router rpm rsync rto rtt rtx run runnable running runqueue rust rwnd
+saturated save saved say sbuf scheduler scheduling scheme scp script sector
+sed see segfault semaphore send serial server servers services session
+sessions set sftp sharing shell shoot show shut shutdown sigint sigkill
+sigterm simd since siri site size skills slab sleeping slot slots slow
+sluggish sockets solaris solid source space spin spinlock sql srtt ssd ssh
+ssthresh stack stacktrace start startup state stderr stdin stdout stop storage
+store stored story strace stuck subdirectories subdirectory subnet sudo
+support survive swap switch swnd symlink sys syscall syscalls syslog system
+systemd systems table tables tail tale tar tarball task tasks tcp tcpdump
+teach tell telnet telnetd terminal terminals terminate test text thank thanks
+the there this thread threads threshold tid time timeout timer timesharing tlb
+tmpfs todo tool tools top trace tracer traceroute tracing train transfer
+transmission transmit trash trip troubleshoot tty ttys tune turn tweak type
+uart ubuntu udp uefi uid umount under unit unix unlink unresponsive unused
+update upload uploads uptime url usage usb use user userland username
+userspace utilisation utilities utility utilization utm value vcpu vcpus
+version video view vim virtualization vlan vnode volume volumes vpn waiting
+want way web website weights wget what where which who whois wifi window
+windows wipe wireshark working workspace would write written xml yaml you zip
+zsh

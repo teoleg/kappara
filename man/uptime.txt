@@ -1,0 +1,4 @@
+uptime - how long the system has been running
+
+The system has been up and running for $uptime since it was last started
+(booted).

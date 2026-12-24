@@ -1,0 +1,12 @@
+kappara - what this system is
+
+kappara is a small Unix-like operating system written from scratch, for fun
+and for learning. Its ideas come from Unix SVR4.
+
+The kernel is one program (monolithic, not a microkernel), like in classic
+Unix. Drivers, terminals and the network are STREAMS modules, and files go
+through vnodes.
+
+kappara is written in the C programming language, with some ARM assembly.
+
+The source code and all documents are on GitHub: github.com/teoleg/kappara.

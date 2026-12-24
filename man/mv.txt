@@ -1,0 +1,3 @@
+mv - rename or move a file
+
+mv renames a file or moves it to another directory: mv notes old.

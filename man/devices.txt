@@ -1,0 +1,4 @@
+devices - the devices in /dev
+
+ll /dev lists the devices. Each one is a file in /dev, such as eth0, console,
+tcp and null.

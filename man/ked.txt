@@ -1,0 +1,4 @@
+ked - a small line editor
+
+ked edits a file line by line, for terminals where vi does not work: ked
+notes. In it, a adds lines, a period alone ends that, w saves and q quits.

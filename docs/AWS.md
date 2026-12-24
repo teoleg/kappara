@@ -2,8 +2,8 @@
 
 > **Parked, and do not deploy the current kernel this way.**  kappara is
 > used on an iPhone now (`PHONE.md`).  Since the language models were added,
-> `kernel.img` is 31.5 MB, and on the disk made by `make ami` it ends at
-> 34.5 MB.  `/home` still starts at 32 MB of the same disk
+> `kernel.img` is 45.5 MB, and on the disk made by `make ami` it ends at
+> 48.5 MB.  `/home` still starts at 32 MB of the same disk
 > (`NVME_HOME_FIRST_LBA` in `uts/virt/nvme.c`), so using `/home` overwrites
 > the end of the kernel, and the next boot loads the damaged copy.  Before
 > deploying again, `/home` must start after the whole boot partition.

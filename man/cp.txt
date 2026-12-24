@@ -1,0 +1,3 @@
+cp - copy a file
+
+cp makes a copy of a file, for example as a backup: cp notes copy.

@@ -1,0 +1,4 @@
+more - read a long file page by page
+
+more shows a long file one screen at a time: more notes. The space bar goes
+on.

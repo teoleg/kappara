@@ -1,0 +1,4 @@
+kc - file manager
+
+kc is a file manager with two panels, like Norton Commander: browse, view,
+copy, move and delete files with the arrow and number keys. q leaves it.

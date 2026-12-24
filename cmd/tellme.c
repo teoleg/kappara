@@ -1,80 +1,133 @@
 /*
- * cmd/tellme.c -- answer questions about this system; also the teach command
+ * cmd/tellme.c -- answer questions about this system; also man and teach
  *
  *   tellme how much memory is free     one answer
  *   tellme                             keep asking, an empty line ends
- *   tellme -v ...                      also show the closest known questions
- *   teach                           asks for a question and its answer
- *   teach who am i = You are Ann.   the same on one line
- *   teach -l                        list what was taught here
+ *   tellme -v ...                      also show the closest paragraphs
+ *   teach                              asks for a question and its answer
+ *   teach who am i = You are Ann.      the same on one line
+ *   teach -l                           list what was taught here
+ *   man                                list the manual pages
+ *   man vi                             show one
  *
- * The answers are written by people, in models/ask/facts.txt.  The model
- * only decides which one is meant: tools/train-ask.py trained the layers of
- * the story model so that its state, averaged over the words of a question,
- * points in the same direction for questions with the same answer.  tellme takes the answer
- * of the known question whose direction is closest, helped a little by the
- * words they share, and fills in live numbers itself.  So it can pick the
- * wrong answer, but it cannot make up an address or a number.
+ * tellme shows the paragraph of the manual (man/) that is closest in meaning to
+ * the question, and fills in live numbers itself.  Nobody lists the questions
+ * it can answer.  A language model that knows English turns the question into a
+ * direction (cmd/meaning.h); that of each paragraph was worked out when kappara
+ * was built.  The words that both have count a little too.  So tellme can show
+ * the wrong paragraph, but it cannot make up an answer.
  *
- * When no answer is close enough, or the question has a word that /proc has and
- * no known question has, it searches /proc and quotes it: see look.h.
+ * When none is close enough, or the question has a word that /proc has and
+ * the manual has not, it searches /proc and quotes it: see look.h.
  *
- * What teach learns goes to /home/taught, one record per question.
+ * What teach learns goes to /home/taught2, one record per question.
  */
 
+#include <sys/auxv.h>
 #include <time.h>
 
-#include "model.h"
+#include "meaning.h"
+#include "manual.h"
 #include "version.h"
 #include "look.h"
 
-#define STORY	"/usr/share/story/model.q8"	/* for the embedding */
-#define TOKENS	"/usr/share/story/tokens.bin"
-#define MODEL	"/usr/share/ask/model.ask"
-#define TAUGHT	"/home/taught"
+#define MODEL	"/usr/share/minilm/model.q8"
+#define MANUAL	"/usr/share/man/manual"
+#define TAUGHT	"/home/taught2"
 
-#define DIM		288
-#define TOKENS_MAX	32	/* as in tools/train-ask.py */
-#define KNOWN_MAX	4096
-#define TAUGHT_MAX	60	/* a kfs file holds 32 KB */
-#define TOK_NEWLINE	13
-
-struct ask_header {
-	char    magic[4];	/* "KKA1": see tools/train-ask.py */
-	int32_t layers, dim, questions, text_bytes, sure, word_weight, spare;
-	uint8_t made_from[32];
-};
+#define SURE		0.36f	/* closer than this is an answer */
+#define NEARLY		0.30f	/* so is this, when no other page is near */
+#define AHEAD		0.05f
+#define CERTAIN		0.45f	/* no need to look in /proc as well */
+#define SURE_TAUGHT	0.60f	/* two questions are closer than question and answer */
+#define SHARED		0.10f	/* what sharing all words adds */
+#define PARAGRAPHS_MAX	1000
+#define TAUGHT_MAX	50	/* a kfs file holds 32 KB */
 
 struct taught {
 	char   question[80];
 	char   answer[140];
-	uint32_t made_by;	/* list only means something to this model */
-	int8_t list[DIM];
+	uint32_t spare;
+	int8_t list[MEANING_DIM];
 };
 
-struct known {
-	const char   *question, *answer;	/* end at '\n' or NUL */
-	const char   *only;	/* 0, or the question must have one of these */
-	const int8_t *list;
-};
-
-static struct ask_header a;
-static struct known  known[KNOWN_MAX];
-static int           n_known, n_shipped;
+static struct manual_header mhead;
+static struct paragraph para[PARAGRAPHS_MAX];
+static const int8_t *para_list;
+static int           n_para;
 static struct taught taught[TAUGHT_MAX];
 static int           n_taught;
-static float         list[DIM];		/* direction of the question asked */
+static float         asked[MEANING_DIM] __attribute__((aligned(16)));
+
+/* ---- Something to read while it thinks ---------------------------- */
+
+static const char *const thoughts[] = {
+	"Asking the kernel nicely",
+	"Reading the manual, for once",
+	"Waking up the scheduler",
+	"Blaming the cache",
+	"Looking under the stack",
+	"Bribing the page allocator",
+	"Untangling the STREAMS",
+	"Rubbing two vnodes together",
+	"Doing the work of eight cores with one",
+	"Dusting off a 1989 Unix book",
+	"Chasing a lost interrupt",
+	"Paging Doctor Fault",
+	"Negotiating with the TLB",
+	"Panicking, but only in user space",
+	"Counting to 384 dimensions",
+	"Feeding the zombies",
+	"Looking for a spare semaphore",
+	"Pretending this is hard",
+	"Asking ps who is still awake",
+	"Forking around",
+	"Warming up your phone",
+	"Teaching sand to think",
+};
+#define THOUGHTS	((int)(sizeof(thoughts) / sizeof(thoughts[0])))
+
+static long now_ms(void)
+{
+	struct timespec ts = { 0, 0 };
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* On stderr, so that it stays out of a pipe. */
+static void note(const char *s) { write(2, s, strlen(s)); }
+
+static long thought_at, drawn_at;	/* 0: not thinking */
+
+static void thinking(void)
+{
+	static int which = -1;
+	static const char *const dots[] = { ".  ", ".. ", "..." };
+	long now = now_ms();
+	if (thought_at && now - drawn_at < 200) return;
+	if (!thought_at || now - thought_at > 1800) {
+		which = which < 0 ? (int)(now / 7 % THOUGHTS) : (which + 5) % THOUGHTS;
+		thought_at = now ? now : 1;
+	}
+	drawn_at = now;
+	char line[80];
+	snprintf(line, sizeof(line), "\r\033[K%s%s", thoughts[which],
+	         dots[now / 400 % 3]);
+	note(line);
+}
+
+static void thought(void)
+{
+	if (thought_at) note("\r\033[K");
+	thought_at = 0;
+}
+
+/* Print the first n characters of s. */
+static void put(const char *s, int n) { fwrite(s, 1, (size_t)n, stdout); }
 
 /* ---- Files -------------------------------------------------------- */
 
-static int line_len(const char *s)
-{
-	int n = 0;
-	while (s[n] && s[n] != '\n' && s[n] != '\r') n++;
-	return n;
-}
-
-/* Small letters, digits and single spaces, like tidy() in train-ask.py. */
+/* Small letters, digits and single spaces. */
 static void tidy(char *out, size_t size, const char *in, int len)
 {
 	size_t n = 0;
@@ -101,12 +154,6 @@ static void tidy(char *out, size_t size, const char *in, int len)
 	out[n] = 0;
 }
 
-static void add_known(const char *question, const char *answer, const int8_t *l)
-{
-	if (n_known == KNOWN_MAX) die("too many questions");
-	known[n_known++] = (struct known){ question, answer, 0, l };
-}
-
 /* Has /home got it?  Opening would do, but the kernel logs failed opens. */
 static int taught_exists(void)
 {
@@ -116,7 +163,7 @@ static int taught_exists(void)
 	names[n] = 0;
 	for (const char *p = names; *p; ) {
 		int len = line_len(p);
-		if (len == 6 && !memcmp(p, "taught", 6)) return 1;
+		if (len == 7 && !memcmp(p, "taught2", 7)) return 1;
 		p += len;
 		while (*p == '\n' || *p == '\r') p++;
 	}
@@ -142,120 +189,6 @@ static void load_taught(void)
 	}
 }
 
-static void refresh_taught(void);
-
-static void load(void)
-{
-	/* The shape and the embedding are the story model's.  Only the rows
-	 * of the tokens asked about are read, not all 9 MB. */
-	int fd = open(STORY, 0);
-	if (fd < 0 || read(fd, &m, sizeof(m)) != (ssize_t)sizeof(m))
-		die("cannot read the story model");
-	close(fd);
-	m.seq = TOKENS_MAX;
-	check_shape();
-
-	open_model(MODEL);
-	memcpy(&a, next(sizeof(a)), sizeof(a));
-	if (memcmp(a.magic, "KKA1", 4) || a.layers != m.layers || a.dim != m.dim
-	 || m.dim != DIM || a.questions <= 0 || a.questions > KNOWN_MAX
-	 || a.text_bytes <= 0)
-		die("model.ask does not fit the story model");
-	next_norms();
-	next_layers();
-	const int8_t *lists = next((long)a.questions * DIM);
-	const char   *text  = next(a.text_bytes), *end = text + a.text_bytes;
-	need_memory();
-	load_tokens(TOKENS);
-
-	const char *answer = 0, *only = 0;
-	while (text < end && *text) {
-		int n = line_len(text);
-		if (*text == '=') {
-			answer = text + 1;
-			while (*answer == ' ') answer++;
-			only = 0;
-		} else if (*text == '?') {
-			only = text + 1;
-		} else if (n && *text != '#' && answer && n_known < a.questions) {
-			add_known(text, answer, lists + (long)n_known * DIM);
-			known[n_known - 1].only = only;
-		}
-		text += n;
-		while (text < end && (*text == '\n' || *text == '\r')) text++;
-	}
-	if (n_known != a.questions) die("model.ask is damaged");
-	n_shipped = n_known;
-
-	load_taught();
-	refresh_taught();
-	for (int i = 0; i < n_taught; i++)
-		add_known(taught[i].question, taught[i].answer, taught[i].list);
-}
-
-/* ---- Finding the answer ------------------------------------------- */
-
-static void read_at(int fd, long at, void *buf, size_t n)
-{
-	if (lseek(fd, at, SEEK_SET) != at || read(fd, buf, n) != (ssize_t)n)
-		die("cannot read the story model");
-}
-
-/* x[] = the embedding of token.  Its row is in pieces of 4 weights. */
-static void embed_token(int fd, int token)
-{
-	long at = (long)sizeof(struct header) + 4L * (2 * m.layers + 1) * DIM;
-	float scale;
-	int8_t w[4];
-	read_at(fd, at + 4L * token, &scale, sizeof(scale));
-	at += 4L * m.vocab;
-	for (int i = 0; i < DIM; i += 4) {
-		read_at(fd, at + (long)i * m.vocab + 4L * token, w, sizeof(w));
-		for (int j = 0; j < 4; j++) x[i + j] = scale * w[j];
-	}
-}
-
-/* Read a tidied question; leaves its direction in list[], length 1. */
-static void understand(const char *question)
-{
-	static int tok[PROMPT_MAX + 1];
-	int n = encode(question, tok);
-	if (n > TOKENS_MAX - 1) n = TOKENS_MAX - 1;
-	tok[n++] = TOK_NEWLINE;
-
-	int fd = open(STORY, 0);
-	if (fd < 0) die("cannot read the story model");
-	memset(list, 0, sizeof(list));
-	for (int i = 0; i < n; i++) {
-		embed_token(fd, tok[i]);
-		run_layers(i);
-		if (i == 0) continue;	/* the start mark says nothing */
-		rmsnorm(x, x, w_rms_final);
-		for (int j = 0; j < DIM; j++) list[j] += x[j];
-	}
-	close(fd);
-	float ss = 0;
-	for (int i = 0; i < DIM; i++) ss += list[i] * list[i];
-	ss = 1.0f / __builtin_sqrtf(ss + 1e-12f);
-	for (int i = 0; i < DIM; i++) list[i] *= ss;
-}
-
-static uint32_t model_id(void)
-{
-	uint32_t id;
-	memcpy(&id, a.made_from, sizeof(id));
-	return id;
-}
-
-/* Work out the list of a taught question. */
-static void learn(struct taught *t)
-{
-	understand(t->question);
-	for (int i = 0; i < DIM; i++)
-		t->list[i] = (int8_t)vcvtns_s32_f32(list[i] * 127);
-	t->made_by = model_id();
-}
-
 static void save_taught(void)
 {
 	/* Records are only added or replaced, so the file never shrinks. */
@@ -270,75 +203,83 @@ static void save_taught(void)
 	if (fd < 0 || close(fd) < 0 || put < size) die("cannot write " TAUGHT);
 }
 
-/* Where /home is a real disk, taught answers outlive the model. */
-static void refresh_taught(void)
+static const char *pages, *pages_end;
+
+static void load_manual(void)
 {
-	int old = 0;
-	for (int i = 0; i < n_taught; i++) {
-		if (taught[i].made_by == model_id()) continue;
-		learn(&taught[i]);
-		old++;
+	open_model(MANUAL);
+	memcpy(&mhead, next(sizeof(mhead)), sizeof(mhead));
+	if (memcmp(mhead.magic, "KKH1", 4) || mhead.dim != MEANING_DIM
+	 || mhead.paragraphs <= 0 || mhead.paragraphs > PARAGRAPHS_MAX
+	 || mhead.text_bytes <= 0)
+		die("the manual is damaged");
+	para_list = next((long)mhead.paragraphs * MEANING_DIM);
+	pages     = next(mhead.text_bytes);
+	pages_end = pages + mhead.text_bytes;
+	if (pages_end[-1]) die("the manual is damaged");
+	for (const char *page = pages; page < pages_end; page += strlen(page) + 1) {
+		const char *s = page + line_len(page);
+		struct paragraph p;
+		while ((s = next_paragraph(s, &p))) {
+			if (n_para == mhead.paragraphs) die("the manual is damaged");
+			p.page = page;
+			para[n_para++] = p;
+		}
 	}
-	if (old) save_taught();
+	if (n_para != mhead.paragraphs) die("the manual is damaged");
 }
 
-/* Words count for more the fewer known questions have them. */
-#define BUCKETS	16384
-static uint16_t uses[BUCKETS];
+/* ---- Words -------------------------------------------------------- */
 
-static unsigned next_word(const char **s)
-{
-	while (**s == ' ') (*s)++;
-	if (!**s) return BUCKETS;
-	uint32_t h = 2166136261u;
-	while (**s && **s != ' ') h = (h ^ (unsigned char)*(*s)++) * 16777619u;
-	return (h ^ h >> 15) % BUCKETS;
-}
-
-/* The different words of a tidied question. */
-static int words_of(const char *s, unsigned *out, int max)
-{
-	int n = 0;
-	unsigned w;
-	while (n < max && (w = next_word(&s)) != BUCKETS) {
-		int i = 0;
-		while (i < n && out[i] != w) i++;
-		if (i == n) out[n++] = w;
-	}
-	return n;
-}
-
-/* Two files of models/ask, each with a NUL at the end. */
+/* Two files of man/, each with a NUL at the end. */
 __asm__(".section .rodata\n"
-	"proc_words: .incbin \"models/ask/proc-words.txt\"\n"
+	"proc_words: .incbin \"man/proc-words\"\n"
 	"	.byte 0\n"
-	"same_words: .incbin \"models/ask/same-words.txt\"\n"
+	"tech_words: .incbin \"man/tech-words\"\n"
 	"	.byte 0\n"
 	".previous");
 extern const char proc_words[] __attribute__((visibility("hidden")));
-extern const char same_words[] __attribute__((visibility("hidden")));
+extern const char tech_words[] __attribute__((visibility("hidden")));
 
-/* Every different word of the known questions and those two files. */
+#define BUCKETS	16384
+
+/* The next word of a tidied text, or 0. */
+static const char *next_word(const char **s, int *len)
+{
+	while (**s == ' ') (*s)++;
+	const char *from = *s;
+	while (**s && **s != ' ') (*s)++;
+	*len = (int)(*s - from);
+	return *len ? from : 0;
+}
+
+static unsigned hash(const char *s, int len)
+{
+	uint32_t h = 2166136261u;
+	for (int i = 0; i < len; i++) h = (h ^ (unsigned char)s[i]) * 16777619u;
+	return (h ^ h >> 15) % BUCKETS;
+}
+
+/* The words of the manual and those two files. */
 #define WORDS_MAX	4096
-static struct { const char *s; int len; } vocab[WORDS_MAX];
-static int      n_vocab;
-static uint8_t  is_known[BUCKETS];
+static struct { const char *s; int len; int manual; } vocab[WORDS_MAX];
+static int     n_vocab;
+static uint8_t is_known[BUCKETS];	/* 1: in the lists, 2: in the manual */
 
-static void add_words(const char *s)
+static void add_words(const char *s, int manual)
 {
 	static char pool[32768];
 	static size_t used;
-	while (*s) {
-		const char *from = s;
-		unsigned w = next_word(&s);
-		while (*from == ' ') from++;
-		size_t len = (size_t)(s - from);
-		if (w == BUCKETS) return;
-		if (is_known[w] || n_vocab == WORDS_MAX || used + len > sizeof(pool)) continue;
-		is_known[w] = 1;
-		vocab[n_vocab].s = memcpy(pool + used, from, len);
-		vocab[n_vocab++].len = (int)len;
-		used += len;
+	const char *w;
+	for (int len; (w = next_word(&s, &len)); ) {
+		uint8_t *k = &is_known[hash(w, len)];
+		if (*k) continue;
+		if (n_vocab == WORDS_MAX || used + (size_t)len > sizeof(pool)) return;
+		*k = manual ? 2 : 1;
+		vocab[n_vocab].s = memcpy(pool + used, w, (size_t)len);
+		vocab[n_vocab].manual = manual;
+		vocab[n_vocab++].len = len;
+		used += (size_t)len;
 	}
 }
 
@@ -348,96 +289,66 @@ static void add_file(const char *text)
 	for (const char *l = text; *l; ) {
 		int n = line_len(l);
 		tidy(t, sizeof(t), l, n);
-		if (*l != '#') add_words(t);
+		if (*l != '#') add_words(t, 0);
 		l += n + (l[n] == '\n');
 	}
 }
 
-/* The words of each known question, and how many questions have each. */
-static unsigned word[KNOWN_MAX][8];
-static uint8_t  count[KNOWN_MAX];
+/* Words that say nothing about the subject. */
+static const char skip[] =
+	" a the an is are was do does did you i me my it its to of in on for with"
+	" and or how what which who where when why can could would should this that"
+	" there here if so be been have has not no use get please want need know"
+	" tell show see one some any from at as by about right now am will ";
+
+/* The different words of a tidied text that say something, without endings. */
+static int words_of(const char *s, unsigned *out, int max)
+{
+	int n = 0, len;
+	const char *w;
+	while (n < max && (w = next_word(&s, &len))) {
+		char t[26];
+		if (len <= 24) {
+			t[0] = ' ';
+			memcpy(t + 1, w, (size_t)len);
+			t[len + 1] = 0;
+			const char *at = strstr(skip, t);
+			if (at && at[len + 1] == ' ') continue;
+		}
+		if (len > 4) {
+			if (!memcmp(w + len - 3, "ing", 3)) len -= 3;
+			else if (!memcmp(w + len - 2, "ed", 2)
+			      || !memcmp(w + len - 2, "es", 2)) len -= 2;
+			else if (w[len - 1] == 's') len--;
+		}
+		unsigned h = hash(w, len);
+		int i = 0;
+		while (i < n && out[i] != h) i++;
+		if (i == n) out[n++] = h;
+	}
+	return n;
+}
+
+#define PARA_WORDS	80
+static uint16_t uses[BUCKETS];		/* paragraphs that have this word */
+static unsigned para_word[PARAGRAPHS_MAX][PARA_WORDS];
+static uint8_t  para_words[PARAGRAPHS_MAX];
 
 static void index_words(void)
 {
-	static char t[128];
-	for (int i = 0; i < n_known; i++) {
-		tidy(t, sizeof(t), known[i].question, line_len(known[i].question));
-		count[i] = (uint8_t)words_of(t, word[i], 8);
-		for (int j = 0; j < count[i]; j++) uses[word[i][j]]++;
-		add_words(t);
+	static char t[4096];
+	for (int i = 0; i < n_para; i++) {
+		int title = line_len(para[i].page);
+		tidy(t, sizeof(t), para[i].page, title);
+		size_t n = strlen(t);
+		t[n++] = ' ';
+		tidy(t + n, sizeof(t) - n, para[i].text, para[i].len);
+		add_words(t, 1);
+		para_words[i] = (uint8_t)words_of(t, para_word[i], PARA_WORDS);
+		for (int j = 0; j < para_words[i]; j++) uses[para_word[i][j]]++;
 	}
-	add_file(same_words);
 	add_file(proc_words);
-}
-
-/* How many letters to add, drop, change or swap to get from a to b. */
-static int typos(const char *a, int n, const char *b, int m)
-{
-	int d[25][25];
-	if (n > 24 || m > 24 || n - m > 2 || m - n > 2) return 9;
-	for (int i = 0; i <= n; i++) d[i][0] = i;
-	for (int j = 0; j <= m; j++) d[0][j] = j;
-	for (int i = 1; i <= n; i++)
-		for (int j = 1; j <= m; j++) {
-			int k = d[i - 1][j - 1] + (a[i - 1] != b[j - 1]);
-			if (d[i - 1][j] + 1 < k) k = d[i - 1][j] + 1;
-			if (d[i][j - 1] + 1 < k) k = d[i][j - 1] + 1;
-			if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]
-			    && d[i - 2][j - 2] + 1 < k) k = d[i - 2][j - 2] + 1;
-			d[i][j] = k;
-		}
-	return d[n][m];
-}
-
-/*
- * Copy the tidied question with its typing mistakes repaired: a word seen
- * nowhere becomes the closest one that was, if that is close.  Returns how
- * many words stay unknown.  Says what it changed.
- */
-static int repair(char *out, size_t size, const char *in)
-{
-	int unknown = 0;
-	size_t n = 0;
-	for (const char *s = in; *s; ) {
-		const char *from = s;
-		unsigned w = next_word(&s);
-		while (*from == ' ') from++;
-		int len = (int)(s - from), best = -1, least = 9;
-		if (w == BUCKETS) break;
-		const char *put = from;
-		int put_len = len;
-		if (len == 1 && *from == 'u') { put = "you"; put_len = 3; }
-		else if (len == 2 && !memcmp(from, "ur", 2)) { put = "your"; put_len = 4; }
-		else if (len > 3 && !is_known[w]) {
-			for (int i = 0; i < n_vocab; i++) {
-				int d = typos(from, len, vocab[i].s, vocab[i].len)
-				      + (*from != vocab[i].s[0]);
-				if (d < least) { least = d; best = i; }
-			}
-			if (least <= (len < 7 ? 1 : 2)) {
-				put = vocab[best].s;
-				put_len = vocab[best].len;
-				/* Not worth a line: "levels" as "level". */
-				int both = len < put_len ? len : put_len;
-				if (memcmp(from, put, (size_t)both)
-				 || (len > both ? from : put)[both] != 's') {
-					printf("(reading ");
-					fwrite(from, 1, (size_t)len, stdout);
-					printf(" as ");
-					fwrite(put, 1, (size_t)put_len, stdout);
-					printf(")\n");
-				}
-			} else {
-				unknown++;
-			}
-		}
-		if (n + (size_t)put_len + 2 > size) break;
-		if (n) out[n++] = ' ';
-		memcpy(out + n, put, (size_t)put_len);
-		n += (size_t)put_len;
-	}
-	out[n] = 0;
-	return unknown;
+	add_file(tech_words);
 }
 
 /* ln(1 + a): split off the power of two, then a series. */
@@ -451,28 +362,142 @@ static float log1(float a)
 	     + 2 * t * (1 + z * (1.0f/3 + z * (1.0f/5 + z * (1.0f/7 + z / 9))));
 }
 
-static float weight(unsigned word)
+/* ---- Typing mistakes ----------------------------------------------- */
+
+/* What people type on purpose. */
+static const char *const shorter[][2] = {
+	{ "u", "you" }, { "ur", "your" }, { "r", "are" }, { "y", "why" },
+	{ "n", "and" }, { "2", "to" }, { "im", "i am" }, { "ive", "i have" },
+	{ "idk", "i do not know" }, { "pls", "please" }, { "plz", "please" },
+	{ "thx", "thanks" }, { "hw", "how" }, { "wat", "what" },
+	{ "bout", "about" }, { "hv", "have" }, { "shud", "should" },
+	{ "msg", "message" }, { "msgs", "messages" },
+	{ "dir", "directory" }, { "dirs", "directories" },
+	{ "whats", "what is" }, { "wheres", "where is" }, { "whos", "who is" },
+	{ "cant", "can not" }, { "dont", "do not" }, { "doesnt", "does not" },
+	{ "didnt", "did not" }, { "isnt", "is not" }, { "wont", "will not" },
+};
+
+/*
+ * How far a typed word is from one that may have been meant, in hundredths of
+ * a mistake.  Leaving a letter out and swapping two are the most common.
+ */
+static int typos(const char *a, int n, const char *b, int k)
 {
-	float u = uses[word] ? (float)uses[word] : 0.5f;
-	float l = log1((float)n_known / u);
-	return l * l;
+	int d[25][25];
+	if (n > 24 || k > 24 || n - k > 2 || k - n > 2) return 999;
+	for (int i = 0; i <= n; i++) d[i][0] = 100 * i;
+	for (int j = 0; j <= k; j++) d[0][j] = 75 * j;
+	for (int i = 1; i <= n; i++)
+		for (int j = 1; j <= k; j++) {
+			int c = d[i - 1][j - 1] + (a[i - 1] != b[j - 1] ? 110 : 0);
+			if (d[i - 1][j] + 100 < c) c = d[i - 1][j] + 100;
+			if (d[i][j - 1] + 75 < c)  c = d[i][j - 1] + 75;
+			if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]
+			    && d[i - 2][j - 2] + 75 < c) c = d[i - 2][j - 2] + 75;
+			d[i][j] = c;
+		}
+	return d[n][k];
 }
+
+/* The word most likely meant by w, or 0.  Common words are likelier, and those
+ * of the manual more so.  A mistake in the first letter is rare. */
+static const char *meant(const char *w, int len, int *out_len)
+{
+	const char *best = 0;
+	int least = 999, limit = len < 6 ? 110 : 190;
+
+	for (int i = 0; i < n_vocab; i++) {
+		if (vocab[i].len < 3 || vocab[i].s[0] != w[0]) continue;
+		int d = typos(w, len, vocab[i].s, vocab[i].len);
+		if (d > limit) continue;
+		d += vocab[i].manual ? -40 : 60;
+		if (d < least) { least = d; best = vocab[i].s; *out_len = vocab[i].len; }
+	}
+	int lo = 0, hi = mh.vocab;	/* the first token with this letter */
+	while (lo < hi) {
+		int mid = (lo + hi) / 2;
+		if (m_token[mid][0] < w[0]) lo = mid + 1; else hi = mid;
+	}
+	for (int i = lo; i < mh.vocab && m_token[i][0] == w[0]; i++) {
+		if (m_rank[i] >= 25000) continue;
+		int k = (int)strlen(m_token[i]);
+		if (k < 3) continue;
+		int d = typos(w, len, m_token[i], k);
+		if (d > limit) continue;
+		if (m_rank[i] > 2000)
+			d += (int)(30 * log1((float)m_rank[i] / 2000 - 1));
+		if (d < least) { least = d; best = m_token[i]; *out_len = k; }
+	}
+	return best;
+}
+
+static char repaired[400];	/* what repair() did, to print later */
+
+/* Copy the tidied question with short forms written out and typing mistakes
+ * repaired. */
+static void repair(char *out, size_t size, const char *in)
+{
+	size_t n = 0, said = 0;
+	const char *w;
+	repaired[0] = 0;
+	for (int len; (w = next_word(&in, &len)); ) {
+		const char *put = w;
+		int put_len = len, letters = 1;
+		for (int i = 0; i < len; i++)
+			if (w[i] < 'a' || w[i] > 'z') letters = 0;
+		for (size_t i = 0; i < sizeof(shorter) / sizeof(shorter[0]); i++)
+			if ((int)strlen(shorter[i][0]) == len
+			 && !memcmp(shorter[i][0], w, (size_t)len)) {
+				put = shorter[i][1];
+				put_len = (int)strlen(put);
+			}
+		if (put == w && letters && len > 2 && len <= 24
+		 && !is_known[hash(w, len)] && find_token(w, len) < 0) {
+			int l = 0;
+			const char *m = meant(w, len, &l);
+			if (m) {
+				put = m;
+				put_len = l;
+				/* Not worth a line: "levels" as "level". */
+				int both = len < l ? len : l;
+				if ((memcmp(w, m, (size_t)both)
+				  || (len > both ? w : m)[both] != 's')
+				 && said + 64 < sizeof(repaired)) {
+					char *r = repaired;
+					strcpy(r + said, said ? ", " : "(reading ");
+					said += strlen(r + said);
+					memcpy(r + said, w, (size_t)len);
+					memcpy(r + said + len, " as ", 4);
+					memcpy(r + said + len + 4, m, (size_t)l);
+					said += (size_t)(len + 4 + l);
+					r[said] = 0;
+				}
+			}
+		}
+		if (n + (size_t)put_len + 2 > size) break;
+		if (n) out[n++] = ' ';
+		memcpy(out + n, put, (size_t)put_len);
+		n += (size_t)put_len;
+	}
+	out[n] = 0;
+	if (said) strcat(repaired, ")\n");
+}
+
+/* ---- Finding the answer ------------------------------------------- */
 
 static int same(const char *a, const char *b) { return strcmp(a, b) == 0; }
 
-struct match { int known; float close; };
-
-/* The BEST closest known questions, each with another answer. */
+/* The closest paragraphs, each of another page. */
 #define BEST 3
-static struct match best[BEST];
-#define UNKNOWN 0.2f	/* closeness that each unknown word costs */
+static struct match { int para; float close; } best[BEST];
 
 static void keep(int i, float close)
 {
 	int at = 0;
-	while (at < BEST - 1 && best[at].known >= 0
-	       && known[best[at].known].answer != known[i].answer) at++;
-	if (best[at].known >= 0 && close <= best[at].close) return;
+	while (at < BEST - 1 && best[at].para >= 0
+	       && para[best[at].para].page != para[i].page) at++;
+	if (best[at].para >= 0 && close <= best[at].close) return;
 	for (; at > 0 && close > best[at - 1].close; at--) best[at] = best[at - 1];
 	best[at] = (struct match){ i, close };
 }
@@ -495,42 +520,61 @@ static int has_one(const char *question, const char *words)
 	return 0;
 }
 
-/* Fill best[] for this tidied question. */
+static float closeness(const int8_t *l)
+{
+	v4 sum = v4_all(0);
+	for (int j = 0; j < MEANING_DIM; j += 4)
+		sum += V(asked + j) * (v4){ l[j], l[j + 1], l[j + 2], l[j + 3] };
+	return v4_sum(sum) / 127;
+}
+
+/* A word says more the fewer paragraphs have it. */
+static float weight(unsigned word)
+{
+	return uses[word] ? log1((float)n_para / (float)uses[word] - 1) : 4;
+}
+
+/* Fill best[] for this tidied question.  One without a subject, like "what can
+ * you do", is about tellme: the first paragraph of its page. */
 static void compare(const char *question)
 {
-	enum { W = 24 };
-	static char t[128];
+	enum { W = 32 };
 	unsigned mine[W];
-	int equal = -1;
-
-	for (int i = 0; i < BEST; i++) best[i] = (struct match){ -1, -9 };
-	for (int i = 0; i < n_known; i++) {
-		tidy(t, sizeof(t), known[i].question, line_len(known[i].question));
-		if (same(t, question)) equal = i;	/* taught ones come last */
-	}
-	if (equal >= 0) {
-		keep(equal, 9);
-		return;
-	}
-
 	int n = words_of(question, mine, W);
 	float all = 0;
+
 	for (int i = 0; i < n; i++) all += weight(mine[i]);
-	for (int i = 0; i < n_known; i++) {
-		if (known[i].only && !has_one(question, known[i].only)) continue;
-		float dot = 0, both = 0, its = 0;
-		for (int j = 0; j < DIM; j++) dot += list[j] * known[i].list[j];
-		for (int j = 0; j < count[i]; j++) {
-			float w = weight(word[i][j]);
-			its += w;
-			for (int l = 0; l < n; l++)
-				if (mine[l] == word[i][j]) both += w;
-		}
-		float c = dot / 127;
-		if (both > 0)
-			c += (float)a.word_weight / 1000 * both / __builtin_sqrtf(all * its);
-		keep(i, c);
+	for (int i = 0; i < BEST; i++) best[i] = (struct match){ -1, -9 };
+	for (int i = 0; i < n_para; i++) {
+		if (para[i].only && !has_one(question, para[i].only)) continue;
+		float both = 0;
+		for (int l = 0; l < n; l++)
+			for (int j = 0; j < para_words[i]; j++)
+				if (mine[l] == para_word[i][j]) {
+					both += weight(mine[l]);
+					break;
+				}
+		keep(i, closeness(para_list + (long)i * MEANING_DIM)
+		        + (all > 0 ? SHARED * both / all : 0));
 	}
+	for (int i = 0; !n && i < n_para; i++)
+		if (!strncmp(para[i].page, "tellme ", 7)) {
+			keep(i, 1);
+			break;
+		}
+}
+
+/* The taught question that is meant, or -1. */
+static int find_taught(const char *typed, const char *question, float *close)
+{
+	int at = -1;
+	*close = 0;
+	for (int i = 0; i < n_taught; i++) {
+		float c = same(taught[i].question, typed)
+		       || same(taught[i].question, question) ? 9 : closeness(taught[i].list);
+		if (c >= *close) { *close = c; at = i; }
+	}
+	return at;
 }
 
 /* ---- Live values --------------------------------------------------- */
@@ -646,9 +690,9 @@ static void value(const char *name, int len, char *out, size_t size)
 	#undef IS
 }
 
-static void say(const char *answer)
+/* Print a text with the live values filled in. */
+static void say(const char *answer, int n)
 {
-	int n = line_len(answer);
 	for (int i = 0; i < n; ) {
 		int len = 0;
 		char v[160];
@@ -661,18 +705,12 @@ static void say(const char *answer)
 			printf("%s", v);
 			i += 1 + len;
 		} else {
-			putchar(answer[i++]);
+			/* The terminal breaks the lines where it has to. */
+			putchar(answer[i] == '\n' ? ' ' : answer[i]);
+			i++;
 		}
 	}
 	putchar('\n');
-}
-
-/* A question up to the end of its line, between two strings. */
-static void show(const char *before, const char *line, const char *after)
-{
-	fwrite(before, 1, strlen(before), stdout);
-	fwrite(line, 1, (size_t)line_len(line), stdout);
-	fwrite(after, 1, strlen(after), stdout);
 }
 
 /* ---- Searching /proc ----------------------------------------------- */
@@ -704,43 +742,69 @@ static void look_load(void)
 	}
 }
 
-static int is_taught(const char *word) { return uses[next_word(&word)] != 0; }
+static int in_manual(const char *word)
+{
+	return is_known[hash(word, (int)strlen(word))] == 2;
+}
 
-/* ---- The two commands ---------------------------------------------- */
+/* ---- The commands -------------------------------------------------- */
+
+static int name_len(const char *page) { return (int)(strstr(page, " - ") - page); }
 
 static void answer(const char *text, int verbose)
 {
-	char typed[128], question[160];
+	char typed[200], question[256];
 	tidy(typed, sizeof(typed), text, (int)strlen(text));
 	if (!typed[0]) return;
-	int unknown = repair(question, sizeof(question), typed);
-	understand(question);
+	thinking();
+	repair(question, sizeof(question), typed);
+	meaning(asked, question, (int)strlen(question));
 	compare(question);
 
-	/* A word it never saw may be the one that matters: "fix nginx". */
-	int sure = best[0].close - UNKNOWN * (float)unknown >= (float)a.sure / 1000;
-	int file = -1;
-	if (best[0].close < 9) {	/* not word for word a known one */
+	float close;
+	int   t = find_taught(typed, question, &close), file = -1;
+	int   sure = best[0].close >= SURE || (best[0].close >= NEARLY
+	             && best[0].close - best[1].close >= AHEAD);
+	if (t >= 0 && (close < SURE_TAUGHT || close <= best[0].close)) t = -1;
+	if (t < 0) {
 		look_load();
 		file = look_find(text);
-		if (sure && !look_new(is_taught)) file = -1;
+		if (sure && (best[0].close >= CERTAIN || !look_new(in_manual)))
+			file = -1;
 	}
-	if (file >= 0) {
+	thought();
+
+	if (file < 0) printf("%s", repaired);	/* /proc is searched as typed */
+	if (t >= 0) {
+		say(taught[t].answer, (int)strlen(taught[t].answer));
+	} else if (file >= 0) {
 		look_show(file);
 	} else if (sure) {
-		say(known[best[0].known].answer);
+		const struct paragraph *p = &para[best[0].para];
+		say(p->text, p->len);
+		printf("(man ");
+		put(p->page, name_len(p->page));
+		printf(")\n");
+	} else if (best[0].close >= SURE / 2) {
+		printf("I am not sure. Is it on one of these pages?\n");
+		for (int i = 0; i < BEST && best[i].para >= 0; i++) {
+			const char *page = para[best[i].para].page;
+			printf("  man ");
+			put(page, line_len(page));
+			putchar('\n');
+		}
 	} else {
-		printf("I am not sure. Did you mean:\n");
-		for (int i = 0; i < BEST && best[i].known >= 0; i++)
-			show("  ", known[best[i].known].question, "\n");
+		printf("I do not know that. I only know about this system.\n"
+		       "Type man for a list of what I can explain.\n");
 	}
-	for (int i = 0; verbose && i < BEST && best[i].known >= 0; i++) {
-		const char *like = known[best[i].known].question;
-		int c = (int)(best[i].close * 100);
-		if (c < 0) c = 0;
-		printf("[%d.%02d%s", c / 100, c % 100,
-		       best[i].known >= n_shipped ? " taught" : "");
-		show(" ", like, "]\n");
+	for (int i = 0; verbose && i < BEST && best[i].para >= 0; i++) {
+		const struct paragraph *p = &para[best[i].para];
+		int c = best[i].close > 0 ? (int)(best[i].close * 100) : 0;
+		printf("[%d.%02d ", c / 100, c % 100);
+		put(p->page, name_len(p->page));
+		printf(": ");
+		put(p->text, line_len(p->text));
+		printf("]\n");
 	}
 }
 
@@ -756,7 +820,7 @@ static int read_line(const char *prompt, char *buf, int size)
 
 static int teach(const char *question, const char *reply)
 {
-	char t[sizeof(taught[0].question)];
+	char t[sizeof(taught[0].question)], r[256];
 	tidy(t, sizeof(t), question, (int)strlen(question));
 	while (*reply == ' ') reply++;
 	if (!t[0] || !*reply) die("I need a question and an answer");
@@ -764,32 +828,80 @@ static int teach(const char *question, const char *reply)
 
 	int i = 0;
 	while (i < n_taught && !same(taught[i].question, t)) i++;
-	if (i == TAUGHT_MAX) die("full: 60 answers. Move some to models/ask/facts.txt");
+	if (i == TAUGHT_MAX) die("full: 50 answers. Put some in a page in man/");
 	if (i == n_taught) n_taught++;
 
+	thinking();
 	memset(&taught[i], 0, sizeof(taught[i]));
 	strcpy(taught[i].question, t);
 	strcpy(taught[i].answer, reply);
-	learn(&taught[i]);
+	repair(r, sizeof(r), t);
+	meaning(asked, r, (int)strlen(r));
+	for (int j = 0; j < MEANING_DIM; j++)
+		taught[i].list[j] = (int8_t)__builtin_rintf(asked[j] * 127);
 	save_taught();
+	thought();
 	printf("Learned. Now ask me: %s\n", t);
 	return 0;
+}
+
+static void show_page(const char *page)
+{
+	const char *s = page + line_len(page);
+	struct paragraph p;
+	put(page, line_len(page));
+	putchar('\n');
+	while ((s = next_paragraph(s, &p))) {
+		putchar('\n');
+		say(p.text, p.len);
+	}
+}
+
+static int man(const char *name)
+{
+	int len = (int)strlen(name), found = 0;
+	if (!len) {
+		for (const char *p = pages; p < pages_end; p += strlen(p) + 1) {
+			put(p, line_len(p));
+			putchar('\n');
+		}
+		printf("\nType man and one of these names.\n");
+		return 0;
+	}
+	for (const char *p = pages; p < pages_end; p += strlen(p) + 1)
+		if (name_len(p) == len && !memcmp(p, name, (size_t)len)) {
+			show_page(p);
+			return 0;
+		}
+	/* A command that is explained on another page: tail is on head. */
+	for (int i = 0; i < n_para && !found; i++) {
+		const char *s = para[i].text;
+		for (int at = 0; at + len < para[i].len && !found; at++)
+			found = !memcmp(s + at, name, (size_t)len) && s[at + len] == ' '
+			     && (at == 0 || !memcmp(s + at - 2, ". ", 2)
+			         || (at > 1 && !memcmp(s + at - 2, ".\n", 2)));
+		if (found) show_page(para[i].page);
+	}
+	if (found) return 0;
+	printf("There is no page about %s. Type man for a list.\n", name);
+	return 1;
 }
 
 int main(int argc, char **argv, char **envp)
 {
 	static char text[256], reply[256];
 	const char *slash = strrchr(argv[0], '/');
-	int teaching = !strcmp(slash ? slash + 1 : argv[0], "teach");
+	prog = slash ? slash + 1 : argv[0];
+	int teaching = same(prog, "teach"), reading = same(prog, "man");
 	int verbose = 0, listing = 0, i = 1;
 
-	prog = teaching ? "teach" : "tellme";
-	if (i < argc && !strcmp(argv[i], teaching ? "-l" : "-v")) {
+	if (i < argc && !reading && same(argv[i], teaching ? "-l" : "-v")) {
 		if (teaching) listing = 1; else verbose = 1;
 		i++;
 	} else if (i < argc && argv[i][0] == '-') {
 		printf(teaching ? "usage: teach [-l | question = answer]\n"
-		                : "usage: tellme [-v] [question]\n");
+		       : reading ? "usage: man [page]\n"
+		                 : "usage: tellme [-v] [question]\n");
 		return 1;
 	}
 	size_t len = 0;
@@ -802,14 +914,12 @@ int main(int argc, char **argv, char **envp)
 	}
 
 	if (listing) {
-		/* In the format of facts.txt, ready to copy there. */
 		load_taught();
 		for (i = 0; i < n_taught; i++)
-			printf("= %s\n%s\n", taught[i].answer, taught[i].question);
+			printf("%s = %s\n", taught[i].question, taught[i].answer);
 		if (!n_taught) printf("Nothing taught yet.\n");
 		return 0;
 	}
-
 	if (teaching) {
 		char *eq = strchr(text, '=');
 		if (eq) {
@@ -821,9 +931,17 @@ int main(int argc, char **argv, char **envp)
 		}
 	}
 
-	has_sdot = (getauxval_from(envp, AT_HWCAP) & HWCAP_ASIMDDP) != 0;
 	long before = free_kb();
-	load();
+	load_manual();
+	if (reading) {
+		own_kb = before - free_kb();
+		return man(text);
+	}
+	has_sdot = (getauxval_from(envp, AT_HWCAP) & HWCAP_ASIMDDP) != 0;
+	if (len) thinking();
+	meaning_tick = thinking;
+	meaning_load(MODEL);
+	load_taught();
 	own_kb = before - free_kb();
 	index_words();
 

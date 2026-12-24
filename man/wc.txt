@@ -1,0 +1,3 @@
+wc - count lines, words and letters
+
+wc counts the number of lines, words and bytes (letters) of a file: wc notes.

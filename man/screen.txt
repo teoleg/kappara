@@ -1,0 +1,4 @@
+screen - only text
+
+There is only this text terminal. It cannot show pictures or windows: no
+graphics, no desktop, no web browser, no games, no sound.

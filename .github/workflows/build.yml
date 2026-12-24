@@ -38,16 +38,6 @@ jobs:
             ftp \
             python3 python3-venv
 
-      # Copies models/ask/model.ask.  When models/ask/facts.txt was edited
-      # since, that fails for lack of jax; then install it and train.
-      - name: Train tellme, if its facts changed
-        run: |
-          make build/model.ask 2> /dev/null || {
-            python3 -m venv "$RUNNER_TEMP/jax"
-            "$RUNNER_TEMP/jax/bin/pip" install -q jax==0.12.2 numpy==2.5.5
-            PATH="$RUNNER_TEMP/jax/bin:$PATH" make build/model.ask
-          }
-
       - name: Build
         run: make -j$(nproc)
 

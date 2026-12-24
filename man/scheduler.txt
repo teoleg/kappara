@@ -1,0 +1,5 @@
+scheduler - which program gets the CPU
+
+The scheduler is preemptive, with 64 priorities, like in Unix SVR4. A program
+loses priority while it uses the CPU and gets it back after waiting. Equal
+ones take turns, 100 times a second.

@@ -1,0 +1,3 @@
+host - look up the address of a name
+
+host finds the IP address that belongs to a name, with DNS: host google.com.

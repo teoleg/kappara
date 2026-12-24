@@ -1,0 +1,4 @@
+ftrace - trace the kernel
+
+ftrace shows which kernel functions ran, for debugging. It needs a kernel
+built with make TRACE=1.

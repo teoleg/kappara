@@ -11,6 +11,7 @@
  * runs it; this file picks the words.
  */
 
+#include <sys/auxv.h>
 #include <time.h>
 
 #include "model.h"

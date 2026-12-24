@@ -7,7 +7,7 @@ that is QEMU for iOS.  No server, no Mac and no jailbreak are involved.
 ## Install
 
 `make phone` packs the kernel into `build/kappara.utm.zip`, a complete
-virtual machine of about 15 MB.  Either way of getting it into UTM works:
+virtual machine of about 30 MB.  Either way of getting it into UTM works:
 
 - **From the link (easiest).**  With UTM SE installed, paste this into
   Safari's address bar and confirm the download in UTM:
@@ -40,7 +40,8 @@ has.  That is also what happens when the link is opened twice for one build.
 ## Try it
 
 `tellme what can i do here` answers questions about the system, and `teach` adds
-answers.  [`TELLME.md`](TELLME.md) shows how to teach it for good, from the phone.
+answers.  `man` lists the manual, where it finds them.  [`TELLME.md`](TELLME.md) shows how
+to add a page, from the phone.
 
 `story` runs a small language model on the phone and prints the story as it
 is written, after a second or so of loading.  `story Tom had a red car`

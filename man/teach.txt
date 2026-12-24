@@ -1,0 +1,5 @@
+teach - teach tellme an answer
+
+If my answer is wrong or missing, teach me the right one, and I remember it:
+teach who am i = You are Ann. teach -l lists what I learned. On the phone it is
+forgotten after a restart.

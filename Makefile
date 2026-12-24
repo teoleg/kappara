@@ -527,45 +527,50 @@ smoke-story: $(KERNEL)
 	 done; \
 	 echo "==> smoke-story PASS"
 
-# tellme and teach.  The first question of the first three answers in facts.txt
-# must get its answer (up to the first live value), so that this keeps
-# passing when facts.txt changes.  Then teach a new answer, and ask for it.
+# tellme, teach and man.  The questions are not listed anywhere in kappara; the
+# answers come from man/, from /proc, and from what teach was told.
+define TELLME_ASK
+tellme do u know what command to use to check network status
+tellme what schules this os uses
+tellme what are you capable of
+tellme how much ram is left
+tellme fix nginx 502 error
+tellme what is the mtu
+tellme what is the congestion window
+teach what do zebras like = Zebras like jazz, on days with $$version.
+tellme which music do zebras enjoy
+man tail
+halt
+endef
+define TELLME_EXPECT
+ifconfig shows the status of the network
+(reading schules as schedules)
+The scheduler is preemptive
+I can answer questions about this system
+MB of memory (RAM) free
+I do not know that. I only know about this system.
+MTU is the biggest chunk of data
+looked for cwnd
+Zebras like jazz, on days with $(VERSION).
+head - show the first or last lines of a file
+halt: switching off
+endef
+export TELLME_ASK TELLME_EXPECT
 smoke-tellme: $(KERNEL)
-	@echo "==> tellme (taught and from /proc), teach and halt; with SDOT entered at EL2 as on a phone, and without at EL1"; \
+	@echo "==> tellme, teach, man and halt; with SDOT entered at EL2 as on a phone, and without at EL1"; \
 	 TMPDIR=$$(mktemp -d); trap "rm -rf $$TMPDIR" EXIT; \
-	 awk '/^=/ { a = substr($$0, 3); sub(/[$$].*/, "", a); new = 1; next } \
-	      /^#/ || !NF { next } \
-	      new && n < 3 { print > q; print a > e; n++; new = 0 }' \
-	     q=$$TMPDIR/questions e=$$TMPDIR/expect models/ask/facts.txt; \
-	 echo "how many drivers are loaded" >> $$TMPDIR/questions; \
-	 echo "stream drivers and modules are built in" >> $$TMPDIR/expect; \
-	 echo "what schules this os uses" >> $$TMPDIR/questions; \
-	 echo "reading schules as schedules" >> $$TMPDIR/expect; \
-	 echo "The scheduler is preemptive" >> $$TMPDIR/expect; \
-	 echo "what is the mtu" >> $$TMPDIR/questions; \
-	 echo "MTU is the biggest chunk of data" >> $$TMPDIR/expect; \
-	 echo "what is the congestion window" >> $$TMPDIR/questions; \
-	 echo "looked for cwnd" >> $$TMPDIR/expect; \
-	 echo "Zebras like jazz" >> $$TMPDIR/expect; \
 	 for cpu in cortex-a76,on cortex-a72,off; do \
 	     el2=$${cpu#*,}; cpu=$${cpu%,*}; \
-	     ( sleep 4; while read q; do echo "tellme $$q"; sleep 1; done < $$TMPDIR/questions; \
-	       echo "teach what do zebras like = Zebras like jazz, on days with \$$version."; \
-	       sleep 1; echo "tellme what do zebras like"; \
-	       sleep 1; echo halt; sleep 1 ) \
+	     ( sleep 4; echo "$$TELLME_ASK" | while read -r q; do echo "$$q"; sleep 1; done; sleep 1 ) \
 	       | timeout 18 $(QEMU) -M virt,gic-version=3,virtualization=$$el2 -cpu $$cpu -nographic \
-	         -m 256 -nic none -kernel $(KERNEL) 2>&1 | tr -d '\r\0' > $$TMPDIR/$$cpu & \
+	         -m 256 -nic none -kernel $(KERNEL) 2>&1 | tr -d '\0' | tr '\r' '\n' > $$TMPDIR/$$cpu & \
 	 done; wait; \
 	 for cpu in cortex-a76 cortex-a72; do \
-	     while read want; do \
-	         grep -qF "$$want" $$TMPDIR/$$cpu \
+	     echo "$$TELLME_EXPECT" | while read -r want; do \
+	         grep -v '^kappara:/# ' $$TMPDIR/$$cpu | grep -qF "$$want" \
 	             || { echo "smoke-tellme: no \"$$want\" on $$cpu"; \
-	                  tail -20 $$TMPDIR/$$cpu; exit 1; }; \
-	     done < $$TMPDIR/expect || exit 1; \
-	     grep -q '^Zebras like jazz, on days with $(VERSION)' $$TMPDIR/$$cpu \
-	         || { echo "smoke-tellme: teach failed on $$cpu"; tail -8 $$TMPDIR/$$cpu; exit 1; }; \
-	     tail -1 $$TMPDIR/$$cpu | grep -q '^halt: switching off' \
-	         || { echo "smoke-tellme: halt failed on $$cpu"; tail -8 $$TMPDIR/$$cpu; exit 1; }; \
+	                  tail -30 $$TMPDIR/$$cpu; exit 1; }; \
+	     done || exit 1; \
 	 done; \
 	 echo "==> smoke-tellme PASS"
 
@@ -605,6 +610,7 @@ stop:
 # then uts/aarch64/userblob.S incbin's the result into the kernel.
 
 USER_CC     := $(CROSS)gcc
+HOSTCC      ?= cc
 USER_LD     := $(CROSS)ld
 USER_CFLAGS := -Wall -Wextra -Werror -std=gnu11 \
                -ffreestanding -nostdlib -nostartfiles \
@@ -816,15 +822,21 @@ CMD_CFLAGS := -Wall -Wextra -Werror -std=gnu11 \
 $(CMD_BUILD)/story.o $(CMD_BUILD)/tellme.o: \
     CMD_CFLAGS := $(filter-out -mgeneral-regs-only,$(CMD_CFLAGS)) \
                   -O3 -fno-math-errno -Ibuild
-$(CMD_BUILD)/story.o $(CMD_BUILD)/tellme.o: cmd/model.h
-$(CMD_BUILD)/tellme.o: cmd/look.h models/ask/proc-words.txt models/ask/same-words.txt
-$(CMD_BUILD)/tellme.o: build/version.h
+$(CMD_BUILD)/story.o: cmd/model.h cmd/maths.h
+$(CMD_BUILD)/tellme.o: cmd/meaning.h cmd/manual.h cmd/maths.h cmd/look.h \
+                       man/proc-words man/tech-words build/version.h
 
-# What tellme knows.  Copies the model in models/ask, or trains a new one (some
-# minutes, needs numpy and jax) when facts.txt has changed since.
-build/model.ask: models/ask/facts.txt models/ask/same-words.txt models/ask/model.ask tools/train-ask.py
+# The manual pages, with the meaning of each paragraph worked out by a program
+# that runs here.
+MAN_PAGES := $(sort $(wildcard man/*.txt))
+MINILM    := models/minilm/model.q8
+
+build/index-manual: tools/index-manual.c cmd/meaning.h cmd/manual.h cmd/maths.h
 	@mkdir -p $(@D)
-	python3 tools/train-ask.py models/ask/facts.txt $@
+	$(HOSTCC) -O3 -fno-math-errno -Wall -Wextra -Werror -Wno-unused -o $@ $<
+
+build/manual: $(MAN_PAGES) $(MINILM) build/index-manual man
+	build/index-manual $(MINILM) $@ $(MAN_PAGES)
 
 $(CMD_BUILD)/%.o: cmd/%.c | $(CMD_BUILD)
 	$(USER_CC) $(CMD_CFLAGS) -c $< -o $@
@@ -839,7 +851,7 @@ $(CMD_BUILD):
 	mkdir -p $@
 
 $(BUILD)/uts/aarch64/usrblobs.o: $(CMD_ELFS) $(LDK_ELF) $(LIBC_SO) $(DLTEST_SO) uts/aarch64/usrblobs.S \
-                                  $(wildcard models/stories15m/*) build/model.ask
+                                  $(wildcard models/stories15m/*) $(MINILM) build/manual
 	$(CC) $(ASFLAGS) -c uts/aarch64/usrblobs.S -o $@
 
 # Tell make that userblob.o / helloblob.o depend on the files they incbin.

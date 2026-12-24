@@ -1,0 +1,6 @@
+home - where files are kept
+
+Your own files belong in /home.
+
+On the phone /home is only in memory, so files there are lost when the machine
+is switched off or restarted. They are not saved to a disk.

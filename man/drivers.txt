@@ -1,0 +1,4 @@
+drivers - drivers and STREAMS modules
+
+$drivers stream drivers and modules are built in and loaded at start. cat
+/proc/streams lists them.

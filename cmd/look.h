@@ -1,7 +1,7 @@
 /*
  * cmd/look.h -- find the part of /proc that a question is about
  *
- * For questions nobody taught tellme.  Every /proc file starts with an
+ * For questions the manual (man/) does not answer.  Every /proc file starts with an
  * explanation in plain language ("# " lines), followed by the live data, so
  * searching them needs no list of what is where: a new file is found too.
  *
@@ -10,7 +10,7 @@
  * its explanation, unless it is explained there ("LISTEN means ...").  What is
  * shown is copied from the file.
  *
- * models/ask/proc-words.txt helps with words /proc does not use: a question
+ * man/proc-words helps with words /proc does not use: a question
  * about the congestion window finds cwnd.
  */
 
@@ -36,7 +36,7 @@ static struct look_word {
 	int  whole;		/* a name like uart_rx or 10.0.2.2 */
 	int  weight;
 	int  in[LOOK_FILES];	/* where: LOOK_TEXT and so on */
-	/* Set when proc-words.txt is used: the phrases that count as this one. */
+	/* Set when proc-words is used: the phrases that count as this one. */
 	int  others;
 	const char *other[LOOK_OTHERS];
 	const char *asked;	/* what the question had, asked_len long */
@@ -44,7 +44,7 @@ static struct look_word {
 } look_word[LOOK_WORDS];
 static int look_words;
 
-/* proc-words.txt: lines of phrases with commas between them. */
+/* proc-words: lines of phrases with commas between them. */
 static const char *look_groups = "";
 
 enum { LOOK_TEXT = 1, LOOK_DATA = 2, LOOK_NAME = 4, LOOK_DEFINED = 8 };
@@ -292,7 +292,7 @@ static int look_where(const struct look_word *w)
 	return in;
 }
 
-/* Is it a phrase of several words from proc-words.txt? */
+/* Is it a phrase of several words from proc-words? */
 static int look_term(const struct look_word *w)
 {
 	return w->others && memchr(w->asked, ' ', (size_t)w->asked_len);
@@ -397,7 +397,7 @@ static int look_find(const char *question)
 		/*
 		 * Half of the question must be there.  One ordinary word out of
 		 * an explanation says nothing: "where should i travel".  But a
-		 * phrase from proc-words.txt is enough.
+		 * phrase from proc-words is enough.
 		 */
 		if (!term && (found * 2 < all || found < 2 || (!about && words < 2)))
 			continue;
@@ -523,7 +523,7 @@ static void look_note(const struct look_word *w, const char *text)
 
 static void look_show(int f)
 {
-	printf("Nobody taught me that, but /proc/%s says:\n", look_file[f].name);
+	printf("The manual does not say, but /proc/%s does:\n", look_file[f].name);
 	for (int w = 0; w < look_words; w++) look_note(&look_word[w], look_file[f].text);
 	look_explain(look_file[f].text);
 	look_rows(look_file[f].text);

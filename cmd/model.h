@@ -1,5 +1,5 @@
 /*
- * cmd/model.h -- run a small language model: shared by story and tellme
+ * cmd/model.h -- run a small language model that writes: used by story
  *
  * A Llama-2 style transformer: per layer, attention over all earlier tokens
  * and then a gated feed-forward network, each added to a running vector.
@@ -8,8 +8,8 @@
  * where the cost is per instruction, whatever the instruction does.  So the
  * weights are 1 byte each and the big multiplications use SDOT, which does
  * 16 multiply-adds at once; measured there, that is 11 times faster than
- * NEON floats.  The rest works on 4 floats at a time through GCC vector
- * types.  The key/value cache is stored component by component,
+ * NEON floats (cmd/maths.h).  The rest works on 4 floats at a time through
+ * GCC vector types.  The key/value cache is stored component by component,
  * [layer][head][component][position], so that attention walks along
  * positions and never sums across a vector.
  *
@@ -19,26 +19,12 @@
 #ifndef CMD_MODEL_H
 #define CMD_MODEL_H
 
-#include <arm_neon.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/auxv.h>
-#include <sys/mman.h>
-#include <unistd.h>
+#include "maths.h"
 
 #define TOK_BOS		1	/* starts every story, and ends the last one */
 #define TOK_EOS		2
 #define TOK_BYTE0	3	/* tokens 3..258 are the raw bytes 0..255 */
 #define PROMPT_MAX	256
-
-typedef float   v4 __attribute__((vector_size(16), aligned(4)));
-typedef int32_t i4 __attribute__((vector_size(16), aligned(4)));
-
-static inline v4 v4_all(float f)   { return (v4){ f, f, f, f }; }
-static inline float v4_sum(v4 a)   { return (a[0] + a[1]) + (a[2] + a[3]); }
-#define V(p)	(*(v4 *)(p))
 
 /* ---- Model ------------------------------------------------------- */
 
@@ -47,19 +33,10 @@ struct header {
 	int32_t dim, hidden, layers, heads, kv_heads, vocab, seq;
 };
 
-/* A matrix of 1-byte weights with one scale per row.  Row r, column c is
- * scale[r] * w[c/4 * 4*rows + 4*r + c%4]. */
-struct qmat {
-	const float  *scale;
-	const int8_t *w;
-	int rows, cols;
-};
-
 struct layer { struct qmat q, k, v, o, w1, w2, w3; };
 
 static struct header m;
 static int head_size, kv_dim;
-static int has_sdot;
 
 static struct layer *layer;
 static const float  *w_rms_att, *w_rms_ffn, *w_rms_final;
@@ -67,72 +44,10 @@ static const float  *w_rms_att, *w_rms_ffn, *w_rms_final;
 /* Working memory. */
 static float *x, *xb, *xb2, *h1, *h2, *q, *k, *v, *att;
 static float *kcache, *vcache;
-static int8_t *in8;		/* matvec input as 1-byte values */
 
 static const char **piece;		/* text of each token */
 static int    *piece_len;
 static float  *piece_score;
-
-static const char *prog = "model";	/* for error messages */
-
-static void die(const char *what)
-{
-	printf("%s: %s\n", prog, what);
-	exit(1);
-}
-
-static void *need(size_t bytes)
-{
-	void *p = calloc(1, bytes);
-	if (!p) die("out of memory");
-	return p;
-}
-
-/* Too big for the 4 MB heap. */
-static void *need_big(size_t bytes)
-{
-	void *p = mmap(0, bytes, PROT_READ | PROT_WRITE,
-	               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-	if (p == MAP_FAILED) die("out of memory");
-	return p;
-}
-
-static const char *map_file(const char *path, long *size)
-{
-	int fd = open(path, 0);
-	if (fd < 0) die("cannot open the model");
-	*size = lseek(fd, 0, SEEK_END);
-	if (*size <= 0) die("cannot read the model");
-	void *p = mmap(0, (size_t)*size, PROT_READ, MAP_PRIVATE, fd, 0);
-	if (p == MAP_FAILED) die("out of memory for the model");
-	close(fd);
-	return p;
-}
-
-static const char *file_at, *file_end;	/* where load_model has got to */
-
-static const void *next(long bytes)
-{
-	const char *p = file_at;
-	if (bytes > file_end - p) die("model file is too short");
-	file_at += bytes;
-	return p;
-}
-
-static struct qmat next_matrix(int rows, int cols)
-{
-	struct qmat a = { .rows = rows, .cols = cols };
-	a.scale = next(4L * rows);
-	a.w     = next((long)rows * cols);
-	return a;
-}
-
-static void open_model(const char *path)
-{
-	long size;
-	file_at  = map_file(path, &size);
-	file_end = file_at + size;
-}
 
 /* m is filled in: check it, and work out what follows from it. */
 static void check_shape(void)
@@ -218,32 +133,6 @@ static void load_tokens(const char *path)
 
 /* ---- Maths -------------------------------------------------------- */
 
-/* e^a: a = n*ln2 + r with |r| <= ln2/2, a polynomial for e^r, and 2^n made
- * by writing n into the exponent bits.  Good to about 1e-7 relative. */
-static inline v4 v4_exp(v4 a)
-{
-	const v4 lo = v4_all(-87.0f), hi = v4_all(88.0f);
-	const v4 magic = v4_all(12582912.0f);	/* 1.5 * 2^23: rounds */
-	i4 below = a < lo, above = a > hi;
-	a = (v4)(((i4)a & ~below) | ((i4)lo & below));
-	a = (v4)(((i4)a & ~above) | ((i4)hi & above));
-
-	v4 t = a * 1.44269504f + magic;
-	v4 n = t - magic;
-	v4 r = a - n * 0.693359375f + n * 2.12194440e-4f;
-	v4 p = v4_all(1.9875691500e-4f);
-	p = p * r + 1.3981999507e-3f;
-	p = p * r + 8.3334519073e-3f;
-	p = p * r + 4.1665795894e-2f;
-	p = p * r + 1.6666665459e-1f;
-	p = p * r + 5.0000001201e-1f;
-	p = p * r * r + r + 1.0f;
-	i4 e = ((i4)t - (i4)magic + 127) << 23;
-	return p * (v4)e;
-}
-
-static float exp1(float a) { return v4_exp(v4_all(a))[0]; }
-
 /* sin and cos for 0 <= a < 1e5: reduce to |r| <= pi/4, then Taylor. */
 static void sincos1(double a, float *s, float *c)
 {
@@ -261,75 +150,6 @@ static void sincos1(double a, float *s, float *c)
 	}
 }
 
-/* out = a * in8, for 4*N rows starting at r.  Nearly all the time goes here.
- * Each step takes 4 columns: x repeats the 4 inputs, and every vector of
- * weights holds those columns for 4 rows. */
-#define ROWS(N, ADD)							\
-	for (; r + 4 * (N) <= a->rows; r += 4 * (N)) {			\
-		const int8_t *w = a->w + 4L * r;			\
-		int32x4_t sum[N];					\
-		for (int n = 0; n < (N); n++) sum[n] = vdupq_n_s32(0);	\
-		for (int c = 0; c < a->cols; c += 4, w += 4L * a->rows) { \
-			int8x16_t x4 = vreinterpretq_s8_s32(		\
-				vld1q_dup_s32((const int32_t *)(in8 + c))); \
-			for (int n = 0; n < (N); n++)			\
-				sum[n] = ADD(sum[n], x4, vld1q_s8(w + 16 * n)); \
-		}							\
-		for (int n = 0; n < (N); n++)				\
-			vst1q_f32(out + r + 4 * n, vmulq_f32(		\
-				vcvtq_f32_s32(sum[n]), vmulq_n_f32(	\
-				vld1q_f32(a->scale + r + 4 * n), scale))); \
-	}
-
-__attribute__((target("arch=armv8.2-a+dotprod")))
-static void mul_sdot(float *out, const struct qmat *a, float scale)
-{
-	int r = 0;
-	ROWS(16, vdotq_s32)
-	ROWS(4,  vdotq_s32)
-	ROWS(1,  vdotq_s32)
-}
-
-/* The same sum on a CPU without SDOT.  Two products of values up to 127 fit
- * in 16 bits, so add in pairs there before widening. */
-static inline int32x4_t add4(int32x4_t sum, int8x16_t p, int8x16_t q)
-{
-	int16x8_t lo = vmull_s8(vget_low_s8(p), vget_low_s8(q));
-	int16x8_t hi = vmull_high_s8(p, q);
-	return vpadalq_s16(sum, vpaddq_s16(lo, hi));
-}
-
-static void mul_plain(float *out, const struct qmat *a, float scale)
-{
-	int r = 0;
-	ROWS(4, add4)
-	ROWS(1, add4)
-}
-
-static float max_of(const float *a, int n)
-{
-	float32x4_t max = vld1q_f32(a);
-	for (int i = 4; i < n; i += 4) max = vmaxq_f32(max, vld1q_f32(a + i));
-	return vmaxvq_f32(max);
-}
-
-/* out[rows] = a[rows][cols] * in[cols], with the input rounded to 1 byte. */
-static void matvec(float *out, const struct qmat *a, const float *in)
-{
-	float32x4_t max = vdupq_n_f32(0);
-	for (int i = 0; i < a->cols; i += 4)
-		max = vmaxq_f32(max, vabsq_f32(vld1q_f32(in + i)));
-	float top = vmaxvq_f32(max);
-	if (!(top > 0)) top = 1;
-	for (int i = 0; i < a->cols; i += 4) {
-		int32x4_t n = vcvtnq_s32_f32(vmulq_n_f32(vld1q_f32(in + i),
-		                                         127.0f / top));
-		int8x8_t  b = vqmovn_s16(vcombine_s16(vqmovn_s32(n), vdup_n_s16(0)));
-		vst1_lane_s32((int32_t *)(in8 + i), vreinterpret_s32_s8(b), 0);
-	}
-	(has_sdot ? mul_sdot : mul_plain)(out, a, top / 127.0f);
-}
-
 /* Scale to unit root-mean-square, then by the learned weights. */
 static void rmsnorm(float *out, const float *in, const float *w)
 {
@@ -337,23 +157,6 @@ static void rmsnorm(float *out, const float *in, const float *w)
 	for (int i = 0; i < m.dim; i += 4) ss += V(in + i) * V(in + i);
 	float s = 1.0f / __builtin_sqrtf(v4_sum(ss) / (float)m.dim + 1e-5f);
 	for (int i = 0; i < m.dim; i += 4) V(out + i) = V(in + i) * V(w + i) * s;
-}
-
-/* Turn n scores into weights that add up to 1.  The array is a multiple of
- * 4 long, so the last vector may run past n; those lanes are given a
- * score so low that they weigh nothing. */
-static void softmax(float *a, int n)
-{
-	int n4 = (n + 3) & ~3;
-	for (int i = n; i < n4; i++) a[i] = a[0] - 1000.0f;
-	float max = max_of(a, n4);
-	v4 sum = v4_all(0);
-	for (int i = 0; i < n4; i += 4) {
-		V(a + i) = v4_exp(V(a + i) - max);
-		sum += V(a + i);
-	}
-	float scale = 1.0f / v4_sum(sum);
-	for (int i = 0; i < n4; i += 4) V(a + i) *= scale;
 }
 
 /* One head: compare the query with every earlier key, and mix the earlier

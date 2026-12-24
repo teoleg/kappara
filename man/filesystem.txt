@@ -1,0 +1,7 @@
+filesystem - how files are stored
+
+Files are stored in kfs, kappara's own simple file system. There is no FAT,
+NTFS or ext4.
+
+The biggest file can have 32 KB. A directory holds 26 files, and a name has up
+to 10 characters.

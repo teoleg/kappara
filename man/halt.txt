@@ -1,0 +1,6 @@
+halt - switch the machine off
+
+halt shuts the machine down and switches it off.
+
+There is no command to restart or reboot. Type halt and start the machine
+again in UTM.

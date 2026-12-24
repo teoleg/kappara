@@ -5,12 +5,13 @@
 - Cross toolchain and QEMU:
 
   ```
-  sudo apt-get install gcc-aarch64-linux-gnu qemu-system-aarch64
+  sudo apt-get install gcc gcc-aarch64-linux-gnu qemu-system-aarch64
   ```
 
   Tested with Debian 12 toolchain (gcc-12).
 
-- `make` (GNU make 4.x).
+- `make` (GNU make 4.x) and a C compiler for the build machine itself (`cc`; another
+  one with `make HOSTCC=...`).  It builds `tools/index-manual.c`, which packs the manual pages.
 
 ## Build
 

@@ -1,0 +1,4 @@
+processes - how programs run
+
+A process starts others with fork and exec, as in Unix. Parent and child have
+their own memory, and processes talk through pipes and signals.

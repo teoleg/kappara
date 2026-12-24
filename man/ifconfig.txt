@@ -1,0 +1,12 @@
+ifconfig - show the network status and set addresses
+
+ifconfig shows the status of the network: which interfaces there are, whether
+each one is up, and its IP address and netmask.
+
+Your IP address is $ip. The router gives it out by DHCP when the system
+starts.
+
+To set the address by hand, type: ifconfig eth0 10.0.2.20 netmask
+255.255.255.0 gw 10.0.2.2 (gw is the gateway, the way out to the internet).
+
+dhcpagent asks the router for an address again.

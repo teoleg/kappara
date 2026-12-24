@@ -17,7 +17,8 @@
   |----------------------------------------|------------------------------------------|
   | Shell command set in `user/init.c`     | `docs/SHELL.md`                          |
   | `ked` behavior                         | `docs/KED.md`                            |
-  | `tellme`, `teach` or their training    | `docs/TELLME.md`                         |
+  | `tellme`, `teach`, `man` or how they work | `docs/TELLME.md`                      |
+  | A shell command or program             | its manual page in `man/`                |
   | `/proc/*` or `/dev/*` entries          | `docs/PROCFS.md`                         |
   | Kernel internals (sched, vfs, streams, signals, mmu, boot) | `docs/ARCHITECTURE.md` |
   | Build/run/QEMU flags                   | `docs/BUILDING.md`                       |

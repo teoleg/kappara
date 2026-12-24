@@ -1,0 +1,6 @@
+head - show the first or last lines of a file
+
+head shows the first lines of a file: head -n 5 notes.
+
+tail shows the last lines of a file, such as the end of a log: tail -n 5
+notes.
