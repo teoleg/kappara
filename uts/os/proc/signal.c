@@ -30,6 +30,7 @@
 #include "kappara/core/printk.h"
 #include "kappara/proc/sched.h"
 #include "kappara/proc/signal.h"
+#include "kappara/arch/fpsimd.h"
 #include "kappara/arch/trap.h"
 #include "kappara/core/uaccess.h"
 #include "kappara/proc/user.h"	/* sys_exit_impl */
@@ -42,6 +43,9 @@ extern void  kmemset(void *dst, int v, size_t n);
  * The on-stack signal frame.  Layout is deliberately fixed so that
  * sigreturn's restore step is a single copy_from_user.  Everything
  * sendsig writes here, sigreturn reads back.
+ *
+ * When has_fp is set, a struct fpsimd_state follows immediately after.
+ * A thread that has never used FP gets the short frame.
  */
 struct sigframe {
 	uint32_t trampoline[2];	/* MOVZ x8,#SYS_sigreturn ; SVC #0 */
@@ -51,6 +55,8 @@ struct sigframe {
 	uint64_t saved_sp_el0;
 	uint64_t saved_elr;
 	uint64_t saved_spsr;
+	uint64_t has_fp;
+	uint64_t pad;		/* keeps the FP state 16-byte aligned  */
 };
 
 int sys_kill_impl(int tid, int sig)
@@ -110,10 +116,13 @@ long sys_sigaction_impl(int sig,
 static int sendsig(struct trap_frame *tf, int sig, uint64_t handler)
 {
 	uint64_t sp = tf->sp_el0;
-	if (sp < sizeof(struct sigframe)) return -1;	/* underflow guard */
-	sp -= sizeof(struct sigframe);
+	int has_fp = curthread->t_fp != NULL;
+	size_t need = sizeof(struct sigframe)
+		      + (has_fp ? sizeof(struct fpsimd_state) : 0);
+	if (sp < need) return -1;		/* underflow guard */
+	sp -= need;
 	sp &= ~0xFUL;				/* 16-byte align */
-	if (!user_ptr_ok((void *)(uintptr_t)sp, sizeof(struct sigframe)))
+	if (!user_ptr_ok((void *)(uintptr_t)sp, need))
 		return -1;
 
 	struct sigframe fr;
@@ -144,8 +153,12 @@ static int sendsig(struct trap_frame *tf, int sig, uint64_t handler)
 	fr.saved_sp_el0  = tf->sp_el0;
 	fr.saved_elr     = tf->elr;
 	fr.saved_spsr    = tf->spsr;
+	fr.has_fp        = (uint64_t)has_fp;
+	fr.pad           = 0;
 
 	if (copy_to_user((void *)(uintptr_t)sp, &fr, sizeof(fr)) < 0)
+		return -1;
+	if (has_fp && fpsimd_copyout((void *)(uintptr_t)(sp + sizeof(fr))) < 0)
 		return -1;
 
 	/*
@@ -182,6 +195,17 @@ long sys_sigreturn_impl(struct trap_frame *tf)
 	struct sigframe fr;
 	if (copy_from_user(&fr, (void *)(uintptr_t)sp, sizeof(fr)) < 0)
 		return -1;
+
+	/* If the handler was the first to use FP, the interrupted code had
+	 * none to restore: hand it back the zeros it would have started
+	 * with.  t_fp is never dropped while a thread lives, so has_fp
+	 * without t_fp is a forged frame and is ignored. */
+	if (t->t_fp) {
+		if (!fr.has_fp)
+			fpsimd_clear_current();
+		else if (fpsimd_copyin((void *)(uintptr_t)(sp + sizeof(fr))) < 0)
+			return -1;
+	}
 
 	for (int i = 0; i < 31; i++) tf->x[i] = fr.saved_x[i];
 	tf->sp_el0 = fr.saved_sp_el0;

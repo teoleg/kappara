@@ -55,7 +55,7 @@ includes it — no more silent ABI mismatches across stale .o files
 | Target          | Behavior                                                      |
 |-----------------|---------------------------------------------------------------|
 | `make run`      | Boots `build/kernel.img` in QEMU `virt`, networking forwarded (FTP 2121, telnet 2323, FTP-PASV 30000-30007) |
-| `make test`     | Full health check: smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + `cmd/test all 15/15` |
+| `make test`     | Full health check: smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + `cmd/test all 16/16` |
 | `make ami`      | Build a GPT+ESP raw disk image at `build/kappara-ami.img` (AWS.md stage G) -- requires `parted`, `dosfstools`, `mtools` |
 | `make ami-run`  | Smoke-boot that image under QEMU + AAVMF -- requires `qemu-efi-aarch64` |
 | `make stop`     | `pkill` any running QEMU                                      |

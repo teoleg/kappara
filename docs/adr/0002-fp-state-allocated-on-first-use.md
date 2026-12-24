@@ -1,9 +1,12 @@
 ---
 id: ADR-0002
 title: User FP/SIMD state is allocated on first use and switched per thread
-status: proposed
+status: accepted
 date: 2026-12-24
 paths:
+  - "uts/aarch64/fpsimd.c"
+  - "uts/aarch64/fpsimd_asm.S"
+  - "include/kappara/arch/fpsimd.h"
   - "uts/aarch64/switch.S"
   - "uts/aarch64/trap.c"
   - "uts/aarch64/thread.c"
@@ -50,7 +53,7 @@ alignment.  Most kappara threads will never use it.
    program starts with none, and thread reaping frees it.
 6. **Signals preserve it.**  When the thread has an area, `sendsig` stores
    it in the user signal frame and `sigreturn` restores it.
-7. **`setjmp` saves d8..d15** (slots 13..21 of `jmp_buf` are already
+7. **`setjmp` saves d8..d15** (slots 13..20 of `jmp_buf` are already
    reserved for this) before any FP-using program links against it.
 8. FP is opted into per program.  Passing a `double` through varargs needs
    a libc `printf` built with FP, so `%f` is separate work.

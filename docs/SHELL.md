@@ -125,6 +125,7 @@ registry, not a new ELF -- the registry shares one slab.
 | `tcpmulti`     | multi-accept proof: two clients connect to one listener, listener stays in LISTEN, both accepted onto separate responder fds, cross-traffic verified. |
 | `tcpbig`       | RFC 5681 slow-start proof: ship 2000 bytes from C to R (well over IW=2*MSS), drain on the receiver until everything arrives intact.  Exercises MSS segmentation + cwnd growth across multiple RTTs. |
 | `dl`           | DYNAMIC.md stage 7 smoke: dlopen `/lib/libdltest.so`, resolve `dltest_answer` + `dltest_get_label`, check `answer == 42` and the RELATIVE-relocated string pointer reads "dltest". |
+| `fp`           | per-thread FP/SIMD state (ADR-0002): two processes hold different values in all 32 registers across yields and timer preemption; also fork inheritance, zeroed registers in a new thread, a signal handler that uses FP, and `longjmp`. |
 
 The `crash` shell builtin is unchanged: `crash` from the shell prompt
 derefs NULL directly and the EL0 fault path SIGSEGVs the calling

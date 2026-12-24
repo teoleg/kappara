@@ -20,6 +20,8 @@ ARCH_OBJS   := \
     $(BUILD)/uts/aarch64/mmu.o \
     $(BUILD)/uts/aarch64/switch.o \
     $(BUILD)/uts/aarch64/thread.o \
+    $(BUILD)/uts/aarch64/fpsimd.o \
+    $(BUILD)/uts/aarch64/fpsimd_asm.o \
     $(BUILD)/uts/virt/timer.o \
     $(BUILD)/uts/virt/ipi.o \
     $(BUILD)/uts/virt/gic.o \
@@ -463,8 +465,8 @@ test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap
 	 OUT=$$($$TMPDIR/in.sh | timeout 24 $(QEMU) $(QEMU_ARGS) \
 	         -kernel $(KERNEL) 2>&1); \
 	 echo "$$OUT" | grep -E '^test:' | tail -1; \
-	 echo "$$OUT" | grep -q 'test: 15 passed, 0 failed' \
-	     || { echo "test: cmd/test all did not pass 15/15"; \
+	 echo "$$OUT" | grep -q 'test: 16 passed, 0 failed' \
+	     || { echo "test: cmd/test all did not pass 16/16"; \
 	          echo "$$OUT" | tail -20; exit 1; }; \
 	 echo "==> ALL TESTS PASS"
 

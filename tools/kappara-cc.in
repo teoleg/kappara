@@ -10,6 +10,7 @@
 #   kappara-cc [-c]      hello.c                    -- compile only
 #   kappara-cc           hello.c -o hello           -- compile + link
 #   kappara-cc -shared   foo.c   -o /lib/libfoo.so  -- shared object
+#   kappara-cc --fp      ...                        -- allow float/NEON
 #
 # The wrapper picks compile-vs-link based on whether `-c` or
 # `-shared` appears in the argument list.
@@ -25,15 +26,23 @@ if [ ! -d "$SDK_ROOT/sysroot" ]; then
     exit 1
 fi
 
-# Shared compile flags.  -mgeneral-regs-only matches the kernel and
-# libc.so's ABI -- the kernel doesn't enable FP at EL0, so anything
-# touching d-regs faults.
+# Integer-only by default: a thread gets FP state (and the cost of
+# switching it) at its first FP instruction, so the compiler should not
+# emit one unasked.  --fp opts in (ADR-0002).  libc.so is integer-only
+# either way, so printf has no %f.
+FP_FLAG=-mgeneral-regs-only
+n=$#
+while [ "$n" -gt 0 ]; do
+    a=$1; shift; n=$((n - 1))
+    if [ "$a" = --fp ]; then FP_FLAG=; else set -- "$@" "$a"; fi
+done
+
 COMMON_CFLAGS="
     --sysroot=$SDK_ROOT/sysroot
     -isystem $SDK_ROOT/sysroot/include
     -ffreestanding -nostdlib -nostartfiles
     -fno-stack-protector
-    -mcpu=cortex-a53 -mgeneral-regs-only
+    -mcpu=cortex-a53 $FP_FLAG
     -O2 -g
 "
 

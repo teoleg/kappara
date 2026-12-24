@@ -89,6 +89,7 @@
 #include "kappara/proc/process.h"
 #include "kappara/proc/signal.h"
 #include "kappara/io/streams.h"
+#include "kappara/arch/fpsimd.h"
 #include "kappara/proc/sched.h"
 #include "kappara/core/string.h"
 #include "kappara/fs/vfs.h"
@@ -500,6 +501,8 @@ void sched_init(void)
 	/* Core 0 starts on its idle (== main) thread.  Mark it so. */
 	cpu_idle_mask |= (1u << 0);
 
+	fpsimd_init_this_cpu();
+
 	tid_table[0] = &main_thread;
 	kprintf("sched: cpu 0 main thread is tid=0\n");
 }
@@ -803,6 +806,10 @@ static void switch_to_next(int requeue_current, spinlock_t *extra_release)
 	    && next->t_proc->vm != prev->t_proc->vm)
 		mmu_vmap_switch(next->t_proc->vm);
 
+	/* (6c) FP/SIMD state.  Safe before the stack swap because the
+	 * kernel never uses those registers itself. */
+	fpsimd_switch(prev, next);
+
 	/* (7) The actual swap.  Save commits prev->sp before load. */
 	context_switch(&prev->sp, next->sp);
 
@@ -862,6 +869,7 @@ static void switch_to_next(int requeue_current, spinlock_t *extra_release)
 			}
 			pmm_free(t->stack_base);
 			if (t->sig_actions) kfree(t->sig_actions);
+			if (t->t_fp) kfree(t->t_fp);
 			/* R5: drop the process ref this thread held.  Last
 			 * ref triggers vm_map_put, which releases the exec
 			 * slot back to the pool. */
@@ -1229,6 +1237,8 @@ void sched_secondary_init(unsigned cpu_id)
 	/* Mark this CPU as starting in its idle thread so a waker on
 	 * another core knows to send a wake-up IPI when it parks work. */
 	cpu_idle_mask |= (1u << cpu_id);
+
+	fpsimd_init_this_cpu();
 
 	/* Publish: after this, curcpu() / curthread are valid on this core. */
 	set_curcpu(c);

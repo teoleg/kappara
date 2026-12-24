@@ -74,6 +74,7 @@
 #include "kappara/core/pmm.h"
 #include "kappara/core/printk.h"
 #include "kappara/proc/process.h"
+#include "kappara/arch/fpsimd.h"
 #include "kappara/proc/sched.h"
 #include "kappara/core/string.h"
 #include "kappara/core/uaccess.h"
@@ -790,9 +791,16 @@ long sys_fork_impl(struct trap_frame *parent_tf)
 	 * "no_dispatch" variant + a dummy fn so we can stomp the saved
 	 * kernel-SP with the fork_trampoline frame layout BEFORE the
 	 * scheduler picks it up. */
+	struct fpsimd_state *cfp;
+	if (fpsimd_dup_current(&cfp) < 0) {
+		kprintf("fork: no memory for FP state\n");
+		process_put(cp);
+		return -1;
+	}
 	struct kthread *ct = kthread_create_no_dispatch(parent_t->name,
 		fork_child_thunk, NULL);
 	if (!ct) {
+		if (cfp) kfree(cfp);
 		process_put(cp);
 		return -1;
 	}
@@ -802,6 +810,7 @@ long sys_fork_impl(struct trap_frame *parent_tf)
 	 * kthread_create_internal bumped. */
 	process_put(ct->t_proc);
 	ct->t_proc = cp;
+	ct->t_fp   = cfp;
 
 	/* Inherit fds from the parent thread (same SVR4 fork shape). */
 	kthread_inherit_fds(ct, parent_t);

@@ -64,12 +64,12 @@ What landed:
 | `<ctype.h>`  | `isdigit`, `isalpha`, `isalnum`, `isspace`, `isupper`, `islower`, `isxdigit`, `isprint`, `iscntrl`, `ispunct`, `toupper`, `tolower` |
 | `<errno.h>`  | `int errno;` (global -- TLS deferred) + 35 standard `E*` constants |
 | `<stdio.h>`  | `perror`, `fflush` (no-op), `getchar`, `getline` (malloc-grow) |
-| `<setjmp.h>` | `setjmp` / `longjmp` in aarch64 asm; saves x19-x30 + SP.  d8-d15 deliberately omitted because userland builds with `-mgeneral-regs-only` and CPACR_EL1.FPEN doesn't grant EL0 FP access |
+| `<setjmp.h>` | `setjmp` / `longjmp` in aarch64 asm; saves x19-x30, SP and d8-d15 |
 | `<time.h>`   | `clock_gettime(CLOCK_MONOTONIC, ts)` + `time(NULL)` via new `SYS_clock_gettime` (35), kernel reads CNTPCT_EL0 / CNTFRQ_EL0 |
 
 Not done: `atof`.  `-mgeneral-regs-only` rejects `double` return
-types; we can't legally declare it under the current ABI.  Once
-FPEN is enabled (out of scope) the prototype can be added.
+types; we can't legally declare it under the current ABI.  EL0
+FP works since ADR-0002, but libc is still built integer-only.
 
 Build artefacts: added `lib/libc/src/{ctype,errno,time}.c`,
 `lib/libc/include/{ctype,errno,setjmp,time}.h`, and

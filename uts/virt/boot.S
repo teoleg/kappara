@@ -263,6 +263,7 @@ efi_pe_entry:
 	msr	scr_el3, x0
 	mov	x0, #0x03C9
 	msr	spsr_el3, x0
+	msr	cptr_el3, xzr		/* TFP=0: EL3 doesn't trap FP/SIMD */
 	adr	x0, .Lfrom_el2
 	msr	elr_el3, x0
 	eret
@@ -286,6 +287,11 @@ efi_pe_entry:
 	/* HCR_EL2.RW = 1: EL1 runs AArch64. */
 	mov	x0, #(1 << 31)
 	msr	hcr_el2, x0
+
+	/* CPTR_EL2: RES1 bits only, so TFP=0 and EL2 doesn't trap FP/SIMD.
+	 * EL0 access is CPACR_EL1's job (uts/aarch64/fpsimd.c). */
+	mov	x0, #0x33ff
+	msr	cptr_el2, x0
 
 	/* SCTLR_EL1: just the RES1 bits, MMU/caches OFF.  mmu_init() in
 	 * C turns them on. */

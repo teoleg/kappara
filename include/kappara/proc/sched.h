@@ -234,6 +234,10 @@ struct kthread {
 	 * sizeof(sigaction_k) is 16, NSIG is 32 -> 512 bytes per
 	 * thread.  The size-1024 slab cache absorbs it. */
 	struct sigaction_k *sig_actions;	/* allocated on first sigaction call */
+	/* User FP/SIMD registers, or NULL if this thread has never used
+	 * them (ADR-0002).  Stale while the thread is running: the live
+	 * values are in the CPU.  Freed by the reaper. */
+	struct fpsimd_state *t_fp;
 	/* The wait queue this thread is parked on, or NULL.  Lets
 	 * sys_kill surgically extract a sleeping thread from its
 	 * queue so it wakes and observes the signal. */

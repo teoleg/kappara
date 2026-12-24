@@ -17,6 +17,7 @@
  */
 
 #include <dlfcn.h>
+#include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -863,6 +864,189 @@ static int test_mmap(void)
 	return 0;
 }
 
+/* ---- fp (per-thread FP/SIMD state, ADR-0002) --------------------- */
+
+/*
+ * This file is built -mgeneral-regs-only, so the compiler never touches
+ * v0..v31 and whatever these leave there survives any C code in between.
+ *
+ *   fp_fill(seed)   every 64-bit half gets a different value; also sets
+ *                   FPCR.RMode and the FPSR flags from the seed
+ *   fp_check(seed)  number of halves / control registers that differ
+ *   fp_sum()        OR of all registers, FPSR and FPCR: 0 = all clear
+ *   fp_low8()       hash of d8..d15
+ */
+void     fp_fill(uint64_t seed);
+uint64_t fp_check(uint64_t seed);
+uint64_t fp_sum(void);
+uint64_t fp_low8(void);
+
+__asm__ (
+"	.text\n"
+"	.arch_extension simd\n"
+"	.macro	each op\n"
+"	.irp	n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31\n"
+"	\\op	\\n\n"
+"	.endr\n"
+"	.endm\n"
+"	.macro	fill1 n\n"
+"	mov	v\\n\\().d[0], x0\n"
+"	add	x0, x0, #1\n"
+"	mov	v\\n\\().d[1], x0\n"
+"	add	x0, x0, #1\n"
+"	.endm\n"
+"	.macro	check1 n\n"
+"	mov	x1, v\\n\\().d[0]\n"
+"	cmp	x1, x0\n"
+"	cinc	x2, x2, ne\n"
+"	add	x0, x0, #1\n"
+"	mov	x1, v\\n\\().d[1]\n"
+"	cmp	x1, x0\n"
+"	cinc	x2, x2, ne\n"
+"	add	x0, x0, #1\n"
+"	.endm\n"
+"	.macro	or1 n\n"
+"	mov	x1, v\\n\\().d[0]\n"
+"	orr	x0, x0, x1\n"
+"	mov	x1, v\\n\\().d[1]\n"
+"	orr	x0, x0, x1\n"
+"	.endm\n"
+"fp_fill:\n"
+"	and	x3, x0, #0x1f\n"
+"	msr	fpsr, x3\n"
+"	ubfiz	x3, x0, #22, #2\n"
+"	msr	fpcr, x3\n"
+"	each	fill1\n"
+"	ret\n"
+"fp_check:\n"
+"	mov	x2, #0\n"
+"	and	x3, x0, #0x1f\n"
+"	mrs	x1, fpsr\n"
+"	cmp	x1, x3\n"
+"	cinc	x2, x2, ne\n"
+"	ubfiz	x3, x0, #22, #2\n"
+"	mrs	x1, fpcr\n"
+"	cmp	x1, x3\n"
+"	cinc	x2, x2, ne\n"
+"	each	check1\n"
+"	mov	x0, x2\n"
+"	ret\n"
+"fp_sum:\n"
+"	mrs	x0, fpsr\n"
+"	mrs	x1, fpcr\n"
+"	orr	x0, x0, x1\n"
+"	each	or1\n"
+"	ret\n"
+"fp_low8:\n"
+"	fmov	x0, d8\n"
+"	.irp	n,9,10,11,12,13,14,15\n"
+"	fmov	x1, d\\n\n"
+"	eor	x0, x1, x0, ror #7\n"
+"	.endr\n"
+"	ret\n"
+);
+
+#define FP_SEED_PARENT	0x1111000000000015UL
+#define FP_SEED_CHILD	0x2222000000000a0aUL
+#define FP_SEED_SIG	0x3333000000000b1fUL
+
+/* Hold `seed` in every register across voluntary switches (yield) and
+ * involuntary ones (spin long enough for timer ticks to land). */
+static uint64_t fp_hold(uint64_t seed)
+{
+	uint64_t bad = 0;
+	fp_fill(seed);
+	for (int i = 0; i < 100 && !bad; i++) {
+		sys_yield();
+		bad = fp_check(seed);
+	}
+	for (int i = 0; i < 40 && !bad; i++) {
+		for (volatile int k = 0; k < 200000; k++)
+			;
+		bad = fp_check(seed);
+	}
+	return bad;
+}
+
+static void fp_fresh_worker(long arg)
+{
+	(void)arg;
+	sys_exit(fp_sum() == 0 ? 0 : 1);
+}
+
+static void fp_sig_handler(int sig)
+{
+	(void)sig;
+	fp_fill(FP_SEED_SIG);
+	sys_yield();
+}
+
+static void fp_sig_first_worker(long arg)
+{
+	(void)arg;
+	/* No FP before the signal: the handler is the first user. */
+	struct sigaction sa;
+	sa.sa_handler = fp_sig_handler; sa.sa_mask = 0; sa.sa_flags = 0;
+	if (sys_sigaction(SIGTERM, &sa, 0) < 0) sys_exit(2);
+	sys_kill((int)sys_getpid(), SIGTERM);
+	sys_exit(fp_sum() == 0 ? 0 : 1);
+}
+
+static int test_fp(void)
+{
+	/* Two processes, different values, competing for one CPU.  The
+	 * child first checks that it inherited the parent's registers. */
+	fp_fill(FP_SEED_PARENT);
+	pid_t kid = fork();
+	if (kid < 0) { puts("fp: FAIL fork"); return 1; }
+	if (kid == 0) {
+		if (fp_check(FP_SEED_PARENT)) _exit(11);
+		_exit(fp_hold(FP_SEED_CHILD) ? 12 : 42);
+	}
+	uint64_t bad = fp_check(FP_SEED_PARENT);
+	if (bad) { printf("fp: FAIL %ld changed by fork\n", (long)bad); return 1; }
+	bad = fp_hold(FP_SEED_PARENT);
+	int rc = wait((int)kid);
+	if (bad) { printf("fp: FAIL parent lost %ld values\n", (long)bad); return 1; }
+	if (rc != 42) {
+		printf("fp: FAIL child exit=%d (11=inherit 12=lost)\n", rc);
+		return 1;
+	}
+
+	/* A new thread must see zeros, not our values. */
+	fp_fill(FP_SEED_PARENT);
+	long tid = sys_spawn(fp_fresh_worker, 0);
+	if (tid < 0) { puts("fp: FAIL spawn"); return 1; }
+	if (sys_wait((int)tid) != 0) { puts("fp: FAIL new thread saw old values"); return 1; }
+
+	/* A handler that uses FP must not disturb what it interrupted. */
+	struct sigaction sa, old;
+	sa.sa_handler = fp_sig_handler; sa.sa_mask = 0; sa.sa_flags = 0;
+	if (sys_sigaction(SIGTERM, &sa, &old) < 0) { puts("fp: FAIL sigaction"); return 1; }
+	fp_fill(FP_SEED_PARENT);
+	sys_kill((int)sys_getpid(), SIGTERM);
+	bad = fp_check(FP_SEED_PARENT);
+	sys_sigaction(SIGTERM, &old, 0);
+	if (bad) { printf("fp: FAIL signal lost %ld values\n", (long)bad); return 1; }
+
+	tid = sys_spawn(fp_sig_first_worker, 0);
+	if (tid < 0) { puts("fp: FAIL spawn 2"); return 1; }
+	if (sys_wait((int)tid) != 0) { puts("fp: FAIL handler's values leaked out"); return 1; }
+
+	/* longjmp brings back d8..d15. */
+	static jmp_buf jb;
+	fp_fill(FP_SEED_PARENT);
+	uint64_t want = fp_low8();
+	if (setjmp(jb) == 0) {
+		fp_fill(FP_SEED_CHILD);
+		longjmp(jb, 1);
+	}
+	if (fp_low8() != want) { puts("fp: FAIL longjmp"); return 1; }
+
+	puts("fp: PASS");
+	return 0;
+}
+
 static const struct test_entry tests[] = {
 	{ "fork",     test_fork },
 	{ "wait",     test_wait },
@@ -879,6 +1063,7 @@ static const struct test_entry tests[] = {
 	{ "tcpbig",   test_tcpbig },
 	{ "dl",       test_dl },
 	{ "mmap",     test_mmap },
+	{ "fp",       test_fp },
 };
 
 #define N_TESTS (sizeof(tests) / sizeof(tests[0]))

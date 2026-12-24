@@ -51,6 +51,10 @@ the in-RAM kfs as PIE ELFs, dlopen works against `lib/libdltest`, and
 Linux-ABI static-pie binaries built with raw aarch64 syscalls run
 unmodified on top of the syscall shim.
 
+User programs can use floating point and NEON.  A thread gets FP state at
+its first FP instruction, so everything else switches as cheaply as
+before; the kernel itself stays integer-only (`docs/adr/0002-*`).
+
 No soup for you.
 
 ## Quick start
@@ -81,7 +85,7 @@ To verify the tree is healthy:
 
 ```
 make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap
-                # + cmd/test all 15/15.  ~1 minute, all from one make.
+                # + cmd/test all 16/16.  ~1 minute, all from one make.
 ```
 
 ## Targets
@@ -91,7 +95,7 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap
 | `make`            | Build `build/kernel.img` (single arch: QEMU virt → AWS Graviton)   |
 | `make run`        | Boot under default QEMU args (virt, gic v3, cortex-a72, headless)  |
 | `make run-telnet` | Boot with telnetd reachable on `localhost:2323`                    |
-| `make test`       | Full regression: 4 smoke binaries + `cmd/test` (15 cases)          |
+| `make test`       | Full regression: 4 smoke binaries + `cmd/test` (16 cases)          |
 | `make stop`       | `pkill` any running QEMU process                                   |
 | `make clean`      | Remove `build/`                                                    |
 | `make TRACE=1 ...`| Build with the ftrace cyg-profile hooks enabled                    |
@@ -107,6 +111,7 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap
 | `uts/aarch64/trap.c`           | Trap dispatch, register dump, EL0-fault → SIGSEGV                 |
 | `uts/aarch64/mmu.c`            | Identity-map page tables (44-bit PA), MMU enable, vmap_*          |
 | `uts/aarch64/switch.S`         | `context_switch` with per-thread DAIF save/restore                |
+| `uts/aarch64/fpsimd.c`         | User FP/NEON state: allocated on first use, switched per thread   |
 | `uts/virt/timer.c`             | Generic timer @ 100 Hz                                            |
 | `uts/virt/gic.c`               | GIC v3 distributor + redistributor + sysreg CPU interface         |
 | `uts/virt/virtio_net.c`        | virtio-mmio network driver                                        |
@@ -148,7 +153,7 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap
 | `lib/libdltest/`               | Sample shared library exercised by `cmd/dltest`                   |
 | `attic/raspi3b/`               | Retired Raspberry Pi 3 sources (kept for history)                 |
 | `tools/gen_kallsyms.sh`        | nm + awk producing the symbol-table .S after pass-1 link          |
-| `tools/kappara-cc.in`          | SDK wrapper compiler used by `smoke-sdk`                          |
+| `tools/kappara-cc.in`          | SDK wrapper compiler used by `smoke-sdk`; `--fp` allows float/NEON |
 | `docs/`                        | Reference documentation                                            |
 
 ### `/proc` entries

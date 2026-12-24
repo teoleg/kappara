@@ -286,7 +286,7 @@ so it has no host-OS dependencies.
 | `src/malloc.c`          | `malloc`, `free`, `calloc`, `realloc` — free-list allocator backed by `SYS_brk`.  `heap_grow()` calls `brk(0)` + `brk(cur+n)` (rounded up to 4 KB) to extend the heap on demand. |
 | `src/file.c`            | `FILE*` layer: `fopen/fclose/fread/fwrite/fgets/fputs/fputc/fgetc`, `fprintf/vfprintf`, `puts/putchar/getchar`, `getline`, `perror`, `fflush` (no-op).  `stdin/stdout/stderr` backed by fd 0/1/2. |
 | `src/io.c`              | `read`, `write`, `open`, `close`, `pipe`, `_exit`.            |
-| `aarch64/setjmp.S`      | `setjmp`/`longjmp` — saves x19-x30 + SP.  d8-d15 deliberately skipped because userland is `-mgeneral-regs-only` and CPACR_EL1.FPEN is not enabled for EL0. |
+| `aarch64/setjmp.S`      | `setjmp`/`longjmp` — saves x19-x30, SP and d8-d15.  libc itself is integer-only, but the caller may not be (see "FP/SIMD state"). |
 | `include/`              | `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<ctype.h>`, `<errno.h>`, `<setjmp.h>`, `<time.h>`, `<unistd.h>`, `<stddef.h>`, `<stdarg.h>`, `<sys/types.h>`. |
 
 The malloc heap lives in a dedicated 2 MB user-VA window at
@@ -376,6 +376,29 @@ thread's stack page **while save phase is still writing to it**.
 The freed page would otherwise be reallocated immediately by slab
 or another stack alloc, corrupting either the freelist or the
 register save area.
+
+### FP/SIMD state
+
+User programs may use floating point and NEON; the kernel may not (it is
+built `-mgeneral-regs-only`).  So v0..v31 always hold the running
+thread's user values, even in the middle of a syscall.  Policy and
+reasoning: `docs/adr/0002-fp-state-allocated-on-first-use.md`.
+
+- EL0 FP starts out trapping (`CPACR_EL1.FPEN = 01`).  A thread's first
+  FP instruction raises exception class 0x07; `fpsimd_first_use`
+  (`uts/aarch64/fpsimd.c`) allocates a zeroed 528-byte
+  `struct fpsimd_state` as `kthread::t_fp`, turns access on, and the
+  instruction is retried.
+- `switch_to_next` calls `fpsimd_switch(prev, next)` right before
+  `context_switch`: save prev's registers if it has a `t_fp`, load next's
+  if it has one, and set FPEN to match next.  FPEN is open exactly when
+  `curthread->t_fp` is non-NULL.
+- fork copies the live registers, exec'd programs and new threads start
+  with none, and the reaper frees `t_fp`.
+- Code that puts *new* values in the registers or in `t_fp` (first use,
+  sigreturn) runs with IRQs masked.  Code that only reads them out
+  (fork, sendsig) does not need to: a preemption saves and reloads the
+  same values.
 
 ### Signal interlock (phase 6)
 
@@ -1296,6 +1319,10 @@ so the standard `tf->x[0] = dispatch(...)` assignment in trap.c is a
 no-op.  `check_signals` is skipped on the way out — kicking another
 delivery here would loop endlessly if the same signal is still
 pending.
+
+If the thread has FP state, the frame is followed by a
+`struct fpsimd_state` copy (`sigframe::has_fp`), and sigreturn loads it
+back.  If only the handler used FP, sigreturn zeroes the registers.
 
 ### Masking
 

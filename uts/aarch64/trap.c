@@ -49,6 +49,7 @@
 #include "kappara/proc/signal.h"
 #include "kappara/abi/syscall.h"
 #include "kappara/arch/timer.h"
+#include "kappara/arch/fpsimd.h"
 #include "kappara/arch/trap.h"
 #include "kappara/core/uaccess.h"
 #include "kappara/proc/user.h"	/* sys_exit_impl */
@@ -172,6 +173,13 @@ void trap_dispatch(struct trap_frame *tf, unsigned vec_id)
 		check_signals(tf);
 		return;
 	}
+
+	/* First FP/SIMD instruction in this thread.  ELR still points at
+	 * it, so returning retries it with access on.  IRQs stay masked:
+	 * see uts/aarch64/fpsimd.c.  On failure fall through and treat it
+	 * like any other EL0 fault. */
+	if (ec == 0x07 && vec_id == VEC_SYNC_LO64 && fpsimd_first_use() == 0)
+		return;
 
 	kprintf("\n!! trap: %s  ec=0x%x (%s)  iss=0x%x\n",
 		vec_name(vec_id), ec, ec_name(ec), iss);
