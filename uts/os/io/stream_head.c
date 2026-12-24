@@ -164,6 +164,17 @@ static int sh_rq_putp(queue_t *q, mblk_t *mp)
 		return 0;
 	}
 
+	/* M_IOCTL -- an ioctl on the other end of a pipe.  No module or
+	 * driver knew it, so refuse it, as the SVR4 stream head does;
+	 * otherwise the caller would wait forever.  A program can ask
+	 * this way whether its output is a terminal. */
+	if (sd && mp->b_datap->db_type == M_IOCTL) {
+		mp->b_datap->db_type = M_IOCNAK;
+		if (sd->sd_wq->q_next) putnext(sd->sd_wq, mp);
+		else freemsg(mp);
+		return 0;
+	}
+
 	if (mp->b_datap->db_type == M_HANGUP) {
 		freemsg(mp);
 		if (sd) {
