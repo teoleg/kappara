@@ -85,7 +85,7 @@ To verify the tree is healthy:
 
 ```
 make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap
-                # + cmd/test all 16/16.  ~1 minute, all from one make.
+                # + cmd/test all 17/17.  ~1 minute, all from one make.
 ```
 
 ## Targets
@@ -95,7 +95,7 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap
 | `make`            | Build `build/kernel.img` (single arch: QEMU virt → AWS Graviton)   |
 | `make run`        | Boot under default QEMU args (virt, gic v3, cortex-a72, headless)  |
 | `make run-telnet` | Boot with telnetd reachable on `localhost:2323`                    |
-| `make test`       | Full regression: 4 smoke binaries + `cmd/test` (16 cases)          |
+| `make test`       | Full regression: 4 smoke binaries + `cmd/test` (17 cases)          |
 | `make stop`       | `pkill` any running QEMU process                                   |
 | `make clean`      | Remove `build/`                                                    |
 | `make TRACE=1 ...`| Build with the ftrace cyg-profile hooks enabled                    |

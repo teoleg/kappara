@@ -109,6 +109,37 @@ static int test_sig(void)
 	return 0;
 }
 
+/* ---- sigpriv (a forged signal frame must not change privilege) --- */
+
+/* Offset of saved_spsr in the kernel's struct sigframe: trampoline (8),
+ * signo + saved_mask (8), x0..x30 (248), sp_el0 (8), elr (8). */
+#define SIGFRAME_SPSR_OFF	280
+
+static void sigpriv_handler(int sig)
+{
+	(void)sig;
+	/* The kernel points our return address at the frame's first field. */
+	volatile uint64_t *spsr = (volatile uint64_t *)
+		((char *)__builtin_return_address(0) + SIGFRAME_SPSR_OFF);
+	*spsr = 0x3c5;		/* EL1h, all interrupts masked */
+}
+
+/* If the kernel believed the frame, we would return from the kill below
+ * at EL1: the kernel panics on its next fetch from a user page, or we
+ * own the machine.  Getting to the end is the pass. */
+static int test_sigpriv(void)
+{
+	struct sigaction sa, old;
+	sa.sa_handler = sigpriv_handler; sa.sa_mask = 0; sa.sa_flags = 0;
+	if (sys_sigaction(SIGTERM, &sa, &old) < 0) {
+		puts("sigpriv: FAIL sigaction"); return 1;
+	}
+	sys_kill((int)sys_getpid(), SIGTERM);
+	sys_sigaction(SIGTERM, &old, 0);
+	puts("sigpriv: PASS");
+	return 0;
+}
+
 /* ---- mask (sigprocmask + sigsuspend) ---------------------------- */
 
 static volatile int mask_marker;
@@ -1051,6 +1082,7 @@ static const struct test_entry tests[] = {
 	{ "fork",     test_fork },
 	{ "wait",     test_wait },
 	{ "sig",      test_sig },
+	{ "sigpriv",  test_sigpriv },
 	{ "mask",     test_mask },
 	{ "segv",     test_segv },
 	{ "pipe",     test_pipe },

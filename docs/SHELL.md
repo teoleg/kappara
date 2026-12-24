@@ -114,6 +114,7 @@ registry, not a new ELF -- the registry shares one slab.
 | `fork`         | parent forks; child mutates a global, exits with status 42; parent waits and verifies the mutation didn't leak across the address-space boundary. |
 | `wait`         | spawn a short-lived worker thread via `sys_spawn`, `sys_wait` for it. |
 | `sig`          | install a SIGTERM handler, signal self, verify delivery (smoke test for `sigaction`/`sendsig`/`sigreturn`). |
+| `sigpriv`      | a handler forges its signal frame to ask for EL1 with interrupts off; the program must carry on as an ordinary EL0 program (and the kernel must not panic). |
 | `mask`         | `sigprocmask` + `sigsuspend` round-trip: block SIGTERM, queue it, atomically unblock-and-wait. |
 | `segv`         | spawn a worker that installs a SIGSEGV handler then deref NULL -- proves one-shot handler delivery. |
 | `pipe`         | create a pipe, write a message, read it back in the same thread. |

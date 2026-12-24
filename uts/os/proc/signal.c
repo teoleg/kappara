@@ -36,6 +36,10 @@
 #include "kappara/proc/user.h"	/* sys_exit_impl */
 #include "kappara/core/kmem.h"
 
+/* SPSR bits a user may set through a signal frame: the N Z C V flags.
+ * Everything else -- exception level, interrupt masks -- is privilege. */
+#define SPSR_USER_MASK	0xf0000000UL
+
 extern void *kmalloc(size_t size);
 extern void  kmemset(void *dst, int v, size_t n);
 
@@ -210,7 +214,11 @@ long sys_sigreturn_impl(struct trap_frame *tf)
 	for (int i = 0; i < 31; i++) tf->x[i] = fr.saved_x[i];
 	tf->sp_el0 = fr.saved_sp_el0;
 	tf->elr    = fr.saved_elr;
-	tf->spsr   = fr.saved_spsr;
+	/* The frame sat in user memory, so don't believe its PSTATE.  Take
+	 * only the condition flags; the rest stays as the hardware recorded
+	 * it for this SVC, which came from EL0. */
+	tf->spsr   = (tf->spsr & ~SPSR_USER_MASK)
+		     | (fr.saved_spsr & SPSR_USER_MASK);
 	t->sig_mask = fr.saved_mask;
 
 	/*

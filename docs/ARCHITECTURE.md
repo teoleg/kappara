@@ -1324,6 +1324,11 @@ If the thread has FP state, the frame is followed by a
 `struct fpsimd_state` copy (`sigframe::has_fp`), and sigreturn loads it
 back.  If only the handler used FP, sigreturn zeroes the registers.
 
+The frame lives in user memory, so sigreturn trusts none of its
+privileged content: from the saved SPSR it takes only the NZCV flags.
+The exception level and interrupt masks stay as the hardware recorded
+them for the sigreturn SVC itself.
+
 ### Masking
 
 `sa_mask` (caller-supplied) + `SIGBIT(sig)` (the signal itself) are
