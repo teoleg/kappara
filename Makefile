@@ -273,7 +273,7 @@ BIG_MB     := 1536
 # A compiler may round a * b + c once or twice.  Always twice, and the big model gives
 # exactly the same numbers in kappara and on a PC (docs/BENCHMARK.md).
 SAME_MATHS := -ffp-contract=off
-HOST_CPU   := $(if $(filter x86_64,$(shell uname -m)),-march=native,-mcpu=native -DBIG_NEON)
+HOST_CPU   := $(if $(filter x86_64,$(shell uname -m)),-march=native,-march=armv8.2-a+dotprod -DBIG_NEON)
 HOST_TOOL   = cc -O3 $(HOST_CPU) $(SAME_MATHS) -fno-math-errno -Wall -Wextra \
               -Wno-unused-function -Wno-unused-variable -pthread
 $(BUILD)/ask-model: tools/ask-model.c cmd/bigmodel.h cmd/rules.h cmd/maths.h
