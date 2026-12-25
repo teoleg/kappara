@@ -75,7 +75,7 @@ A comparison and the branch after it are one record.  `emu.h` and `cpu.c` explai
   is ignored: always to nearest.
 
 `tools/test-emulator.py` runs random instructions of all kinds, valid or not, in QEMU and in ours, with
-difficult numbers in the registers, and compares all registers and memory.  247,500 of them: no
+difficult numbers in the registers, and compares all registers and memory.  350,000 of them: no
 difference.  About 1 in 200 is missing in ours, and kappara uses none of these.
 
 `make emu-speed`, on the cloud PC that this was developed on:

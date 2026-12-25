@@ -25,6 +25,7 @@ extern const unsigned ninputs;
 
 struct state in __attribute__((aligned(16))), out __attribute__((aligned(16)));
 uint8_t memory[8192] __attribute__((aligned(4096)));
+const uint64_t map[512] __attribute__((aligned(4096))) = { 0x00000405, 0x40000701 };
 extern uint32_t slot[];
 void run(void);
 
@@ -41,6 +42,20 @@ __asm__ (
 "	msr	cpacr_el1, x0\n"
 "	ldr	x0, =vectors\n"
 "	msr	vbar_el1, x0\n"
+	/* Map memory to itself as normal memory: without that, an access that is not
+	 * aligned is an exception.  Blocks of 1 GB; the first one has the devices. */
+"	ldr	x0, =0xff\n"			/* attributes 0: normal, 1: device */
+"	msr	mair_el1, x0\n"
+"	ldr	x0, =0x803519\n"		/* 39 bits, 4 KB pages, cached, no TTBR1 */
+"	msr	tcr_el1, x0\n"
+"	ldr	x0, =map\n"
+"	msr	ttbr0_el1, x0\n"
+"	dsb	sy\n"
+"	isb\n"
+"	mrs	x0, sctlr_el1\n"
+"	mov	x1, #0x1005\n"			/* I, C, M */
+"	orr	x0, x0, x1\n"
+"	msr	sctlr_el1, x0\n"
 "	isb\n"
 "	bl	main\n"
 "	ldr	x0, =0x84000008\n"		/* PSCI: switch off */

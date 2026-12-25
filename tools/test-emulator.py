@@ -83,6 +83,7 @@ def make(rng, count, new):
         if (how == 'new') != new: continue
         for _ in range(count):
             w = pick(rng, pattern)
+            if name == 'three sources' and w >> 21 & 3 == 2: w |= 31 << 10   # smulh: no other is allowed
             rt, rn, rm, rt2 = w & 31, w >> 5 & 31, w >> 16 & 31, w >> 10 & 31
             if how == 'mem':
                 # Overlapping registers are unpredictable; so avoid them.
@@ -189,7 +190,9 @@ def main():
         undefined += w.endswith('E00') and g.endswith('E00')
         if w == g: continue
         if t[0] == 'vector element' and t[1] >> 12 & 15 == 14: continue   # 'dot product element'
-        if g.endswith('E00') and ' E' not in w: missing[t[0]] += 1; wrong['missing: ' + t[0]].append(t[1])
+        # ldtr and sttr ask for the rights of EL0, which may not touch this memory
+        as_el0 = t[0] == 'load 9 bits' and t[1] >> 10 & 3 == 2
+        if g.endswith('E00') and (' E' not in w or as_el0): missing[t[0]] += 1; wrong['missing: ' + t[0]].append(t[1])
         else:
             wrong[t[0]].append(t[1])
             first.setdefault(t[0], (cpu, t))
