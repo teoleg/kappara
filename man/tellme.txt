@@ -10,6 +10,7 @@ another answer. I look in the manual, in
 the documents and source comments of kappara, and in /proc.
 
 I am an AI, but a very small one: a language model that finds the page of the
-manual that fits your question. I am not a person or a chatbot. I run on this
-machine and do not write the answers myself.
+manual that fits your question. I am not a person or a chatbot, and I run on this
+machine. In the big version of kappara a second, bigger model answers in its own
+words from that page.
 ? ai robot chatbot human person model models intelligent intelligence smart think thinking alive real chatgpt gpt llm neural claude siri machine learning

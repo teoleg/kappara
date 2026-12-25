@@ -264,6 +264,37 @@ $(UTM_ZIP): $(KERNEL) tools/make-utm.py
 	@python3 tools/make-utm.py $(KERNEL) $@ $(UTM_NAME)
 	@echo "$@: $$(du -h $@ | cut -f1), VM $(UTM_NAME)"
 
+# The same with the big model of tellme (ADR-0005).  Needs numpy, a download of 3.4 GB
+# into $(MODEL_FROM) and 1.5 GB of memory to run.  See models/smollm2/README.md.
+MODEL_FROM := $(BUILD)/smollm2
+MODEL      := $(BUILD)/smollm2.model
+BIG_ELF    := $(BUILD)/kappara-big.elf
+BIG_ZIP    := $(BUILD)/kappara-big.utm.zip
+BIG_MB     := 1536
+
+$(BUILD)/ask-model: tools/ask-model.c cmd/bigmodel.h cmd/rules.h cmd/maths.h
+	@mkdir -p $(BUILD)
+	@cc -O3 -march=native -fno-math-errno -Wall -Wextra -Wno-unused-function -pthread -o $@ $<
+$(MODEL): tools/convert-model.py tools/get-model.sh models/smollm2/importance $(BUILD)/ask-model
+	@tools/get-model.sh $(MODEL_FROM)
+	@tools/convert-model.py $(MODEL_FROM) models/smollm2/importance $@.new
+	@$(BUILD)/ask-model -p $@.new
+	@mv $@.new $@
+$(BIG_ELF): $(KERNEL) $(MODEL) tools/join-model.py
+	@python3 tools/join-model.py $(KERNEL) $(MODEL) $@
+$(BIG_ZIP): $(BIG_ELF) tools/make-utm.py
+	@python3 tools/make-utm.py --big $(BIG_MB) $< $@ kappara-big-$(VERSION)
+	@echo "$@: $$(du -h $@ | cut -f1), VM kappara-big-$(VERSION)"
+
+.PHONY: phone-big phone-big-run run-big smoke-big
+phone-big: $(BIG_ZIP)
+phone-big-run: $(BIG_ZIP)
+	@rm -rf $(BUILD)/phone-big && mkdir -p $(BUILD)/phone-big
+	@python3 tools/make-utm.py --args $(BIG_ZIP) $(BUILD)/phone-big \
+	    | tr '\n' '\0' | xargs -0 -o $(QEMU)
+run-big: $(BIG_ELF)
+	@exec $(QEMU) $(QEMU_ARGS) -cpu max -m $(BIG_MB) -kernel $<
+
 # A small machine of its own that shows what a phone can give one: speed on 1, 2
 # and 4 CPUs, and how much memory iOS allows.  See docs/PHONE.md.
 PHONETEST_ZIP := $(BUILD)/phonetest.utm.zip
@@ -632,7 +663,7 @@ smoke-tellme: $(KERNEL)
 	 done; \
 	 echo "==> smoke-tellme PASS"
 
-# /dev/model with a file that only has the right start.  
+# /dev/model with a file that only has the right start.  The real model is in smoke-big.
 smoke-model: $(KERNEL) tools/join-model.py
 	@echo "==> /dev/model: map, share, refuse writes, give the memory back"; \
 	 TMPDIR=$$(mktemp -d); trap "rm -rf $$TMPDIR" EXIT; \
@@ -645,6 +676,22 @@ smoke-model: $(KERNEL) tools/join-model.py
 	     && grep -aq 'model_KiB: *5120' $$TMPDIR/out \
 	     || { echo "smoke-model: failed"; tail -30 $$TMPDIR/out; exit 1; }; \
 	 echo "==> smoke-model PASS"
+
+# The big model answers in kappara, as the phone would start it.  The first question is
+# worded from the page about vi, the second has a page with a live number.
+smoke-big: $(BIG_ZIP)
+	@echo "==> tellme with the big model"; \
+	 TMPDIR=$$(mktemp -d); trap "rm -rf $$TMPDIR" EXIT; \
+	 python3 tools/make-utm.py --args $(BIG_ZIP) $$TMPDIR | tr '\n' '\0' > $$TMPDIR/args; \
+	 ( sleep 8; echo "tellme -v how do i leave vi"; sleep 100; \
+	   echo "tellme how much ram is left"; sleep 10; echo "test model"; sleep 25; echo halt; sleep 3 ) \
+	   | xargs -0 -a $$TMPDIR/args timeout 170 $(QEMU) \
+	     > $$TMPDIR/out 2>&1; \
+	 for want in '(man vi)' 'tokens in' ':wq' ' of 1536 MB' 'model: PASS (8'; do \
+	     grep -aqF -- "$$want" $$TMPDIR/out || { echo "smoke-big: no \"$$want\""; \
+	         tail -40 $$TMPDIR/out; exit 1; }; \
+	 done; \
+	 grep -aF 'tokens in' $$TMPDIR/out; echo "==> smoke-big PASS"
 
 # Unified test runner.  Runs every smoke target in sequence + cmd/test
 # all under QEMU.  This is the canonical "is HEAD healthy?" check.
@@ -889,7 +936,7 @@ CMD_NAMES  := ps ping ifconfig netstat test tcpconnect ftpd \
 # tellme goes to /bin instead: the /usr/bin directory block is full.
 CMD_ELFS   := $(addprefix $(CMD_BUILD)/, $(addsuffix .elf, $(CMD_NAMES) tellme))
 
-CMD_CFLAGS := -Wall -Wextra -Werror -std=gnu11 \
+CMD_CFLAGS := -Wall -Wextra -Werror -std=gnu11 -mno-outline-atomics \
               -ffreestanding -nostdlib -nostartfiles \
               -fno-stack-protector -fPIE \
               -mcpu=cortex-a53 -mgeneral-regs-only \
@@ -902,6 +949,7 @@ $(CMD_BUILD)/tellme.o: \
     CMD_CFLAGS := $(filter-out -mgeneral-regs-only,$(CMD_CFLAGS)) \
                   -O3 -fno-math-errno -Ibuild
 $(CMD_BUILD)/tellme.o: cmd/meaning.h cmd/manual.h cmd/maths.h cmd/look.h \
+                       cmd/bigmodel.h cmd/wording.h cmd/rules.h \
                        man/proc-words build/version.h
 
 # What tellme and man know: the manual pages, and what the documents and the

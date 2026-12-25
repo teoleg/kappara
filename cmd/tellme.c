@@ -4,6 +4,7 @@
  *   tellme how much memory is free     one answer
  *   tellme                             keep asking, an empty line ends
  *   tellme -v ...                      also show the closest paragraphs
+ *   tellme -m ...                      ask the big model alone, for tests
  *   teach                              asks for a question and its answer
  *   teach who am i = You are Ann.      the same on one line
  *   teach -l                           list what was taught here
@@ -16,8 +17,10 @@
  * build collects.  So nobody lists the questions it can answer.  A language
  * model that knows English turns the question into a direction
  * (cmd/meaning.h); that of each text was worked out when kappara was built.
- * The words that both have count a little too.  tellme can show the wrong
- * text, but it cannot make up an answer.
+ * The words that both have count a little too.
+ *
+ * The big version has a second model, which answers the question from the text
+ * that was found (cmd/wording.h).  Without it tellme shows the text itself.
  *
  * Some questions are about using a thing, which wants the manual, and some about
  * how it is made, which wants the source.  The model can tell those apart: see
@@ -84,7 +87,7 @@ static const char *const thoughts[] = {
 	"Bribing the page allocator",
 	"Untangling the STREAMS",
 	"Rubbing two vnodes together",
-	"Doing the work of eight cores with one",
+	"Dividing the work, then waiting for core 3",
 	"Dusting off a 1989 Unix book",
 	"Chasing a lost interrupt",
 	"Paging Doctor Fault",
@@ -547,6 +550,8 @@ static void value(const char *name, int len, char *out, size_t size)
 	#define IS(s) (len == (int)sizeof(s) - 1 && !memcmp(name, s, sizeof(s) - 1))
 	if (IS("free_mb")) {
 		snprintf(out, size, "%ld", (free_kb() + own_kb) / 1024);
+	} else if (IS("total_mb")) {
+		snprintf(out, size, "%ld", number("/proc/meminfo", "ram_total_KiB:") / 1024);
 	} else if (IS("version")) {
 		snprintf(out, size, "%s", KAPPARA_VERSION);
 	} else if (IS("uptime")) {
@@ -612,26 +617,35 @@ static void value(const char *name, int len, char *out, size_t size)
 	#undef IS
 }
 
-/* Print a text with the live values filled in, without the end of the line. */
-static void say_part(const char *answer, int n)
+/* Copy a text with the live values filled in, in one line.  Returns its length. */
+static int fill(char *out, int size, const char *answer, int n)
 {
-	for (int i = 0; i < n; ) {
+	int to = 0;
+	for (int i = 0; i < n && to < size - 1; ) {
 		int len = 0;
-		char v[160];
 		if (answer[i] == '$')
 			while (i + 1 + len < n && (answer[i + 1 + len] == '_'
 			    || (answer[i + 1 + len] >= 'a' && answer[i + 1 + len] <= 'z')))
 				len++;
 		if (len) {
-			value(answer + i + 1, len, v, sizeof(v));
-			printf("%s", v);
+			value(answer + i + 1, len, out + to, (size_t)(size - to));
+			to += (int)strlen(out + to);
 			i += 1 + len;
 		} else {
 			/* The terminal breaks the lines where it has to. */
-			putchar(answer[i] == '\n' ? ' ' : answer[i]);
+			out[to++] = answer[i] == '\n' ? ' ' : answer[i];
 			i++;
 		}
 	}
+	out[to] = 0;
+	return to;
+}
+
+/* Print a text with the live values filled in, without the end of the line. */
+static void say_part(const char *answer, int n)
+{
+	static char line[4096];
+	put(line, fill(line, sizeof(line), answer, n));
 }
 
 static void say(const char *answer, int n)
@@ -674,6 +688,8 @@ static int in_manual(const char *s)
 	int w = find_word(s, (int)strlen(s));
 	return w >= 0 && (word[w].flags & WORD_PAGES);
 }
+
+#include "wording.h"
 
 /* ---- The commands -------------------------------------------------- */
 
@@ -758,17 +774,21 @@ static void show_all(const char *page)
 	}
 }
 
+/* How something works takes more than a paragraph: for a question about the subject
+ * as a whole, show the whole page. */
+static int whole_page(int i)
+{
+	return i < mhead.from_pages && about_making > 0 && !asks_number
+	    && entry[i].text == first_text(texts + entry[i].place);
+}
+
 /* Returns 1 when it was a whole page. */
 static int show(int i)
 {
 	const struct entry *e = &entry[i];
 	const char *place = texts + e->place;
-	int whole = 0;
+	int whole = whole_page(i);
 	if (i < mhead.from_pages) {
-		/* How something works takes more than a paragraph: for a question
-		 * about the subject as a whole, show all there is. */
-		whole = about_making > 0 && !asks_number
-		     && e->text == first_text(place);
 		if (whole) show_all(place);
 		else show_page_text(e);
 		printf("(man ");
@@ -808,6 +828,43 @@ static void was_shown(int i)
 	if (k == n_ranked) return;
 	for (; k > shown; k--) ranked[k] = ranked[k - 1];
 	ranked[shown++].at = i;
+}
+
+/* Name the place that a text comes from. */
+static void show_place(int i, const char *before)
+{
+	const char *place = texts + entry[i].place;
+	printf("(%s", before);
+	if (i < mhead.from_pages) {
+		printf("man ");
+		put(place, name_len(place));
+	} else {
+		printf("%s", place);
+	}
+	printf(")\n");
+}
+
+/* Let the big model answer from text i, if that is a paragraph of the manual.  A comment
+ * from the source assumes that the reader knows the code, and what the model made of
+ * those was wrong more often than right.  Returns 0 when it did not, 1 when the text
+ * should follow, 2 when the answer has all that is in the text. */
+static int worded(const char *question, int i)
+{
+	static char text[BIG_CHARS + 1];
+	const struct entry *e = &entry[i];
+	int all = 0;
+	if (i >= mhead.from_pages || whole_page(i)
+	 || memchr(texts + e->text, '$', e->len)) return 0;
+	if (!big_start()) return 0;
+	fill(text, sizeof(text), texts + e->text, e->len);
+	switch (big_word_it(question, text, about_making > 0 && !asks_number, &all)) {
+	case WORDED:
+		return 1 + all;
+	case NOT_KNOWN:
+		thought();
+		printf("I am not sure. This is the closest I found:\n");
+	}
+	return 0;
 }
 
 static void answer(const char *text, int verbose)
@@ -850,32 +907,38 @@ static void answer(const char *text, int verbose)
 		file = look_find(text);
 		if (sure_page && (page >= CERTAIN || !look_new(in_manual))) file = -1;
 	}
+	int first = -1, second = -1, done = 0;
+	if (sure_page || sure_other) {
+		/* When only one kind is close enough, that one.  When both kinds are
+		 * sure, the other follows, unless the question is clearly not
+		 * about that kind. */
+		first = other || !sure_page ? other_best[0].at : page_best[0].at;
+		int page_first = first < mhead.from_pages;
+		if (sure_page && sure_other && (page_first ? about_making > MAKING / 2
+		                                : about_making <= MAKING))
+			second = (page_first ? other_best : page_best)[0].at;
+		if (t < 0 && file < 0) done = worded(question, first);
+	}
 	thought();
 
-	if (file < 0) printf("%s", repaired);	/* /proc is searched as typed */
+	if (file < 0 && !done) printf("%s", repaired);	/* /proc is searched as typed */
 	if (t >= 0) {
 		say(taught[t].answer, (int)strlen(taught[t].answer));
 	} else if (file >= 0) {
 		look_show(file);
-	} else if (sure_page || sure_other) {
-		/* When only one kind is close enough, that one. */
-		int first = other || !sure_page ? other_best[0].at : page_best[0].at;
-		int whole = show(first);
+	} else if (first >= 0) {
+		if (done == 1) putchar('\n');
+		int whole = 1;
+		if (done == 2) show_place(first, "");
+		else whole = show(first) || done;
 		was_shown(first);
-		/* When both kinds are sure, the other text follows, unless
-		 * the question is clearly not about that kind.  After a whole
-		 * page, only where it is; "more" shows it. */
-		int page_first = first < mhead.from_pages;
-		if (sure_page && sure_other && (page_first ? about_making > MAKING / 2
-		                                : about_making <= MAKING)) {
-			int second = (page_first ? other_best : page_best)[0].at;
-			if (whole) {
-				printf("(see also %s)\n", texts + entry[second].place);
-			} else {
-				putchar('\n');
-				show(second);
-				was_shown(second);
-			}
+		/* After a whole page or an answer, only where the second is; "more" shows it. */
+		if (second >= 0 && whole) {
+			show_place(second, "see also ");
+		} else if (second >= 0) {
+			putchar('\n');
+			show(second);
+			was_shown(second);
 		}
 	} else if (page >= SURE / 2) {
 		printf("I am not sure. Is it on one of these pages?\n");
@@ -900,6 +963,7 @@ static void answer(const char *text, int verbose)
 		put(texts + entry[m.at].text, entry[m.at].len > 70 ? 70 : entry[m.at].len);
 		printf("]\n");
 	}
+	if (verbose && big_stats[0]) big_times();
 	if (verbose) printf("[%s it is made]\n", about_making > 0 ? "how" : "using it, not how");
 }
 
@@ -997,15 +1061,18 @@ int main(int argc, char **argv, char **envp)
 	const char *slash = strrchr(argv[0], '/');
 	prog = slash ? slash + 1 : argv[0];
 	int teaching = same(prog, "teach"), reading = same(prog, "man");
-	int verbose = 0, listing = 0, i = 1;
+	int verbose = 0, listing = 0, alone = 0, i = 1;
 
-	if (i < argc && !reading && same(argv[i], teaching ? "-l" : "-v")) {
+	if (i < argc && !reading && !teaching && same(argv[i], "-m")) {
+		alone = 1;
+		i++;
+	} else if (i < argc && !reading && same(argv[i], teaching ? "-l" : "-v")) {
 		if (teaching) listing = 1; else verbose = 1;
 		i++;
 	} else if (i < argc && argv[i][0] == '-') {
 		printf(teaching ? "usage: teach [-l | question = answer]\n"
 		       : reading ? "usage: man [page]\n"
-		                 : "usage: tellme [-v] [question]\n");
+		                 : "usage: tellme [-v | -m] [question]\n");
 		return 1;
 	}
 	size_t len = 0;
@@ -1043,6 +1110,14 @@ int main(int argc, char **argv, char **envp)
 	}
 	has_sve  = (getauxval_from(envp, AT_HWCAP) & HWCAP_SVE) != 0;
 	has_sdot = (getauxval_from(envp, AT_HWCAP) & HWCAP_ASIMDDP) != 0;
+	unsigned long cap2 = getauxval_from(envp, AT_HWCAP2);
+	has_sve2 = has_sve && (cap2 & HWCAP2_SVE2) && (cap2 & HWCAP2_SVEI8MM);
+	if (alone) {
+		if (!big_start()) die("this version has no big model");
+		if (len) big_alone(text);
+		else while (read_line("? ", text, sizeof(text))) big_alone(text);
+		return 0;
+	}
 	if (len) thinking();
 	meaning_tick = thinking;
 	meaning_load(MODEL);

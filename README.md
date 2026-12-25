@@ -43,9 +43,15 @@ Zebras like jazz.
 | Trained on | a billion pairs of English sentences |
 | Code | `cmd/tellme.c`, `cmd/meaning.h`, `cmd/maths.h` |
 
+**A model with 1.7 billion weights runs on it too.**  The big version
+([`docs/PHONE.md`](docs/PHONE.md)) has [SmolLM2-1.7B](models/smollm2/README.md) at 4 bits per weight,
+0.9 GB that programs map through `/dev/model`.  It answers in its own words, from the
+paragraph of the manual that the small model found, and each sentence is checked against that before it is shown
+(`cmd/bigmodel.h`, `cmd/wording.h`).
+
 How it works:
 
-- **It cannot make up an answer.**  `tellme` does not write text.  It compares the meaning of the
+- **It cannot make up an answer.**  Without the big model `tellme` does not write text.  It compares the meaning of the
   question with that of about 3100 passages and shows the closest one and where it
   is from.  It can pick the wrong one, and says so when nothing is close.
 - **Nobody lists questions.**  Every build collects the documents and the source comments and
@@ -143,8 +149,8 @@ To quit, type `halt`.  If the shell doesn't answer:
 To verify the tree is healthy:
 
 ```
-make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-tellme + smoke-disk
-                # + cmd/test all 19/19.  ~1 minute, all from one make.
+make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-tellme + smoke-disk + smoke-model
+                # + cmd/test all 20/20.  ~1 minute, all from one make.
 ```
 
 ## Targets
@@ -215,6 +221,8 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `models/`                      | Language model weights built into the kernel image, with their license |
 | `cmd/`                         | `/usr/bin` programs: `ps`, `ping`, `ifconfig`, `netstat`, `test`, `nm`, `ldd`, `objdump`, ...; `tellme`, `teach` and `man` in `/bin` |
 | `cmd/meaning.h`, `cmd/maths.h` | The neural network of `tellme` and its arithmetic                |
+| `cmd/bigmodel.h`, `cmd/wording.h` | The big model, and what `tellme` lets it say (ADR-0005)      |
+| `uts/os/io/modeldev.c`         | `/dev/model`: the big model, mapped by programs                  |
 | `man/`                         | The manual pages, which `man` and `tellme` show (`docs/TELLME.md`) |
 | `lib/libc/`                    | Freestanding libc: crt0, printf, malloc, FILE*, string, io        |
 | `lib/ld-kappara/`              | User-space dynamic linker (relocates DT_NEEDED + DT_HASH)         |
@@ -224,6 +232,7 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `tools/kappara-cc.in`          | SDK wrapper compiler used by `smoke-sdk`; `--fp` allows float/NEON |
 | `tools/collect-knowledge.py`   | Collects documents and source comments for `tellme`; the build runs it |
 | `tools/index-manual.c`         | Packs these and `man/` for `tellme`; the build runs it            |
+| `tools/convert-model.py`, `join-model.py`, `ask-model.c` | Make the big model's file, put it behind the kernel, try it on a PC |
 | `tools/convert-minilm.py`      | Turns the `tellme` model's weights into 1-byte numbers            |
 | `tools/make-utm.py`            | Packs the iPhone virtual machine for `make phone`                 |
 | `docs/`                        | Reference documentation                                            |

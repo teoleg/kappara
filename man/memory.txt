@@ -1,6 +1,6 @@
 memory - RAM
 
-You have $free_mb MB of memory (RAM) free. That is what is left of 256 MB in
+You have $free_mb MB of memory (RAM) free. That is what is left of $total_mb MB in
 total. cat /proc/meminfo shows how much is used.
 
 Memory is handed out in pages of 4 KB, and every program has its own page

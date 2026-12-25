@@ -13,6 +13,7 @@ tellme how much ram is left   one answer
 tellme                        keeps asking; an empty line ends
 more                          after an answer: the next best one
 tellme -v ...                 also shows the closest texts and how close
+tellme -m ...                 the big model alone, without a text: for tests
 man                           lists the commands, then the other pages
 man vi                        shows one
 ```
@@ -26,8 +27,10 @@ Nobody writes down questions.  `tellme` searches what is there anyway:
 - `/proc`, which shows its state now.
 
 A language model that already knows English finds the text closest in meaning to the
-question, and `tellme` shows it and where it is from.  It can show the wrong text, but
-it cannot make up an answer.
+question, and `tellme` shows it and where it is from.
+
+[The big version](#the-big-version) has a second model, which answers the question from that
+text.
 
 ```
 tellme how is the scheduler implemented
@@ -58,7 +61,7 @@ commit.  A page is a file `man/NAME.txt`:
 ```
 memory - RAM
 
-You have $free_mb MB of memory (RAM) free. That is what is left of 256 MB in
+You have $free_mb MB of memory (RAM) free. That is what is left of $total_mb MB in
 total. cat /proc/meminfo shows how much is used.
 
 Memory is handed out in pages of 4 KB, and every program has its own page
@@ -76,7 +79,7 @@ tables.
 - Put the most important sentence first, and write as you would say it.  `tellme` may start
   with another sentence, so do not begin one with "After that".
 - `tellme` fills in `$free_mb`, `$ip`, `$uptime`, `$threads`, `$cores`, `$ports`,
-  `$version` and `$drivers`.
+  `$version`, `$drivers` and `$total_mb`.
 - After a line `How it works`, on its own between empty lines, explain what happens inside.
   Say it in plain words, in the order in which it happens, and check it against the source.
 - A last line `? word word` limits the paragraph to questions that have one of those
@@ -174,6 +177,77 @@ alone or with all the texts: 195 of 364 right instead of 192.  With only
 the manual to search, `tellme` could answer hardly anything about the source: what helps is
 more to read, not a bigger model.
 
+## The big version
+
+```
+tellme how do i leave vi
+
+To leave vi, press Esc and type :wq and Enter.
+
+To save and leave vi, press Esc and type :wq and Enter. To leave without saving, type :q! instead.
+(man vi)
+```
+
+[SmolLM2-1.7B](../models/smollm2/README.md) has 1.7 billion weights and comes only with the big version
+([`PHONE.md`](PHONE.md)).  It knows a lot about computers and next to nothing about kappara, so left
+alone it would make things up.  Therefore:
+
+- **It never answers without a paragraph of the manual.**  `tellme` searches as always, and the
+  model gets the paragraph that was found.  What was taught, what comes from `/proc`, "not
+  sure" and "I do not know" stay as they are.
+- **The paragraph follows the answer**, unless that has nearly all of its words already.
+- **Each sentence is checked before it is shown.**  One with a number, a name, an option such as
+  `-l` or a quoted word that is not in the paragraph or the question ends the answer there.
+  When nothing is left, or most of the words are new, `tellme` shows only the paragraph.
+- **Whole pages, comments from the source and documents are shown as they are.**  From three texts
+  at a time it made up connections between them, and comments from the source, which assume
+  that the reader knows the code, it mostly got wrong.
+- **It can say that the text does not answer the question.**  Then `tellme` says it is not
+  sure, and shows it.
+- **Live numbers are shown as the page has them.**  Asked how much memory is left, it once took the
+  total.  A paragraph with `$free_mb` or another live value is short anyway.
+
+`more` after an answer shows the next text as it is.  There are no answers and no questions in the
+code.
+
+A sentence can still be wrong with only words from the paragraph, and nothing checks that.  That is
+why the paragraph follows.
+
+How good it is, with the build that was published first:
+
+- **80 simple questions about computers, without a text** (`tellme -m`): 79 right in kappara, and the same
+  79 on a PC.  The original weights get 78.
+- **21 real questions that find a page:** 12 were shown as they are.  Of the 9 that the model worded, 6 were
+  good and 3 were not: to "can it run linux programs" it said "Yes, Linux programs can run on Linux systems".
+  All three had the right paragraph below.
+- **Time:** 85 seconds for "how do i leave vi" on a PC, in the slow kind of QEMU that phones use, with 4
+  CPUs.  By the phone test an iPhone is over three times as fast.  The model reads about 50 tokens
+  and writes 15; in that QEMU a token takes 1.2 seconds to read and 1.7 to write.
+
+How it is made:
+
+- **The file.**  4 bits per weight, in the order in which SVE2's `USDOT` reads them 256 at a time.
+  Each 32 weights share a scale.  The rounding looks for the scale with the smallest error, and an
+  error counts for more where the input is larger.  How large each is was measured on
+  these documents by `tools/calibrate-model.py`.  Plain rounding made the next word
+  of a test text 0.21 harder to guess (from 1.34 to 1.55 nats), this one 0.03.
+- **The rules are read in advance.**  Half of what the model has to read are its instructions
+  (`cmd/rules.h`), always the same, so the file has what the model remembers after them.
+- **Four CPUs.**  `tellme` starts three more threads, which take parts of each multiplication.
+- **Nothing is copied.**  `/dev/model` maps the file where QEMU put it (ADR-0005).
+
+| | |
+|---|---|
+| `cmd/bigmodel.h` | runs the model |
+| `cmd/wording.h` | what it gets, and what may be shown |
+| `cmd/rules.h` | what it is told |
+| `tools/get-model.sh`, `convert-model.py`, `calibrate-model.py` | from the original to the file |
+| `tools/ask-model.c` | the same model on the build machine, and reads the rules in advance |
+| `tools/join-model.py` | puts kernel and model in one ELF file |
+
+It needs SVE2 with 2048-bit vectors, which QEMU's CPU `max` has.  On another CPU `tellme` works as
+without it.
+
 ## How it works
 
 The model is [all-MiniLM-L6-v2](../models/minilm/README.md): 22 million weights, trained by
@@ -213,29 +287,6 @@ much" want a number, so they never do.  When the source
 is close too, a last line says where.  The paragraphs after
 the line "How it works" are explanations.  They count 0.10 less when the question is about
 using something.
-
-A bigger model that writes its own answers was tried first: four of them, with 135 to
-600 million weights, each given the right page.  They said that `rmdir` brings a deleted file back,
-and that there is swap when the page says there is none.  They would also take minutes per
-answer on a phone.  Picking the right sentence was better.
-
-A much bigger one, SmolLM2-1.7B, was tested later.  Given the right short paragraph it words
-the answer well: 22 of 24 questions.  Given kappara's documents to explain how the network
-works, it wrote fluent text with invented parts, such as a stack "built in phases, and each
-phase is completed before moving on".  It would take minutes on a phone.  So explanations are
-written by hand, in the pages.
-
-With 4 bits per weight that model is 0.9 GB.  Two ways to load it without a disk driver, tried
-with 900 MB of it:
-
-| Loaded by QEMU as | Memory QEMU uses |
-|-------------------|------------------|
-| a second segment of an ELF kernel file | 1172 MB |
-| an initrd | 1985 MB, because QEMU keeps a copy |
-
-kappara started as fast as before with either.  The phone test measured what an iPhone allows
-([`PHONE.md`](PHONE.md)), and [ADR-0005](adr/0005-model-in-the-kernel-file.md) proposes how to
-build it.
 
 `cmd/look.h` searches `/proc`.  A word counts for more the fewer files have it,
 and more as a file's name, in its live data or where it is explained ("MTU is

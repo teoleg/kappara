@@ -25,11 +25,22 @@ virtual machine of about 30 MB.  Either way of getting it into UTM works:
   to move it into "On My iPhone" > "UTM SE" and reopen UTM: it
   lists every VM in that folder.
 
+**With the big model.**  There is a second version, in which `tellme` words its answers itself:
+
+```
+utm://downloadVM?url=https://github.com/teoleg/kappara/releases/download/phone/kappara-big.utm.zip
+```
+
+It is a download of about 0.9 GB, takes as much space, and uses 1.5 GB of memory, so a phone with
+6 GB is right for it.  iOS may close UTM when other apps need that memory; the files in
+`/home` survive that.  Everything else is the same.  It is not made for every push, only when
+the number in `models/smollm2/release` changes.
+
 Press play in UTM, and the boot log and the `kappara:/#` prompt appear in
 its terminal.
 
 To update, open the link again.  Every build has its own name, such as
-`kappara-0.392`, so it installs next to the old one; the higher number is
+`kappara-0.392` or `kappara-big-0.392`, so it installs next to the old one; the higher number is
 the newer build, and the shell prints the same number when it starts.  The new one
 starts with an empty `/home`; see "Your files" before you delete the old VM (stop it,
 then touch and hold it in the list and choose Delete).
@@ -67,7 +78,7 @@ to add a page, from the phone.
 - **It is slow.**  iOS does not let App Store apps generate machine code,
   so UTM SE interprets every instruction.  In a QEMU built the same way
   (`--enable-tcg-interpreter`) on a PC, the prompt still comes up in about
-  a second and `test all` passes 19/19.  Heavy math suffers most.
+  a second and `test all` passes 20/20.  Heavy math suffers most.
   What costs time is the number of instructions, not the work each one does,
   so the model behind `tellme` packs up to 256 multiply-adds into one (SVE).  That is why
   the VM's CPU is `max`, the one with the widest vectors; `cat - /proc/cpuload` shows
