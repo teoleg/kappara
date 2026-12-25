@@ -11,7 +11,8 @@
  *
  * Each connection of kappara ends here and gets a socket of the host.  For TCP that makes this
  * the other end: it confirms what kappara sent once it has a place in a buffer, and keeps what it
- * sent to kappara until that is confirmed.  Only kappara can open connections, not anyone outside.
+ * sent to kappara until that is confirmed.  Someone outside can open a connection only to telnet
+ * and FTP, and only after net_let_in(): then sockets of the host wait for them, the doors.
  *
  * One thread does everything.  net_send(), called by the CPUs, only puts a packet into a queue.
  */
@@ -53,6 +54,19 @@ static uint8_t kappara_mac[6];		/* learned from what it sends */
 static struct { uint16_t n; uint8_t b[FRAME]; } queue[QUEUE];
 static unsigned  q_head, q_tail;
 static pthread_mutex_t q_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* Where others can come in, and to which port of kappara: telnet, FTP, and FTP's data. */
+static const struct { uint16_t outside, inside; } doors[] = {
+	{ 2323, 23 }, { 2121, 21 },
+	{ 30000, 30000 }, { 30001, 30001 }, { 30002, 30002 }, { 30003, 30003 },
+	{ 30004, 30004 }, { 30005, 30005 }, { 30006, 30006 }, { 30007, 30007 },
+};
+#define DOORS	((int)(sizeof doors / sizeof doors[0]))
+/* These with q_lock, for net_let_in() is called by others. */
+static int       door[DOORS] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+static unsigned  doors_turn;		/* counts the calls of net_let_in() */
+static bool      guests_out;		/* who came in must go */
+
 static int       bell[2] = { -1, -1 };	/* a byte: look at the queue */
 static int       stop;
 static pthread_t thread;
@@ -405,6 +419,8 @@ struct pipe {
 
 static struct tcp {
 	bool     used, open;		/* open: the host is connected, and kappara was told */
+	bool     guest;			/* came in by the door */
+	bool     calling;		/* and kappara has not answered yet */
 	int      fd;
 	uint32_t from, ip;
 	uint16_t port, to;
@@ -523,6 +539,7 @@ static bool tcp_over(const struct tcp *t)
 /* Between the pipes and the socket. */
 static void tcp_socket(struct tcp *t, int events)
 {
+	if (t->calling) return;
 	if (!t->open) {
 		int error = 0;
 		socklen_t size = sizeof error;
@@ -569,33 +586,129 @@ static void tcp_socket(struct tcp *t, int events)
 	tcp_send(t);
 }
 
-static void tcp_new(uint32_t from, uint32_t to, const uint8_t *q, size_t head, struct tcp *t)
+/* What the other side says about itself when it opens a connection. */
+static void tcp_hello(struct tcp *t, const uint8_t *q, size_t head)
 {
-	int fd = outside(to) && get16(q + 2) ? dial(SOCK_STREAM, 0, to, get16(q + 2)) : -1;
-	if (fd < 0) { refuse(from, to, q, 0); return; }
+	t->mss = 536;
+	for (size_t i = 20; i + 1 < head && q[i]; i += q[i] == 1 ? 1 : q[i + 1] < 2 ? head : q[i + 1])
+		if (q[i] == 2 && i + 4 <= head) t->mss = get16(q + i + 2);
+	if (t->mss < 64)  t->mss = 64;
+	if (t->mss > MSS) t->mss = MSS;
+	t->in.from = get32(q + 4) + 1;
+	t->room    = get16(q + 14);
+}
+
+/* A connection between fd and kappara's port; `ip` and `to` are the other end, as kappara sees it. */
+static void tcp_begin(struct tcp *t, int fd, uint32_t from, unsigned port, uint32_t ip, unsigned to)
+{
 	int on = 1;
 	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
 	memset(t, 0, offsetof(struct tcp, in));
 	t->used = true;
 	t->fd   = fd;
 	t->from = from;
-	t->ip   = to;
-	t->port = get16(q);
-	t->to   = get16(q + 2);
-	t->mss  = 536;
-	for (size_t i = 20; i + 1 < head && q[i]; i += q[i] == 1 ? 1 : q[i + 1] < 2 ? head : q[i + 1])
-		if (q[i] == 2 && i + 4 <= head) t->mss = get16(q + i + 2);
-	if (t->mss < 64)  t->mss = 64;
-	if (t->mss > MSS) t->mss = MSS;
-	t->in.from  = get32(q + 4) + 1;
+	t->ip   = ip;
+	t->port = (uint16_t)port;
+	t->to   = (uint16_t)to;
 	t->in.n     = t->ahead_n = 0;
 	t->in_end   = t->in_told = t->out_end = t->out_got = t->confirm = false;
 	t->out.from = t->next = (uint32_t)now_ms() * 64 + 1;
 	t->out.n    = 0;
-	t->room     = get16(q + 14);
+	t->room     = 0;
 	t->same     = t->tries = 0;
 	t->full     = false;
 	t->again    = 0;
+}
+
+static void tcp_new(uint32_t from, uint32_t to, const uint8_t *q, size_t head, struct tcp *t)
+{
+	int fd = outside(to) && get16(q + 2) ? dial(SOCK_STREAM, 0, to, get16(q + 2)) : -1;
+	if (fd < 0) { refuse(from, to, q, 0); return; }
+	tcp_begin(t, fd, from, get16(q), to, get16(q + 2));
+	tcp_hello(t, q, head);
+}
+
+/* ---- from outside --------------------------------------------------------------- */
+
+static void call_kappara(struct tcp *t)
+{
+	send_tcp(t, SYN, t->out.from - 1, 0);
+	t->again = now_ms() + 1000;
+}
+
+static void let_in(int fd, uint32_t ip, unsigned port)
+{
+	static unsigned number;
+	struct tcp *t = NULL;
+	for (int i = 0; i < TCPS && !t; i++) if (!tcps[i].used) t = &tcps[i];
+	if (!t) { close(fd); return; }
+	no_waiting(fd);
+	/* kappara sees the real address, but not one that would be in its own network. */
+	tcp_begin(t, fd, KAPPARA, port, outside(ip) ? ip : ROUTER, 49152 + number++ % 16384);
+	t->guest = t->calling = true;
+	call_kappara(t);
+}
+
+int net_let_in(uint32_t ip)
+{
+	int on = 1, wrong = 0;
+	pthread_mutex_lock(&q_lock);
+	for (int i = 0; i < DOORS; i++) {	/* all of them first, for they hold the ports */
+		if (door[i] >= 0) {
+			shutdown(door[i], SHUT_RDWR);	/* poll() in our thread still has it */
+			close(door[i]);
+		}
+		door[i] = -1;
+	}
+	for (int i = 0; ip && !wrong && i < DOORS; i++) {
+		struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(doors[i].outside),
+		                         .sin_addr.s_addr = htonl(ip) };
+		int fd = socket(AF_INET, SOCK_STREAM, 0);
+		if (fd >= 0) {
+			no_waiting(fd);
+			setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+		}
+		if (fd >= 0 && !bind(fd, (struct sockaddr *)&a, sizeof a) && !listen(fd, 4)) {
+			door[i] = fd;
+			continue;
+		}
+		if (fd >= 0) close(fd);
+		if (i == 0) wrong = -1;		/* without telnet not the others either */
+	}
+	doors_turn++;
+	guests_out = !ip || wrong;
+	if (bell[1] >= 0) ring();
+	pthread_mutex_unlock(&q_lock);
+	return wrong;
+}
+
+static void guests_leave(void)
+{
+	pthread_mutex_lock(&q_lock);
+	const bool out = guests_out;
+	guests_out = false;
+	pthread_mutex_unlock(&q_lock);
+	for (int i = 0; out && i < TCPS; i++)
+		if (tcps[i].used && tcps[i].guest) tcp_break(&tcps[i]);
+}
+
+/* poll() says something about door i, as it was in that turn. */
+static void at_door(int i, unsigned turn, int events)
+{
+	int fds[8], n = 0;
+	struct sockaddr_in who[8];
+	pthread_mutex_lock(&q_lock);
+	if (turn == doors_turn && events & POLLIN) {
+		for (; n < 8; n++) {
+			socklen_t size = sizeof who[n];
+			if ((fds[n] = accept(door[i], (struct sockaddr *)&who[n], &size)) < 0) break;
+		}
+	} else if (turn == doors_turn && door[i] >= 0) {	/* iOS took it away while the app slept */
+		close(door[i]);
+		door[i] = -1;
+	}
+	pthread_mutex_unlock(&q_lock);
+	for (int k = 0; k < n; k++) let_in(fds[k], ntohl(who[k].sin_addr.s_addr), doors[i].inside);
 }
 
 static void tcp_keep(struct tcp *t, uint32_t seq, const uint8_t *data, uint32_t n)
@@ -617,7 +730,20 @@ static void tcp(uint32_t from, uint32_t to, const uint8_t *q, size_t size)
 		      && tcps[i].ip == to && tcps[i].from == from) t = &tcps[i];
 	}
 	if (flags & RST) {
-		if (t && seq - t->in.from <= BUFFER) tcp_free(t);
+		if (t && (t->calling ? ack == t->out.from : seq - t->in.from <= BUFFER)) tcp_free(t);
+		return;
+	}
+	if (t && t->guest && (flags & (SYN | ACK)) == (SYN | ACK) && ack - t->out.from <= t->out.n) {
+		if (t->calling) {			/* kappara takes the call */
+			if (ack != t->out.from) return;
+			tcp_hello(t, q, head);
+			t->calling = false;
+			t->open    = true;
+			t->again   = 0;
+			t->tries   = 0;
+		}
+		t->confirm = true;
+		tcp_socket(t, POLLIN);
 		return;
 	}
 	if (flags & SYN) {
@@ -692,6 +818,7 @@ static void tcp_late(struct tcp *t)
 {
 	if (t->full) { t->again = 0; tcp_send(t); return; }
 	if (++t->tries > 12) { tcp_break(t); return; }
+	if (t->calling) { call_kappara(t); return; }
 	t->again = 0;
 	t->same  = 0;
 	if (t->next == t->out.from && !t->out.n && !t->out_end) {	/* the answer to its SYN */
@@ -736,17 +863,22 @@ static void packet(const uint8_t *p, size_t n)
 static void *run(void *unused)
 {
 	(void)unused;
-	struct pollfd fds[1 + TCPS + FLOWS];
-	void *whose[1 + TCPS + FLOWS];
+	struct pollfd fds[1 + DOORS + TCPS + FLOWS];
+	void *whose[1 + DOORS + TCPS + FLOWS];
 	while (!__atomic_load_n(&stop, __ATOMIC_SEQ_CST)) {
-		nfds_t n = 1, tcp_end;
+		nfds_t n = 1 + DOORS, tcp_end;
 		int64_t next = now_ms() + 60000;
+		guests_leave();
 		fds[0] = (struct pollfd){ bell[0], POLLIN, 0 };
+		pthread_mutex_lock(&q_lock);
+		const unsigned turn = doors_turn;
+		for (int i = 0; i < DOORS; i++) fds[1 + i] = (struct pollfd){ door[i], POLLIN, 0 };
+		pthread_mutex_unlock(&q_lock);
 		for (int i = 0; i < TCPS; i++) {
 			struct tcp *t = &tcps[i];
 			if (!t->used) continue;
 			if (t->again && t->again < next) next = t->again;
-			int events = !t->open || t->in.n ? POLLOUT : 0;
+			int events = t->calling ? 0 : !t->open || t->in.n ? POLLOUT : 0;
 			if (t->open && !t->out_end && t->out.n < BUFFER) events |= POLLIN;
 			/* With nothing to ask for, poll would still say again and again that
 			 * the other side is gone. */
@@ -762,7 +894,9 @@ static void *run(void *unused)
 		int64_t wait = next - now_ms();
 		if (poll(fds, n, wait < 0 ? 0 : (int)wait) < 0) continue;
 
-		for (nfds_t i = 1; i < n; i++) {
+		for (int i = 0; i < DOORS; i++)
+			if (fds[1 + i].revents) at_door(i, turn, fds[1 + i].revents);
+		for (nfds_t i = 1 + DOORS; i < n; i++) {
 			if (!fds[i].revents) continue;
 			if (i >= tcp_end) { flow_answer(whose[i]); continue; }
 			struct tcp *t = whose[i];
@@ -798,17 +932,30 @@ static void *run(void *unused)
 	return NULL;
 }
 
+static void no_bell(void)
+{
+	pthread_mutex_lock(&q_lock);
+	close(bell[0]);
+	close(bell[1]);
+	bell[0] = bell[1] = -1;
+	pthread_mutex_unlock(&q_lock);
+}
+
 int net_start(void)
 {
 	stop = 0;
 	q_head = q_tail = 0;
 	for (int i = 0; i < FLOWS; i++) flows[i].fd = -1;
-	if (pipe(bell) < 0) return -1;
-	no_waiting(bell[0]);
-	no_waiting(bell[1]);
+	int both[2];
+	if (pipe(both) < 0) return -1;
+	no_waiting(both[0]);
+	no_waiting(both[1]);
+	pthread_mutex_lock(&q_lock);
+	bell[0] = both[0];
+	bell[1] = both[1];
+	pthread_mutex_unlock(&q_lock);
 	if (!pthread_create(&thread, NULL, run, NULL)) return 0;
-	close(bell[0]);
-	close(bell[1]);
+	no_bell();
 	return -1;
 }
 
@@ -819,6 +966,5 @@ void net_stop(void)
 	pthread_join(thread, NULL);
 	for (int i = 0; i < TCPS; i++) tcp_free(&tcps[i]);
 	for (int i = 0; i < FLOWS; i++) if (flows[i].fd >= 0) close(flows[i].fd);
-	close(bell[0]);
-	close(bell[1]);
+	no_bell();
 }

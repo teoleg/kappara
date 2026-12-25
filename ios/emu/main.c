@@ -1,7 +1,7 @@
 /*
  * ios/emu/main.c -- the emulator as a program for a PC
  *
- *   emu [-smp N] [-m MB] [-disk FILE] [-model FILE] [-net] [-v] KERNEL
+ *   emu [-smp N] [-m MB] [-disk FILE] [-model FILE] [-net] [-open] [-v] KERNEL
  *                         Ctrl-A x ends it, Ctrl-A r switches it off and on again,
  *                         Ctrl-A s shows what the app's dashboard would ask for
  *   emu -check FILE...    lists instructions in ELF files that it does not know
@@ -16,6 +16,7 @@
 
 #include "elf.h"
 #include "emu.h"
+#include "net.h"
 
 static struct termios before;
 static int over;
@@ -88,7 +89,7 @@ static int check(int n, char **files)
 int main(int argc, char **argv)
 {
 	unsigned cpus = 1, mb = 256;
-	int net = 0;
+	int net = 0, door = 0;		/* -open: telnet and FTP, ports 2323 and 2121 of this PC */
 	const char *kernel = NULL, *file = NULL, *model = NULL;
 	if (argc > 2 && !strcmp(argv[1], "-check")) return check(argc - 2, argv + 2);
 	for (int i = 1; i < argc; i++) {
@@ -97,16 +98,21 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "-disk") && i + 1 < argc) file = argv[++i];
 		else if (!strcmp(argv[i], "-model") && i + 1 < argc) model = argv[++i];
 		else if (!strcmp(argv[i], "-net")) net = 1;
+		else if (!strcmp(argv[i], "-open")) net = door = 1;
 		else if (!strcmp(argv[i], "-v")) machine.verbose = 1;
 		else kernel = argv[i];
 	}
 	if (!kernel) {
-		fprintf(stderr, "usage: emu [-smp 1..4] [-m MB] [-disk FILE] [-model FILE] [-net] [-v] KERNEL\n"
+		fprintf(stderr, "usage: emu [-smp 1..4] [-m MB] [-disk FILE] [-model FILE] [-net] [-open] [-v] KERNEL\n"
 		                "       emu -check ELF-FILE...\n");
 		return 1;
 	}
 	const struct machine_parts parts = { cpus, mb, kernel, file, model, net };
 	serial_output = output;
+	if (door && net_let_in(0x7f000001)) {
+		fprintf(stderr, "emu: port 2323 is in use\n");
+		return 1;
+	}
 	if (isatty(0)) {
 		struct termios raw;
 		tcgetattr(0, &before);

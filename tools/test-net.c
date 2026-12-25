@@ -170,6 +170,22 @@ static void servers(void)
 	}
 }
 
+/* The clients' side has these servers: what comes in from outside gets there.  FTP's port gives back
+ * what it gets, and nobody is at telnet's. */
+static void *serve_inside(void *unused)
+{
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(21) }, who;
+	socklen_t size = sizeof who;
+	uint8_t b[4096];
+	if (bind(fd, (void *)&a, sizeof a) || listen(fd, 100)) { perror("test-net: 21"); exit(1); }
+	for (int c; (c = accept(fd, (void *)&who, &size)) >= 0; close(c)) {
+		for (ssize_t n; (n = recv(c, b, sizeof b, 0)) > 0; ) send(c, b, (size_t)n, MSG_NOSIGNAL);
+		size = sizeof who;
+	}
+	return unused;
+}
+
 /* ---- clients ------------------------------------------------------------- */
 
 static int call(int type, int protocol, uint32_t ip, unsigned port)
@@ -217,9 +233,9 @@ static void *giver(void *arg)
 	return NULL;
 }
 
-static bool echo(size_t n)
+static bool echo_at(uint32_t ip, unsigned port, size_t n)
 {
-	struct pair p = { call(SOCK_STREAM, 0, ROUTER, ECHO), n };
+	struct pair p = { call(SOCK_STREAM, 0, ip, port), n };
 	pthread_t t;
 	if (p.fd < 0) return false;
 	pthread_create(&t, NULL, giver, &p);
@@ -228,6 +244,8 @@ static bool echo(size_t n)
 	close(p.fd);
 	return ok;
 }
+
+static bool echo(size_t n) { return echo_at(ROUTER, ECHO, n); }
 
 static void *echoes(void *arg)
 {
@@ -366,6 +384,7 @@ static void *clients(void *unused)
 	if (ioctl(s, SIOCSIFFLAGS, &r) < 0) { perror("test-net: up"); exit(1); }
 	pthread_create(&t, NULL, from_card, NULL);
 
+	pthread_create(&t, NULL, serve_inside, NULL);
 	uint32_t ip = 0;
 	double at = seconds();
 	CHECK("ping", ping());
@@ -392,6 +411,34 @@ static void *clients(void *unused)
 	return unused;
 }
 
+/* The other way round: a connection from outside into kappara. */
+static void guests(void)
+{
+	const uint32_t here = INADDR_LOOPBACK;
+	char c = 0;
+	__atomic_store_n(&lose, 0, __ATOMIC_RELAXED);
+	CHECK("from outside: nobody gets in before it is allowed", call(SOCK_STREAM, 0, here, 2121) < 0);
+	CHECK("allowed", net_let_in(here) == 0);
+	CHECK("6 MB in and back", echo_at(here, 2121, BIG / 4));
+	bool ok = true;
+	for (int i = 0; i < 200; i++) ok = ok && echo_at(here, 2121, 100);
+	CHECK("200 connections", ok);
+	int fd = call(SOCK_STREAM, 0, here, 2323);
+	CHECK("a port of kappara where nobody is", fd >= 0 && recv(fd, &c, 1, 0) <= 0);
+	close(fd);
+	__atomic_store_n(&lose, 20, __ATOMIC_RELAXED);
+	CHECK("1 MB in and back, 2 % of the packets lost", echo_at(here, 2121, 1 << 20));
+	__atomic_store_n(&lose, 0, __ATOMIC_RELAXED);
+	fd = call(SOCK_STREAM, 0, here, 2121);
+	ok = fd >= 0 && send(fd, "x", 1, 0) == 1 && recv(fd, &c, 1, 0) == 1 && c == 'x';
+	CHECK("again allowed: the connection stays", net_let_in(here) == 0 && ok
+	      && send(fd, "y", 1, 0) == 1 && recv(fd, &c, 1, 0) == 1 && c == 'y');
+	net_let_in(0);
+	CHECK("no longer allowed: it ends", recv(fd, &c, 1, 0) <= 0 && errno != EAGAIN);
+	close(fd);
+	CHECK("and nobody gets in", call(SOCK_STREAM, 0, here, 2121) < 0);
+}
+
 int main(void)
 {
 	pthread_t t;
@@ -400,6 +447,7 @@ int main(void)
 	if (net_start()) { perror("test-net"); return 1; }
 	pthread_create(&t, NULL, clients, NULL);
 	pthread_join(t, NULL);
+	guests();
 	net_stop();
 	puts(bad ? "test-net: FAILED" : "test-net: all right");
 	return bad != 0;
