@@ -30,7 +30,7 @@ real chip.
   "read these tokens" and "how likely is each next token", and the card answers.  Choosing the
   words, the manual, and the check of every sentence stay in `tellme`.
 - **Screen.**  A terminal, and a row of keys: Esc, Ctrl, Tab, arrows, `|`, `/`.
-- **Dashboard.**  A screen beside the terminal: the model and its speed, load, memory, programs, space
+- **Dashboard.**  A screen beside the terminal: the model and its speed, load, memory, threads, space
   in `/home`, network, and buttons to restart, switch off and fetch the model.  kappara's numbers come
   from `/proc`.
 - **`/home`.**  A disk file in the app's folder.  It stays when the app is updated, and the Files
@@ -186,7 +186,7 @@ before.
   the app does it while it is open.  The file is
   kept only when its SHA-256 is right.
 - **`Dashboard.m`** is the screen behind the button above the terminal: the model and how many tokens
-  a second it read and wrote last, the load of each core with a line for the last minute, memory, `/home`, programs, and buttons
+  a second it read and wrote last, the load of each core with a line for the last minute, memory, `/home`, the threads that `ps` shows, and buttons
   to restart, switch off or on, and fetch the model.  It asks kappara once a second for `ps`,
   `cpuload`, `meminfo` and `mounts`, and not at all while nobody looks.  `status.c` reads the
   answers; `make check-status` tests it on a PC with a real kappara.  `Charts.m` draws.

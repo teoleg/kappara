@@ -1,5 +1,5 @@
 /*
- * ios/app/Dashboard.m -- how kappara is: model, processor, memory, disk, programs, power
+ * ios/app/Dashboard.m -- how kappara is: model, processor, memory, disk, threads, power
  */
 #import "Dashboard.h"
 #import "Charts.h"
@@ -188,11 +188,11 @@ static UIView *tile(NSString *what, UILabel *value)
 	return card(@[s]);
 }
 
-- (UIView *)programsCard
+- (UIView *)threadsCard
 {
 	_count = label(15, UIFontWeightRegular, quiet_colour());
 	_rows  = down(8, @[]);
-	return card(@[line(title(@"Programs"), _count), _rows]);
+	return card(@[line(title(@"Threads"), _count), _rows]);
 }
 
 - (void)viewDidLoad
@@ -206,7 +206,7 @@ static UIView *tile(NSString *what, UILabel *value)
 	buttons.distribution = UIStackViewDistributionFillEqually;
 
 	UIStackView *all = down(12, @[self.head, self.modelCard, self.processorCard,
-	                              self.spaceCard, self.programsCard, buttons]);
+	                              self.spaceCard, self.threadsCard, buttons]);
 	[all setCustomSpacing:18 afterView:all.arrangedSubviews[0]];
 	UIScrollView *scroll = [UIScrollView new];
 	scroll.alwaysBounceVertical = YES;
@@ -285,7 +285,7 @@ static UIView *tile(NSString *what, UILabel *value)
 	if (_haveBefore && s.busy[0] < _before.busy[0]) _haveBefore = NO;
 	if (_haveBefore && took > 0.2) [self showLoad:s during:took];
 	[self showSpace:s];
-	[self showPrograms:s during:_haveBefore && took > 0.2 ? took : 0];
+	[self showThreads:s during:_haveBefore && took > 0.2 ? took : 0];
 	_before     = s;
 	_beforeAt   = now;
 	_haveBefore = YES;
@@ -335,26 +335,31 @@ static UIView *tile(NSString *what, UILabel *value)
 	_homeMeter.share = s.home_kb ? (double)home / s.home_kb : 0;
 }
 
-/* The busiest first; those of the kernel after the others. */
-- (void)showPrograms:(struct status)s during:(NSTimeInterval)took
+/* First programs, then the kernel's threads, then those that stand for a core with nothing to do. */
+static int rank(const struct status_thread *t)
+{
+	return t->idle ? 2 : t->kernel ? 1 : 0;
+}
+
+/* The same threads as ps shows; of each kind the busiest first. */
+- (void)showThreads:(struct status)s during:(NSTimeInterval)took
 {
 	struct { struct status_thread t; double share; } list[STATUS_THREADS], x;
 	int n = 0, kernel = 0;
 	for (int i = 0; i < s.threads; i++) {
 		x.t = s.thread[i];
-		if (x.t.idle) continue;
 		kernel += x.t.kernel;
 		double before = took ? 0 : x.t.seconds;
 		for (int k = 0; took && k < _before.threads; k++)
 			if (_before.thread[k].tid == x.t.tid) before = _before.thread[k].seconds;
 		x.share = took ? MAX(x.t.seconds - before, 0) / took : 0;
 		int at = n++;
-		for (; at && (list[at - 1].t.kernel > x.t.kernel
-		           || (list[at - 1].t.kernel == x.t.kernel && list[at - 1].share < x.share)); at--)
+		for (; at && (rank(&list[at - 1].t) > rank(&x.t)
+		           || (rank(&list[at - 1].t) == rank(&x.t) && list[at - 1].share < x.share)); at--)
 			list[at] = list[at - 1];
 		list[at] = x;
 	}
-	_count.text = [NSString stringWithFormat:@"%d, and %d of the kernel", n - kernel, kernel];
+	_count.text = [NSString stringWithFormat:@"%d, of these %d of the kernel", n, kernel];
 	while ((int)_rows.arrangedSubviews.count < n)
 		[_rows addArrangedSubview:line(label(15, UIFontWeightRegular, text_colour()),
 		                               label(15, UIFontWeightRegular, quiet_colour()))];
@@ -364,9 +369,9 @@ static UIView *tile(NSString *what, UILabel *value)
 		if (i >= n) continue;
 		UILabel *name = (UILabel *)row.arrangedSubviews[0];
 		UILabel *does = (UILabel *)row.arrangedSubviews[1];
-		name.text = @(list[i].t.name);
+		name.text = [NSString stringWithFormat:@"%d  %s", list[i].t.tid, list[i].t.name];
 		name.textColor = list[i].t.kernel ? quiet_colour() : text_colour();
-		does.text = list[i].share >= 0.005
+		does.text = list[i].t.idle ? @"when nothing runs" : list[i].share >= 0.005
 		          ? [NSString stringWithFormat:@"%.0f%%", 100 * list[i].share]
 		          : strcmp(list[i].t.state, "BLOCK") ? @"ready" : @"waits";
 	}

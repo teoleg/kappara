@@ -11,5 +11,5 @@ The app has a network: programs in kappara reach the internet over the phone's W
 or mobile network, with ping, host and tcpconnect. Other machines cannot open a
 connection to kappara on a phone, so telnet and FTP into kappara do not work there.
 
-The button Dashboard above the terminal shows the load, the memory, the programs
+The button Dashboard above the terminal shows the load, the memory, the threads
 and the speed of the model, and can restart kappara.
