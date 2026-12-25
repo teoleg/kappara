@@ -48,7 +48,9 @@ when you restart kappara, close UTM or restart the phone, and so does what `teac
 that iOS ends apps without a warning.  `mount` shows `vioblk0` on `/home`.
 
 **A new version comes with a new, empty disk**, and deleting a virtual machine deletes
-its disk.  There is no way yet to take the files along.  For what you taught: `teach -l` in
+its disk.  There is no way yet to take the files along.  A new version could use the old
+`home.qcow2`, but the Files app shows a virtual machine as one file and does not let you in, also
+after it is renamed.  For what you taught: `teach -l` in
 the old one prints it as text that can be copied.
 
 iOS lets no app use a partition of the phone itself.  UTM can also share a folder of the
