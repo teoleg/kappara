@@ -108,6 +108,11 @@ A freelist of 4 KB pages.  Each free page stores the next pointer in
 its first 8 bytes.  Alloc pops the head, frees push.  O(1) both ways,
 no metadata table.
 
+Pages that were never used are not on the list.  `fresh[]` has the start and end of each
+range, and alloc takes the next page from there when the list is empty.  So free memory is not
+touched, and the host of a virtual machine does not have to provide it: with the big
+model that saves a phone about 400 MB.
+
 `pmm_init(start, end)` is told two boundaries:
 - `start` = `__kernel_end` (linker symbol, page-aligned past BSS)
 - `end` = where the RAM ends, or the big model starts

@@ -54,7 +54,9 @@ def config(vm_name, memory=256):
             # The CPU with the widest vectors, for `tellme` (ADR-0004).
             "CPU": "max",
             "CPUFlagsAdd": [], "CPUFlagsRemove": [], "CPUCount": 4,
-            "ForceMulticore": True, "MemorySize": memory, "JITCacheSize": 0,
+            "ForceMulticore": True, "MemorySize": memory,
+            # MB for translated code.  kappara is small, and a phone short of memory.
+            "JITCacheSize": 64,
         },
         "QEMU": {
             "DebugLog": False, "UEFIBoot": False, "RNGDevice": False,
@@ -131,7 +133,8 @@ def qemu_args(bundle, into):
             "-serial", "chardev:term0",
             "-cpu", s["CPU"], "-smp", f"cpus={s['CPUCount']}",
             "-machine", f"{s['Target']},{q['MachinePropertyOverride']},virtualization=on",
-            "-accel", "tcg" + ",thread=multi" * s["ForceMulticore"], "-m", str(s["MemorySize"]), "-audio", "none",
+            "-accel", "tcg" + ",thread=multi" * s["ForceMulticore"]
+            + f",tb-size={s['JITCacheSize']}" * (s["JITCacheSize"] > 0), "-m", str(s["MemorySize"]), "-audio", "none",
             "-kernel", str(vm / "Data" / c["Drive"][0]["ImageName"])]
     for d in c["Drive"][1:]:
         args += ["-drive", f"if=none,media=disk,id=drive{d['Identifier']},"

@@ -31,9 +31,9 @@ virtual machine of about 30 MB.  Either way of getting it into UTM works:
 utm://downloadVM?url=https://github.com/teoleg/kappara/releases/download/phone/kappara-big.utm.zip
 ```
 
-It is a download of about 0.9 GB, takes as much space, and uses 1.5 GB of memory, so a phone with
-6 GB is right for it.  iOS may close UTM when other apps need that memory; the files in
-`/home` survive that.  Everything else is the same.  It is not made for every push, only when
+It is a download of about 0.9 GB, takes as much space, and uses about 1.1 GB of memory, so a phone with
+6 GB is right for it.  When UTM says that memory is low, stop other virtual machines and close other
+apps.  iOS may close UTM when they need the memory; the files in `/home` survive that.  Everything else is the same.  It is not made for every push, only when
 the number in `models/smollm2/release` changes.
 
 Press play in UTM, and the boot log and the `kappara:/#` prompt appear in

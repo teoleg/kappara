@@ -30,39 +30,21 @@
  * multi-page contiguous allocations.  That's fine for what we need
  * right now.
  *
- * What's on the free list
- * -----------------------
- * pmm_init walks every 4 KB page in:
+ * Pages that were never used
+ * --------------------------
+ * pmm_init and pmm_add_range only note where a range of memory starts and
+ * ends.  pmm_alloc takes from the free list first, and when that is
+ * empty the next page of a range.  So a page is not touched before somebody
+ * needs it.  That matters in a virtual machine: the host gives it a page of
+ * real memory at the first write, and on a phone that memory is scarce.
  *
- *     [align_up(__kernel_end, 4K)  ..  align_down(end, 4K))
- *
- * and frees it.  __kernel_end comes from the linker script, just
- * past BSS and rounded up to a page.  The caller (uts/os/main.c)
- * picks `end` so that two things stay out of the freelist:
- *
- *   - the SoC peripheral window (0x3F000000 on Pi 3, 0xFE000000 on
- *     Pi 4) -- that's MMIO, not RAM.
- *   - the GPU's reserved block, discovered at runtime by asking the
- *     firmware for a framebuffer and trimming `end` down to the FB
- *     PA.  Without this trim, kmalloc would eventually hand out a
- *     page the GPU is also using, and the resulting corruption is
- *     the classic "boots in QEMU, crashes on Pi" failure.
- *
- * On a 1 GB Pi 3 with the default ~64 MiB gpu_mem split that leaves
- * roughly 953 MiB of free RAM after kernel image + GPU reserve.
- *
- * Why free high-to-low
- * --------------------
- * Because the freelist is LIFO, freeing in reverse address order
- * makes alloc() return the lowest addresses first -- which is purely
- * a cosmetic preference (the dumps in kmain look tidier) but free.
+ * __kernel_end comes from the linker script, just past BSS and rounded up to a
+ * page.  The caller (uts/os/main.c) picks the end: where the RAM ends,
+ * or where the big model starts (uts/os/io/modeldev.c).
  *
  * Threading
  * ---------
- * No locking yet.  Until we have SMP, pmm is only ever called from
- * the kernel running on one core, and only ever with IRQs masked
- * around critical sections that don't currently exist.  When SMP
- * lands, freelist will need a spinlock or per-CPU caches.
+ * pmm_lock guards everything here.
  */
 
 #include <stddef.h>
@@ -74,9 +56,14 @@
 
 uintptr_t        ram_bytes;
 static uintptr_t freelist;
-static size_t    free_count;
+static size_t    free_count;		/* on the list and in fresh[] */
 
-/* Guards freelist + free_count.  Without this, two CPUs racing in
+/* Memory that was never handed out. */
+#define FRESH_MAX	4
+static struct { uintptr_t next, end; } fresh[FRESH_MAX];
+static unsigned  n_fresh;
+
+/* Guards all of the above.  Without this, two CPUs racing in
  * pmm_alloc can both pop the same head and end up handing the SAME
  * physical page out as two different kernel stacks (or slab pages),
  * which then trample each other's contents.  See commit history for
@@ -107,12 +94,19 @@ void pmm_free(void *p)
 void *pmm_alloc(void)
 {
 	unsigned long f = spin_lock_irq_save(&pmm_lock);
-	if (!freelist) {
-		spin_unlock_irq_restore(&pmm_lock, f);
-		return NULL;
-	}
 	uintptr_t pa = freelist;
-	freelist = *(uintptr_t *)pa;
+	if (pa) {
+		freelist = *(uintptr_t *)pa;
+	} else {
+		unsigned i = 0;
+		while (i < n_fresh && fresh[i].next == fresh[i].end) i++;
+		if (i == n_fresh) {
+			spin_unlock_irq_restore(&pmm_lock, f);
+			return NULL;
+		}
+		pa = fresh[i].next;
+		fresh[i].next += PAGE_SIZE;
+	}
 	free_count--;
 	spin_unlock_irq_restore(&pmm_lock, f);
 	zero_page((void *)pa);
@@ -127,10 +121,17 @@ void pmm_add_range(uintptr_t start, uintptr_t end)
 	end   = align_dn(end,   PAGE_SIZE);
 	if (end <= start) return;
 
-	/* Free high-to-low so allocations come back in ascending order. */
-	for (uintptr_t pa = end; pa > start; ) {
-		pa -= PAGE_SIZE;
-		pmm_free((void *)pa);
+	unsigned long f = spin_lock_irq_save(&pmm_lock);
+	int room = n_fresh < FRESH_MAX;
+	if (room) {
+		fresh[n_fresh].next  = start;
+		fresh[n_fresh++].end = end;
+		free_count += (end - start) / PAGE_SIZE;
+	}
+	spin_unlock_irq_restore(&pmm_lock, f);
+	if (!room) {
+		kprintf("pmm: too many ranges, one is left out\n");
+		return;
 	}
 
 	kprintf("pmm: enrolled [0x%lx..0x%lx) (%lu MiB)\n",
