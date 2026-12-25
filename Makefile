@@ -269,12 +269,15 @@ BIG_ELF    := $(BUILD)/kappara-big.elf
 UTM_ZIP    := $(BUILD)/kappara.utm.zip
 BIG_MB     := 1536
 
+# A compiler may round a * b + c once or twice.  Always twice, and the big model gives
+# exactly the same numbers in kappara and on a PC (docs/BENCHMARK.md).
+SAME_MATHS := -ffp-contract=off
 $(BUILD)/ask-model: tools/ask-model.c cmd/bigmodel.h cmd/rules.h cmd/maths.h
 	@mkdir -p $(BUILD)
-	@cc -O3 -march=native -fno-math-errno -Wall -Wextra -Wno-unused-function -Wno-unused-variable -pthread -o $@ $<
+	@cc -O3 -march=native $(SAME_MATHS) -fno-math-errno -Wall -Wextra -Wno-unused-function -Wno-unused-variable -pthread -o $@ $<
 $(BUILD)/serve-model: tools/serve-model.c cmd/completions.h cmd/bigmodel.h cmd/maths.h
 	@mkdir -p $(BUILD)
-	@cc -O3 -march=native -fno-math-errno -Wall -Wextra -Wno-unused-function -Wno-unused-variable -pthread -o $@ $<
+	@cc -O3 -march=native $(SAME_MATHS) -fno-math-errno -Wall -Wextra -Wno-unused-function -Wno-unused-variable -pthread -o $@ $<
 $(MODEL): tools/convert-model.py tools/get-model.sh models/smollm2/importance $(BUILD)/ask-model
 	@tools/get-model.sh $(MODEL_FROM)
 	@tools/convert-model.py $(MODEL_FROM) models/smollm2/importance $@.new
@@ -961,7 +964,7 @@ CMD_CFLAGS := -Wall -Wextra -Werror -std=gnu11 -mno-outline-atomics \
 # Only the programs with a language model use floating point (ADR-0002).
 $(CMD_BUILD)/tellme.o $(CMD_BUILD)/modeld.o: \
     CMD_CFLAGS := $(filter-out -mgeneral-regs-only,$(CMD_CFLAGS)) \
-                  -O3 -fno-math-errno -Ibuild
+                  -O3 -fno-math-errno $(SAME_MATHS) -Ibuild
 $(CMD_BUILD)/tellme.o: cmd/meaning.h cmd/manual.h cmd/maths.h cmd/look.h \
                        cmd/bigmodel.h cmd/devmodel.h cmd/wording.h cmd/rules.h \
                        man/proc-words build/version.h
