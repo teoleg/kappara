@@ -76,6 +76,27 @@ to add a page, from the phone.
   can open connections; no ports are forwarded into it.
 - iOS suspends UTM when it is in the background.
 
+## The phone test
+
+A bigger model needs to know what a phone can give it.  The phone test is a small virtual
+machine of its own, without kappara (`tools/phonetest/`):
+
+```
+utm://downloadVM?url=https://github.com/teoleg/kappara/releases/download/phone/phonetest.utm.zip
+```
+
+It takes about a minute and prints:
+
+- **How fast the inner loops of a language model run** on 1, 2 and 4 CPUs, in million weights per
+  second: with 8 and with 4 bits per weight for writing an answer, and with SME's matrix
+  instruction (SMOPA) for reading text.
+- **Whether SMOPA gives correct results.**  In QEMU 8.2 three quarters of them are wrong.
+- **How much memory iOS lets UTM use.**  The test uses 128 MB more at each step, up to 2816 MB.
+  When iOS does not allow more, it closes UTM without a message, so watch the numbers.
+  Nothing is damaged by that, but save what you are doing in other virtual machines first.
+
+Delete it afterwards.  `make phonetest-run` runs the same bundle on a PC.
+
 ## If the network does not work
 
 Run these in order; the first one that fails says where the problem is:

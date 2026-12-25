@@ -260,6 +260,29 @@ $(UTM_ZIP): $(KERNEL) tools/make-utm.py
 	@python3 tools/make-utm.py $(KERNEL) $@ $(UTM_NAME)
 	@echo "$@: $$(du -h $@ | cut -f1), VM $(UTM_NAME)"
 
+# A small machine of its own that shows what a phone can give one: speed on 1, 2
+# and 4 CPUs, and how much memory iOS allows.  See docs/PHONE.md.
+PHONETEST_ZIP := $(BUILD)/phonetest.utm.zip
+PHONETEST_SRC := tools/phonetest/start.S tools/phonetest/main.c
+PHONETEST_MB  := 3072
+
+.PHONY: phonetest phonetest-run
+phonetest: $(PHONETEST_ZIP)
+$(PHONETEST_ZIP): $(PHONETEST_SRC) tools/make-utm.py
+	@mkdir -p $(BUILD)
+	@$(CC) -O2 -Wall -Wextra -Werror -ffreestanding -fno-builtin -fno-pie -no-pie \
+	    -fno-stack-protector -mgeneral-regs-only -mstrict-align -mno-outline-atomics \
+	    -DTEST_MB=$$(($(PHONETEST_MB) - 256)) -nostdlib -static \
+	    -Wl,-Ttext=0x40080000,--build-id=none -o $(BUILD)/phonetest.elf $(PHONETEST_SRC)
+	@python3 tools/make-utm.py --test $(PHONETEST_MB) $(BUILD)/phonetest.elf $@ \
+	    phonetest-$(VERSION)
+	@echo "$@: $$(du -h $@ | cut -f1), VM phonetest-$(VERSION)"
+
+phonetest-run: $(PHONETEST_ZIP)
+	@rm -rf $(BUILD)/phonetest && mkdir -p $(BUILD)/phonetest
+	@python3 tools/make-utm.py --args $(PHONETEST_ZIP) $(BUILD)/phonetest \
+	    | tr '\n' '\0' | xargs -0 -o $(QEMU)
+
 phone-run: $(UTM_ZIP)
 	@rm -rf $(BUILD)/phone && mkdir -p $(BUILD)/phone
 	@python3 tools/make-utm.py --args $(UTM_ZIP) $(BUILD)/phone \

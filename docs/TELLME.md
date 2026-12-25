@@ -225,6 +225,17 @@ works, it wrote fluent text with invented parts, such as a stack "built in phase
 phase is completed before moving on".  It would take minutes on a phone.  So explanations are
 written by hand, in the pages.
 
+With 4 bits per weight that model is 0.9 GB.  Two ways to load it without a disk driver, tried
+with 900 MB of it:
+
+| Loaded by QEMU as | Memory QEMU uses |
+|-------------------|------------------|
+| a second segment of an ELF kernel file | 1172 MB |
+| an initrd | 1985 MB, because QEMU keeps a copy |
+
+kappara started as fast as before with either.  Whether iOS allows as much, and how fast it
+would be, is what the phone test measures ([`PHONE.md`](PHONE.md)).
+
 `cmd/look.h` searches `/proc`.  A word counts for more the fewer files have it,
 and more as a file's name, in its live data or where it is explained ("MTU is
 ...") than elsewhere in the explanation.  Names such as `uart_rx` or `10.0.2.2`
