@@ -180,7 +180,8 @@ runs it for each push on an Intel Mac (job `app-on-mac`) and keeps the pictures 
 ### Sending it to the phone
 
 A push that changes the number in `ios/release` sends the app to TestFlight, after all tests passed
-(job `testflight`, `tools/send-app.sh`).  It is for the owner's own team only, so Apple does not
+(job `testflight`, `tools/send-app.sh`).  6 there is version 0.6 on the phone, in TestFlight and on the
+dashboard.  It is for the owner's own team only, so Apple does not
 review it.  Four secrets of the repository are needed: `ASC_KEY`, `ASC_KEY_ID`, `ASC_ISSUER_ID` and
 `APPLE_TEAM_ID`.  Apple keeps the certificate.  Xcode only makes the app; no Mac or phone has to be
 registered.

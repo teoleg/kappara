@@ -259,10 +259,13 @@ static UIView *tile(NSString *what, UILabel *value)
 	name_button(_power, _machine.isOn ? @"Switch off" : @"Switch on");
 	_restart.enabled = _machine.isOn;
 	const long on = (long)_machine.onFor;
-	_on.text = !_machine.isOn ? @"Switched off"
+	NSString *state = !_machine.isOn ? @"Switched off"
 	         : on < 60   ? [NSString stringWithFormat:@"On for %ld s", on]
 	         : on < 3600 ? [NSString stringWithFormat:@"On for %ld min", on / 60]
 	         : [NSString stringWithFormat:@"On for %ld h %ld min", on / 3600, on / 60 % 60];
+	NSDictionary *app = NSBundle.mainBundle.infoDictionary;
+	_on.text = [NSString stringWithFormat:@"%@.  Version %@ (%@)", state,
+	            app[@"CFBundleShortVersionString"], app[@"CFBundleVersion"]];
 	if (!_machine.isOn) [self showNothing];
 	if (!_machine.isOn || _asked) return;
 	_asked = YES;

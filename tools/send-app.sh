@@ -8,6 +8,7 @@
 # other secret is needed.
 set -eu
 number=$1
+version=0.$(cat ios/release)
 for v in ASC_KEY ASC_KEY_ID ASC_ISSUER_ID APPLE_TEAM_ID; do
 	[ -n "${!v:-}" ] || { echo "send-app: the secret $v is missing"; exit 1; }
 done
@@ -19,7 +20,7 @@ trap 'rm -rf "$dir"' EXIT
 xcodebuild -project ios/kappara.xcodeproj -scheme kappara -configuration Release \
     -destination generic/platform=iOS -archivePath "$dir/kappara.xcarchive" \
     -derivedDataPath build/app CODE_SIGNING_ALLOWED=NO \
-    CURRENT_PROJECT_VERSION="$number" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+    MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$number" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
     archive > "$dir/log" 2>&1 || { grep -E '(error|warning): ' "$dir/log"; tail -5 "$dir/log"; exit 1; }
 
 cat > "$dir/options.plist" <<END
@@ -39,4 +40,4 @@ xcodebuild -exportArchive -archivePath "$dir/kappara.xcarchive" -exportPath "$di
     -authenticationKeyPath "$dir/key.p8" -authenticationKeyID "$ASC_KEY_ID" \
     -authenticationKeyIssuerID "$ASC_ISSUER_ID" 2>&1 | grep -vE '^ {4}|^$' | tail -40
 [ "${PIPESTATUS[0]}" = 0 ] || { echo "send-app: Apple did not take it"; exit 1; }
-echo "send-app: build $number is on its way to TestFlight"
+echo "send-app: version $version, build $number, is on its way to TestFlight"
