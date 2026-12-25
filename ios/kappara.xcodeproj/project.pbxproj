@@ -65,7 +65,6 @@
 		4B4100000000000000000006 = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ARCHS = arm64;
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				CLANG_ENABLE_OBJC_WEAK = YES;
@@ -94,13 +93,28 @@
 				INFOPLIST_FILE = Info.plist;
 				MARKETING_VERSION = 0.1;
 				OTHER_CFLAGS = (
-					"-mcpu=apple-a13",
-					"-DBIG_NEON",
 					"-ffp-contract=off",
 					"-fno-math-errno",
 					"-fno-strict-aliasing",
 					"-Wall",
 					"-Wextra",
+				);
+				"OTHER_CFLAGS[arch=arm64]" = (
+					"-ffp-contract=off",
+					"-fno-math-errno",
+					"-fno-strict-aliasing",
+					"-Wall",
+					"-Wextra",
+					"-mcpu=apple-a13",
+					"-DBIG_NEON",
+				);
+				"OTHER_CFLAGS[arch=x86_64]" = (
+					"-ffp-contract=off",
+					"-fno-math-errno",
+					"-fno-strict-aliasing",
+					"-Wall",
+					"-Wextra",
+					"-march=haswell",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = org.kappara.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";

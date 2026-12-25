@@ -151,5 +151,5 @@ first start, and `smollm2.model` if somebody put it there.  Without the model `t
 and does not answer in its own words.
 
 `tools/test-app.sh OUT MODEL` builds the app on a Mac, starts it twice in the simulated iPhone, types
-commands, and leaves pictures in `OUT`.  GitHub runs it for each push (job `app-on-mac`) and
-keeps the pictures for 14 days.
+commands, and leaves pictures in `OUT`.  It also builds the app for a real iPhone, unsigned.  GitHub
+runs it for each push on an Intel Mac (job `app-on-mac`) and keeps the pictures for 14 days.

@@ -11,10 +11,17 @@ id=org.kappara.app
 mkdir -p "$out"
 
 xcodebuild -version
-xcodebuild -project ios/kappara.xcodeproj -scheme kappara -configuration Release \
-    -sdk iphonesimulator -derivedDataPath build/app CODE_SIGNING_ALLOWED=NO \
-    build > "$out/build.log" 2>&1 ||
-    { grep -E 'error|warning' "$out/build.log" | head -40; tail -5 "$out/build.log"; exit 1; }
+# build SDK ARCH: for the simulated iPhone as fast as this Mac can, for the real one unsigned
+build() {
+	xcodebuild -project ios/kappara.xcodeproj -scheme kappara -configuration Release \
+	    -sdk "$1" -derivedDataPath build/app ARCHS="$2" CODE_SIGNING_ALLOWED=NO \
+	    build > "$out/build-$1.log" 2>&1 && { echo "built for $1"; return; }
+	grep -E 'error|warning' "$out/build-$1.log" | head -40
+	tail -5 "$out/build-$1.log"
+	exit 1
+}
+build iphoneos arm64
+build iphonesimulator "$(uname -m)"
 app=build/app/Build/Products/Release-iphonesimulator/kappara.app
 echo "the app: $(du -sh "$app" | cut -f1)"
 
