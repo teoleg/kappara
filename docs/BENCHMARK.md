@@ -4,6 +4,45 @@ How good is the language model that runs on kappara, compared with others?  Publ
 benchmarks ask every model the same thousands of questions, so their scores can be
 compared.  This page says how kappara takes them.
 
+## Results
+
+December 2026, all questions of five benchmarks, without examples in the prompt.  "By length" divides the
+score of an answer by its length, so that short answers have no advantage; the usual score of each
+benchmark is in bold.
+
+| Benchmark | Questions | Right | Right, by length | Guessing |
+|---|---|---|---|---|
+| ARC-Easy, science at school | 2376 | 70.0 % | **64.3 %** | 25 % |
+| ARC-Challenge, the harder ones | 1172 | 41.5 % | **44.9 %** | 25 % |
+| OpenBookQA, facts and what follows | 500 | 31.2 % | **44.0 %** | 25 % |
+| WinoGrande, who is "it" in a sentence | 1267 | **66.5 %** | | 50 % |
+| PIQA, everyday things | 1838 | **74.9 %** | 75.6 % | 50 % |
+
+**kappara gives the same.**  It took the first 40 questions of ARC-Easy itself, in QEMU: all 160 scores
+are the same as on the PC.
+
+**Making the model smaller did not cost anything we can measure.**  The original, 16 bits a number and
+3.4 GB, against ours with 4 bits and 0.9 GB, on the same first 400 questions, by length:
+
+| | Original | Ours | Only the original right | Only ours right |
+|---|---|---|---|---|
+| ARC-Easy | 63.3 % | 66.8 % | 11 | 25 |
+| ARC-Challenge | 42.0 % | 42.5 % | 16 | 18 |
+| OpenBookQA | 48.8 % | 47.0 % | 21 | 14 |
+| together | 51.3 % | 52.1 % | 48 | 57 |
+
+A difference this small is chance, in either direction.
+
+**Compared with others of its size** it is where its makers say.  Their numbers, for ARC the average of
+both parts.  They may have asked in another way, so a few points mean nothing:
+
+| | Ours | SmolLM2 1.7B | Qwen2.5 1.5B | Llama 3.2 1B |
+|---|---|---|---|---|
+| ARC | 54.6 | 51.7 | 46.2 | 41.6 |
+| PIQA | 74.9 | 74.4 | 73.2 | 72.3 |
+
+These benchmarks test general knowledge, not whether `tellme` finds the right page of the manual.
+
 ## How it works
 
 The benchmark program is [lm-evaluation-harness](https://github.com/EleutherAI/lm-evaluation-harness)
