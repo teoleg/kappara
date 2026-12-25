@@ -592,8 +592,8 @@ static void value(const char *name, int len, char *out, size_t size)
 			column(l, 0, name);
 			column(l, 1, up);
 			column(l, 3, ip);
-			if (ip[0] < '1' || ip[0] > '9' || !strncmp(ip, "127.", 4))
-				continue;
+			/* The second table, about traffic, has a number there. */
+			if (!strchr(ip, '.') || !strncmp(ip, "127.", 4)) continue;
 			if (state) snprintf(out, size, "%s, with the IP address %s on %s",
 			                    strcmp(up, "UP") ? "down" : "up", ip, name);
 			else snprintf(out, size, "%s", ip);

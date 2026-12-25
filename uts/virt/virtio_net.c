@@ -263,6 +263,8 @@ int virtio_net_tx_bytes(const void *buf, unsigned len)
 	g_eth0.tx.avail->idx = idx + 1;
 	__asm__ volatile ("dmb sy" ::: "memory");
 	mw32(VMMIO_QNOTIFY, TXQ);
+	eth0_nif.opackets++;
+	eth0_nif.obytes += len;
 	__asm__ volatile ("msr daif, %0" :: "r"(irq) : "memory");
 	return 0;
 }
@@ -280,6 +282,8 @@ static struct stdata *eth0_sd;
 static void rx_dispatch(const uint8_t *frame, unsigned len)
 {
 	if (len < ETH_HDR_LEN) return;
+	eth0_nif.ipackets++;
+	eth0_nif.rbytes += len;
 	const struct ether_hdr *eh = (const struct ether_hdr *)frame;
 	uint16_t et = (uint16_t)(((eh->ethertype & 0xff) << 8)
 	                         | ((eh->ethertype >> 8) & 0xff));

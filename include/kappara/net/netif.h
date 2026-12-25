@@ -54,6 +54,10 @@ struct netif {
 	 * but kept on the struct so future drivers that never grew a
 	 * streamtab (e.g., a one-off pseudo-iface) could still fit. */
 	int       (*tx)(struct netif *nif, mblk_t *mp);
+	/* Traffic since boot, with Solaris's kstat names.  The driver
+	 * counts whole frames, also those of ARP and raw datalinks. */
+	uint64_t    ipackets, rbytes;	/* received */
+	uint64_t    opackets, obytes;	/* sent */
 	struct netif *next;	/* registry linkage; netif_register sets */
 };
 

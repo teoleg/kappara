@@ -507,6 +507,34 @@ static int netif_one_row(struct netif *nif, void *arg)
 	return 0;
 }
 
+static int netif_traffic(struct netif *nif, void *arg)
+{
+	struct procbuf *b = arg;
+	pb_pad_str(b, nif->name, 8);
+	pb_pad_dec(b, nif->ipackets, 10);
+	pb_pad_dec(b, nif->rbytes,   12);
+	pb_pad_dec(b, nif->opackets, 13);
+	pb_pad_dec(b, nif->obytes,   12);
+	pb_putc(b, '\n');
+	return 0;
+}
+
+static int netif_beyond(struct netif *nif, void *arg)
+{
+	struct procbuf *b = arg;
+	if (nif->gateway) {
+		pb_str(b, "\ngateway:  ");
+		pb_dotted_quad(b, nif->gateway);
+		pb_putc(b, '\n');
+	}
+	if (nif->dns) {
+		pb_str(b, "dns:      ");
+		pb_dotted_quad(b, nif->dns);
+		pb_putc(b, '\n');
+	}
+	return 0;
+}
+
 static int proc_netif_qopen(queue_t *q)
 {
 	pb_reset(&netif_pb);
@@ -518,10 +546,18 @@ static int proc_netif_qopen(queue_t *q)
 	    "'eth0' is the real network card.  The IP address is this\n"
 	    "machine's identity on the network; the netmask says which\n"
 	    "other addresses count as 'local' neighbours; MTU is the\n"
-	    "biggest chunk of data it will send in one piece.");
+	    "biggest chunk of data it will send in one piece.\n"
+	    "The second table counts the traffic since the start: packets\n"
+	    "and bytes that came in and went out.  The gateway (router)\n"
+	    "passes on what is for the rest of the world, and dns is the\n"
+	    "machine that knows the addresses of names.");
 	pb_str(&netif_pb,
 	       "NAME    FLAGS  MTU     IP              NETMASK\n");
 	netif_for_each(netif_one_row, &netif_pb);
+	pb_str(&netif_pb,
+	       "\nNAME    PACKETS IN    BYTES IN  PACKETS OUT   BYTES OUT\n");
+	netif_for_each(netif_traffic, &netif_pb);
+	netif_for_each(netif_beyond, &netif_pb);
 	pb_flush_to_q(&netif_pb, q);
 	return 0;
 }

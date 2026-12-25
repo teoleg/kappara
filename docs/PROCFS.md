@@ -279,16 +279,25 @@ fine for a diagnostic.
 
 One row per registered network interface (`netif_for_each` walk of
 the registry).  Columns: name, flags, MTU, IPv4 address, netmask.
-The user-facing tool is `cmd/ifconfig`, which just reads this file
-and dumps it verbatim.  Real Solaris `ifconfig -a` shows much more
-(zone, multicast, broadcast, error counters); we'll add columns when
-we add the kernel state to back them.
+A second table has the traffic since boot, as Solaris's kstat does
+(`ipackets`, `rbytes`, `opackets`, `obytes` in `struct netif`): the
+drivers count whole Ethernet frames, `lo0` IP packets.  Then the gateway
+and the name server, if there are any.  The user-facing tool is
+`cmd/ifconfig`, which just reads this file and dumps it verbatim; the
+dashboard of the iPhone app reads it too.
 
 ```
 kappara:/# cat /proc/netif
 NAME    FLAGS  MTU     IP              NETMASK
 eth0    UP      1500  10.0.2.15       255.255.255.0
 lo0     UP      1500  127.0.0.1       255.0.0.0
+
+NAME    PACKETS IN    BYTES IN  PACKETS OUT   BYTES OUT
+eth0             5        1010            5         908
+lo0              0           0            0           0
+
+gateway:  10.0.2.2
+dns:      10.0.2.3
 ```
 
 The read side is this file; mutation goes through the SIOCSIF*

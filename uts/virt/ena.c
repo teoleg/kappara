@@ -946,6 +946,8 @@ static int ena_eth_tx(struct ena_dev *d, const void *frame, unsigned len)
 	q->sq_tail++;
 	if (q->sq_tail % q->depth == 0) q->sq_phase ^= 1;
 	w32(d->regs, q->sq_db_off, q->sq_tail);
+	d->nif.opackets++;
+	d->nif.obytes += len;
 
 	ena_tx_drain(d);
 	return 0;
@@ -964,6 +966,8 @@ static void ena_rx_dispatch(struct ena_dev *d,
 			    const uint8_t *frame, unsigned len)
 {
 	if (len < ENA_ETH_HDR_LEN) return;
+	d->nif.ipackets++;
+	d->nif.rbytes += len;
 	const struct ena_ether_hdr *eh = (const struct ena_ether_hdr *)frame;
 	uint16_t et = get_be16((const uint8_t *)&eh->ethertype);
 
