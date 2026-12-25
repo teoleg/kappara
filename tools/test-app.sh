@@ -4,11 +4,14 @@
 #     tools/test-app.sh OUT [MODEL]
 #
 # Builds the app around build/kernel.img, starts it, types commands, and leaves pictures and
-# what kappara wrote in the folder OUT.  Starts it twice: files in /home have to be there again.
+# what kappara wrote in the folder OUT.  Starts it more than once: files in /home have to be there
+# again.  Without MODEL the app has to fetch it, as on a phone.
 set -eu
 out=$1 model=${2:-}
 id=org.kappara.app
 mkdir -p "$out"
+grep -q "$(cat models/smollm2/sha256)" ios/app/ModelDownload.m ||
+    { echo "test-app: the app wants another model than models/smollm2/sha256"; exit 1; }
 
 xcodebuild -version
 # build SDK ARCH: for the simulated iPhone as fast as this Mac can, for the real one unsigned
@@ -45,12 +48,12 @@ if [ -n "$model" ]; then
 	cp -c "$model" "$files/smollm2.model" || cp "$model" "$files/smollm2.model"
 fi
 
-# start NAME WHAT COMMANDS: until kappara has written WHAT, then a picture
+# start NAME SECONDS WHAT COMMANDS [ARGUMENTS]: until kappara has written WHAT, then a picture
 start() {
 	xcrun simctl launch --console --terminate-running-process "$phone" $id \
-	    -log YES -type "$3" > "$out/$1.txt" 2>&1 &
-	for _ in $(seq 90); do
-		grep -aq "$2" "$out/$1.txt" && break
+	    -log YES -type "$4" "${@:5}" > "$out/$1.txt" 2>&1 &
+	for _ in $(seq "$2"); do
+		grep -aq "$3" "$out/$1.txt" && break
 		sleep 1
 	done
 	sleep 2
@@ -58,18 +61,18 @@ start() {
 	# Small, in the log too: whoever can read that sees the picture without a download.
 	sips -Z 1400 -s format jpeg -s formatOptions 60 "$out/$1.png" --out "$out/$1.jpg" > /dev/null
 	echo "picture $1 $(base64 < "$out/$1.jpg" | tr -d '\n')"
-	grep -aq "$2" "$out/$1.txt" ||
-	    { echo "test-app: $1: no '$2'"; tail -30 "$out/$1.txt"; exit 1; }
+	grep -aq "$3" "$out/$1.txt" ||
+	    { echo "test-app: $1: no '$3'"; tail -30 "$out/$1.txt"; exit 1; }
 	! grep -a '^app: ' "$out/$1.txt" || { echo "test-app: $1: see above"; exit 1; }
 }
 
 save="cp /etc/motd /home/kept"
-if [ -n "$model" ]; then
-	start prompt 'wrote [0-9]* in' "$save;uptime;tellme -v how do i delete a folder"
-else
-	start prompt '^up ' "$save;uptime"
+if [ -z "$model" ]; then
+	start fetch 400 '^model: The model is here' "$save" -fetch YES
+	save=uptime
 fi
-start vi 'motd *1:1' "cat /home/kept;vi /etc/motd"
+start prompt 120 'wrote [0-9]* in' "$save;uptime;tellme -v how do i delete a folder"
+start vi 30 'motd *1:1' "cat /home/kept;vi /etc/motd"
 grep -aq '^no soup for you' "$out/vi.txt" || { echo "test-app: /home was lost"; tail -30 "$out/vi.txt"; exit 1; }
 grep -a 'tokens' "$out/prompt.txt" || true
 echo "test-app: PASS"

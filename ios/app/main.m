@@ -4,11 +4,13 @@
  * For tests there are two arguments:
  *
  *   -log YES         what kappara writes goes to stderr too
+ *   -fetch YES       fetch the model without waiting for a finger
  *   -type COMMANDS   type these, `;` between them, each when kappara has been silent for a while
  */
 #import <UIKit/UIKit.h>
 
 #import "Machine.h"
+#import "ModelDownload.h"
 #import "TerminalView.h"
 
 @interface TerminalController : UIViewController <MachineScreen>
@@ -17,6 +19,8 @@
 @implementation TerminalController {
 	Machine        *_machine;
 	TerminalView   *_terminal;
+	ModelDownload  *_model;		/* nil: it is here */
+	UIButton       *_modelButton;
 	NSMutableArray<NSString *> *_toType;
 }
 
@@ -24,15 +28,22 @@
 {
 	[super viewDidLoad];
 	_terminal = [[TerminalView alloc] initWithFrame:self.view.bounds];
-	_terminal.translatesAutoresizingMaskIntoConstraints = NO;
 	self.view.backgroundColor = _terminal.backgroundColor;
-	[self.view addSubview:_terminal];
+	_modelButton = [UIButton buttonWithConfiguration:UIButtonConfiguration.filledButtonConfiguration
+	                                   primaryAction:nil];
+	[_modelButton addTarget:self action:@selector(modelPressed)
+	       forControlEvents:UIControlEventTouchUpInside];
+	_modelButton.hidden = YES;
+	UIStackView *all = [[UIStackView alloc] initWithArrangedSubviews:@[_modelButton, _terminal]];
+	all.axis = UILayoutConstraintAxisVertical;
+	all.translatesAutoresizingMaskIntoConstraints = NO;
+	[self.view addSubview:all];
 	UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
 	[NSLayoutConstraint activateConstraints:@[
-		[_terminal.topAnchor constraintEqualToAnchor:safe.topAnchor],
-		[_terminal.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
-		[_terminal.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
-		[_terminal.bottomAnchor constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor],
+		[all.topAnchor constraintEqualToAnchor:safe.topAnchor],
+		[all.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
+		[all.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
+		[all.bottomAnchor constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor],
 	]];
 
 	NSString *commands = [NSUserDefaults.standardUserDefaults stringForKey:@"type"];
@@ -44,6 +55,47 @@
 	_terminal.typed = ^(NSData *bytes) { [machine type:bytes]; };
 	NSString *wrong = [_machine start];
 	if (wrong) [self say:[@"kappara cannot start: " stringByAppendingString:wrong]];
+	if (_machine.hasModel) return;
+
+	_model = [[ModelDownload alloc] initWithFile:Machine.modelFile];
+	__weak TerminalController *me = self;
+	_model.changed = ^{ [me showModel]; };
+	[self showModel];
+	if ([NSUserDefaults.standardUserDefaults boolForKey:@"fetch"]) [_model start];
+}
+
+- (void)showModel
+{
+	NSString *text = nil;
+	const long have = (long)(_model.have / 1000000), size = (long)(_model.size / 1000000);
+	switch (_model.state) {
+	case ModelMissing:
+		text = @"Get the language model: 0.9 GB, over Wi-Fi";
+		break;
+	case ModelComing:
+		text = [NSString stringWithFormat:@"%ld of %ld MB.  Tap to stop", have, size];
+		break;
+	case ModelChecking:
+		text = @"Checking the model...";
+		break;
+	case ModelHere:
+		text = @"The model is here.  Close kappara and open it again";
+		break;
+	case ModelFailed:
+		text = [NSString stringWithFormat:@"No model: %@  Tap to try again", _model.problem];
+		break;
+	}
+	UIButtonConfiguration *look = _modelButton.configuration;
+	look.title = text;
+	_modelButton.configuration = look;
+	_modelButton.hidden = NO;
+	if (_model.state != ModelComing) fprintf(stderr, "\nmodel: %s\n", text.UTF8String);
+}
+
+- (void)modelPressed
+{
+	if (_model.state == ModelComing) [_model stop];
+	else [_model start];
 }
 
 - (void)viewDidAppear:(BOOL)animated

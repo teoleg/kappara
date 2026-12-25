@@ -3,6 +3,8 @@
  */
 #import "TerminalView.h"
 
+#import "KeyRow.h"
+
 #include "vt.h"
 
 static const int start_cols = 60;		/* that many fit on a phone held upright */
@@ -112,6 +114,7 @@ static bool fits(uint32_t ch)
 @implementation TerminalView {
 	struct vt    *_vt;
 	TerminalPage *_page;
+	KeyRow       *_keys;
 	CGFloat       _size, _sizeBefore;	/* of the letters; 0: not known yet */
 	BOOL          _follow;			/* show the end, unless a finger went elsewhere */
 }
@@ -136,6 +139,9 @@ static void reply(const char *s)
 	_page.contentMode = UIViewContentModeRedraw;
 	_page.userInteractionEnabled = NO;
 	[self addSubview:_page];
+	__weak TerminalView *me = self;
+	_keys = [[KeyRow alloc] initWithKeys:^(NSString *bytes) { [me insertText:bytes]; }
+	                                hide:^{ [me resignFirstResponder]; }];
 	self.backgroundColor = colour(usual_ground);
 	self.alwaysBounceVertical = YES;
 	self.indicatorStyle = UIScrollViewIndicatorStyleWhite;
@@ -229,10 +235,17 @@ static void reply(const char *s)
 
 - (BOOL)canBecomeFirstResponder { return YES; }
 - (BOOL)hasText { return YES; }		/* so that delete always works */
+- (UIView *)inputAccessoryView { return _keys; }
 
 - (void)insertText:(NSString *)text
 {
 	text = [text stringByReplacingOccurrencesOfString:@"\n" withString:@"\r"];
+	if (_keys.control) {
+		/* Ctrl-A is 1, and so on up to Ctrl-_ */
+		unichar c = text.length ? [text characterAtIndex:0] : 0;
+		if (c >= '@' && c < 0x7f) text = [NSString stringWithFormat:@"%C", (unichar)(c & 31)];
+		_keys.control = NO;
+	}
 	NSData *bytes = [text dataUsingEncoding:NSUTF8StringEncoding];
 	if (self.typed && bytes) self.typed(bytes);
 	_follow = YES;

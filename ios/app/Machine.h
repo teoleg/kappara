@@ -16,7 +16,8 @@
 
 @interface Machine : NSObject
 @property (nonatomic, weak) id<MachineScreen> screen;
-@property (nonatomic, readonly) BOOL hasModel;
+@property (nonatomic, readonly) BOOL hasModel;	/* it was there at the start */
++ (NSString *)modelFile;
 - (NSString *)start;				/* nil, or what is wrong */
 - (void)type:(NSData *)bytes;
 @end

@@ -108,7 +108,9 @@ All scores after 133 tokens are the same to the last bit on a PC and on an ARM s
 | `tellme how do i delete a folder` in our emulator | 36 tokens in 0.4 s | 13 tokens in 0.3 s |
 | the same on the owner's iPhone in UTM SE | 36 tokens in 15.8 s | 13 tokens in 8.2 s |
 
-An Apple chip is still to be measured, on the owner's iPhone: GitHub never had a free Mac with one.
+On an Apple M1, a virtual one with 3 CPUs at GitHub, the scores are the same too.  The model alone reads
+31 tokens/s there and writes 19, and `tellme` needs 0.9 s and 0.6 s in our emulator.  The owner's iPhone
+is still to be measured.
 
 ## What the owner does, for step 4
 
@@ -144,14 +146,22 @@ before.
 - **`TerminalView.m`** draws that screen and takes the keys.  60 columns fit on a phone held upright, as in
   UTM; two fingers change the size.
 - **`Machine.m`** starts the emulator with 4 CPUs and 256 MB, and connects its serial port.
+- **`KeyRow.m`** is the row of keys above the keyboard: Esc, Ctrl, Tab, arrows, `|`, `/`, and one that hides
+  the keyboard.  Ctrl holds for the next letter.
+- **`ModelDownload.m`** fetches the model, after a tap on the button that is shown while there is none.
+  iOS does the download, over Wi-Fi only, also when the app is not on the screen.  The file is
+  kept only when its SHA-256 is right.
 - **`main.m`** is the rest.
 
 The app's folder, which the Files app shows, has `home.img`, the disk with `/home`, made at the
-first start, and `smollm2.model` if somebody put it there.  Without the model `tellme` only finds
-and does not answer in its own words.
+first start, and `smollm2.model`.  kappara sees a new model after the app was closed and opened
+again.  Without the model `tellme` only finds and does not answer in its own words.
 
-`tools/test-app.sh OUT MODEL` builds the app on a Mac, starts it twice in the simulated iPhone, types
-commands, and leaves pictures in `OUT`.  It also builds the app for a real iPhone, unsigned.  GitHub
+The model is a file of its own in the release `phone`.  GitHub takes it out of the UTM bundle when
+`models/smollm2/sha256` changes (jobs `model` and `publish-model`).  The app has the same number in it.
+
+`tools/test-app.sh OUT` builds the app on a Mac, starts it in the simulated iPhone, lets it fetch the
+model, types commands, and leaves pictures in `OUT`.  It also builds the app for a real iPhone, unsigned.  GitHub
 runs it for each push on an Intel Mac (job `app-on-mac`) and keeps the pictures for 14 days.
 
 ### Sending it to the phone

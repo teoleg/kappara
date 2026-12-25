@@ -131,10 +131,64 @@ jobs:
             build/emu-speed.elf
           retention-days: 1
 
+  # The big model alone, for the app to fetch: taken out of the published phone bundle when
+  # models/smollm2/sha256 is not the one of the published file.  Two jobs, as for `phone`: the
+  # one that can write to the repo runs no code from it.
+  model:
+    if: github.event_name == 'push' && github.ref_name == 'claude/custom-os-build-kUWVJ'
+    runs-on: ubuntu-latest
+    outputs:
+      wanted: ${{ steps.model.outputs.wanted }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get it if there is a new one
+        id: model
+        run: |
+          at="https://github.com/$GITHUB_REPOSITORY/releases/download/phone"
+          old=$(curl -fsSL --retry 3 "$at/smollm2.sha256" || echo none)
+          [ "$old" != "$(cat models/smollm2/sha256)" ] || exit 0
+          mkdir -p build/model
+          curl -fL --retry 5 --no-progress-meter -o build/phone.zip "$at/kappara.utm.zip"
+          python3 tools/join-model.py --out build/phone.zip build/model/smollm2.model
+          echo "$(cat models/smollm2/sha256)  build/model/smollm2.model" | sha256sum -c
+          cp models/smollm2/sha256 build/model/smollm2.sha256
+          cp models/smollm2/LICENSE build/model/smollm2.LICENSE
+          echo "wanted=yes" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.model.outputs.wanted == 'yes'
+        with:
+          name: model
+          path: build/model
+          compression-level: 0
+          retention-days: 1
+
+  publish-model:
+    needs: model
+    if: needs.model.outputs.wanted == 'yes'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: phone-release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: model
+
+      - name: Publish
+        run: |
+          gh release upload phone smollm2.model smollm2.LICENSE --clobber
+          gh release upload phone smollm2.sha256 --clobber
+
   # The app in the simulated iPhone, with pictures.  GitHub has few Macs with an Apple chip:
   # jobs for them were dropped after 15 minutes in the queue.  An Intel Mac builds the same app.
   app-on-mac:
-    needs: emulator-on-arm
+    needs: [emulator-on-arm, publish-model]
+    if: ${{ !cancelled() && needs.emulator-on-arm.result == 'success' && needs.publish-model.result != 'failure' }}
     runs-on: macos-15-intel
     timeout-minutes: 40
     steps:
@@ -145,18 +199,11 @@ jobs:
           name: kernel-for-mac
           path: build
 
-      - name: Get the model
-        run: |
-          curl -fL --retry 5 --no-progress-meter -o build/phone.zip \
-            "https://github.com/$GITHUB_REPOSITORY/releases/download/phone/kappara.utm.zip"
-          python3 tools/join-model.py --out build/phone.zip build/smollm2.model
-          rm build/phone.zip
-
       - name: The app
         run: |
           ls -d /Applications/Xcode*.app
           sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
-          tools/test-app.sh build/pictures build/smollm2.model
+          tools/test-app.sh build/pictures
 
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
@@ -169,6 +216,9 @@ jobs:
   testflight:
     needs: [build-and-test, emulator-on-arm, app-on-mac]
     if: >-
+      !cancelled() &&
+      needs.build-and-test.result == 'success' &&
+      needs.app-on-mac.result == 'success' &&
       needs.emulator-on-arm.outputs.send == 'yes' &&
       github.event_name == 'push' &&
       github.ref_name == 'claude/custom-os-build-kUWVJ'

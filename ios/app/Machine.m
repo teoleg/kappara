@@ -60,12 +60,18 @@ static BOOL have_disk(const char *path)
 
 @implementation Machine
 
+static NSString *in_folder(NSString *name)
+{
+	return [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)
+		.firstObject stringByAppendingPathComponent:name];
+}
+
++ (NSString *)modelFile { return in_folder(@"smollm2.model"); }
+
 - (NSString *)start
 {
-	NSString *folder = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,
-	                                                       NSUserDomainMask, YES).firstObject;
-	NSString *disk   = [folder stringByAppendingPathComponent:@"home.img"];
-	NSString *model  = [folder stringByAppendingPathComponent:@"smollm2.model"];
+	NSString *disk   = in_folder(@"home.img");
+	NSString *model  = Machine.modelFile;
 	NSString *kernel = [NSBundle.mainBundle pathForResource:@"kernel" ofType:@"img"];
 	if (!kernel) return @"the kernel is not in the app";
 	if (!have_disk(disk.fileSystemRepresentation)) return @"there is no space for the disk";
