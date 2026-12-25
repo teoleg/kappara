@@ -6,7 +6,8 @@
  *   -log YES         what kappara writes goes to stderr too
  *   -fetch YES       fetch the model without waiting for a finger
  *   -type COMMANDS   type these, `;` between them, each when kappara has been silent for a while.
- *                    @restart and @dashboard are not typed but do what the buttons do
+ *                    @restart and @dashboard are not typed but do what the buttons do;
+ *                    @look opens the dashboard for 3 seconds
  */
 #import <UIKit/UIKit.h>
 
@@ -165,8 +166,20 @@
 	[_toType removeObjectAtIndex:0];
 	if ([next isEqualToString:@"@restart"]) return [_machine restart];
 	if ([next isEqualToString:@"@dashboard"]) return [self dashboard];
+	if ([next isEqualToString:@"@look"]) {
+		[self dashboard];
+		return [self performSelector:@selector(closeDashboard) withObject:nil afterDelay:3];
+	}
 	next = [next stringByAppendingString:@"\r"];
 	[_machine type:[next dataUsingEncoding:NSUTF8StringEncoding]];
+}
+
+- (void)closeDashboard
+{
+	[self dismissViewControllerAnimated:YES completion:^{
+		fputs("\nlooked\n", stderr);
+		if (self->_toType.count) [self typeNext];
+	}];
 }
 
 - (void)machineStopped

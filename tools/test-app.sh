@@ -57,6 +57,9 @@ start() {
 		grep -aq "$3" "$out/$1.txt" && break
 		sleep 1
 	done
+	# Not there in time: is the app stuck, and where?
+	grep -aq "$3" "$out/$1.txt" || sample kappara 2 2>/dev/null |
+	    grep -A60 'com.apple.main-thread' | cut -c1-200 | head -60 || true
 	sleep 2
 	xcrun simctl io "$phone" screenshot "$out/$1.png" > /dev/null 2>&1
 	# Small, in the log too: whoever can read that sees the picture without a download.
@@ -77,6 +80,10 @@ start prompt 120 'wrote [0-9]* in' "$save;uptime;tellme -v how do i delete a fol
 start dashboard 60 '^dashboard: 4 cores' "@restart;tellme how do i delete a folder;spawn;@dashboard"
 [ "$(grep -ac 'pages free' "$out/dashboard.txt")" = 2 ] ||
     { echo "test-app: no restart"; tail -30 "$out/dashboard.txt"; exit 1; }
+# Opening the dashboard again and again: its layout depends on the numbers, and once it never ended.
+looks=$(printf '@look;%.0s' $(seq 12))
+start looks 120 '^last' "@restart;${looks}uptime;touch /home/last;ls /home"
+[ "$(grep -ac '^looked' "$out/looks.txt")" = 12 ] || { echo "test-app: looks"; exit 1; }
 # The network: a name, this Mac's own address, and a server on it.
 python3 tools/echo-server.py 7007 & echo=$!
 start net 60 '^HELLO' "ping $(ipconfig getifaddr en0) 2;host github.com;tcpconnect 10.0.2.2 7007;hello"
