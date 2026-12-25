@@ -99,6 +99,17 @@ own.  The file is mapped, so its 0.9 GB are not kappara's memory, and kappara ru
 What the model keeps while it reads takes 100 MB, so there is one of that.  Each program has a text of
 its own, and when another one has a turn, its text is read again.  `make smoke-emu-model` tests that.
 
+All scores after 133 tokens are the same to the last bit on a PC and on an ARM server, GitHub's
+`ubuntu-24.04-arm` with a Neoverse N2.  That one computes this fast, December 2026:
+
+| | Reading | Writing |
+|---|---|---|
+| the model alone (`make model-check`) | 98 tokens/s | 45 tokens/s |
+| `tellme how do i delete a folder` in our emulator | 36 tokens in 0.4 s | 13 tokens in 0.3 s |
+| the same on the owner's iPhone in UTM SE | 36 tokens in 15.8 s | 13 tokens in 8.2 s |
+
+An Apple chip is still to be measured: GitHub had no free Mac.
+
 ## What the owner does, for step 4
 
 1. In App Store Connect: accept new agreements, and add the app with a name and a bundle ID.
