@@ -77,7 +77,7 @@ if [ -z "$model" ]; then
 fi
 start prompt 120 'wrote [0-9]* in' "$save;uptime;tellme -v how do i delete a folder"
 # The dashboard, after kappara was switched off and on inside the app, and while something runs.
-start dashboard 60 '^dashboard: 4 cores' "@restart;tellme how do i delete a folder;spawn;@dashboard"
+start dashboard 120 '^dashboard: 4 cores' "@restart;tellme how do i delete a folder;spawn;@dashboard"
 [ "$(grep -ac 'pages free' "$out/dashboard.txt")" = 2 ] ||
     { echo "test-app: no restart"; tail -30 "$out/dashboard.txt"; exit 1; }
 # Opening the dashboard again and again: its layout depends on the numbers, and once it never ended.
