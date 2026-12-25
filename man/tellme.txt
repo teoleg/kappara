@@ -10,7 +10,7 @@ another answer. I look in the manual, in
 the documents and source comments of kappara, and in /proc.
 
 I am an AI, but a small one, and I run on this machine. First I search the
-manual for the text that fits your question. Then a language model with 1.7
-billion weights answers from that text in its own words. I am not a person or a
-chatbot.
+manual for the text that fits your question. Then a language model, SmolLM2 with
+1.7 billion weights, answers from that text in its own words. I am not a person or
+a chatbot.
 ? ai robot chatbot human person model models intelligent intelligence smart think thinking alive real chatgpt gpt llm neural claude siri machine learning

@@ -1,4 +1,8 @@
 phone - kappara on an iPhone
 
-kappara runs inside the UTM app as a machine of its own. It cannot see the
-phone: not its battery, photos, contacts, camera or location.
+kappara runs on the phone as an app of its own, or inside the UTM app. Either way
+it is a machine of its own, and it cannot see the phone: not its battery, photos,
+contacts, camera or location.
+
+In its own app the language model is a file beside kappara, and the phone's chip
+computes it directly. The app has no network yet.

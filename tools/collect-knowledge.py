@@ -60,8 +60,10 @@ def document(path):
             for p in passages(text):
                 yield f'{path}, {heads[-1] if heads else ""}', ' - '.join(heads[-2:]), p
 
-    for line in open(path, encoding='utf-8'):
-        line = line.rstrip('\n')
+    lines = open(path, encoding='utf-8').read().split('\n')
+    if lines[0] == '---':       # an ADR starts with data for programs: id, paths
+        del lines[:lines.index('---', 1) + 1]
+    for line in lines:
         head = re.match(r'(#+) (.*)', line)
         if line.lstrip().startswith('```'):
             code = not code

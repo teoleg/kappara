@@ -1,6 +1,6 @@
 # Plan: kappara as an iPhone app
 
-Status: accepted, steps 1 to 3 are done, step 4 is being done.  The two choices that are hard to take back
+Status: accepted, steps 1 to 4 are done, step 5 is being built.  The two choices that are hard to take back
 are in [ADR-0007](adr/0007-own-emulator-and-ai-device.md).
 
 ## Why
@@ -109,8 +109,10 @@ All scores after 133 tokens are the same to the last bit on a PC and on an ARM s
 | the same on the owner's iPhone in UTM SE | 36 tokens in 15.8 s | 13 tokens in 8.2 s |
 
 On an Apple M1, a virtual one with 3 CPUs at GitHub, the scores are the same too.  The model alone reads
-31 tokens/s there and writes 19, and `tellme` needs 0.9 s and 0.6 s in our emulator.  The owner's iPhone
-is still to be measured.
+31 tokens/s there and writes 19, and `tellme` needs 0.9 s and 0.6 s in our emulator.
+
+**On the owner's iPhone** the app reads 35 tokens in 1.2 s and writes 13 in 0.5 s: 1.7 s where UTM SE
+needs 24.
 
 ## What the owner does, for step 4
 
