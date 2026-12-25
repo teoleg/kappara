@@ -13,6 +13,7 @@
  *   mmu.c      page tables, TLB, exceptions
  *   devices.c  interrupt controller, timer, serial port, disk, power switch, and the
  *              line on which one can ask kappara how it is
+ *   net.c      the network behind the card: a router that uses the host's sockets
  *   model.c    the language model, computed by the host
  *   boot.c     putting the machine together
  *   main.c     the program for a PC
@@ -147,6 +148,7 @@ struct machine {
 	pthread_cond_t  busy;		/* a CPU left WFI: the ticker has work */
 	int             stop;		/* atomic; the machine is switched off, */
 	int             again;		/* and wants to be switched on again */
+	int             net;		/* it has a network card */
 	int             verbose;
 };
 extern struct machine machine;
@@ -195,6 +197,7 @@ static inline const void *rom_at(uint64_t pa)
 struct machine_parts {
 	unsigned    cpus, megabytes;
 	const char *kernel, *disk, *model;	/* files; NULL: without the last two */
+	int         net;		/* 1: with a network, see net.c */
 };
 const char *machine_new(const struct machine_parts *p);	/* NULL, or what is wrong */
 void        machine_run(void);			/* until it is switched off */

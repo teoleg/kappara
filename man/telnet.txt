@@ -3,5 +3,5 @@ telnet - log in from another computer
 A telnet server on port 23 gives a shell to another computer. There is no SSH
 and no encryption.
 
-On the phone nothing outside can connect to kappara, because UTM forwards no
-ports to it. Connections out of it work.
+On the phone nothing outside can connect to kappara, because neither its app nor
+UTM forwards ports to it. Connections out of it work.

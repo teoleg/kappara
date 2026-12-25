@@ -6,9 +6,9 @@
 A small SVR4-flavored Unix-like operating system for AArch64, with [AI that runs
 on it and knows it](#ai-inside-the-operating-system).  It runs
 
-- **on an iPhone**, in the free UTM SE app, which is where it is used today:
-  every tested build is published ready to install, with a disk for `/home`
-  (`docs/PHONE.md`);
+- **on an iPhone**, which is where it is used today: as an app of its own, with a
+  dashboard and the model on the phone's chip (`docs/APP.md`), or in the free UTM SE
+  app (`docs/PHONE.md`);
 - **in QEMU** `virt` (`qemu-system-aarch64 -M virt,gic-version=3 -cpu
   cortex-a72`), for development;
 - **on AWS Graviton**.  The image from `make ami` has booted real

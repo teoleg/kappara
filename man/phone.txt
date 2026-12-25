@@ -5,7 +5,11 @@ it is a machine of its own, and it cannot see the phone: not its battery, photos
 contacts, camera or location.
 
 In its own app the language model is a file beside kappara, and the phone's chip
-computes it directly. The app has no network yet.
+computes it directly.
+
+The app has a network: programs in kappara reach the internet over the phone's Wi-Fi
+or mobile network, with ping, host and tcpconnect. Other machines cannot open a
+connection to kappara on a phone, so telnet and FTP into kappara do not work there.
 
 The button Dashboard above the terminal shows the load, the memory, the programs
 and the speed of the model, and can restart kappara.

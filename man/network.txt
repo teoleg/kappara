@@ -3,8 +3,8 @@ network - how the network is built
 The network is kappara's own TCP/IP stack, IP version 4 only, no IPv6. TCP,
 UDP, ICMP and ARP are STREAMS modules.
 
-There is no wifi here. The network card is a virtual one, eth0, and UTM passes
-its traffic to the phone's own connection.
+There is no wifi here. The network card is a virtual one, eth0, and the app
+(kappara's own or UTM) passes its traffic to the phone's own connection.
 
 How it works
 

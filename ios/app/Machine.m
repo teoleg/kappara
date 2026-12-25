@@ -91,7 +91,7 @@ static NSString *in_folder(NSString *name)
 	copy_to_log   = [NSUserDefaults.standardUserDefaults boolForKey:@"log"];
 	serial_output = output;
 	const struct machine_parts parts = {
-		.cpus = 4, .megabytes = 256,
+		.cpus = 4, .megabytes = 256, .net = 1,
 		.kernel = kernel.fileSystemRepresentation,
 		.disk   = disk.fileSystemRepresentation,
 		.model  = _hasModel ? model.fileSystemRepresentation : NULL,

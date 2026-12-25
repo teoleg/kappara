@@ -624,12 +624,12 @@ EMU_CFLAGS := -O2 -g -Wall -Wextra -Werror -std=gnu11 -fno-strict-aliasing -fno-
 
 .PHONY: emu run-emu smoke-emu emu-speed
 emu: $(EMU)
-$(EMU): $(EMU_SRC) ios/emu/emu.h ios/emu/elf.h cmd/bigmodel.h cmd/maths.h include/kappara/io/model_req.h
+$(EMU): $(EMU_SRC) ios/emu/emu.h ios/emu/elf.h ios/emu/net.h cmd/bigmodel.h cmd/maths.h include/kappara/io/model_req.h
 	@mkdir -p $(@D)
 	$(EMUCC) $(EMU_CFLAGS) -o $@ $(EMU_SRC) -lm -lpthread
 
 run-emu: $(EMU) $(KERNEL)
-	$(EMU) -smp $(SMP) $(KERNEL)
+	$(EMU) -smp $(SMP) -net $(KERNEL)
 
 $(BUILD)/emu-speed.elf: ios/emu/test/speed.c
 	@mkdir -p $(@D)
@@ -655,9 +655,16 @@ check-status: $(EMU) $(KERNEL)
 	@$(EMUCC) $(EMU_CFLAGS) -o $(BUILD)/test-status tools/test-status.c ios/app/status.c \
 	    $(filter-out %/main.c,$(EMU_SRC)) -lm -lpthread && timeout 60 $(BUILD)/test-status $(KERNEL)
 
+# The network of the emulator, against Linux's TCP.  Root, to make a network card.
+.PHONY: smoke-net
+smoke-net:
+	@mkdir -p $(BUILD)
+	@$(EMUCC) $(EMU_CFLAGS) -o $(BUILD)/test-net tools/test-net.c ios/emu/net.c -lpthread
+	@$$([ $$(id -u) = 0 ] || echo sudo -n) timeout 100 $(BUILD)/test-net
+
 # Single instructions against QEMU; then kappara itself, with one and four CPUs.
-smoke-emu: $(EMU) $(KERNEL) check-vt check-status
-	@echo "==> the iPhone app's emulator: instructions as in QEMU, test all, tellme, a disk"; \
+smoke-emu: $(EMU) $(KERNEL) check-vt check-status smoke-net
+	@echo "==> the iPhone app's emulator: instructions as in QEMU, test all, tellme, a disk, the network"; \
 	 D=$$(mktemp -d); trap "rm -rf $$D" EXIT; truncate -s 64M $$D/home; \
 	 python3 tools/test-emulator.py $(EMU) --count 150 > $$D/instructions 2>&1 & ISA=$$!; \
 	 boot() { ( sleep 3; while read -r t c; do echo "$$c"; sleep $$t; done; echo halt; sleep 1 ) \
@@ -666,7 +673,10 @@ smoke-emu: $(EMU) $(KERNEL) check-vt check-status
 	 ( printf '18 test all\n6 tellme what schules this os uses\n' | ARGS="" boot > $$D/one ) & B=$$!; \
 	 ( echo "1 cp /etc/motd /home/m2" | ARGS="-disk $$D/home" boot > $$D/disk1; \
 	   echo "1 ls /home" | ARGS="-disk $$D/home" boot > $$D/disk2 ) & C=$$!; \
-	 wait $$A $$B $$C; \
+	 python3 tools/echo-server.py 7007 & E=$$!; \
+	 ( printf '2 ping 10.0.2.2 2\n1 host localhost\n2 tcpconnect 10.0.2.2 7007\n2 hello\n' \
+	     | ARGS="-net" boot > $$D/net ) & F=$$!; \
+	 wait $$A $$B $$C $$F; kill $$E 2>/dev/null; \
 	 wait $$ISA || { echo "smoke-emu: differs from QEMU"; cat $$D/instructions; head -3 /proc/cpuinfo | tail -1; $(QEMU) --version | head -1; exit 1; }; \
 	 grep instructions: $$D/instructions; \
 	 for f in one four; do grep -q '^test: 20 passed, 0 failed' $$D/$$f \
@@ -674,6 +684,8 @@ smoke-emu: $(EMU) $(KERNEL) check-vt check-status
 	 grep -q 'preemptive, with 64 priorities' $$D/one \
 	     || { echo "smoke-emu: tellme"; tail $$D/one; exit 1; }; \
 	 grep -q '^m2' $$D/disk2 || { echo "smoke-emu: disk"; tail $$D/disk1 $$D/disk2; exit 1; }; \
+	 grep -q '^2 transmitted, 2 received' $$D/net && grep -q '^127.0.0.1' $$D/net \
+	     && grep -q '^HELLO' $$D/net || { echo "smoke-emu: network"; tail -30 $$D/net; exit 1; }; \
 	 echo "==> smoke-emu PASS"
 
 # The big model as a device of our emulator (ADR-0007).

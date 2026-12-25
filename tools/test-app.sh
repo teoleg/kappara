@@ -77,6 +77,12 @@ start prompt 120 'wrote [0-9]* in' "$save;uptime;tellme -v how do i delete a fol
 start dashboard 60 '^dashboard: 4 cores' "@restart;tellme how do i delete a folder;spawn;@dashboard"
 [ "$(grep -ac 'pages free' "$out/dashboard.txt")" = 2 ] ||
     { echo "test-app: no restart"; tail -30 "$out/dashboard.txt"; exit 1; }
+# The network: a name, this Mac's own address, and a server on it.
+python3 tools/echo-server.py 7007 & echo=$!
+start net 60 '^HELLO' "ping $(ipconfig getifaddr en0) 2;host github.com;tcpconnect 10.0.2.2 7007;hello"
+kill $echo
+grep -aq '^2 transmitted, 2 received' "$out/net.txt" && grep -aqE '^([0-9]+[.]){3}[0-9]+.?$' "$out/net.txt" ||
+    { echo "test-app: network"; tail -30 "$out/net.txt"; exit 1; }
 start vi 30 'motd *1:1' "cat /home/kept;vi /etc/motd"
 grep -aq '^no soup for you' "$out/vi.txt" || { echo "test-app: /home was lost"; tail -30 "$out/vi.txt"; exit 1; }
 grep -a 'tokens' "$out/prompt.txt" || true

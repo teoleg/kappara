@@ -1,7 +1,6 @@
 # Plan: kappara as an iPhone app
 
-Status: accepted, steps 1 to 4 and 6 are done, of step 5 the network is missing.  The two choices that are hard to take back
-are in [ADR-0007](adr/0007-own-emulator-and-ai-device.md).
+Status: accepted, all steps are done.  The two choices that are hard to take back are in [ADR-0007](adr/0007-own-emulator-and-ai-device.md).
 
 ## Why
 
@@ -61,7 +60,7 @@ Until step 4 no Apple account is needed, and at no point a Mac: GitHub builds, s
 
 ## The emulator
 
-`ios/emu/`, about 4,000 lines of C.  `make run-emu` starts kappara in it on a PC.
+`ios/emu/`, about 5,100 lines of C.  `make run-emu` starts kappara in it on a PC.
 
 It cannot translate kappara's instructions into the host's, as QEMU does on a PC, because iOS does
 not let an app make machine code.  It decodes each instruction once, into a small record with a
@@ -70,7 +69,8 @@ A comparison and the branch after it are one record.  `emu.h` and `cpu.c` explai
 
 - **Its CPU** is a Cortex-A72 with SDOT, without SVE, AES, SHA and half-precision arithmetic.
 - **One to four CPUs**, each a thread of the host.  They sleep when kappara has nothing to do.
-- **Devices** at the addresses of QEMU's `virt`: interrupt controller, timer, serial port, disk.
+- **Devices** at the addresses of QEMU's `virt`: interrupt controller, timer, serial port, disk,
+  network card.
 - **A line to ask kappara how it is**, a virtio console: `monitor_ask()` gets a file of `/proc` over it
   (`ARCHITECTURE.md`, "The monitor").  Ctrl-A s shows what comes.
 - **Off and on.**  `machine_free()` after `machine_run()` leaves nothing, so the app can start kappara again.
@@ -93,6 +93,32 @@ difference.  About 1 in 200 is missing in ours, and kappara uses none of these.
 | vectors        | 112  | 150                            |
 
 UTM SE runs only on Apple's devices, so the comparison with it has to wait for step 4.
+
+## The network
+
+The boundary is the Ethernet cable.  On kappara's side everything is kappara's own, as on any other
+machine: the driver of the card, ARP, IP, UDP, TCP, and the programs, which know nothing of a phone.
+On the other side `ios/emu/net.c` plays a router, because an app gets no raw network from iOS, only
+sockets:
+
+| Address | What |
+|---|---|
+| 10.0.2.15 | kappara; `dhcpagent` gets it from the router |
+| 10.0.2.2 | the router; its ports are those of the phone itself |
+| 10.0.2.3 | the name server, which asks iOS |
+
+These are the addresses that QEMU and UTM use.  Each connection of kappara ends at the router and
+gets a socket of the phone, so it works over Wi-Fi, mobile network and VPN alike.  Two TCP connections
+follow one another: kappara's own to the router, and the phone's to the other machine.
+
+- **Only kappara opens connections.**  `telnet` and FTP into kappara do not work on a phone, in
+  UTM neither.
+- `ping` works for addresses with four numbers, not in a network that has only IPv6.
+- When the app is in the background, iOS stops it.  Connections may be broken when it comes back.
+- iOS asks once whether kappara may look for machines in the local network.
+
+`make smoke-net` lets Linux take kappara's place at the cable: another TCP than ours, with much data,
+slow readers, lost packets and garbage.  `make smoke-emu` then tests it with kappara.
 
 ## The model as a device
 

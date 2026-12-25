@@ -1,0 +1,824 @@
+/*
+ * ios/emu/net.c -- the network behind kappara's card
+ * ==================================================
+ *
+ * An iPhone app gets no raw network, only sockets.  So this plays a small network with a router,
+ * laid out like the one in QEMU:
+ *
+ *   10.0.2.15   kappara, from our DHCP server
+ *   10.0.2.2    the router; its ports are those of the host itself
+ *   10.0.2.3    a name server, which asks the host
+ *
+ * Each connection of kappara ends here and gets a socket of the host.  For TCP that makes this
+ * the other end: it confirms what kappara sent once it has a place in a buffer, and keeps what it
+ * sent to kappara until that is confirmed.  Only kappara can open connections, not anyone outside.
+ *
+ * One thread does everything.  net_send(), called by the CPUs, only puts a packet into a queue.
+ */
+
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "net.h"
+
+#define NET		0x0a000200u
+#define ROUTER		(NET + 2)
+#define NAMES		(NET + 3)
+#define KAPPARA		(NET + 15)
+#define MTU		1500
+#define FRAME		(14 + MTU)
+#define QUEUE		256
+#define TCPS		64
+#define FLOWS		64		/* UDP and ping */
+#define BUFFER		65536u		/* a power of two */
+#define MSS		(MTU - 40)
+
+static const uint8_t router_mac[6] = { 0x52, 0x55, 10, 0, 2, 2 };
+static uint8_t kappara_mac[6];		/* learned from what it sends */
+
+/* ---- from the CPUs to our thread ------------------------------------- */
+
+static struct { uint16_t n; uint8_t b[FRAME]; } queue[QUEUE];
+static unsigned  q_head, q_tail;
+static pthread_mutex_t q_lock = PTHREAD_MUTEX_INITIALIZER;
+static int       bell[2] = { -1, -1 };	/* a byte: look at the queue */
+static int       stop;
+static pthread_t thread;
+
+static void ring(void)
+{
+	if (write(bell[1], "", 1) < 0) { }	/* full: it will wake up anyway */
+}
+
+void net_send(const uint8_t *frame, size_t n)
+{
+	pthread_mutex_lock(&q_lock);
+	bool room = n >= 14 && n <= FRAME && q_tail - q_head < QUEUE;
+	if (room) {
+		memcpy(queue[q_tail % QUEUE].b, frame, n);
+		queue[q_tail % QUEUE].n = (uint16_t)n;
+		q_tail++;
+	}
+	pthread_mutex_unlock(&q_lock);
+	if (room) ring();
+}
+
+/* ---- numbers in packets ----------------------------------------------- */
+
+static uint16_t get16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
+static uint32_t get32(const uint8_t *p) { return (uint32_t)get16(p) << 16 | get16(p + 2); }
+static void put16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
+static void put32(uint8_t *p, uint32_t v) { put16(p, v >> 16); put16(p + 2, v); }
+
+static uint32_t sum(uint32_t s, const uint8_t *p, size_t n)
+{
+	for (; n > 1; n -= 2, p += 2) s += get16(p);
+	if (n) s += (uint32_t)p[0] << 8;
+	return s;
+}
+
+static uint16_t checksum(uint32_t s)
+{
+	while (s >> 16) s = (s & 0xffff) + (s >> 16);
+	return (uint16_t)~s;
+}
+
+static int64_t now_ms(void)
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+/* A packet to kappara.  The caller has left 34 bytes in front of the n bytes at p + 34 and
+ * has filled those in, but for the checksum at `at` if that is not 0. */
+static bool send_ip(uint8_t *p, unsigned protocol, uint32_t from, uint32_t to, size_t n, size_t at)
+{
+	static uint16_t id;
+	uint8_t *ip = p + 14, *data = ip + 20;
+	memcpy(p, kappara_mac, 6);
+	memcpy(p + 6, router_mac, 6);
+	put16(p + 12, 0x0800);
+	memset(ip, 0, 20);
+	ip[0] = 0x45;
+	put16(ip + 2, (uint32_t)n + 20);
+	put16(ip + 4, __atomic_fetch_add(&id, 1, __ATOMIC_RELAXED));	/* name threads too */
+	ip[8] = 64;
+	ip[9] = (uint8_t)protocol;
+	put32(ip + 12, from);
+	put32(ip + 16, to);
+	put16(ip + 10, checksum(sum(0, ip, 20)));
+	if (at) {
+		put16(data + at, 0);
+		uint32_t s = protocol == IPPROTO_ICMP ? 0 : sum(protocol + (uint32_t)n, ip + 12, 8);
+		uint16_t c = checksum(sum(s, data, n));
+		put16(data + at, protocol == IPPROTO_UDP && !c ? 0xffff : c);
+	}
+	return net_receive(p, 34 + n);
+}
+
+static bool send_udp(uint8_t *p, uint32_t from, unsigned sport, uint32_t to, unsigned dport, size_t n)
+{
+	uint8_t *u = p + 34;
+	put16(u, sport);
+	put16(u + 2, dport);
+	put16(u + 4, (uint32_t)n + 8);
+	return send_ip(p, IPPROTO_UDP, from, to, n + 8, 6);
+}
+
+/* ---- sockets of the host ------------------------------------------------ */
+
+static void no_waiting(int fd)
+{
+	fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+	fcntl(fd, F_SETFD, FD_CLOEXEC);
+#ifdef SO_NOSIGPIPE
+	int on = 1;
+	setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+#endif
+}
+
+/* A socket that is connected to ip:port, or for TCP is on the way.  -1: no. */
+static int dial(int type, int protocol, uint32_t ip, unsigned port)
+{
+	/* getaddrinfo, because some mobile networks have only IPv6: there iOS makes an IPv6
+	 * address of this one that leads to the same machine. */
+	char host[16], service[8];
+	struct addrinfo want = { .ai_family = AF_UNSPEC, .ai_socktype = type }, *a;
+	if (ip == ROUTER) ip = INADDR_LOOPBACK;
+	snprintf(host, sizeof host, "%u.%u.%u.%u", ip >> 24, ip >> 16 & 255, ip >> 8 & 255, ip & 255);
+	snprintf(service, sizeof service, "%u", port);
+#ifdef AI_DEFAULT
+	want.ai_flags = AI_DEFAULT;
+#endif
+	if (protocol == IPPROTO_ICMP) want.ai_family = AF_INET;
+	if (getaddrinfo(host, service, &want, &a)) return -1;
+	int fd = socket(a->ai_family, type, protocol);
+	if (fd >= 0) {
+		no_waiting(fd);
+		if (connect(fd, a->ai_addr, a->ai_addrlen) < 0 && errno != EINPROGRESS) {
+			close(fd);
+			fd = -1;
+		}
+	}
+	freeaddrinfo(a);
+	return fd;
+}
+
+/* Somewhere that kappara may send to: a single machine that is not in our small network. */
+static bool outside(uint32_t ip)
+{
+	return ip == ROUTER || ((ip & ~255u) != NET && ip >> 24 && ip >> 24 != 127 && ip >> 28 < 14);
+}
+
+/* ---- ARP and DHCP --------------------------------------------------------- */
+
+static void arp(const uint8_t *p, size_t n)
+{
+	uint8_t r[14 + 28];
+	const uint32_t wanted = n < sizeof r ? 0 : get32(p + 38);
+	if (n < sizeof r || get16(p + 20) != 1 || (wanted != ROUTER && wanted != NAMES)) return;
+	memcpy(r, p + 6, 6);
+	memcpy(r + 6, router_mac, 6);
+	memcpy(r + 12, p + 12, 8);		/* the same kinds of addresses */
+	put16(r + 20, 2);
+	memcpy(r + 22, router_mac, 6);
+	put32(r + 28, wanted);
+	memcpy(r + 32, p + 22, 10);		/* back to whoever asked */
+	net_receive(r, sizeof r);
+}
+
+static void dhcp(const uint8_t *q, size_t n)
+{
+	uint8_t p[42 + 300] = { 0 }, *r = p + 42;
+	int kind = 0;
+	if (n < 240 || q[0] != 1 || get32(q + 236) != 0x63825363) return;
+	for (size_t i = 240; i + 2 < n && q[i] != 255; i += q[i] ? 2u + q[i + 1] : 1)
+		if (q[i] == 53) kind = q[i + 2];
+	if (kind != 1 && kind != 3) return;	/* DISCOVER, REQUEST */
+	memcpy(r, q, 28 + 16);			/* the number and who asks */
+	r[0] = 2;
+	put32(r + 16, KAPPARA);
+	put32(r + 20, ROUTER);
+	put32(r + 236, 0x63825363);
+	const uint8_t options[] = {
+		53, 1, kind == 1 ? 2 : 5,	/* OFFER, ACK */
+		54, 4, 10, 0, 2, 2,		/* the server */
+		51, 4, 0, 1, 0x51, 0x80,	/* for a day */
+		1, 4, 255, 255, 255, 0,
+		3, 4, 10, 0, 2, 2,
+		6, 4, 10, 0, 2, 3,
+		255,
+	};
+	memcpy(r + 240, options, sizeof options);
+	send_udp(p, ROUTER, 67, 0xffffffff, 68, 300);
+}
+
+/* ---- names ------------------------------------------------------------------ */
+
+/* The host knows how to find a name: by Wi-Fi, mobile network or VPN.  It may take a while, so
+ * each question has a thread. */
+struct question {
+	uint32_t from, to;
+	uint16_t port, n;
+	uint8_t  q[512];
+};
+static int asking;			/* atomic: how many threads */
+
+/* The name at p as text.  Returns the first byte after it, or 0. */
+static size_t read_name(const struct question *a, size_t p, char *text, size_t room)
+{
+	size_t n = 0;
+	while (p < a->n && a->q[p]) {
+		size_t k = a->q[p++];
+		if (k > 63 || p + k >= a->n || n + k + 2 > room) return 0;
+		for (size_t i = 0; i < k; i++) {
+			uint8_t c = a->q[p++];
+			if (c <= ' ' || c > '~' || c == '.') return 0;
+			text[n++] = (char)c;
+		}
+		text[n++] = '.';
+	}
+	text[n ? n - 1 : 0] = 0;
+	return p < a->n && n ? p + 1 : 0;
+}
+
+static void *find_name(void *arg)
+{
+	struct question *a = arg;
+	uint8_t p[42 + 512 + 16 * 16], *r = p + 42;
+	char name[256];
+	size_t n = a->n >= 12 && get16(a->q + 4) == 1 ? read_name(a, 12, name, sizeof name) : 0;
+	if (n && n + 4 <= a->n && !(a->q[2] & 0x80)) {
+		struct addrinfo want = { .ai_family = AF_INET, .ai_socktype = SOCK_STREAM }, *all = NULL;
+		const bool address = get16(a->q + n) == 1 && get16(a->q + n + 2) == 1;
+		int error = address ? getaddrinfo(name, NULL, &want, &all) : 0, found = 0;
+		n += 4;
+		memcpy(r, a->q, n);
+		for (struct addrinfo *i = error ? NULL : all; i && found < 16; i = i->ai_next, found++) {
+			put16(r + n, 0xc00c);			/* the same name */
+			put32(r + n + 2, 0x00010001);
+			put32(r + n + 6, 60);
+			put16(r + n + 10, 4);
+			memcpy(r + n + 12, &((struct sockaddr_in *)(void *)i->ai_addr)->sin_addr, 4);
+			n += 16;
+		}
+		if (all) freeaddrinfo(all);
+		/* An answer; the host could not be asked, or there is no such name. */
+		bool failed = error == EAI_AGAIN || error == EAI_FAIL || error == EAI_SYSTEM;
+		put16(r + 2, 0x8180u | (error ? failed ? 2 : 3 : 0));
+		put16(r + 6, (uint32_t)found);
+		put32(r + 8, 0);
+		send_udp(p, a->to, 53, a->from, a->port, n);
+	}
+	free(a);
+	__atomic_fetch_sub(&asking, 1, __ATOMIC_SEQ_CST);
+	return NULL;
+}
+
+static void names(uint32_t from, unsigned port, uint32_t to, const uint8_t *q, size_t n)
+{
+	pthread_t t;
+	struct question *a;
+	if (n > sizeof a->q || __atomic_load_n(&asking, __ATOMIC_SEQ_CST) >= 16) return;
+	if (!(a = malloc(sizeof *a))) return;
+	a->from = from;
+	a->to   = to;
+	a->port = (uint16_t)port;
+	a->n    = (uint16_t)n;
+	memcpy(a->q, q, n);
+	__atomic_fetch_add(&asking, 1, __ATOMIC_SEQ_CST);
+	if (pthread_create(&t, NULL, find_name, a)) {
+		free(a);
+		__atomic_fetch_sub(&asking, 1, __ATOMIC_SEQ_CST);
+		return;
+	}
+	pthread_detach(t);
+}
+
+/* ---- UDP and ping -------------------------------------------------------------- */
+
+static struct flow {
+	int      fd;			/* -1: free */
+	int      protocol;
+	uint32_t from, ip;
+	uint16_t port, to;		/* for a ping: its number, 0 */
+	int64_t  used;
+} flows[FLOWS];
+
+static struct flow *flow(int protocol, uint32_t from, unsigned port, uint32_t ip, unsigned to)
+{
+	struct flow *f = NULL, *oldest = &flows[0];
+	for (int i = 0; i < FLOWS; i++) {
+		f = &flows[i];
+		if (f->fd >= 0 && f->protocol == protocol && f->from == from && f->port == port
+		 && f->ip == ip && f->to == to) break;
+		if (f->fd < 0 || (oldest->fd >= 0 && f->used < oldest->used)) oldest = f;
+		f = NULL;
+	}
+	if (!f) {
+		int fd = dial(SOCK_DGRAM, protocol, ip, to);
+		if (fd < 0) return NULL;
+		f = oldest;
+		if (f->fd >= 0) close(f->fd);
+		*f = (struct flow){ fd, protocol, from, ip, (uint16_t)port, (uint16_t)to, 0 };
+	}
+	f->used = now_ms();
+	return f;
+}
+
+/* The answer to one packet, or an error, which UDP does not tell anyone. */
+static void flow_answer(struct flow *f)
+{
+	uint8_t p[34 + 8 + MTU];
+	const bool ping = f->protocol == IPPROTO_ICMP;
+	uint8_t *at = ping ? p + 34 - 20 : p + 42;
+	ssize_t n;
+	while ((n = recv(f->fd, at, MTU - 28 + (ping ? 20 : 0), 0)) >= 0) {
+		f->used = now_ms();
+		if (!ping) {
+			send_udp(p, f->ip, f->to, f->from, f->port, (size_t)n);
+			continue;
+		}
+		/* Apple gives the IP header too, Linux does not. */
+		uint8_t *icmp = at;
+		if (n >= 28 && at[0] >> 4 == 4 && at[9] == IPPROTO_ICMP) icmp += (at[0] & 15) * 4;
+		n -= icmp - at;
+		if (n < 8 || icmp[0] != 0) continue;		/* only answers */
+		if (icmp != at && get16(icmp + 4) != f->port) continue;	/* and there all of them */
+		memmove(p + 34, icmp, (size_t)n);
+		put16(p + 38, f->port);
+		send_ip(p, IPPROTO_ICMP, f->ip, f->from, (size_t)n, 2);
+	}
+}
+
+static void icmp(uint32_t from, uint32_t to, const uint8_t *q, size_t n)
+{
+	uint8_t p[34 + MTU];
+	if (n < 8 || q[0] != 8 || checksum(sum(0, q, n))) return;
+	if (to == ROUTER || to == NAMES) {
+		memcpy(p + 34, q, n);
+		p[34] = 0;
+		send_ip(p, IPPROTO_ICMP, to, from, n, 2);
+		return;
+	}
+	struct flow *f = outside(to) ? flow(IPPROTO_ICMP, from, get16(q + 4), to, 0) : NULL;
+	if (f && send(f->fd, q, n, 0) < 0) { }		/* then no answer comes */
+}
+
+static void udp(uint32_t from, uint32_t to, const uint8_t *q, size_t n)
+{
+	if (n < 8 || get16(q + 4) < 8 || get16(q + 4) > n) return;
+	const unsigned sport = get16(q), dport = get16(q + 2);
+	n = get16(q + 4) - 8u;
+	q += 8;
+	if (dport == 67) { dhcp(q, n); return; }
+	if (to == NAMES && dport == 53) { names(from, sport, to, q, n); return; }
+	struct flow *f = outside(to) && dport ? flow(IPPROTO_UDP, from, sport, to, dport) : NULL;
+	if (f && send(f->fd, q, n, 0) < 0) { }
+}
+
+/* ---- TCP --------------------------------------------------------------------------- */
+
+#define FIN	1
+#define SYN	2
+#define RST	4
+#define ACK	16
+
+/* A pipe: bytes from .. from + n of the stream are in b, at their number modulo its size. */
+struct pipe {
+	uint32_t from, n;
+	uint8_t  b[BUFFER];
+};
+
+static struct tcp {
+	bool     used, open;		/* open: the host is connected, and kappara was told */
+	int      fd;
+	uint32_t from, ip;
+	uint16_t port, to;
+	uint32_t mss;
+
+	/* From kappara.  What is in the pipe is confirmed, and still has to go to the socket. */
+	struct pipe in;
+	bool     in_end;		/* its FIN has come: nothing follows */
+	bool     in_told;		/* and the socket knows */
+	uint32_t window;		/* what we last said that fits */
+	uint32_t ahead, ahead_n;	/* behind a gap: so many bytes from this number on are
+					 * already in their place in the pipe */
+
+	/* To kappara: not confirmed yet.  in.from and out.from count like the numbers on the wire. */
+	struct pipe out;
+	uint32_t next;			/* what to send next, out.from <= next */
+	uint32_t room;			/* its window, from out.from on */
+	bool     out_end;		/* the socket has no more; a FIN follows the pipe */
+	bool     out_got;		/* and kappara has confirmed that */
+	bool     confirm;		/* say how far we are */
+	int      same;			/* how often it said the same number */
+	int64_t  again;			/* when to send again what is not confirmed; 0: all is */
+	int      tries;
+	bool     full;			/* again is about room in the card, not about a loss */
+} tcps[TCPS];
+
+static uint32_t in_next(const struct tcp *t) { return t->in.from + t->in.n + t->in_end; }
+
+static uint32_t in_room(const struct tcp *t)
+{
+	return BUFFER - 1 - t->in.n;		/* 16 bits */
+}
+
+static bool send_tcp(struct tcp *t, unsigned flags, uint32_t seq, size_t n)
+{
+	uint8_t p[34 + 24 + MSS], *h = p + 34;
+	size_t head = flags & SYN ? 24 : 20;
+	put16(h, t->to);
+	put16(h + 2, t->port);
+	put32(h + 4, seq);
+	put32(h + 8, flags & ACK ? in_next(t) : 0);
+	h[12] = (uint8_t)(head / 4 << 4);
+	h[13] = (uint8_t)flags;
+	t->window = in_room(t);
+	put16(h + 14, t->window);
+	put32(h + 16, 0);
+	if (flags & SYN) put32(h + 20, 2u << 24 | 4u << 16 | MSS);
+	for (size_t i = 0; i < n; ) {
+		size_t at = (seq + i) % BUFFER, k = BUFFER - at < n - i ? BUFFER - at : n - i;
+		memcpy(h + head + i, t->out.b + at, k);
+		i += k;
+	}
+	if (!send_ip(p, IPPROTO_TCP, t->ip, t->from, head + n, 16)) return false;
+	t->confirm = false;
+	return true;
+}
+
+/* No, to a packet that belongs to nothing. */
+static void refuse(uint32_t from, uint32_t to, const uint8_t *q, uint32_t n)
+{
+	uint8_t p[34 + 20] = { 0 }, *h = p + 34;
+	if (q[13] & RST) return;
+	memcpy(h, q + 2, 2);
+	memcpy(h + 2, q, 2);
+	if (q[13] & ACK) memcpy(h + 4, q + 8, 4);
+	put32(h + 8, get32(q + 4) + n + !!(q[13] & SYN) + (q[13] & FIN));
+	h[12] = 5 << 4;
+	h[13] = q[13] & ACK ? RST : RST | ACK;
+	send_ip(p, IPPROTO_TCP, to, from, 20, 16);
+}
+
+static void tcp_free(struct tcp *t)
+{
+	if (t->used) close(t->fd);
+	t->used = false;
+}
+
+static void tcp_break(struct tcp *t)
+{
+	send_tcp(t, RST | ACK, t->next, 0);
+	tcp_free(t);
+}
+
+/* Send what fits into kappara's window, and a confirmation if one is due.  Its card may have no
+ * room for a packet: then go on in a moment. */
+static void tcp_send(struct tcp *t)
+{
+	const uint32_t end = t->out.from + t->out.n;
+	bool full = false;
+	while (t->next != end) {
+		uint32_t sent = t->next - t->out.from, n = end - t->next;
+		if (sent >= t->room) break;
+		if (n > t->room - sent) n = t->room - sent;
+		if (n > t->mss) n = t->mss;
+		if ((full = !send_tcp(t, ACK, t->next, n))) break;
+		t->next += n;
+	}
+	if (t->out_end && t->next == end) {
+		if (send_tcp(t, ACK | FIN, t->next, 0)) t->next++;
+		else full = true;
+	}
+	if (t->confirm && !send_tcp(t, ACK, t->next, 0)) full = true;
+	t->full = full;
+	if (full) { t->again = now_ms() + 2; return; }
+	const bool waits = !t->out_got && (t->out.n || t->next != t->out.from);
+	if (!waits) t->again = 0;
+	else if (!t->again) t->again = now_ms() + (250 << (t->tries < 6 ? t->tries : 6));
+}
+
+/* Is all done, in both directions? */
+static bool tcp_over(const struct tcp *t)
+{
+	return t->in_told && t->out_got;
+}
+
+/* Between the pipes and the socket. */
+static void tcp_socket(struct tcp *t, int events)
+{
+	if (!t->open) {
+		int error = 0;
+		socklen_t size = sizeof error;
+		if (!events) return;
+		if (getsockopt(t->fd, SOL_SOCKET, SO_ERROR, &error, &size) < 0 || error) {
+			tcp_break(t);
+			return;
+		}
+		if (!(events & POLLOUT)) return;
+		t->open = true;
+		send_tcp(t, SYN | ACK, t->out.from - 1, 0);
+		t->again = now_ms() + 1000;
+		return;
+	}
+	while (t->in.n) {
+		uint32_t at = t->in.from % BUFFER, n = BUFFER - at < t->in.n ? BUFFER - at : t->in.n;
+#ifdef MSG_NOSIGNAL
+		ssize_t k = send(t->fd, t->in.b + at, n, MSG_NOSIGNAL);
+#else
+		ssize_t k = send(t->fd, t->in.b + at, n, 0);
+#endif
+		if (k < 0 && errno == EINTR) continue;
+		if (k < 0 && errno != EAGAIN && errno != EWOULDBLOCK) { tcp_break(t); return; }
+		if (k <= 0) break;
+		t->in.from += (uint32_t)k;
+		t->in.n    -= (uint32_t)k;
+	}
+	/* It may have stopped because nothing fitted: tell it that there is room. */
+	if (t->window < MSS && in_room(t) >= 2 * MSS && !t->in_end) t->confirm = true;
+	if (t->in_end && !t->in.n && !t->in_told) {
+		shutdown(t->fd, SHUT_WR);
+		t->in_told = true;
+	}
+	while (events & (POLLIN | POLLHUP | POLLERR) && !t->out_end && t->out.n < BUFFER) {
+		uint32_t at = (t->out.from + t->out.n) % BUFFER, n = BUFFER - t->out.n;
+		if (n > BUFFER - at) n = BUFFER - at;
+		ssize_t k = recv(t->fd, t->out.b + at, n, 0);
+		if (k < 0 && errno == EINTR) continue;
+		if (k < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+		if (k < 0) { tcp_break(t); return; }
+		if (!k) t->out_end = true;
+		t->out.n += (uint32_t)k;
+	}
+	tcp_send(t);
+}
+
+static void tcp_new(uint32_t from, uint32_t to, const uint8_t *q, size_t head, struct tcp *t)
+{
+	int fd = outside(to) && get16(q + 2) ? dial(SOCK_STREAM, 0, to, get16(q + 2)) : -1;
+	if (fd < 0) { refuse(from, to, q, 0); return; }
+	int on = 1;
+	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
+	memset(t, 0, offsetof(struct tcp, in));
+	t->used = true;
+	t->fd   = fd;
+	t->from = from;
+	t->ip   = to;
+	t->port = get16(q);
+	t->to   = get16(q + 2);
+	t->mss  = 536;
+	for (size_t i = 20; i + 1 < head && q[i]; i += q[i] == 1 ? 1 : q[i + 1] < 2 ? head : q[i + 1])
+		if (q[i] == 2 && i + 4 <= head) t->mss = get16(q + i + 2);
+	if (t->mss < 64)  t->mss = 64;
+	if (t->mss > MSS) t->mss = MSS;
+	t->in.from  = get32(q + 4) + 1;
+	t->in.n     = t->ahead_n = 0;
+	t->in_end   = t->in_told = t->out_end = t->out_got = t->confirm = false;
+	t->out.from = t->next = (uint32_t)now_ms() * 64 + 1;
+	t->out.n    = 0;
+	t->room     = get16(q + 14);
+	t->same     = t->tries = 0;
+	t->full     = false;
+	t->again    = 0;
+}
+
+static void tcp_keep(struct tcp *t, uint32_t seq, const uint8_t *data, uint32_t n)
+{
+	for (uint32_t i = 0; i < n; i++) t->in.b[(seq + i) % BUFFER] = data[i];
+}
+
+static void tcp(uint32_t from, uint32_t to, const uint8_t *q, size_t size)
+{
+	const size_t head = size < 20 ? 0 : (size_t)(q[12] >> 4) * 4;
+	if (head < 20 || head > size) return;
+	const unsigned flags = q[13];
+	uint32_t seq = get32(q + 4), ack = get32(q + 8), n = (uint32_t)(size - head);
+	const uint8_t *data = q + head;
+	struct tcp *t = NULL, *unused = NULL;
+	for (int i = 0; i < TCPS && !t; i++) {
+		if (!tcps[i].used) unused = &tcps[i];
+		else if (tcps[i].port == get16(q) && tcps[i].to == get16(q + 2)
+		      && tcps[i].ip == to && tcps[i].from == from) t = &tcps[i];
+	}
+	if (flags & RST) {
+		if (t && seq - t->in.from <= BUFFER) tcp_free(t);
+		return;
+	}
+	if (flags & SYN) {
+		/* The same again: our answer was lost, or the host is not connected yet. */
+		if (t && seq + 1 == t->in.from && !(flags & ACK)) {
+			if (t->open) send_tcp(t, SYN | ACK, t->out.from - 1, 0);
+			return;
+		}
+		if (t) tcp_free(t);
+		else   t = unused;
+		if (t && !(flags & ACK)) tcp_new(from, to, q, head, t);
+		else refuse(from, to, q, n);
+		return;
+	}
+	if (!t || !(flags & ACK) || !t->open) {
+		if (!t) refuse(from, to, q, n);
+		return;
+	}
+
+	/* What it has got: numbers from out.from to next. */
+	const uint32_t sent = t->next - t->out.from, got = ack - t->out.from;
+	const uint32_t room = get16(q + 14);
+	if (got && got <= t->out.n + t->out_end) {	/* also if next went back */
+		t->tries = 0;
+		t->again = 0;
+		t->same  = 0;
+		if (got > sent) t->next = ack;
+		const uint32_t bytes = got < t->out.n ? got : t->out.n;
+		if (got > bytes) t->out_got = true;
+		t->out.from += bytes;
+		t->out.n    -= bytes;
+	} else if (!got && sent && !n && !(flags & FIN) && room == t->room && ++t->same == 3) {
+		t->next = t->out.from;			/* one is missing: all of it again */
+	}
+	t->room = room;
+	if (!room && t->tries > 6) t->tries = 6;	/* full, but alive */
+	if (!sent && !got) t->again = 0;		/* our SYN has arrived */
+
+	/* What it sent.  After a gap one piece is kept, which can grow; the rest it sends again. */
+	if (n || flags & FIN) t->confirm = true;
+	const uint32_t skip = in_next(t) - seq;
+	if (!t->in_end && skip <= n) {
+		const uint32_t fits = in_room(t);
+		bool all = true;
+		n    -= skip;
+		data += skip;
+		if (n > fits) { n = fits; all = false; }
+		tcp_keep(t, in_next(t), data, n);
+		t->in.n += n;
+		const uint32_t gap = t->ahead - in_next(t);
+		if (t->ahead_n && gap - 1 >= BUFFER) {		/* it is closed */
+			if (t->ahead_n > 0 - gap) t->in.n += t->ahead_n + gap;
+			t->ahead_n = 0;
+		}
+		if (flags & FIN && all) t->in_end = true;
+	} else if (!t->in_end && n && seq - in_next(t) + n <= in_room(t) && seq - in_next(t) < BUFFER) {
+		if (!t->ahead_n) {
+			t->ahead   = seq;
+			t->ahead_n = n;
+			tcp_keep(t, seq, data, n);
+		} else if (seq - t->ahead <= t->ahead_n) {
+			if (seq - t->ahead + n > t->ahead_n) t->ahead_n = seq - t->ahead + n;
+			tcp_keep(t, seq, data, n);
+		}
+	}
+	tcp_socket(t, 0);
+	if (t->used && tcp_over(t)) tcp_free(t);
+}
+
+/* Something was not confirmed in time.  Also asks a full receiver whether it has room now. */
+static void tcp_late(struct tcp *t)
+{
+	if (t->full) { t->again = 0; tcp_send(t); return; }
+	if (++t->tries > 12) { tcp_break(t); return; }
+	t->again = 0;
+	t->same  = 0;
+	if (t->next == t->out.from && !t->out.n && !t->out_end) {	/* the answer to its SYN */
+		send_tcp(t, SYN | ACK, t->out.from - 1, 0);
+		t->again = now_ms() + 1000;
+		return;
+	}
+	t->next = t->out.from;
+	if (!t->room) {
+		t->room = 1;
+		tcp_send(t);
+		t->room = 0;
+		t->next = t->out.from;
+	} else {
+		tcp_send(t);
+	}
+}
+
+/* ---- the thread ------------------------------------------------------------------------ */
+
+static void packet(const uint8_t *p, size_t n)
+{
+	if (p[6] & 1) return;
+	memcpy(kappara_mac, p + 6, 6);
+	if (get16(p + 12) == 0x0806) { arp(p, n); return; }
+	if (get16(p + 12) != 0x0800 || n < 34) return;
+	const uint8_t *ip = p + 14;
+	const size_t head = (size_t)(ip[0] & 15) * 4, all = get16(ip + 2);
+	if (ip[0] >> 4 != 4 || head < 20 || all < head || all > n - 14) return;
+	if (get16(ip + 6) & 0x3fff) return;		/* a piece of a packet */
+	if (checksum(sum(0, ip, head))) return;
+	const uint32_t from = get32(ip + 12), to = get32(ip + 16);
+	const uint8_t *data = ip + head;
+	n = all - head;
+	if (ip[9] == IPPROTO_ICMP) { icmp(from, to, data, n); return; }
+	uint32_t s = sum(ip[9] + (uint32_t)n, ip + 12, 8);
+	if (ip[9] == IPPROTO_UDP && n >= 8 && (!get16(data + 6) || !checksum(sum(s, data, n))))
+		udp(from, to, data, n);
+	if (ip[9] == IPPROTO_TCP && !checksum(sum(s, data, n))) tcp(from, to, data, n);
+}
+
+static void *run(void *unused)
+{
+	(void)unused;
+	struct pollfd fds[1 + TCPS + FLOWS];
+	void *whose[1 + TCPS + FLOWS];
+	while (!__atomic_load_n(&stop, __ATOMIC_SEQ_CST)) {
+		nfds_t n = 1, tcp_end;
+		int64_t next = now_ms() + 60000;
+		fds[0] = (struct pollfd){ bell[0], POLLIN, 0 };
+		for (int i = 0; i < TCPS; i++) {
+			struct tcp *t = &tcps[i];
+			if (!t->used) continue;
+			if (t->again && t->again < next) next = t->again;
+			int events = !t->open || t->in.n ? POLLOUT : 0;
+			if (t->open && !t->out_end && t->out.n < BUFFER) events |= POLLIN;
+			/* With nothing to ask for, poll would still say again and again that
+			 * the other side is gone. */
+			fds[n] = (struct pollfd){ events ? t->fd : -1, (short)events, 0 };
+			whose[n++] = t;
+		}
+		tcp_end = n;
+		for (int i = 0; i < FLOWS; i++) {
+			if (flows[i].fd < 0) continue;
+			fds[n] = (struct pollfd){ flows[i].fd, POLLIN, 0 };
+			whose[n++] = &flows[i];
+		}
+		int64_t wait = next - now_ms();
+		if (poll(fds, n, wait < 0 ? 0 : (int)wait) < 0) continue;
+
+		for (nfds_t i = 1; i < n; i++) {
+			if (!fds[i].revents) continue;
+			if (i >= tcp_end) { flow_answer(whose[i]); continue; }
+			struct tcp *t = whose[i];
+			tcp_socket(t, fds[i].revents);
+			if (t->used && tcp_over(t)) tcp_free(t);
+		}
+		if (fds[0].revents) {
+			char rings[64];
+			while (read(bell[0], rings, sizeof rings) == sizeof rings) { }
+		}
+		for (;;) {
+			uint8_t p[FRAME];
+			size_t size = 0;
+			pthread_mutex_lock(&q_lock);
+			if (q_head != q_tail) {
+				size = queue[q_head % QUEUE].n;
+				memcpy(p, queue[q_head % QUEUE].b, size);
+				q_head++;
+			}
+			pthread_mutex_unlock(&q_lock);
+			if (!size) break;
+			packet(p, size);
+		}
+		const int64_t now = now_ms();
+		for (int i = 0; i < TCPS; i++)
+			if (tcps[i].used && tcps[i].again && tcps[i].again <= now) tcp_late(&tcps[i]);
+		for (int i = 0; i < FLOWS; i++) {
+			if (flows[i].fd < 0 || now - flows[i].used < 60000) continue;
+			close(flows[i].fd);
+			flows[i].fd = -1;
+		}
+	}
+	return NULL;
+}
+
+int net_start(void)
+{
+	stop = 0;
+	q_head = q_tail = 0;
+	for (int i = 0; i < FLOWS; i++) flows[i].fd = -1;
+	if (pipe(bell) < 0) return -1;
+	no_waiting(bell[0]);
+	no_waiting(bell[1]);
+	if (!pthread_create(&thread, NULL, run, NULL)) return 0;
+	close(bell[0]);
+	close(bell[1]);
+	return -1;
+}
+
+void net_stop(void)
+{
+	__atomic_store_n(&stop, 1, __ATOMIC_SEQ_CST);
+	ring();
+	pthread_join(thread, NULL);
+	for (int i = 0; i < TCPS; i++) tcp_free(&tcps[i]);
+	for (int i = 0; i < FLOWS; i++) if (flows[i].fd >= 0) close(flows[i].fd);
+	close(bell[0]);
+	close(bell[1]);
+}

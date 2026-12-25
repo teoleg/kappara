@@ -1,5 +1,5 @@
 /*
- * ios/emu/devices.c -- interrupt controller, timer, serial port, disk
+ * ios/emu/devices.c -- interrupt controller, timer, serial port, disk, network card
  *
  * The addresses are those of QEMU's `virt` machine, and each device does only what
  * the drivers in uts/virt/ need:
@@ -20,6 +20,7 @@
 #include <unistd.h>
 
 #include "emu.h"
+#include "net.h"
 #include "../../include/kappara/io/model_req.h"
 
 #define GICD		0x08000000UL
@@ -553,6 +554,61 @@ int disk_open(const char *path)
 	return 0;
 }
 
+/* ---- the network card ---------------------------------------------- */
+
+/* In front of each packet is a header that says nothing here: all zero. */
+#define NET_HEADER	10
+#define NET_SLOT	28
+
+static void net_notify(struct virtio *d, unsigned which)
+{
+	struct queue *q = &d->q[which];
+	int first;
+	if (which != 1) return;			/* new room; net_receive looks itself */
+	while ((first = next_request(q)) >= 0) {
+		uint8_t frame[NET_HEADER + 1514], *p;
+		size_t n = 0;
+		struct desc e = { .flags = DESC_NEXT, .next = (uint16_t)first };
+		for (unsigned i = 0; e.flags & DESC_NEXT && i < 16; i++) {
+			if (!get_desc(q, e.next, &e) || !(p = dma(e.addr, e.len))) break;
+			if (e.len > sizeof frame - n) { n = 0; break; }
+			memcpy(frame + n, p, e.len);
+			n += e.len;
+		}
+		if (n > NET_HEADER) net_send(frame + NET_HEADER, n - NET_HEADER);
+		done(d, q, (unsigned)first, 0);
+	}
+}
+
+bool net_receive(const uint8_t *frame, size_t n)
+{
+	struct virtio *d = &slots[NET_SLOT];
+	struct desc e;
+	uint8_t *p;
+	bool ok = false;
+	lock();
+	int first = machine.ncpus && d->status & 4 ? next_request(&d->q[0]) : -1;
+	if (first >= 0 && get_desc(&d->q[0], (unsigned)first, &e) && e.len >= n + NET_HEADER
+	 && (p = dma(e.addr, n + NET_HEADER))) {
+		memset(p, 0, NET_HEADER);
+		memcpy(p + NET_HEADER, frame, n);
+		done(d, &d->q[0], (unsigned)first, (uint32_t)n + NET_HEADER);
+		ok = true;
+	}
+	unlock();
+	return ok;
+}
+
+static void net_card(void)
+{
+	static const uint8_t mac[6] = { 0x52, 0x54, 0, 0x12, 0x34, 0x56 };
+	struct virtio *d = &slots[NET_SLOT];
+	d->id       = 1;
+	d->features = 1UL << 32 | 1UL << 5;	/* VERSION_1, MAC */
+	d->notify   = net_notify;
+	memcpy(d->config, mac, 6);
+}
+
 /* ---- the language model -------------------------------------------- */
 
 
@@ -731,6 +787,7 @@ void devices_init(void)
 	for (unsigned i = 0; i < VIRTIO_SLOTS; i++) slots[i].intid = 48 + i;
 	if (machine.rom) model_start();
 	monitor_start();
+	if (machine.net) net_card();
 	pthread_create(&ticker_runs, NULL, ticker, NULL);
 }
 
@@ -738,6 +795,7 @@ void devices_init(void)
  * monitor_ask: without CPUs those do nothing. */
 void devices_free(void)
 {
+	if (machine.net) net_stop();
 	pthread_join(ticker_runs, NULL);
 	if (machine.rom) pthread_join(model_runs, NULL);
 	lock();

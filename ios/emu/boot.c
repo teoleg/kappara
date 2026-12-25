@@ -10,6 +10,7 @@
 
 #include "elf.h"
 #include "emu.h"
+#include "net.h"
 
 /* A file, only to read; NULL if that does not work. */
 void *emu_map_file(const char *path, size_t *size)
@@ -102,6 +103,7 @@ const char *machine_new(const struct machine_parts *p)
 	if (!first->pc) return "cannot use the kernel";
 	first->x[0] = RAM_BASE;
 	first->on = 1;
+	machine.net  = p->net && net_start() == 0;
 	machine.stop = machine.again = 0;
 	machine.ncpus = p->cpus;
 	devices_init();
