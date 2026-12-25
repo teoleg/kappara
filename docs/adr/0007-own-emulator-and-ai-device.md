@@ -1,7 +1,7 @@
 ---
 id: ADR-0007
 title: The iPhone app has its own small emulator, and the model is a device in it
-status: proposed
+status: accepted
 date: 2026-12-25
 paths:
   - "ios/**"
