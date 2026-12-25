@@ -30,14 +30,9 @@ kappara:/# tellme how much memory is free
 You have 203 MB of memory (RAM) free. That is what is left of 256 MB in total. ...
 (man memory)
 
-kappara:/# tellme how does the kernel find a free page
-...
-Good answer? (y, n or Enter) n
-What is the right answer? (Enter: my next guess)
-The lowest layer of the memory manager: a free-list of 4 KB physical pages. ...
-(uts/os/core/pmm.c, line 7)
-Good answer? (y, n or Enter) y
-Learned.
+kappara:/# teach what do zebras like = Zebras like jazz.
+kappara:/# tellme which music do zebras enjoy
+Zebras like jazz.
 ```
 
 | | |
@@ -51,12 +46,12 @@ Learned.
 How it works:
 
 - **It cannot make up an answer.**  `tellme` does not write text.  It compares the meaning of the
-  question with that of about 3300 passages and shows the closest one and where it
+  question with that of about 3100 passages and shows the closest one and where it
   is from.  It can pick the wrong one, and says so when nothing is close.
 - **Nobody lists questions.**  Every build collects the documents and the source comments and
   works out what each passage means.  A better comment in the source is a better answer.
-- **It learns from you.**  After a no it takes the right answer from you, or its next guess that
-  you say yes to, and uses it for other questions that mean the same.
+- **It learns from you.**  `teach` adds an answer, which also serves other questions that
+  mean the same.
 - **It is written from scratch in C**: about 500 lines for the network (`cmd/meaning.h`,
   `cmd/maths.h`).  Each weight takes 1 byte instead of 4, and the innermost
   loop does up to 256 multiply-adds per instruction with SVE, 16 with NEON SDOT, or fewer

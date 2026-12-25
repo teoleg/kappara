@@ -3,3 +3,27 @@ scheduler - which program gets the CPU
 The scheduler is preemptive, with 64 priorities, like in Unix SVR4. A program
 loses priority while it uses the CPU and gets it back after waiting. Equal
 ones take turns, 100 times a second.
+
+How it works
+
+Everything that runs is a thread: each program, and helpers in the kernel, such
+as the one that reads the keyboard. The threads that are ready to run wait in 64
+queues, one for each priority. The first one in the highest queue runs next.
+
+Threads of the kernel have priority 60. Programs start at 30. A program that
+computes without a pause loses 5 for every 50 milliseconds of it. One that had
+to wait, for a key or for the network, goes back to 30. So typing stays quick
+while something else is busy.
+
+A timer interrupts the CPU 100 times a second. Then the kernel checks if the
+program has used up its time or if something more important is ready. To switch,
+it saves the CPU registers of one thread on that thread's stack, changes to the
+memory of the other, and loads its registers.
+
+A thread that waits for something is in none of the queues and takes no CPU
+time. It sleeps until its data arrives. When nothing is ready to run, the CPU
+itself sleeps until the next interrupt.
+
+The scheduler is written for four CPU cores, with queues for each and work
+moving to an idle one. Today kappara starts only one core, so more cores in the
+settings of the machine change nothing.

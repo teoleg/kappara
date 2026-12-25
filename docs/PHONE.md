@@ -58,8 +58,7 @@ each, 26 in one directory.
 ## Try it
 
 `tellme what can i do here` answers questions about the system, also about how it is
-made (`tellme how is the scheduler implemented`).  It asks whether the answer was good, and
-after a no it learns a better one.  `man`
+made (`tellme how is the scheduler implemented`).  `man`
 lists the manual.  [`TELLME.md`](TELLME.md) shows how
 to add a page, from the phone.
 

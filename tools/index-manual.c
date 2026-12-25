@@ -149,7 +149,7 @@ static int sentence_len(const char *s, int len)
 static int leans(const char *s, int len)
 {
 	static const char back[] = " it its that this these those they them their"
-		" then one ones he she each both also otherwise such ";
+		" then one ones he she each both also otherwise such so therefore ";
 	char t[100], w[24];
 	const char *p = t, *from;
 	tidy(t, sizeof(t), s, len);
@@ -236,11 +236,17 @@ static void add_page(const char *path, const char *text)
 		job[n_entries][2] = strdup(subject);
 		add_entry(place, (int)(p.text - all), p.len, ONLY_TITLE, subject);
 	}
+	int explains = 0;
 	while ((s = next_paragraph(s, &p))) {
 		int n = n_entries;
+		if (p.len == sizeof(EXPLAINS_FROM) - 1
+		 && !memcmp(p.text, EXPLAINS_FROM, (size_t)p.len)) {
+			explains = 1;
+			continue;
+		}
 		add_parts(p.text, p.len);
 		add_entry(place, (int)(p.text - all), p.len,
-		          p.only ? (int)(p.only - all) : -1, subject);
+		          p.only ? (int)(p.only - all) : explains ? EXPLAINS : -1, subject);
 		job[n][0] = plain("", p.text, p.len);
 		job[n][1] = strdup(subject);
 		strcat(subject, ". ");

@@ -77,6 +77,8 @@ tables.
   with another sentence, so do not begin one with "After that".
 - `tellme` fills in `$free_mb`, `$ip`, `$uptime`, `$threads`, `$cores`, `$ports`,
   `$version` and `$drivers`.
+- After a line `How it works`, on its own between empty lines, explain what happens inside.
+  Say it in plain words, in the order in which it happens, and check it against the source.
 - A last line `? word word` limits the paragraph to questions that have one of those
   words.  The one that says "I am an AI" has such a line, so that it is never the answer to
   a question about something else.
@@ -98,33 +100,6 @@ it is made.  The model tells the two apart by itself: `tools/index-manual.c` giv
 sentences of each kind, and the line between them is the scale.  When both a page and a
 text from the source are close enough, `tellme` shows both, unless the question is
 clearly of one kind.
-
-## Good or bad?
-
-After an answer `tellme` asks whether it was good:
-
-```
-tellme how does the kernel find a free page
-...
-Good answer? (y, n or Enter) n
-What is the right answer? (Enter: my next guess)
-The lowest layer of the memory manager: a free-list of 4 KB physical pages. ...
-(uts/os/core/pmm.c, line 7)
-Good answer? (y, n or Enter) y
-Learned.
-```
-
-- **y** to the first answer is all there is to do.  **Enter** skips the question.
-- After **n**, type the right answer, or press Enter to see the next best text, and say
-  yes when it is right.  Either is kept like with `teach`: for this question and for
-  others that mean the same.
-- Another question typed there is answered next.
-
-It does not ask when its input or output is not a terminal, so `tellme ... | more` works.
-
-This corrects your own system only.  Nothing is sent anywhere, and the search itself stays
-as it is.  To correct kappara for everyone, look at `teach -l`, and improve the page,
-document or comment that should have been found.
 
 ## Teach it on the spot
 
@@ -232,10 +207,23 @@ answer starts with it: "is there swap" gets "There is no swap." before the rest 
 paragraph about memory.  For "how many", "how much" or "how long", a sentence with a
 number counts as 0.20 closer.
 
+How something works takes more than a paragraph.  When the question is about that, and
+about the subject of a page as a whole, `tellme` shows the whole page.  "How many" and "how
+much" want a number, so they never do.  When the source
+is close too, a last line says where.  The paragraphs after
+the line "How it works" are explanations.  They count 0.10 less when the question is about
+using something.
+
 A bigger model that writes its own answers was tried first: four of them, with 135 to
 600 million weights, each given the right page.  They said that `rmdir` brings a deleted file back,
 and that there is swap when the page says there is none.  They would also take minutes per
 answer on a phone.  Picking the right sentence was better.
+
+A much bigger one, SmolLM2-1.7B, was tested later.  Given the right short paragraph it words
+the answer well: 22 of 24 questions.  Given kappara's documents to explain how the network
+works, it wrote fluent text with invented parts, such as a stack "built in phases, and each
+phase is completed before moving on".  It would take minutes on a phone.  So explanations are
+written by hand, in the pages.
 
 `cmd/look.h` searches `/proc`.  A word counts for more the fewer files have it,
 and more as a file's name, in its live data or where it is explained ("MTU is

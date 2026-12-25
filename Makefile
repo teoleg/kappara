@@ -530,41 +530,30 @@ smoke-disk: $(UTM_ZIP)
 
 # tellme, teach and man.  The questions are not listed anywhere in kappara; the
 # answers come from man/, the documents, the source, /proc, and what teach was
-# told.  Each asks whether it was good; the empty lines skip that, and one says no
-# and gives the right answer, which the terminal has to show as it is typed.  Also a pipe, which has to end, and cp to a name without a directory.
+# told.  Also a program that reads lines, which the terminal has to show as they are typed,
+# a pipe, which has to end, and cp to a name without a directory.
 define TELLME_ASK
 tellme do u know what command to use to check network status
-
 tellme what schules this os uses
-
 tellme what are you capable of
-
 tellme how much ram is left
-
 tellme is there swap
-
+tellme how your network is working
 tellme how many processes now running
-
 tellme fix nginx 502 error
-
-
-
 tellme what is the mtu
-
 tellme what is the congestion window
-
+tellme what is the round trip time
 teach what do zebras like = Zebras like jazz, on days with $$version.
 tellme which music do zebras enjoy
-
 tellme me about this system
-
 tellme how is the scheduler implemented
-
 man
 man tail
-tellme whats my favourite colour
-Blue like the sky in $$version.
+teach whats my favourite colour = Blue like the sky in $$version.
 tellme do you remember my favorite color
+tellme
+are you a program that reads lines
 
 tellme what is the mtu | more
 cd /home
@@ -580,19 +569,21 @@ The scheduler is preemptive
 I am tellme, the built-in help of kappara.
 MB of memory (RAM) free
 There is no swap. Memory is handed out
+TCP makes sure that no data gets lost.
  threads are running now. ps lists
-Blue like the sky in $$version.
 I do not know that. I only know about this system.
 MTU is the biggest chunk of data
-looked for cwnd
+This is congestion control.
+looked for srtt
 Zebras like jazz, on days with $(VERSION).
 Blue like the sky in $(VERSION).
 kappara is a small Unix-like operating system
-(uts/os/proc/sched.c, line
+(see also uts/os/proc/sched.c, line
 These are not commands, only pages to read:
 head, tail - show the first or last lines of a file
 cp: 0 bytes
 copied
+? are you a program that reads lines
 halt: switching off
 endef
 export TELLME_ASK TELLME_EXPECT

@@ -9,6 +9,7 @@
  * empty line, and paragraphs with empty lines between them.  Each paragraph
  * should make sense alone, because tellme shows one as its answer.  Its last
  * line may be "? word word ...": then a question must have one of those words.
+ * The paragraphs after a line "How it works" are for questions about that.
  *
  * In the packed file these follow each other:
  *
@@ -39,7 +40,7 @@ struct manual_header {
 struct entry {			/* offsets into the text */
 	int32_t place;		/* the page, or "uts/os/fs/vfs.c, line 12" */
 	int32_t text;		/* not NUL-terminated */
-	int32_t only;		/* the words after "?", or -1, or ONLY_TITLE */
+	int32_t only;		/* the words after "?", or -1, or one of these: */
 	int32_t refs;		/* the first of its words */
 	uint16_t len, n_refs;
 };
@@ -47,6 +48,10 @@ struct entry {			/* offsets into the text */
 /* The meaning is that of the page's title, the text its first paragraph.  This
  * does not help to choose a page: see broad() in cmd/tellme.c. */
 #define ONLY_TITLE	(-2)
+
+/* It says how something works, not how to use it. */
+#define EXPLAINS	(-3)
+#define EXPLAINS_FROM	"How it works"
 
 #define WORD_PAGES	1	/* a manual page has it */
 #define WORD_LISTED	2	/* man/tech-words or man/proc-words has it */

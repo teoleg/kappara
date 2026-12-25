@@ -5,3 +5,19 @@ total. cat /proc/meminfo shows how much is used.
 
 Memory is handed out in pages of 4 KB, and every program has its own page
 tables. cat /proc/slabinfo shows what the kernel uses. There is no swap.
+
+How it works
+
+At startup the kernel puts all free memory on one list, page by page. A program
+that needs memory gets pages from that list, filled with zeros, and they go back
+when it ends. For its own small things the kernel cuts pages into pieces of 16
+to 2048 bytes (the slab allocator).
+
+Each program sees memory as if it were alone (virtual memory). The CPU
+translates its addresses to real pages with a table that the kernel makes for
+each program. So a program cannot read or damage another one or the kernel. One
+that tries is stopped with a segmentation fault (SIGSEGV), and the rest keeps
+running.
+
+A program gets 2 MB for its stack at the start, and more memory for its data
+when it asks for it (malloc).

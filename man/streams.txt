@@ -1,0 +1,22 @@
+streams - how drivers and modules are connected
+
+A stream is a chain of modules between a program and a device. Data goes through
+it as messages: down from the program to the device, and up from the device to
+the program. STREAMS comes from Unix SVR4, and almost everything in kappara that
+is not a file uses it.
+
+How it works
+
+Each module does one job and knows only its neighbours, to which it passes
+messages. So modules can be put together in new ways. A program can push one
+onto a stream or pop it off while the stream is open.
+
+When you type a key, the kernel thread uart_rx reads it from the serial line and
+sends it up the stream of the terminal you see. The module ldterm on that stream
+handles Backspace and Ctrl-C. Then the shell or the program that is waiting for
+input wakes up and gets the key. What a program prints goes down the same
+stream.
+
+IP is a special kind of module, a multiplexor. It has several streams below it,
+one for each network interface, and several above it, one for each connection.
+It decides which message goes where.

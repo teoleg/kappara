@@ -1,14 +1,13 @@
 tellme - what I can do, and how to ask me
 
-I am tellme, the built-in help of kappara. Ask me about this system in your own words. When I am wrong, you can teach me the right answer.
+I am tellme, the built-in help of kappara. I can answer questions about this
+system: its commands, what it is doing now, and how it works inside. That is all
+I am capable of, but you can teach me new answers.
 
 Type tellme and a question in your own words: tellme how much memory is free.
-tellme alone keeps asking until you enter an empty line. I look in the manual, in
+tellme alone keeps asking until you enter an empty line, and more there shows
+another answer. I look in the manual, in
 the documents and source comments of kappara, and in /proc.
-
-After an answer I ask whether it was good: y means yes, n means no. After no, type
-the right answer and I learn it, or press Enter to see my next guess. more shows
-the next guess too.
 
 I am an AI, but a very small one: a language model that finds the page of the
 manual that fits your question. I am not a person or a chatbot. I run on this

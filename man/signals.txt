@@ -1,0 +1,17 @@
+signals - how a program is interrupted
+
+A signal is a short message to a running program. Ctrl-C sends SIGINT, kill
+sends SIGTERM, and the kernel sends SIGSEGV when a program touches memory that
+is not its own.
+
+How it works
+
+The kernel notes the signal in the program's thread and wakes it if it sleeps.
+The signal arrives when the program comes back from its next system call. A
+program that only computes and never asks the kernel for anything does not
+notice it.
+
+Most signals end the program. A program can also choose to ignore one, or have a
+function of its own called, a handler (sigaction). Then the kernel saves the
+registers on the program's stack and jumps to the handler. After it, the program
+goes on where it was. Nothing can stop SIGKILL, number 9.
