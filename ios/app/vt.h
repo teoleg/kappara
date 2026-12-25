@@ -53,4 +53,8 @@ void vt_resize(struct vt *t, int cols, int rows);
 /* Line n of the screen; -1 is the last that went off the top, down to -t->history. */
 const struct cell *vt_line(const struct vt *t, int n);
 
+/* The text from one cell up to and with another, as UTF-8, which the caller frees.  Lines that
+ * went on in the next one because the screen was full are put together again. */
+char *vt_text(const struct vt *t, int line, int x, int last_line, int last_x);
+
 #endif

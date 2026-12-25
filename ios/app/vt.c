@@ -293,6 +293,37 @@ const struct cell *vt_line(const struct vt *t, int n)
 	return t->old[(t->oldest + t->history + n) % VT_HISTORY];
 }
 
+static size_t put_utf8(char *s, uint32_t c)
+{
+	if (c < 0x80) { s[0] = (char)c; return 1; }
+	int more = c < 0x800 ? 1 : c < 0x10000 ? 2 : 3;
+	static const uint8_t first[] = { 0, 0xc0, 0xe0, 0xf0 };
+	s[0] = (char)(first[more] | c >> 6 * more);
+	for (int i = 1; i <= more; i++) s[i] = (char)(0x80 | (c >> 6 * (more - i) & 63));
+	return (size_t)more + 1;
+}
+
+char *vt_text(const struct vt *t, int line, int x, int last_line, int last_x)
+{
+	line      = limit(line, -t->history, t->rows - 1);
+	last_line = limit(last_line, line, t->rows - 1);
+	char *s = malloc((size_t)(last_line - line + 1) * ((size_t)t->cols * 4 + 1) + 1);
+	size_t n = 0;
+	if (!s) return NULL;
+	for (int y = line; y <= last_line; y++) {
+		const struct cell *c = vt_line(t, y);
+		int from = y == line ? limit(x, 0, t->cols - 1) : 0;
+		int to   = y == last_line ? limit(last_x, 0, t->cols - 1) : t->cols - 1;
+		int used = to;
+		while (used >= from && (c[used].ch == 0 || c[used].ch == ' ')) used--;
+		bool goes_on = used == t->cols - 1;
+		for (int i = from; i <= used; i++) n += put_utf8(s + n, c[i].ch ? c[i].ch : ' ');
+		if (y < last_line && !goes_on) s[n++] = '\n';
+	}
+	s[n] = 0;
+	return s;
+}
+
 struct vt *vt_new(int cols, int rows)
 {
 	struct vt *t = calloc(1, sizeof *t);

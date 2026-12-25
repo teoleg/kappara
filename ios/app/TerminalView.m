@@ -25,7 +25,11 @@ static UIColor *colour(uint32_t c)
 
 /* ---- the part that is drawn: as big as what can be seen -------------- */
 
+struct place { int line, x; };
+
 @interface TerminalPage : UIView
+@property (nonatomic) BOOL selected;			/* what lies between these two */
+@property (nonatomic) struct place from, to;
 @property (nonatomic) const struct vt *vt;
 @property (nonatomic) int first;			/* line at the top; < 0: history */
 @property (nonatomic) CGFloat shift;			/* how much of that line is gone */
@@ -53,6 +57,21 @@ static bool fits(uint32_t ch)
 	return ch < 0x7f || (ch >= 0x2500 && ch < 0x25a0);
 }
 
+static bool after(struct place a, struct place b)
+{
+	return a.line != b.line ? a.line > b.line : a.x > b.x;
+}
+
+- (void)look:(int)n :(int)x text:(uint32_t *)text ground:(uint32_t *)ground
+{
+	const struct vt *t = self.vt;
+	const struct place here = { n, x };
+	look(vt_line(t, n)[x], n == t->y && x == t->x && t->cursor_on, text, ground);
+	if (!self.selected || after(self.from, here) || after(here, self.to)) return;
+	*text   = 0xffffff;
+	*ground = 0x2f5d8f;
+}
+
 - (void)drawLine:(int)n at:(CGFloat)y
 {
 	const struct vt *t = self.vt;
@@ -63,10 +82,10 @@ static bool fits(uint32_t ch)
 		unichar s[VT_COLS * 2];
 		NSUInteger len = 0;
 		bool empty = true;
-		look(line[x], n == t->y && x == t->x && t->cursor_on, &text, &ground);
+		[self look:n :x text:&text ground:&ground];
 		for (end = x; end < t->cols; end++) {
 			uint32_t ch = line[end].ch ? line[end].ch : ' ';
-			look(line[end], n == t->y && end == t->x && t->cursor_on, &text2, &ground2);
+			[self look:n :end text:&text2 ground:&ground2];
 			if (end > x && (text2 != text || ground2 != ground
 			             || line[end].style != line[x].style
 			             || !fits(ch) || !fits(line[end - 1].ch))) break;
@@ -116,6 +135,8 @@ static bool fits(uint32_t ch)
 	TerminalPage *_page;
 	KeyRow       *_keys;
 	CGFloat       _size, _sizeBefore;	/* of the letters; 0: not known yet */
+	struct place  _pressed;			/* where a long press began */
+	UIEditMenuInteraction *_menu;
 	BOOL          _follow;			/* show the end, unless a finger went elsewhere */
 }
 
@@ -150,6 +171,10 @@ static void reply(const char *s)
 		initWithTarget:self action:@selector(tapped)]];
 	[self addGestureRecognizer:[[UIPinchGestureRecognizer alloc]
 		initWithTarget:self action:@selector(pinched:)]];
+	[self addGestureRecognizer:[[UILongPressGestureRecognizer alloc]
+		initWithTarget:self action:@selector(held:)]];
+	_menu = [[UIEditMenuInteraction alloc] initWithDelegate:nil];
+	[self addInteraction:_menu];
 	return self;
 }
 
@@ -214,13 +239,19 @@ static void reply(const char *s)
 
 - (void)write:(NSData *)bytes
 {
+	_page.selected = NO;			/* the text moves away under it */
 	vt_write(_vt, bytes.bytes, bytes.length);
 	if (!_size) return;
 	[self fit];
 	[self place];
 }
 
-- (void)tapped { [self becomeFirstResponder]; }
+- (void)tapped
+{
+	_page.selected = NO;
+	[_page setNeedsDisplay];
+	[self becomeFirstResponder];
+}
 
 - (void)pinched:(UIPinchGestureRecognizer *)g
 {
@@ -229,6 +260,88 @@ static void reply(const char *s)
 	if (size == _size) return;
 	[self useSize:size];
 	[self setNeedsLayout];
+}
+
+/* ---- copy and paste -------------------------------------------------- */
+
+- (struct place)placeAt:(CGPoint)p		/* in the view that scrolls */
+{
+	int line = (int)floor(p.y / _page.cell.height) - _vt->history;
+	int x    = (int)floor((p.x - margin) / _page.cell.width);
+	return (struct place){ MIN(MAX(line, -_vt->history), _vt->rows - 1),
+	                       MIN(MAX(x, 0), _vt->cols - 1) };
+}
+
+- (void)selectFrom:(struct place)a to:(struct place)b
+{
+	_page.from = after(a, b) ? b : a;
+	_page.to   = after(a, b) ? a : b;
+	_page.selected = YES;
+	[_page setNeedsDisplay];
+}
+
+- (void)held:(UILongPressGestureRecognizer *)g
+{
+	const CGPoint p = [g locationInView:self];
+	const struct place here = [self placeAt:p];
+	if (g.state == UIGestureRecognizerStateBegan) {
+		const struct cell *c = vt_line(_vt, here.line);
+		struct place a = here, b = here;
+		while (a.x > 0 && c[a.x - 1].ch > ' ') a.x--;
+		while (b.x < _vt->cols - 1 && c[b.x + 1].ch > ' ') b.x++;
+		_pressed = here;
+		[self selectFrom:a to:b];
+	} else if (g.state == UIGestureRecognizerStateChanged) {
+		if (here.line != _pressed.line || abs(here.x - _pressed.x) > 1)
+			[self selectFrom:_pressed to:here];
+	} else if (g.state == UIGestureRecognizerStateEnded) {
+		[self becomeFirstResponder];
+		[self showMenuAt:p];
+	}
+}
+
+- (void)showMenuAt:(CGPoint)p
+{
+	[_menu presentEditMenuWithConfiguration:
+		[UIEditMenuConfiguration configurationWithIdentifier:nil sourcePoint:p]];
+}
+
+- (BOOL)canPerformAction:(SEL)action withSender:(id)sender
+{
+	(void)sender;
+	if (action == @selector(copy:)) return _page.selected;
+	if (action == @selector(paste:)) return UIPasteboard.generalPasteboard.hasStrings;
+	return action == @selector(selectAll:);
+}
+
+- (void)copy:(id)sender
+{
+	(void)sender;
+	if (!_page.selected) return;
+	char *text = vt_text(_vt, _page.from.line, _page.from.x, _page.to.line, _page.to.x);
+	if (text) UIPasteboard.generalPasteboard.string = @(text);
+	free(text);
+	_page.selected = NO;
+	[_page setNeedsDisplay];
+}
+
+- (void)paste:(id)sender
+{
+	(void)sender;
+	NSString *text = UIPasteboard.generalPasteboard.string;
+	if (text) [self insertText:text];
+}
+
+- (void)selectAll:(id)sender
+{
+	(void)sender;
+	[self selectFrom:(struct place){ -_vt->history, 0 }
+	              to:(struct place){ _vt->y, _vt->cols - 1 }];
+	const CGRect seen = self.bounds;
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC),
+	               dispatch_get_main_queue(), ^{
+		[self showMenuAt:CGPointMake(seen.size.width / 2, seen.origin.y + seen.size.height / 2)];
+	});
 }
 
 /* ---- keys ------------------------------------------------------------ */

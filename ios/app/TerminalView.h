@@ -2,7 +2,8 @@
  * ios/app/TerminalView.h -- the screen and the keyboard
  *
  * It shows a struct vt (vt.h) and scrolls through its history.  Two fingers change the
- * size of the letters.
+ * size of the letters.  A long press selects a word, and more when the finger moves; then comes
+ * the menu with Copy, Paste and Select All.
  */
 #import <UIKit/UIKit.h>
 

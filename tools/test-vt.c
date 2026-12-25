@@ -95,6 +95,17 @@ int main(int argc, char **argv)
 	see("a question", "\033[3;4H\033[6n", 0, "", 3, 2);
 	check("where is the cursor", !strcmp(answer, "\033[3;4R"));
 
+	see("copy", "one\r\n0123456789ab \xe2\x94\x80\r\n", 2, "ab \xe2\x94\x80", 0, 3);
+	char *text = vt_text(t, 0, 1, 3, 9);
+	check("copied text", !strcmp(text, "ne\n0123456789ab \xe2\x94\x80\n"));
+	free(text);
+	text = vt_text(t, 1, 2, 1, 4);
+	check("part of a line", !strcmp(text, "234"));
+	free(text);
+	text = vt_text(t, -99, -5, 99, 999);
+	check("more than there is", !strncmp(text, "one\n0", 5));
+	free(text);
+
 	see("turn the phone", "0123456789\r\nb\r\nc\r\nd", 0, "0123456789", 1, 3);
 	vt_resize(t, 5, 2);
 	check("the cursor's line stays", !strcmp(line(1), "d") && t->y == 1 && t->history == 2);
@@ -112,6 +123,8 @@ int main(int argc, char **argv)
 		r ^= r << 13; r ^= r >> 17; r ^= r << 5;
 		vt_write(t, (const uint8_t *)&some[r % (sizeof some - 1)], 1);
 		if (r % 5003 == 0) vt_resize(t, (int)(r >> 8 & 255), (int)(r >> 16 & 127));
+		if (r % 4001 == 0) free(vt_text(t, (int)(r >> 8 & 2047) - 1500, (int)(r >> 20 & 255) - 50,
+		                                 (int)(r >> 5 & 255) - 60, (int)(r >> 12 & 255)));
 		if (t->x < 0 || t->x >= t->cols || t->y < 0 || t->y >= t->rows) check("the cursor left", 0);
 	}
 	printf("==> check-vt PASS\n");

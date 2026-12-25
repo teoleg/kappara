@@ -144,7 +144,8 @@ before.
 - **`vt.c`** is the terminal, in plain C: it turns bytes into a screen of characters with 1000 lines
   of history.  `make check-vt` tests it on a PC.
 - **`TerminalView.m`** draws that screen and takes the keys.  60 columns fit on a phone held upright, as in
-  UTM; two fingers change the size.
+  UTM; two fingers change the size.  A long press selects a word, or more when the finger moves, and
+  shows the menu with Copy, Paste and Select All.
 - **`Machine.m`** starts the emulator with 4 CPUs and 256 MB, and connects its serial port.
 - **`KeyRow.m`** is the row of keys above the keyboard: Esc, Ctrl, Tab, arrows, `|`, `/`, and one that hides
   the keyboard.  Ctrl holds for the next letter.
