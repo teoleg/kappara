@@ -246,6 +246,18 @@ static void reply(const char *s)
 	[self place];
 }
 
+- (BOOL)run:(NSString *)commands
+{
+	const int there = vt_prompt(_vt);
+	if (there < -1 || !self.typed) return NO;
+	/* Away with what was typed; or on to a prompt that can be seen. */
+	NSString *first = there < 0 ? @"\r" : [@"" stringByPaddingToLength:(NSUInteger)there
+	                                                       withString:@"\177" startingAtIndex:0];
+	_follow = YES;
+	self.typed([[first stringByAppendingString:commands] dataUsingEncoding:NSUTF8StringEncoding]);
+	return YES;
+}
+
 - (void)tapped
 {
 	_page.selected = NO;

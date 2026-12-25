@@ -1,5 +1,5 @@
 /*
- * ios/app/Dashboard.m -- how kappara is: model, processor, memory, disk, threads, power
+ * ios/app/Dashboard.m -- how kappara is: model, processor, memory, network, services, threads, power
  */
 #import "Dashboard.h"
 #import "Charts.h"
@@ -64,12 +64,33 @@ static NSString *size(long kb)
 	return [NSString stringWithFormat:kb < 10240 ? @"%.1f MB" : @"%.0f MB", kb / 1024.0];
 }
 
+/* Rows of two texts, as many as there are now. */
+static void fill(UIStackView *rows, NSArray<NSArray<NSString *> *> *texts)
+{
+	while (rows.arrangedSubviews.count < texts.count)
+		[rows addArrangedSubview:line(label(15, UIFontWeightRegular, text_colour()),
+		                              label(15, UIFontWeightRegular, quiet_colour()))];
+	for (NSUInteger i = 0; i < rows.arrangedSubviews.count; i++) {
+		UIStackView *row = (UIStackView *)rows.arrangedSubviews[i];
+		row.hidden = i >= texts.count;
+		if (row.hidden) continue;
+		((UILabel *)row.arrangedSubviews[0]).text = texts[i][0];
+		((UILabel *)row.arrangedSubviews[1]).text = texts[i][1];
+	}
+}
+
+void keep_awake(Machine *machine)
+{
+	UIApplication.sharedApplication.idleTimerDisabled = machine.guests != nil;
+}
+
 @implementation Dashboard {
 	Machine       *_machine;
 	ModelDownload *_model;			/* nil: it is here */
 	NSTimer       *_timer;
 	BOOL           _asked;			/* and no answer yet */
 
+	UIScrollView  *_scroll;
 	UILabel       *_on;
 	UILabel       *_modelState, *_reads, *_writes, *_modelText;
 	UIView        *_speeds;
@@ -79,6 +100,9 @@ static NSString *size(long kb)
 	NSArray<MeterView *> *_cores;
 	NSArray<UILabel *>   *_coreLoads;
 	MeterView     *_ramMeter, *_homeMeter;
+	UIStackView   *_memory, *_slabs, *_network, *_services, *_peers;
+	UILabel       *_slabSum, *_netState, *_in, *_out, *_guestText;
+	UISwitch      *_guests;
 	UILabel       *_count;
 	UIStackView   *_rows;
 	UIButton      *_restart, *_power;
@@ -189,8 +213,51 @@ static UIView *tile(NSString *what, UILabel *value)
 	_homeMeter = [[MeterView alloc] initWithFrame:CGRectZero];
 	UIStackView *s = down(8, @[line(title(@"Memory"), _ram), _ramMeter,
 	                           line(title(@"Your files, /home"), _home), _homeMeter]);
-	[s setCustomSpacing:18 afterView:_ramMeter];
+	_memory = down(8, @[]);
+	[s insertArrangedSubview:_memory atIndex:2];
+	[s setCustomSpacing:18 afterView:_memory];
 	return card(@[s]);
+}
+
+- (UIView *)slabCard
+{
+	_slabSum = label(15, UIFontWeightRegular, quiet_colour());
+	_slabs   = down(8, @[]);
+	return card(@[line(title(@"Kernel objects (slab)"), _slabSum), _slabs]);
+}
+
+- (UIView *)networkCard
+{
+	_netState = label(15, UIFontWeightRegular, quiet_colour());
+	_in  = label(26, UIFontWeightSemibold, text_colour());
+	_out = label(26, UIFontWeightSemibold, text_colour());
+	UIStackView *speeds = across(@[tile(@"In, a second", _in), tile(@"Out, a second", _out)]);
+	speeds.distribution = UIStackViewDistributionFillEqually;
+	_network = down(8, @[]);
+	return card(@[line(title(@"Network"), _netState), speeds, _network]);
+}
+
+- (UIView *)servicesCard
+{
+	_services = down(8, @[]);
+	_peers    = down(8, @[]);
+	return card(@[title(@"Services"), _services, _peers]);
+}
+
+- (UIView *)guestsCard
+{
+	_guests = [UISwitch new];
+	_guests.onTintColor = accent_colour();
+	_guests.accessibilityLabel = @"Let other computers in";
+	[_guests addTarget:self action:@selector(guestsChanged) forControlEvents:UIControlEventValueChanged];
+	[_guests setContentHuggingPriority:UILayoutPriorityRequired
+	                           forAxis:UILayoutConstraintAxisHorizontal];
+	UIStackView *top = across(@[title(@"Let other computers in"), _guests]);
+	top.alignment = UIStackViewAlignmentCenter;
+	_guestText = label(13, UIFontWeightRegular, quiet_colour());
+	_guestText.adjustsFontSizeToFitWidth = NO;
+	_guestText.numberOfLines = 0;		/* it has the whole width of the card */
+	return card(@[top, _guestText]);
 }
 
 - (UIView *)threadsCard
@@ -211,10 +278,12 @@ static UIView *tile(NSString *what, UILabel *value)
 	buttons.distribution = UIStackViewDistributionFillEqually;
 
 	UIStackView *all = down(12, @[self.head, self.modelCard, self.processorCard,
-	                              self.spaceCard, self.threadsCard, buttons]);
+	                              self.spaceCard, self.networkCard, self.guestsCard,
+	                              self.servicesCard, self.threadsCard, self.slabCard, buttons]);
 	[all setCustomSpacing:18 afterView:all.arrangedSubviews[0]];
 	UIScrollView *scroll = [UIScrollView new];
 	scroll.alwaysBounceVertical = YES;
+	_scroll = scroll;
 	all.translatesAutoresizingMaskIntoConstraints    = NO;
 	scroll.translatesAutoresizingMaskIntoConstraints = NO;
 	[scroll addSubview:all];
@@ -238,6 +307,13 @@ static UIView *tile(NSString *what, UILabel *value)
 	]];
 	[self showNothing];
 	[self showModel];
+	[self showGuests:NO];
+}
+
+- (void)scrollBy:(int)screens
+{
+	const CGFloat room = _scroll.bounds.size.height, last = _scroll.contentSize.height - room;
+	_scroll.contentOffset = CGPointMake(0, MIN(screens * (room - 100), last));
 }
 
 /* ---- once a second -------------------------------------------------- */
@@ -291,6 +367,8 @@ static UIView *tile(NSString *what, UILabel *value)
 	if (_haveBefore && s.busy[0] < _before.busy[0]) _haveBefore = NO;
 	if (_haveBefore && took > 0.2) [self showLoad:s during:took];
 	[self showSpace:s];
+	[self showNetwork:s during:_haveBefore && took > 0.2 ? took : 0];
+	[self showServices:s];
 	[self showThreads:s during:_haveBefore && took > 0.2 ? took : 0];
 	_before     = s;
 	_beforeAt   = now;
@@ -311,6 +389,8 @@ static UIView *tile(NSString *what, UILabel *value)
 		_coreLoads[i].text = [NSString stringWithFormat:@"Core %d", i];
 	}
 	for (UIView *v in _rows.arrangedSubviews) v.hidden = YES;
+	_in.text = _out.text = _netState.text = _slabSum.text = @"–";
+	for (UIStackView *rows in @[_memory, _slabs, _network, _services, _peers]) fill(rows, @[]);
 	[_chart clear];
 	_haveBefore = NO;
 }
@@ -339,6 +419,81 @@ static UIView *tile(NSString *what, UILabel *value)
 	              home > s.home_kb * 0.9 ? @", almost full" : @""];
 	_ramMeter.share  = (double)ram / s.ram_kb;
 	_homeMeter.share = s.home_kb ? (double)home / s.home_kb : 0;
+	fill(_memory, @[
+		@[@"Free", [NSString stringWithFormat:@"%@, %ld pages", size(s.ram_free_kb), s.pages_free]],
+		@[@"Kernel objects", [NSString stringWithFormat:@"%ld, %@", s.objects, size(s.objects_kb)]],
+		@[@"Language model, extra", s.model_kb ? size(s.model_kb) : @"not there"],
+	]);
+	NSMutableArray *rows = [NSMutableArray array];
+	long kb = 0;
+	for (int i = 0; i < s.slabs; i++) {
+		const struct status_slab *b = &s.slab[i];
+		kb += b->kb;
+		[rows addObject:@[@(b->name), [NSString stringWithFormat:@"%ld of %ld, %@", b->used, b->all, size(b->kb)]]];
+	}
+	_slabSum.text = size(kb);
+	fill(_slabs, rows);
+}
+
+static NSString *bytes(double n)
+{
+	return n < 1024 ? [NSString stringWithFormat:@"%.0f B", n] : size((long)(n / 1024));
+}
+
+- (void)showNetwork:(struct status)s during:(NSTimeInterval)took
+{
+	_netState.text = s.ip[0] ? @"Up" : @"No address yet";
+	_in.text  = took ? bytes(MAX(s.in - _before.in, 0) / took) : @"–";
+	_out.text = took ? bytes(MAX(s.out - _before.out, 0) / took) : @"–";
+	fill(_network, @[
+		@[@"Address", s.ip[0] ? @(s.ip) : @"–"],
+		@[@"Mask", s.mask[0] ? @(s.mask) : @"–"],
+		@[@"Router", s.gateway[0] ? @(s.gateway) : @"–"],
+		@[@"Name server", s.dns[0] ? @(s.dns) : @"–"],
+		@[@"Came in", [NSString stringWithFormat:@"%@, %.0f packets", bytes(s.in), s.packets_in]],
+		@[@"Went out", [NSString stringWithFormat:@"%@, %.0f packets", bytes(s.out), s.packets_out]],
+	]);
+}
+
+/* What waits for callers, and who is connected. */
+- (void)showServices:(struct status)s
+{
+	NSMutableArray *services = [NSMutableArray array], *peers = [NSMutableArray array];
+	for (int i = 0; i < s.ports; i++) {
+		const char *program, *what = status_service(s.port[i], &program);
+		int now = 0;
+		for (int k = 0; k < s.peers; k++)
+			now += s.peer[k].port == s.port[i] && !strcmp(s.peer[k].state, "ESTABLISHED");
+		[services addObject:@[@(what), [NSString stringWithFormat:@"%s%sport %d, %@", program,
+			program[0] ? ", " : "", s.port[i],
+			now ? [NSString stringWithFormat:@"%d connected", now] : @"waits"]]];
+	}
+	if (!services.count) [services addObject:@[@"None", @""]];
+	for (int i = 0; i < s.peers; i++)
+		[peers addObject:@[[NSString stringWithFormat:@"%s, port %d", s.peer[i].peer, s.peer[i].port],
+			[@(s.peer[i].state).lowercaseString stringByReplacingOccurrencesOfString:@"_"
+			                                                              withString:@" "]]];
+	fill(_services, services);
+	fill(_peers, peers);
+	_peers.hidden = !peers.count;
+}
+
+- (void)showGuests:(BOOL)failed
+{
+	_guests.on = _machine.guests != nil;
+	_guestText.text = failed ? @"That did not work.  Is this iPhone in a Wi-Fi?"
+		: !_machine.guests ? @"Off.  When it is on, anyone in the same Wi-Fi can use the shell and "
+		                      "the files in /home, without a password, while this app is open."
+		: [NSString stringWithFormat:@"On, for anyone in the same Wi-Fi, without a password, while this "
+		   "app is open.  On a Mac, in Terminal:\n\nnc %@ 2323\ncurl -T FILE ftp://%@:2121/",
+		   _machine.guests, _machine.guests];
+}
+
+- (void)guestsChanged
+{
+	const BOOL works = [_machine letGuestsIn:_guests.on];
+	keep_awake(_machine);
+	[self showGuests:!works];
 }
 
 /* First programs, then the kernel's threads, then those that stand for a core with nothing to do. */
@@ -366,21 +521,16 @@ static int rank(const struct status_thread *t)
 		list[at] = x;
 	}
 	_count.text = [NSString stringWithFormat:@"%d, of these %d of the kernel", n, kernel];
-	while ((int)_rows.arrangedSubviews.count < n)
-		[_rows addArrangedSubview:line(label(15, UIFontWeightRegular, text_colour()),
-		                               label(15, UIFontWeightRegular, quiet_colour()))];
-	for (int i = 0; i < (int)_rows.arrangedSubviews.count; i++) {
-		UIStackView *row = (UIStackView *)_rows.arrangedSubviews[i];
-		row.hidden = i >= n;
-		if (i >= n) continue;
-		UILabel *name = (UILabel *)row.arrangedSubviews[0];
-		UILabel *does = (UILabel *)row.arrangedSubviews[1];
-		name.text = [NSString stringWithFormat:@"%d  %s", list[i].t.tid, list[i].t.name];
-		name.textColor = list[i].t.kernel ? quiet_colour() : text_colour();
-		does.text = list[i].t.idle ? @"when nothing runs" : list[i].share >= 0.005
-		          ? [NSString stringWithFormat:@"%.0f%%", 100 * list[i].share]
-		          : strcmp(list[i].t.state, "BLOCK") ? @"ready" : @"waits";
-	}
+	NSMutableArray *rows = [NSMutableArray array];
+	for (int i = 0; i < n; i++)
+		[rows addObject:@[[NSString stringWithFormat:@"%d  %s", list[i].t.tid, list[i].t.name],
+			list[i].t.idle ? @"when nothing runs" : list[i].share >= 0.005
+			? [NSString stringWithFormat:@"%.0f%%", 100 * list[i].share]
+			: strcmp(list[i].t.state, "BLOCK") ? @"ready" : @"waits"]];
+	fill(_rows, rows);
+	for (int i = 0; i < n; i++)
+		((UILabel *)((UIStackView *)_rows.arrangedSubviews[i]).arrangedSubviews[0]).textColor =
+			list[i].t.kernel ? quiet_colour() : text_colour();
 }
 
 /* ---- the model ------------------------------------------------------ */

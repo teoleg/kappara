@@ -8,6 +8,10 @@
 #import "Machine.h"
 #import "ModelDownload.h"
 
+/* While others are connected the phone must not go to sleep: the app would stop. */
+void keep_awake(Machine *machine);
+
 @interface Dashboard : UIViewController
 - (instancetype)initWithMachine:(Machine *)machine model:(ModelDownload *)model;
+- (void)scrollBy:(int)screens;			/* for tests */
 @end

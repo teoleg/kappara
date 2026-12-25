@@ -11,4 +11,5 @@
 @property (nonatomic, copy) void (^typed)(NSData *bytes);
 @property (nonatomic, readonly) BOOL showsEnd;	/* the last line can be seen */
 - (void)write:(NSData *)bytes;
+- (BOOL)run:(NSString *)commands;		/* type them, with \r after each; NO: a program is in the way */
 @end

@@ -8,8 +8,10 @@ In its own app the language model is a file beside kappara, and the phone's chip
 computes it directly.
 
 The app has a network: programs in kappara reach the internet over the phone's Wi-Fi
-or mobile network, with ping, host and tcpconnect. Other machines cannot open a
-connection to kappara on a phone, so telnet and FTP into kappara do not work there.
+or mobile network, with ping, host and tcpconnect. Another computer in the same
+Wi-Fi can connect to kappara when the switch "Let other computers in" is on, in the
+dashboard of the app. In UTM that does not work.
 
-The button Dashboard above the terminal shows the load, the memory, the threads
-and the speed of the model, and can restart kappara.
+The button Dashboard above the terminal shows the load, the memory, the network,
+the services, the threads and the speed of the model, and can restart kappara.
+The buttons /proc and /dev go to these folders and list them.

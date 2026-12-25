@@ -3,5 +3,7 @@ telnet - log in from another computer
 A telnet server on port 23 gives a shell to another computer. There is no SSH
 and no encryption.
 
-On the phone nothing outside can connect to kappara, because neither its app nor
-UTM forwards ports to it. Connections out of it work.
+On the phone, open Dashboard above the terminal and switch on "Let other computers
+in". It then shows the command for a Mac in the same Wi-Fi: nc, the address of the
+phone, and port 2323. There is no password, so anyone in that Wi-Fi can get in. It
+works only while the app is open. In the UTM app nothing outside can connect.

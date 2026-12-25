@@ -106,6 +106,23 @@ int main(int argc, char **argv)
 	check("more than there is", !strncmp(text, "one\n0", 5));
 	free(text);
 
+	struct { const char *what, *text; int typed; } prompt[] = {
+		{ "a prompt", "kappara:/# ", 0 },
+		{ "a prompt elsewhere, with letters", "x\r\nkappara:/proc# ls", 2 },
+		{ "a long line", "kappara:/# 0123456789012345", 16 },
+		{ "a full line", "kappara:/# 012345678", 9 },
+		{ "an empty last line", "kappara:/log: one\r\ntwo\r\n", -1 },
+		{ "a program that asks", "kappara:/# tellme\r\n? ", -2 },
+		{ "vi, with its line at the end", "\033[5;1Hvi: a 1:1\033[2;1H", -2 },
+		{ "a message in the prompt", "kappara:sys_log: a", -2 },
+	};
+	for (size_t i = 0; i < sizeof prompt / sizeof prompt[0]; i++) {
+		struct vt *p = vt_new(20, 6);
+		vt_write(p, (const uint8_t *)prompt[i].text, strlen(prompt[i].text));
+		check(prompt[i].what, vt_prompt(p) == prompt[i].typed);
+		free(p);
+	}
+
 	see("turn the phone", "0123456789\r\nb\r\nc\r\nd", 0, "0123456789", 1, 3);
 	vt_resize(t, 5, 2);
 	check("the cursor's line stays", !strcmp(line(1), "d") && t->y == 1 && t->history == 2);

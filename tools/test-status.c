@@ -25,7 +25,9 @@ static int ask(struct status *s, const char *file, int (*parse)(struct status *,
 static int ask_all(struct status *s)
 {
 	return ask(s, "ps", status_ps) && ask(s, "cpuload", status_cpuload)
-	    && ask(s, "meminfo", status_meminfo) && ask(s, "mounts", status_mounts);
+	    && ask(s, "meminfo", status_meminfo) && ask(s, "mounts", status_mounts)
+	    && ask(s, "netif", status_netif) && ask(s, "tcp", status_tcp)
+	    && ask(s, "slabinfo", status_slabinfo);
 }
 
 static void *run(void *unused) { machine_run(); return unused; }
@@ -34,7 +36,8 @@ static void *run(void *unused) { machine_run(); return unused; }
 
 int main(int argc, char **argv)
 {
-	const struct machine_parts parts = { .cpus = 4, .megabytes = 256, .kernel = argv[1] };
+	const struct machine_parts parts = { .cpus = 4, .megabytes = 256, .kernel = argv[1],
+	                                     .net = 1 };
 	if (argc != 2) return 1;
 	serial_output = output;
 	CHECK(!monitor_ask("ps"));		/* there is nobody yet */
@@ -44,7 +47,8 @@ int main(int argc, char **argv)
 		pthread_t cpu;
 		CHECK(!machine_new(&parts));
 		pthread_create(&cpu, NULL, run, NULL);
-		for (int i = 0; i < 100 && !(ask_all(&s) && s.cores == 4 && s.threads > 12); i++)
+		for (int i = 0; i < 100 && !(ask_all(&s) && s.cores == 4 && s.threads > 12
+		                                && s.ports == 2 && s.dns[0]); i++)
 			usleep(100000);
 		for (int i = 0; i < s.threads; i++) {
 			shells   += !strncmp(s.thread[i].name, "user-init-", 10) && !s.thread[i].kernel;
@@ -54,6 +58,17 @@ int main(int argc, char **argv)
 		CHECK(shells == 5 && monitors == 1);
 		CHECK(s.ram_kb == 256 * 1024 && s.ram_free_kb > 0 && s.ram_free_kb < s.ram_kb);
 		CHECK(s.home_kb >= 256 && s.home_free_kb > 0 && s.home_free_kb < s.home_kb);
+		CHECK(s.pages_free * 4 == s.ram_free_kb && s.objects > 100 && s.objects_kb > 10);
+		CHECK(!strcmp(s.ip, "10.0.2.15") && !strcmp(s.mask, "255.255.255.0"));
+		CHECK(!strcmp(s.gateway, "10.0.2.2") && !strcmp(s.dns, "10.0.2.3"));
+		CHECK(s.packets_in >= 2 && s.in > 400 && s.packets_out >= 2 && s.out > 400);
+		CHECK(s.ports == 2 && s.port[0] + s.port[1] == 21 + 23 && !s.peers);
+		long objects = 0;
+		for (int i = 0; i < s.slabs; i++) {
+			CHECK(s.slab[i].used <= s.slab[i].all);
+			if (!strncmp(s.slab[i].name, "size-", 5)) objects += s.slab[i].used;
+		}
+		CHECK(s.slabs == 11 && objects > s.objects * 9 / 10 && objects < s.objects * 11 / 10);
 		char *none = monitor_ask("nothing");
 		CHECK(none && !*none);
 		free(none);
@@ -71,6 +86,10 @@ int main(int argc, char **argv)
 		printf("check-status: %d threads, %ld KB free, %.2f s of work in 1 s\n",
 		       later.threads, later.ram_free_kb, busy);
 		CHECK(busy > 0.02 && busy < 4 * 1.2);
+		serial_input((const uint8_t *)"tcpconnect 127.0.0.1 23\r", 24);
+		for (int i = 0; i < 30 && !(ask_all(&later) && later.peers); i++) usleep(100000);
+		CHECK(later.peers == 2 && !strcmp(later.peer[0].state, "ESTABLISHED"));
+		CHECK(later.peer[0].port == 23 || later.peer[1].port == 23);
 		CHECK(!monitor_ask("halt"));
 		pthread_join(cpu, NULL);
 		machine_free();

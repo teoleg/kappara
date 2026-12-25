@@ -324,6 +324,24 @@ char *vt_text(const struct vt *t, int line, int x, int last_line, int last_x)
 	return s;
 }
 
+int vt_prompt(const struct vt *t)
+{
+	static const char name[] = "kappara:/";
+	int y = t->y, n = 0;
+	bool empty = t->x == 0;
+	for (int i = t->y; i < t->rows; i++)
+		for (int x = 0; x < t->cols; x++) if (t->line[i][x].ch > ' ') empty = false;
+	if (empty) return -1;
+	/* A long line goes on in the next one. */
+	while (y > 0 && t->line[y - 1][t->cols - 1].ch > ' ') y--;
+	#define AT(i) t->line[y + (i) / t->cols][(i) % t->cols].ch
+	const int end = (t->y - y) * t->cols + t->x + t->wrap;
+	for (; name[n]; n++) if (n >= end || AT(n) != (uint32_t)name[n]) return -2;
+	while (n + 1 < end && !(AT(n) == '#' && AT(n + 1) == ' ')) n++;
+	#undef AT
+	return n + 1 < end ? end - n - 2 : -2;
+}
+
 struct vt *vt_new(int cols, int rows)
 {
 	struct vt *t = calloc(1, sizeof *t);

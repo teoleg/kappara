@@ -35,7 +35,7 @@ real chip.
   from `/proc`.
 - **`/home`.**  A disk file in the app's folder.  It stays when the app is updated, and the Files
   app shows it.
-- **Network.**  Outgoing connections as today, through the app's sockets.
+- **Network.**  Connections out through the app's sockets, and in when a switch is on.
 
 The model is not inside the app.  The app fetches it once, 0.9 GB, checks it, and keeps it, so that an
 update is a small download.  It is mapped from the file, so iOS can drop its pages when
@@ -111,11 +111,35 @@ These are the addresses that QEMU and UTM use.  Each connection of kappara ends 
 gets a socket of the phone, so it works over Wi-Fi, mobile network and VPN alike.  Two TCP connections
 follow one another: kappara's own to the router, and the phone's to the other machine.
 
-- **Only kappara opens connections.**  `telnet` and FTP into kappara do not work on a phone, in
-  UTM neither.
+- **Others get in only when the switch "Let other computers in" is on**, in the dashboard.  See below.
 - `ping` works for addresses with four numbers, not in a network that has only IPv6.
 - When the app is in the background, iOS stops it.  Connections may be broken when it comes back.
 - iOS asks once whether kappara may look for machines in the local network.
+
+### Other computers come in
+
+The switch opens these ports of the phone, on its address in the Wi-Fi or in its own hotspot, never in the
+mobile network:
+
+| Port of the phone | Port of kappara | What | On a Mac |
+|---|---|---|---|
+| 2323 | 23 | `telnetd`, a shell | `nc ADDRESS 2323` |
+| 2121 | 21 | `ftpd`, files in `/home` | `curl -T FILE ftp://ADDRESS:2121/` |
+| 30000 to 30007 | the same | `ftpd`'s copies | |
+
+The dashboard shows these commands with the right address.  Ports under 1024 are not for apps, so the
+numbers differ.  kappara sees the other computer's real address.
+
+- **There is no password and no encryption.**  Anyone in the same Wi-Fi can use the shell and the files.
+  So the switch is off whenever the app starts.
+- It works while the app is open.  The phone does not lock itself while the switch is on; when the
+  app was in the background, it opens the ports again as it comes back, with the address of that moment.
+- One shell at a time: `telnetd` has one terminal.
+- Some Wi-Fis, those for guests above all, keep their devices apart.  Nothing helps there but another Wi-Fi
+  or the phone's hotspot.
+
+`net_let_in` in `ios/emu/net.c` does it: it accepts a connection and then calls kappara with a TCP
+connection of its own.  `build/emu -open` does the same on a PC, for that PC only.
 
 `make smoke-net` lets Linux take kappara's place at the cable: another TCP than ours, with much data,
 slow readers, lost packets and garbage.  `make smoke-emu` then tests it with kappara.
@@ -186,11 +210,15 @@ before.
   the app does it while it is open.  The file is
   kept only when its SHA-256 is right.
 - **`Dashboard.m`** is the screen behind the button above the terminal: the model and how many tokens
-  a second it read and wrote last, the load of each core with a line for the last minute, memory, `/home`, the threads that `ps` shows, and buttons
+  a second it read and wrote last, the load of each core with a line for the last minute, memory,
+  `/home`, the network with its traffic, the switch that lets other computers in, the services that wait for
+  callers and who is connected, the threads that `ps` shows, the kernel's objects (slab), and buttons
   to restart, switch off or on, and fetch the model.  It asks kappara once a second for `ps`,
-  `cpuload`, `meminfo` and `mounts`, and not at all while nobody looks.  `status.c` reads the
+  `cpuload`, `meminfo`, `mounts`, `netif`, `tcp` and `slabinfo`, and not at all while nobody looks.  `status.c` reads the
   answers; `make check-status` tests it on a PC with a real kappara.  `Charts.m` draws.
-- **`main.m`** is the rest.
+- **`main.m`** is the rest, also the buttons `/proc` and `/dev` above the terminal.  They type `cd` to that
+  folder and `ll`.  They do so only at the shell's prompt (`vt_prompt`), not into `vi`; the phone
+  buzzes then.
 
 The app's folder, which the Files app shows, has `home.img`, the disk with `/home`, made at the
 first start, and `smollm2.model`.  kappara sees a new model after a restart, for which the app then has

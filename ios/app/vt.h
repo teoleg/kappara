@@ -57,4 +57,9 @@ const struct cell *vt_line(const struct vt *t, int n);
  * went on in the next one because the screen was full are put together again. */
 char *vt_text(const struct vt *t, int line, int x, int last_line, int last_x);
 
+/* Can a command be typed for the user?  How many letters stand after kappara's prompt already; -1 when
+ * the line is empty and the last one: messages at the start push the prompt away; -2: no, some
+ * program has the screen. */
+int vt_prompt(const struct vt *t);
+
 #endif

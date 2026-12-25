@@ -29,6 +29,11 @@
 - (void)switchOff;
 - (void)restart;
 
+/* Other computers may use telnet and FTP, as long as the app is open.  `guests` is this phone's address
+ * for them; nil: they may not, or there is no Wi-Fi.  Returns NO when it did not work. */
+@property (nonatomic, readonly) NSString *guests;
+- (BOOL)letGuestsIn:(BOOL)on;
+
 /* What kappara's /proc says; ok is NO when it did not answer.  On the main thread, later. */
 - (void)status:(void (^)(BOOL ok, struct status s))then;
 /* How many tokens a second the model reads and writes, 0: not known yet.  YES: it works. */

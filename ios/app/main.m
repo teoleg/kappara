@@ -7,7 +7,9 @@
  *   -fetch YES       fetch the model without waiting for a finger
  *   -type COMMANDS   type these, `;` between them, each when kappara has been silent for a while.
  *                    @restart and @dashboard are not typed but do what the buttons do;
- *                    @look opens the dashboard for 3 seconds
+ *                    @dashboard 1 also scrolls it down by a screen;
+ *                    @look opens the dashboard for 3 seconds, @open lets other computers in,
+ *                    @proc and @dev are the buttons with these names
  */
 #import <UIKit/UIKit.h>
 
@@ -54,6 +56,9 @@
 	NSString *commands = [NSUserDefaults.standardUserDefaults stringForKey:@"type"];
 	_toType = [[commands componentsSeparatedByString:@";"] mutableCopy];
 
+	[NSNotificationCenter.defaultCenter addObserver:self selector:@selector(awake)
+	                                           name:UIApplicationDidBecomeActiveNotification
+	                                         object:nil];
 	_machine = [Machine new];
 	_machine.screen = self;
 	__weak Machine *machine = _machine;
@@ -69,26 +74,56 @@
 }
 
 /* The line above the terminal. */
+static UIButton *bar_button(NSString *title, id target, SEL does)
+{
+	UIButtonConfiguration *look = UIButtonConfiguration.plainButtonConfiguration;
+	look.title = title;
+	look.baseForegroundColor = accent_colour();
+	look.contentInsets = NSDirectionalEdgeInsetsMake(6, 10, 6, 10);
+	UIButton *button = [UIButton buttonWithConfiguration:look primaryAction:nil];
+	[button addTarget:target action:does forControlEvents:UIControlEventTouchUpInside];
+	[button setContentHuggingPriority:UILayoutPriorityRequired
+	                          forAxis:UILayoutConstraintAxisHorizontal];
+	return button;
+}
+
 - (UIView *)bar
 {
 	UILabel *name = [UILabel new];
 	name.text = @"kappara";
 	name.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
 	name.textColor = quiet_colour();
-	UIButtonConfiguration *look = UIButtonConfiguration.plainButtonConfiguration;
-	look.title = @"Dashboard";
+	UIButton *proc = bar_button(@"/proc", self, @selector(goProc));
+	UIButton *dev  = bar_button(@"/dev", self, @selector(goDev));
+	proc.accessibilityLabel = @"Go to slash proc and list it";
+	dev.accessibilityLabel  = @"Go to slash dev and list it";
+	UIButton *button = bar_button(@"Dashboard", self, @selector(dashboard));
+	UIButtonConfiguration *look = button.configuration;
 	look.image = [UIImage systemImageNamed:@"gauge.with.dots.needle.50percent"];
 	look.imagePadding = 6;
-	look.baseForegroundColor = accent_colour();
-	look.contentInsets = NSDirectionalEdgeInsetsMake(6, 12, 6, 4);
-	UIButton *button = [UIButton buttonWithConfiguration:look primaryAction:nil];
-	[button addTarget:self action:@selector(dashboard) forControlEvents:UIControlEventTouchUpInside];
-	[button setContentHuggingPriority:UILayoutPriorityRequired
-	                          forAxis:UILayoutConstraintAxisHorizontal];
-	UIStackView *bar = [[UIStackView alloc] initWithArrangedSubviews:@[name, button]];
+	look.contentInsets = NSDirectionalEdgeInsetsMake(6, 10, 6, 4);
+	button.configuration = look;
+	UIStackView *bar = [[UIStackView alloc] initWithArrangedSubviews:@[name, proc, dev, button]];
 	bar.layoutMarginsRelativeArrangement = YES;
 	bar.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(0, 10, 0, 6);
 	return bar;
+}
+
+/* Go to a folder and list it. */
+- (void)go:(NSString *)folder
+{
+	if ([_terminal run:[NSString stringWithFormat:@"cd %@\rll\r", folder]]) return;
+	[[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeError];
+}
+
+- (void)goProc { [self go:@"/proc"]; }
+- (void)goDev  { [self go:@"/dev"]; }
+
+/* iOS takes the sockets away while the app sleeps, and the phone may be in another Wi-Fi now. */
+- (void)awake
+{
+	if (_machine.guests) [_machine letGuestsIn:YES];
+	keep_awake(_machine);
 }
 
 - (void)dashboard
@@ -165,7 +200,20 @@
 	NSString *next = _toType.firstObject;
 	[_toType removeObjectAtIndex:0];
 	if ([next isEqualToString:@"@restart"]) return [_machine restart];
-	if ([next isEqualToString:@"@dashboard"]) return [self dashboard];
+	if ([next hasPrefix:@"@dashboard"]) {
+		const int down = [next substringFromIndex:10].intValue;
+		[self dashboard];
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(),
+		               ^{ [(Dashboard *)self.presentedViewController scrollBy:down]; });
+		return;
+	}
+	if ([next isEqualToString:@"@proc"]) return [self goProc];
+	if ([next isEqualToString:@"@dev"]) return [self goDev];
+	if ([next isEqualToString:@"@open"]) {
+		[_machine letGuestsIn:YES];
+		fprintf(stderr, "\nguests: %s\n", _machine.guests.UTF8String ?: "no");
+		return [self typeNext];
+	}
 	if ([next isEqualToString:@"@look"]) {
 		[self dashboard];
 		return [self performSelector:@selector(closeDashboard) withObject:nil afterDelay:3];

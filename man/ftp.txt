@@ -1,6 +1,7 @@
 ftp, ftpd - copy files from and to another computer
 
 An FTP server on port 21 takes files from another computer, for uploads and
-downloads, and puts them in /home. On the phone nothing outside can reach it.
+downloads, and puts them in /home. On the phone it can be reached on port 2121 when
+the switch "Let other computers in" is on, in the dashboard of the app.
 
 FTP works while port 21 is open. Open ports: $ports.

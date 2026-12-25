@@ -5,10 +5,14 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netinet/in.h>
 #include <pthread.h>
 #include <unistd.h>
 
 #include "../emu/emu.h"
+#include "../emu/net.h"
 
 static const off_t disk_size = 64 << 20;
 
@@ -131,6 +135,32 @@ static NSString *in_folder(NSString *name)
 	return _asking;
 }
 
+/* In a Wi-Fi, or of the hotspot that this phone is itself.  Never the mobile network. */
+static uint32_t own_address(void)
+{
+	struct ifaddrs *all = NULL;
+	uint32_t ip = 0;
+	if (getifaddrs(&all)) return 0;
+	for (struct ifaddrs *a = all; a; a = a->ifa_next) {
+		if (!a->ifa_addr || a->ifa_addr->sa_family != AF_INET || !(a->ifa_flags & IFF_UP)) continue;
+		const uint32_t it = ntohl(((struct sockaddr_in *)(void *)a->ifa_addr)->sin_addr.s_addr);
+		if (it >> 16 == 0xa9fe) continue;	/* made up, for lack of a real one */
+		if (!strcmp(a->ifa_name, "en0")) { ip = it; break; }
+		if (!strncmp(a->ifa_name, "bridge", 6)) ip = it;
+	}
+	freeifaddrs(all);
+	return ip;
+}
+
+- (BOOL)letGuestsIn:(BOOL)on
+{
+	const uint32_t ip = on ? own_address() : 0;
+	const BOOL works = !net_let_in(ip) && (ip || !on);
+	_guests = works && on ? [NSString stringWithFormat:@"%u.%u.%u.%u", ip >> 24, ip >> 16 & 255,
+	                                                  ip >> 8 & 255, ip & 255] : nil;
+	return works;
+}
+
 - (void)switchOff
 {
 	if (!_isOn || _stopping) return;
@@ -158,7 +188,9 @@ static BOOL ask(struct status *s, const char *file, int (*parse)(struct status *
 	dispatch_async(self.asking, ^{
 		struct status s = { 0 };
 		BOOL ok = ask(&s, "cpuload", status_cpuload) && ask(&s, "ps", status_ps)
-		       && ask(&s, "meminfo", status_meminfo) && ask(&s, "mounts", status_mounts);
+		       && ask(&s, "meminfo", status_meminfo) && ask(&s, "mounts", status_mounts)
+		       && ask(&s, "netif", status_netif) && ask(&s, "tcp", status_tcp)
+		       && ask(&s, "slabinfo", status_slabinfo);
 		dispatch_async(dispatch_get_main_queue(), ^{ then(ok, s); });
 	});
 }

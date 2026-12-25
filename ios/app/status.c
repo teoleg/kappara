@@ -52,6 +52,11 @@ int status_meminfo(struct status *s, const char *text)
 {
 	s->ram_kb      = number(text, "\nram_total_KiB:");
 	s->ram_free_kb = number(text, "\npmm_free_KiB:");
+	s->pages_free   = number(text, "\npmm_free_pages:");
+	s->model_kb     = number(text, "\nmodel_KiB:");
+	s->objects      = number(text, "\nslab_objs_used:");
+	s->objects_free = number(text, "\nslab_objs_free:");
+	s->objects_kb   = number(text, "\nslab_bytes_tot:") / 1024;
 	return s->ram_kb > 0;
 }
 
@@ -68,4 +73,72 @@ int status_mounts(struct status *s, const char *text)
 		}
 	}
 	return strstr(text, "MOUNTPOINT") != NULL;
+}
+
+static void address(const char *text, const char *name, char out[16])
+{
+	const char *p = strstr(text, name);
+	out[0] = 0;
+	if (p) sscanf(p + strlen(name), "%15s", out);
+}
+
+int status_netif(struct status *s, const char *text)
+{
+	char name[16], ip[16], mask[16];
+	double in, out, bytes_in, bytes_out;
+	s->ip[0] = s->mask[0] = 0;
+	s->in = s->out = s->packets_in = s->packets_out = 0;
+	for (const char *l = text; l; l = next_line(l)) {
+		if (strncmp(l, "eth", 3)) continue;
+		if (sscanf(l, "%15s %*[A-Z] %*d %15s %15s", name, ip, mask) == 3) {
+			if (!strcmp(ip, "0.0.0.0")) continue;
+			strcpy(s->ip, ip);
+			strcpy(s->mask, mask);
+		} else if (sscanf(l, "%15s %lf %lf %lf %lf", name, &in, &bytes_in, &out, &bytes_out) == 5) {
+			s->packets_in  += in;
+			s->packets_out += out;
+			s->in  += bytes_in;
+			s->out += bytes_out;
+		}
+	}
+	address(text, "\ngateway:", s->gateway);
+	address(text, "\ndns:", s->dns);
+	return strstr(text, "NETMASK") != NULL;
+}
+
+int status_tcp(struct status *s, const char *text)
+{
+	s->ports = s->peers = 0;
+	for (const char *l = text; l; l = next_line(l)) {
+		struct status_peer p;
+		if (sscanf(l, "%15[A-Z_0-9] %d %23s", p.state, &p.port, p.peer) != 3) continue;
+		if (!strcmp(p.state, "LISTEN")) {
+			if (s->ports < STATUS_PORTS) s->port[s->ports++] = p.port;
+		} else if (strcmp(p.state, "CLOSED") && strcmp(p.state, "BOUND")) {
+			if (s->peers < STATUS_PEERS) s->peer[s->peers++] = p;
+		}
+	}
+	return strstr(text, "LPORT") != NULL;
+}
+
+int status_slabinfo(struct status *s, const char *text)
+{
+	s->slabs = 0;
+	for (const char *l = text; l && s->slabs < STATUS_SLABS; l = next_line(l)) {
+		struct status_slab b;
+		if (sscanf(l, "%15s %*d %ld %*d %ld %*d %ld", b.name, &b.used, &b.all, &b.kb) == 4)
+			s->slab[s->slabs++] = b;
+	}
+	return s->slabs > 0;
+}
+
+const char *status_service(int port, const char **program)
+{
+	switch (port) {
+	case 21:   *program = "ftpd";    return "FTP, copies files";
+	case 23:   *program = "telnetd"; return "Telnet, a shell";
+	case 8080: *program = "modeld";  return "The language model";
+	}
+	*program = "";
+	return port >= 30000 && port < 30008 ? "FTP, a copy" : "A program";
 }
