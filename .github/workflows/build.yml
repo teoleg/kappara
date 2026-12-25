@@ -53,21 +53,20 @@ jobs:
       - name: Test
         run: make test
 
-      - name: Pack the iPhone bundle
-        run: make phone phonetest
+      - name: Pack the phone test
+        run: make phonetest
 
       - uses: actions/upload-artifact@v4
         with:
           name: phone
           path: |
-            build/kappara.utm.zip
             build/phonetest.utm.zip
           if-no-files-found: error
 
-      - name: Is a new big bundle wanted?
+      - name: Is a new phone bundle wanted?
         id: big
         run: |
-          last=$(curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/phone/big-release.txt" || true)
+          last=$(curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/phone/release.txt" || true)
           [ "$last" = "$(cat models/smollm2/release)" ] || echo "wanted=yes" >> "$GITHUB_OUTPUT"
 
   big:
@@ -105,33 +104,30 @@ jobs:
           # From the cache it is older than the files it was made from.
           if [ -f build/smollm2.model ]; then make build/ask-model; touch build/smollm2.model; fi
           make -j$(nproc) build/kernel.img
-          PATH=/usr/bin:$PATH make phone-big
+          PATH=/usr/bin:$PATH make phone
           rm -rf build/smollm2
 
       - name: Test
         run: make smoke-big
 
       - name: Note what was made
-        run: cp models/smollm2/release build/big-release.txt
+        run: cp models/smollm2/release build/release.txt
 
       - uses: actions/upload-artifact@v4
         with:
           name: phone-big
           path: |
-            build/kappara-big.utm.zip
-            build/big-release.txt
+            build/kappara.utm.zip
+            build/release.txt
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
 
   # Replace the bundle on the rolling `phone` pre-release.  A separate job,
-  # so the token that can write to the repo never runs code from it.
+  # so the token that can write to the repo never runs code from it.  The number goes
+  # last: it says that the rest is there.
   phone:
-    needs: build-and-test
-    if: >-
-      github.event_name != 'pull_request' &&
-      (github.ref_name == 'main' ||
-       github.ref_name == 'claude/custom-os-build-kUWVJ')
+    needs: big
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -142,7 +138,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: phone
+          pattern: phone*
+          merge-multiple: true
 
       - name: Publish
         run: |
@@ -151,23 +148,4 @@ jobs:
               --title "kappara for iPhone (latest build)" --notes ""
           gh release upload phone kappara.utm.zip phonetest.utm.zip --clobber
           gh release edit phone --notes "Built from $GITHUB_SHA. Install steps: docs/PHONE.md"
-
-  # The same for the big one.  The number goes last: it says that the rest is there.
-  phone-big:
-    needs: [big, phone]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    concurrency: phone-release
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: phone-big
-
-      - name: Publish
-        run: |
-          gh release upload phone kappara-big.utm.zip --clobber
-          gh release upload phone big-release.txt --clobber
+          gh release upload phone release.txt --clobber

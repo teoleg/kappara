@@ -990,7 +990,6 @@ static void cmd_ked(int argc, char *argv[])
 #define VI_MAX_LINES	64
 #define VI_MAX_LINE	120
 #define VI_ROWS		23	/* content rows; row 24 is the status bar */
-#define VI_COLS		80
 
 enum vi_mode { VI_NORMAL, VI_INSERT, VI_COMMAND };
 
@@ -1039,7 +1038,11 @@ static int vi_load(const char *path)
 	vi_copy_str(vi.path, path, sizeof(vi.path));
 
 	long fd = sys_open(path, 0);
-	if (fd < 0) return 0;	/* new file is fine */
+	if (fd < 0) {	/* a new file: one empty line to write on */
+		vi.lines[0][0] = '\0';
+		vi.nlines = 1;
+		return 0;
+	}
 	char buf[256];
 	int  li = 0, col = 0;
 	long n;
@@ -1134,13 +1137,20 @@ static void vi_draw(void)
 	cprint_long(vi.cy + 1);
 	cputc(':');
 	cprint_long(vi.cx + 1);
-	if (vi.status[0]) { cputc(' '); cputc(' '); cwrite(vi.status); }
+	/* A message, or else what to press next.  Short: a phone has 60 columns. */
+	cwrite("  ");
+	cwrite(vi.status[0]              ? vi.status
+	       : vi.mode == VI_INSERT    ? "Esc=stop writing"
+	       :                           "i=write :wq=save+quit");
 	vt_clear_eol();
 	vt_invert_off();
 	if (vi.mode == VI_COMMAND) {
-		vt_move(24, VI_COLS - vi.cmdlen - 2);
+		/* Over the status bar, from the left like the real vi: the
+		 * screen may be narrower than 80 columns. */
+		vt_move(24, 1);
 		cputc(':');
 		for (int i = 0; i < vi.cmdlen; i++) cputc(vi.cmdbuf[i]);
+		vt_clear_eol();
 	} else {
 		/* Position the on-screen cursor over the buffer cursor.
 		 * Clamp x to the line length to avoid wandering past
@@ -1308,6 +1318,7 @@ static void cmd_vi(int argc, char *argv[])
 
 	int prev_g = 0;
 	int in_esc = 0, in_csi = 0;
+	enum vi_mode esc_mode = VI_NORMAL;	/* mode an arrow key goes back to */
 	for (;;) {
 		vi_scroll_into_view();
 		vi_draw();
@@ -1318,12 +1329,11 @@ static void cmd_vi(int argc, char *argv[])
 		if (in_csi) {
 			in_csi = 0;
 			/* Arrow keys translate to hjkl */
-			if (vi.mode != VI_INSERT) {
-				if      (c == 'A') vi_move_up();
-				else if (c == 'B') vi_move_down();
-				else if (c == 'C') vi_move_right();
-				else if (c == 'D') vi_move_left();
-			}
+			if      (c == 'A') vi_move_up();
+			else if (c == 'B') vi_move_down();
+			else if (c == 'C') vi_move_right();
+			else if (c == 'D') vi_move_left();
+			vi.mode = esc_mode;
 			prev_g = 0;
 			continue;
 		}
@@ -1332,24 +1342,22 @@ static void cmd_vi(int argc, char *argv[])
 			if (c == '[') { in_csi = 1; continue; }
 			/*
 			 * Lone ESC: the prior byte was the user asking to
-			 * return to NORMAL.  Switch mode -- then FALL THROUGH
+			 * return to NORMAL, which it did.  FALL THROUGH,
 			 * so c is dispatched as a fresh keypress.  Without
 			 * the fall-through (older code did `continue;` here)
 			 * the byte after ESC was silently swallowed -- so
 			 * ESC':' looked like a no-op instead of entering
 			 * COMMAND mode.
 			 */
-			vi.mode = VI_NORMAL;
-			vi.cmdlen = 0;
 			prev_g = 0;
 			/* fall through to the dispatch below */
 		}
 		if (c == 0x1B) {	/* ESC */
-			if (vi.mode == VI_COMMAND) {
-				vi.mode = VI_NORMAL;
-				vi.cmdlen = 0;
-				continue;
-			}
+			/* Show NORMAL at once.  If this is the start of an
+			 * arrow key, writing goes on after it. */
+			esc_mode = vi.mode == VI_INSERT ? VI_INSERT : VI_NORMAL;
+			vi.mode = VI_NORMAL;
+			vi.cmdlen = 0;
 			in_esc = 1;
 			continue;
 		}

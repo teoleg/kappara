@@ -2,7 +2,7 @@
  * uts/os/io/modeldev.c -- /dev/model, the weights of a language model
  * ===================================================================
  *
- * The big version of the phone bundle has a kernel file with two segments:
+ * The phone bundle has a kernel file with two segments:
  * the kernel, and at MODEL_BASE a model that QEMU has put in memory before our
  * first instruction (ADR-0005).  Nothing has to be read, so there is no disk
  * driver here: a program maps the pages themselves.

@@ -7,7 +7,8 @@ that is QEMU for iOS.  No server, no Mac and no jailbreak are involved.
 ## Install
 
 `make phone` packs the kernel into `build/kappara.utm.zip`, a complete
-virtual machine of about 30 MB.  Either way of getting it into UTM works:
+virtual machine with the model that words the answers of `tellme`.  It is a download of about 0.9 GB,
+takes as much space, and uses about 1.1 GB of memory, so the phone should have 6 GB.  Either way of getting it into UTM works:
 
 - **From the link (easiest).**  With UTM SE installed, paste this into
   Safari's address bar and confirm the download in UTM:
@@ -16,31 +17,22 @@ virtual machine of about 30 MB.  Either way of getting it into UTM works:
   utm://downloadVM?url=https://github.com/teoleg/kappara/releases/download/phone/kappara.utm.zip
   ```
 
-  It always gives the newest build: CI replaces that file after every push
-  to `main` or the development branch whose tests pass (the `phone` job in
-  `.github/workflows/build.yml`).
+  CI replaces that file when the number in `models/smollm2/release` changes and the
+  tests pass (the `phone` job in `.github/workflows/build.yml`), not after every push, because of its size.
 - **From a file.**  Save the zip to the Files app and tap it to unzip; UTM
   cannot open the zip itself.  Then, in UTM, tap `+`, choose "Open..." at the
   bottom under "Existing", and pick the `.utm`.  If that fails, use Files
   to move it into "On My iPhone" > "UTM SE" and reopen UTM: it
   lists every VM in that folder.
 
-**With the big model.**  There is a second version, in which `tellme` words its answers itself:
-
-```
-utm://downloadVM?url=https://github.com/teoleg/kappara/releases/download/phone/kappara-big.utm.zip
-```
-
-It is a download of about 0.9 GB, takes as much space, and uses about 1.1 GB of memory, so a phone with
-6 GB is right for it.  When UTM says that memory is low, stop other virtual machines and close other
-apps.  iOS may close UTM when they need the memory; the files in `/home` survive that.  Everything else is the same.  It is not made for every push, only when
-the number in `models/smollm2/release` changes.
+When UTM says that memory is low, stop other virtual machines and close other
+apps.  iOS may close UTM when they need the memory; the files in `/home` survive that.
 
 Press play in UTM, and the boot log and the `kappara:/#` prompt appear in
 its terminal.
 
 To update, open the link again.  Every build has its own name, such as
-`kappara-0.392` or `kappara-big-0.392`, so it installs next to the old one; the higher number is
+`kappara-0.392`, so it installs next to the old one; the higher number is
 the newer build, and the shell prints the same number when it starts.  The new one
 starts with an empty `/home`; see "Your files" before you delete the old VM (stop it,
 then touch and hold it in the list and choose Delete).

@@ -19,7 +19,7 @@
  * (cmd/meaning.h); that of each text was worked out when kappara was built.
  * The words that both have count a little too.
  *
- * The big version has a second model, which answers the question from the text
+ * On the phone there is a second model, which answers the question from the text
  * that was found (cmd/wording.h).  Without it tellme shows the text itself.
  *
  * Some questions are about using a thing, which wants the manual, and some about
@@ -47,6 +47,7 @@
 #define SURE		0.36f	/* closer than this is an answer */
 #define NEARLY		0.30f	/* so is this, when no other page is near */
 #define AHEAD		0.05f
+#define CLOSEST		0.28f	/* worth showing, but not as the answer */
 #define CERTAIN		0.45f	/* no need to look in /proc as well */
 #define SURE_SOURCE	0.50f	/* there are far more texts to be close to by chance */
 #define MAKING		0.20f	/* clearly about how it is made: no need for /proc */
@@ -941,8 +942,17 @@ static void answer(const char *text, int verbose)
 			was_shown(second);
 		}
 	} else if (page >= SURE / 2) {
-		printf("I am not sure. Is it on one of these pages?\n");
-		for (int i = 0; i < 3 && page_best[i].at >= 0; i++) {
+		int i = 0;
+		if (page >= CLOSEST) {
+			printf("I am not sure. This is the closest I found:\n");
+			show(page_best[0].at);
+			was_shown(page_best[0].at);
+			printf("\nOr is it on one of these pages?\n");
+			i = 1;
+		} else {
+			printf("I am not sure. Is it on one of these pages?\n");
+		}
+		for (; i < 3 && page_best[i].at >= 0; i++) {
 			const char *title = texts + entry[page_best[i].at].place;
 			printf("  man ");
 			put(title, line_len(title));

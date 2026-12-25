@@ -1,8 +1,8 @@
 boot - what happens when the system starts
 
 QEMU loads one file, the kernel, and jumps to its first instruction. Everything
-else is inside that file: the programs, this manual and the language model of
-tellme. The big version has a second model behind the kernel in the same file.
+else is inside that file: the programs, this manual and the language models of
+tellme.
 There is no boot loader and no other disk is needed.
 
 How it works

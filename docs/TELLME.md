@@ -29,7 +29,7 @@ Nobody writes down questions.  `tellme` searches what is there anyway:
 A language model that already knows English finds the text closest in meaning to the
 question, and `tellme` shows it and where it is from.
 
-[The big version](#the-big-version) has a second model, which answers the question from that
+On the phone [a second, big model](#the-big-model) answers the question from that
 text.
 
 ```
@@ -46,8 +46,8 @@ preemptive yields. ...
 `tellme` reads its own name as part of the sentence: `tellme about vi` and `tellme me
 about vi` are "tell me about vi".
 
-When nothing is close enough it says it is not sure and names up to three pages, or
-that it does not know.  A question without a subject, such as "what can you do", is
+When nothing is close enough it says it is not sure, shows the closest paragraph if that is
+not far off, and names up to three pages.  Or it says that it does not know.  A question without a subject, such as "what can you do", is
 about `tellme` itself.
 
 While it thinks it shows a line such as `Negotiating with the TLB...`, on stderr,
@@ -177,7 +177,7 @@ alone or with all the texts: 195 of 364 right instead of 192.  With only
 the manual to search, `tellme` could answer hardly anything about the source: what helps is
 more to read, not a bigger model.
 
-## The big version
+## The big model
 
 ```
 tellme how do i leave vi
@@ -188,8 +188,8 @@ To save and leave vi, press Esc and type :wq and Enter. To leave without saving,
 (man vi)
 ```
 
-[SmolLM2-1.7B](../models/smollm2/README.md) has 1.7 billion weights and comes only with the big version
-([`PHONE.md`](PHONE.md)).  It knows a lot about computers and next to nothing about kappara, so left
+[SmolLM2-1.7B](../models/smollm2/README.md) has 1.7 billion weights and comes with the version
+for the phone ([`PHONE.md`](PHONE.md)); a kernel from plain `make` does without.  It knows a lot about computers and next to nothing about kappara, so left
 alone it would make things up.  Therefore:
 
 - **It never answers without a paragraph of the manual.**  `tellme` searches as always, and the
@@ -206,6 +206,11 @@ alone it would make things up.  Therefore:
   sure, and shows it.
 - **Live numbers are shown as the page has them.**  Asked how much memory is left, it once took the
   total.  A paragraph with `$free_mb` or another live value is short anyway.
+
+**Why there are two.**  The big model is worse at finding the text.  With 216 questions about
+commands the small one has the right page first 168 times, and the big one, used the same way, 120
+times at best.  When the small one is not sure, the big one does not pick a better page out
+of its first three either, and takes minutes.  It is the small one that keeps `tellme` honest, for 22 MB.
 
 `more` after an answer shows the next text as it is.  There are no answers and no questions in the
 code.

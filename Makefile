@@ -250,26 +250,23 @@ ami-run: $(AMI_IMG)
 	    -device virtio-net-device,netdev=n0
 
 # A ready-made UTM virtual machine, for running kappara on an iPhone
-# (UTM SE from the App Store).  phone-run boots the same bundle here
-# with the QEMU arguments UTM would use.  See docs/PHONE.md.
-UTM_ZIP := $(BUILD)/kappara.utm.zip
-
+# (UTM SE from the App Store).  See docs/PHONE.md.
 # The version is part of the VM name because UTM refuses to install a
 # second VM under a name it already has.
 UTM_NAME := kappara-$(VERSION)
 
-.PHONY: phone phone-run
-phone: $(UTM_ZIP)
-$(UTM_ZIP): $(KERNEL) tools/make-utm.py
+# Without the big model of tellme, for the tests: quick to make.
+TEST_ZIP := $(BUILD)/kappara-test.utm.zip
+$(TEST_ZIP): $(KERNEL) tools/make-utm.py
 	@python3 tools/make-utm.py $(KERNEL) $@ $(UTM_NAME)
-	@echo "$@: $$(du -h $@ | cut -f1), VM $(UTM_NAME)"
 
-# The same with the big model of tellme (ADR-0005).  Needs numpy, a download of 3.4 GB
+# The one that is published has the model (ADR-0005).  Needs numpy, a download of 3.4 GB
 # into $(MODEL_FROM) and 1.5 GB of memory to run.  See models/smollm2/README.md.
+# phone-run boots the bundle here with the QEMU arguments UTM would use.
 MODEL_FROM := $(BUILD)/smollm2
 MODEL      := $(BUILD)/smollm2.model
 BIG_ELF    := $(BUILD)/kappara-big.elf
-BIG_ZIP    := $(BUILD)/kappara-big.utm.zip
+UTM_ZIP    := $(BUILD)/kappara.utm.zip
 BIG_MB     := 1536
 
 $(BUILD)/ask-model: tools/ask-model.c cmd/bigmodel.h cmd/rules.h cmd/maths.h
@@ -282,15 +279,15 @@ $(MODEL): tools/convert-model.py tools/get-model.sh models/smollm2/importance $(
 	@mv $@.new $@
 $(BIG_ELF): $(KERNEL) $(MODEL) tools/join-model.py
 	@python3 tools/join-model.py $(KERNEL) $(MODEL) $@
-$(BIG_ZIP): $(BIG_ELF) tools/make-utm.py
-	@python3 tools/make-utm.py --big $(BIG_MB) $< $@ kappara-big-$(VERSION)
-	@echo "$@: $$(du -h $@ | cut -f1), VM kappara-big-$(VERSION)"
+$(UTM_ZIP): $(BIG_ELF) tools/make-utm.py
+	@python3 tools/make-utm.py --big $(BIG_MB) $< $@ $(UTM_NAME)
+	@echo "$@: $$(du -h $@ | cut -f1), VM $(UTM_NAME)"
 
-.PHONY: phone-big phone-big-run run-big smoke-big
-phone-big: $(BIG_ZIP)
-phone-big-run: $(BIG_ZIP)
-	@rm -rf $(BUILD)/phone-big && mkdir -p $(BUILD)/phone-big
-	@python3 tools/make-utm.py --args $(BIG_ZIP) $(BUILD)/phone-big \
+.PHONY: phone phone-run run-big smoke-big
+phone: $(UTM_ZIP)
+phone-run: $(UTM_ZIP)
+	@rm -rf $(BUILD)/phone && mkdir -p $(BUILD)/phone
+	@python3 tools/make-utm.py --args $(UTM_ZIP) $(BUILD)/phone \
 	    | tr '\n' '\0' | xargs -0 -o $(QEMU)
 run-big: $(BIG_ELF)
 	@exec $(QEMU) $(QEMU_ARGS) -cpu max -m $(BIG_MB) -kernel $<
@@ -316,11 +313,6 @@ $(PHONETEST_ZIP): $(PHONETEST_SRC) tools/make-utm.py
 phonetest-run: $(PHONETEST_ZIP)
 	@rm -rf $(BUILD)/phonetest && mkdir -p $(BUILD)/phonetest
 	@python3 tools/make-utm.py --args $(PHONETEST_ZIP) $(BUILD)/phonetest \
-	    | tr '\n' '\0' | xargs -0 -o $(QEMU)
-
-phone-run: $(UTM_ZIP)
-	@rm -rf $(BUILD)/phone && mkdir -p $(BUILD)/phone
-	@python3 tools/make-utm.py --args $(UTM_ZIP) $(BUILD)/phone \
 	    | tr '\n' '\0' | xargs -0 -o $(QEMU)
 
 # ARCH=virt only: boot QEMU virt headless in the background, wait
@@ -567,21 +559,25 @@ smoke-tcp: $(KERNEL)
 	 echo "==> smoke-tcp PASS"
 
 # The disk of the iPhone bundle: files are there after QEMU was killed without a
-# warning, as iOS does, and a disk with something else on it is left alone.
-smoke-disk: $(UTM_ZIP)
+# warning, as iOS does, and a disk with something else on it is left alone.  One of the
+# files is new and written with vi.
+smoke-disk: $(TEST_ZIP)
 	@echo "==> /home of the iPhone bundle survives a kill; an unknown disk is not formatted"; \
 	 D=$$(mktemp -d); trap "rm -rf $$D" EXIT; \
-	 python3 tools/make-utm.py --args $(UTM_ZIP) $$D | tr '\n' '\0' > $$D/args; \
+	 python3 tools/make-utm.py --args $(TEST_ZIP) $$D | tr '\n' '\0' > $$D/args; \
 	 boot() { ( sleep 4; for c in "$$@"; do echo "$$c"; sleep 1; done; sleep 1 ) \
 	     | xargs -0 -a $$D/args timeout -s KILL $$((6 + $$#)) $(QEMU) 2>&1 | tr -d '\0'; }; \
-	 boot "teach who is rex = A dog that survives." "cp /etc/motd /home/m2" > $$D/1 || true; \
-	 boot "teach -l" "ls /home" > $$D/2 || true; \
+	 boot "teach who is rex = A dog that survives." "cp /etc/motd /home/m2" \
+	     "vi /home/v" "iTyped in vi" "$$(printf '\033'):wq" > $$D/1 || true; \
+	 boot "teach -l" "ls /home" "cat /home/v" > $$D/2 || true; \
 	 python3 -c "open('$$D/other', 'w').write('Somebody\'s files. ' * 100000)"; \
 	 cp $$D/other $$D/$(UTM_NAME).utm/Data/home.qcow2; \
 	 boot "touch /home/x" "mount" > $$D/3 || true; \
 	 grep -q 'vioblk0 formatted' $$D/1 && ! grep -q formatted $$D/2 \
 	     && grep -q '^who is rex = A dog that survives' $$D/2 && grep -q '^m2' $$D/2 \
 	     || { echo "smoke-disk: files did not survive"; tail -8 $$D/1 $$D/2; exit 1; }; \
+	 grep -q '^Typed in vi' $$D/2 \
+	     || { echo "smoke-disk: vi did not save a new file"; tail -8 $$D/2; exit 1; }; \
 	 grep -q '^ramdisk1  on  /home' $$D/3 && cmp $$D/other $$D/$(UTM_NAME).utm/Data/home.qcow2 \
 	     || { echo "smoke-disk: the unknown disk was used"; tail -8 $$D/3; exit 1; }; \
 	 echo "==> smoke-disk PASS"
@@ -679,10 +675,10 @@ smoke-model: $(KERNEL) tools/join-model.py
 
 # The big model answers in kappara, as the phone would start it.  The first question is
 # worded from the page about vi, the second has a page with a live number.
-smoke-big: $(BIG_ZIP)
+smoke-big: $(UTM_ZIP)
 	@echo "==> tellme with the big model"; \
 	 TMPDIR=$$(mktemp -d); trap "rm -rf $$TMPDIR" EXIT; \
-	 python3 tools/make-utm.py --args $(BIG_ZIP) $$TMPDIR | tr '\n' '\0' > $$TMPDIR/args; \
+	 python3 tools/make-utm.py --args $(UTM_ZIP) $$TMPDIR | tr '\n' '\0' > $$TMPDIR/args; \
 	 ( sleep 8; echo "tellme -v how do i leave vi"; sleep 100; \
 	   echo "tellme how much ram is left"; sleep 10; echo "test model"; sleep 25; echo halt; sleep 3 ) \
 	   | xargs -0 -a $$TMPDIR/args timeout 170 $(QEMU) \

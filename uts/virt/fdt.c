@@ -6,7 +6,7 @@
  * `reg` property (address and size) of the node "memory".
  *
  * Where the tree is depends on the kernel file.  With kernel.img, x0 has its
- * address at the first instruction.  An ELF file, as the big bundle has
+ * address at the first instruction.  An ELF file, as the phone bundle has
  * (ADR-0005), gets nothing in x0, and the tree is at the start of memory if
  * there is 1 MB of room before the kernel.  That is why it starts at 0x40200000.
  * UEFI does not leave us one, and then the answer is PLAT_RAM_END.

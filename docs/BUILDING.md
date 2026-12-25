@@ -73,10 +73,8 @@ A shallow clone cannot count commits and gives `0.0`; run
 | `make sdk`      | Headers, `libc.so` and the `kappara-cc` wrapper, for building programs outside this tree (`docs/INDIE.md`); `make sdk-tarball` packs them |
 | `make ami`      | Build a GPT+ESP raw disk image at `build/kappara-ami.img` (AWS.md stage G) -- requires `parted`, `dosfstools`, `mtools` |
 | `make ami-run`  | Smoke-boot that image under QEMU + AAVMF -- requires `qemu-efi-aarch64` |
-| `make phone`    | Pack the kernel as a ready-made UTM virtual machine for iPhone, `build/kappara.utm.zip` (see `docs/PHONE.md`) |
-| `make phone-run` | Boot that same bundle here with the arguments UTM would use |
-| `make phone-big` | The bundle with the big model of `tellme`, `build/kappara-big.utm.zip`.  Not part of `make`: it downloads 3.4 GB once and needs python3 with numpy (`models/smollm2/README.md`) |
-| `make phone-big-run`, `make run-big` | Boot that bundle, or its kernel with networking forwarded; 1536 MB of memory |
+| `make phone`    | Pack the kernel and the big model of `tellme` as a ready-made UTM virtual machine for iPhone, `build/kappara.utm.zip` (see `docs/PHONE.md`).  Not part of `make`: it downloads 3.4 GB once and needs python3 with numpy (`models/smollm2/README.md`) |
+| `make phone-run`, `make run-big` | Boot that bundle with the arguments UTM would use, or its kernel with networking forwarded; 1536 MB of memory |
 | `make smoke-big` | Ask the big model something there; about 3 minutes, not part of `make test` |
 | `make phonetest`, `make phonetest-run` | The same for the phone test, which measures speed and memory, `build/phonetest.utm.zip` |
 | `make stop`     | `pkill` any running QEMU                                      |

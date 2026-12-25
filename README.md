@@ -43,7 +43,7 @@ Zebras like jazz.
 | Trained on | a billion pairs of English sentences |
 | Code | `cmd/tellme.c`, `cmd/meaning.h`, `cmd/maths.h` |
 
-**A model with 1.7 billion weights runs on it too.**  The big version
+**A model with 1.7 billion weights runs on it too.**  The version for the phone
 ([`docs/PHONE.md`](docs/PHONE.md)) has [SmolLM2-1.7B](models/smollm2/README.md) at 4 bits per weight,
 0.9 GB that programs map through `/dev/model`.  It answers in its own words, from the
 paragraph of the manual that the small model found, and each sentence is checked against that before it is shown

@@ -18,7 +18,11 @@ kappara:/etc# vi motd
 
 ESC always returns to NORMAL.  The status bar at the bottom row of
 the screen also shows the filename, a `[+]` flag if the buffer has
-unsaved changes, and `line:col`.
+unsaved changes, `line:col`, and what to press next (`i=write :wq=save+quit`,
+or `Esc=stop writing`).
+
+A file that does not exist is made by the first `:w`.  The arrow keys also
+move while you are in INSERT, and writing goes on after them.
 
 ## Normal-mode keys
 
@@ -44,7 +48,7 @@ unsaved changes, and `line:col`.
 
 ## Command mode
 
-After typing `:`, your input shows in the status bar.  Hit Enter to
+After typing `:`, your input shows at the left of the bottom row, over the status bar.  Hit Enter to
 execute, ESC or Enter on an empty line to cancel.
 
 The byte following ESC is re-dispatched as a fresh keypress -- so

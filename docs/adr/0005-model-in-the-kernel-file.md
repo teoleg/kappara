@@ -60,6 +60,8 @@ phone test is one.
 4. **There are two bundles.**  `kappara.utm.zip` stays at 20 MB.  `kappara-big.utm.zip` has the
    model, asks for 1536 MB of memory, and is published only when something in it is worth
    the download.
+   *Changed by the owner on the day it was accepted: there is one bundle, `kappara.utm.zip`, with the
+   model.  Two only raised the question of which to take.*
 5. **The weights are not in the repository.**  CI downloads the original at a fixed revision,
    checks its hash, converts it, and keeps the result in its cache.
 6. **The model only words what `tellme` found.**  It gets the paragraph and the question.  The
@@ -72,7 +74,7 @@ phone test is one.
   each needs only its working memory, about 100 MB per 1000 tokens.
 - **Each version of the big bundle is a download of about 0.9 GB**, and takes that much space on
   the phone until the old one is deleted.
-- iOS may close UTM when other apps need the memory.  The small bundle remains for that.
+- iOS may close UTM when other apps need the memory.
 - With one CPU an answer takes about two minutes, so starting the other CPUs comes first.  It is
   worth more than any instruction: SMOPA is correct in UTM and no faster, so SME is dropped.
 - EC2 starts kappara by UEFI, which does not read ELF.  There the model is absent.
