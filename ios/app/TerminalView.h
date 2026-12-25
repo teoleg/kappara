@@ -9,5 +9,4 @@
 @interface TerminalView : UIScrollView <UIKeyInput>
 @property (nonatomic, copy) void (^typed)(NSData *bytes);
 - (void)write:(NSData *)bytes;
-- (NSString *)lastLine;			/* the one with the cursor */
 @end

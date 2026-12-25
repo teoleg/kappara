@@ -35,6 +35,9 @@ print(next((d for d in names if d["name"].endswith(" Pro")), names[0])["udid"])'
 xcrun simctl boot "$phone" || true
 xcrun simctl bootstatus "$phone" > /dev/null
 trap 'xcrun simctl shutdown "$phone" || true' EXIT
+# The keyboard explains itself to new users, over the terminal.
+xcrun simctl spawn "$phone" defaults write com.apple.keyboard.preferences \
+    DidShowContinuousPathIntroduction -bool true
 xcrun simctl install "$phone" "$app"
 if [ -n "$model" ]; then
 	files=$(xcrun simctl get_app_container "$phone" $id data)/Documents

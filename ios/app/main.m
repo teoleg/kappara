@@ -4,7 +4,7 @@
  * For tests there are two arguments:
  *
  *   -log YES         what kappara writes goes to stderr too
- *   -type COMMANDS   type these, one after the other, each at a prompt; `;` between them
+ *   -type COMMANDS   type these, `;` between them, each when kappara has been silent for a while
  */
 #import <UIKit/UIKit.h>
 
@@ -64,9 +64,13 @@
 {
 	[_terminal write:bytes];
 	if (!_toType.count) return;
-	NSString *line = [_terminal.lastLine stringByTrimmingCharactersInSet:
-		NSCharacterSet.whitespaceCharacterSet];
-	if (![line hasPrefix:@"kappara:"] || ![line hasSuffix:@"#"]) return;
+	/* Not at a prompt: when kappara starts, its messages end up in the middle of it. */
+	[NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(typeNext) object:nil];
+	[self performSelector:@selector(typeNext) withObject:nil afterDelay:1.5];
+}
+
+- (void)typeNext
+{
 	NSString *next = [_toType.firstObject stringByAppendingString:@"\r"];
 	[_toType removeObjectAtIndex:0];
 	[_machine type:[next dataUsingEncoding:NSUTF8StringEncoding]];

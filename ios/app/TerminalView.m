@@ -213,15 +213,6 @@ static void reply(const char *s)
 	[self place];
 }
 
-- (NSString *)lastLine
-{
-	NSMutableString *s = [NSMutableString string];
-	const struct cell *line = vt_line(_vt, _vt->y);
-	for (int x = 0; x < _vt->cols; x++)
-		[s appendFormat:@"%C", (unichar)(line[x].ch ? line[x].ch : ' ')];
-	return s;
-}
-
 - (void)tapped { [self becomeFirstResponder]; }
 
 - (void)pinched:(UIPinchGestureRecognizer *)g

@@ -73,6 +73,9 @@ jobs:
   # its loops for ARM (docs/APP.md).  The model is taken out of the published phone bundle.
   emulator-on-arm:
     runs-on: ubuntu-24.04-arm
+    outputs:
+      send: ${{ steps.send.outputs.wanted }}
+      number: ${{ steps.send.outputs.number }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -109,6 +112,16 @@ jobs:
         run: |
           grep -m1 'CPU part' /proc/cpuinfo; nproc
           make -o build/smollm2.model model-check smoke-emu-model
+
+      # A new number in ios/release sends the app to TestFlight.
+      - name: Is this one for TestFlight?
+        id: send
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          echo "number=$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
+          old=$(git show "$BEFORE:ios/release" 2> /dev/null || echo 0)
+          if [ "$(cat ios/release)" != "$old" ]; then echo "wanted=yes" >> "$GITHUB_OUTPUT"; fi
 
       - uses: actions/upload-artifact@v4
         with:
@@ -151,6 +164,34 @@ jobs:
           name: pictures
           path: build/pictures
           retention-days: 14
+
+  # Only this job sees the secrets for Apple, and only after the tests.
+  testflight:
+    needs: [build-and-test, emulator-on-arm, app-on-mac]
+    if: >-
+      needs.emulator-on-arm.outputs.send == 'yes' &&
+      github.event_name == 'push' &&
+      github.ref_name == 'claude/custom-os-build-kUWVJ'
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-for-mac
+          path: build
+
+      - name: Send it
+        env:
+          ASC_KEY: ${{ secrets.ASC_KEY }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          NUMBER: ${{ needs.emulator-on-arm.outputs.number }}
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          tools/send-app.sh "$NUMBER"
 
   # The emulator and the model on an Apple chip, when there is one.
   emulator-on-mac:

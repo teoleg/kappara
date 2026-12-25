@@ -153,3 +153,11 @@ and does not answer in its own words.
 `tools/test-app.sh OUT MODEL` builds the app on a Mac, starts it twice in the simulated iPhone, types
 commands, and leaves pictures in `OUT`.  It also builds the app for a real iPhone, unsigned.  GitHub
 runs it for each push on an Intel Mac (job `app-on-mac`) and keeps the pictures for 14 days.
+
+### Sending it to the phone
+
+A push that changes the number in `ios/release` sends the app to TestFlight, after all tests passed
+(job `testflight`, `tools/send-app.sh`).  It is for the owner's own team only, so Apple does not
+review it.  Four secrets of the repository are needed: `ASC_KEY`, `ASC_KEY_ID`, `ASC_ISSUER_ID` and
+`APPLE_TEAM_ID`.  Apple keeps the certificate.  Xcode only makes the app; no Mac or phone has to be
+registered.
