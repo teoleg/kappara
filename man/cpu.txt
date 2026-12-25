@@ -4,6 +4,9 @@ cat /proc/cpuload shows how busy the CPU is and what each core is doing.
 
 The number of CPU cores in use is $cores.
 
+kappara uses up to four CPU cores. The first one runs the kernel, the others only do
+calculations. See man scheduler. A core that has nothing to do sleeps.
+
 One instruction can calculate with vectors as wide as cat /proc/cpuload says. Wide
 vectors (SVE) make the AI model behind tellme faster.
 

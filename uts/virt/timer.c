@@ -52,9 +52,15 @@ void timer_init_this_cpu(void)
 	 * to it from each CPU is the canonical sequence. */
 	gic_cpu_init();
 	gic_enable_irq(PLAT_TIMER_PPI);
+	gic_enable_irq(PLAT_IPI_SGI);
 
+	timer_tick_enable(1);
+}
+
+void timer_tick_enable(int on)
+{
 	write_cntp_tval(tick_cycles);
-	write_cntp_ctl(1);	/* ENABLE=1, IMASK=0 */
+	write_cntp_ctl(on ? 1 : 0);	/* ENABLE, IMASK=0 */
 }
 
 void timer_init(unsigned hz)

@@ -235,31 +235,34 @@ empty and the verbs are no-ops; the entry still exists.
 
 ### /proc/cpuload
 
-One row per running CPU, which today is one (ARCHITECTURE.md, "SMP").
-Snapshot of the scheduler's per-CPU state: who's running right now, whether
-the CPU is on its idle thread, and how many runnable threads are waiting in
-that CPU's dispatch queue.
+One row per running CPU, up to four.  The first runs the kernel, the others only
+programs that calculate (ARCHITECTURE.md, "SMP").  Snapshot of who's running
+right now, whether the CPU is on its idle thread, and how many runnable threads
+are waiting.
 
 ```
 kappara:/# spawn
 kappara:/# spawn
 kappara:/# cat - /proc/cpuload
-cores online: 1
+cores online: 4
 vector width: 2048 bits
 
 CPU  STATE  DISPQ  CURRENT
-  0  BUSY       2  cat
+  0  BUSY       0  cat
+  1  IDLE       0  idle
+  2  BUSY       0  spawn
+  3  BUSY       0  spawn
 ```
 
-The CPU is always `BUSY` here, because it is running the `cat`.
+The first is always `BUSY` here, because it is running the `cat`.
 
 `vector width` is what one instruction can calculate with: 128 bits with NEON alone, more
 with SVE.  The iPhone bundle's CPU has 2048; `cortex-a72` in `make run` has 128.
 
 `STATE = IDLE` means that a core is parked on its `cpu_idle` thread
 (WFI'd, waiting for an IPI or a tick).  `DISPQ` is the length of
-the CPU's per-CPU dispatch queue at sample time — non-zero only
-when more threads want to run than there are cores.  Single-word reads,
+the dispatch queue at sample time.  All threads wait in that of the first
+core, so the others show 0.  Single-word reads,
 no locks — the sample may be stale by one instruction, which is
 fine for a diagnostic.
 

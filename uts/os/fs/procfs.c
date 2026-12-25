@@ -407,22 +407,19 @@ static int proc_cpu_qopen(queue_t *q)
 	    "A modern chip has several independent 'cores', each able to\n"
 	    "run one thread at a time.  IDLE means a core has no work and\n"
 	    "is resting; BUSY means it is running the thread named under\n"
-	    "CURRENT.  DISPQ is how many ready threads are queued waiting\n"
-	    "for that core -- a high number on one core means work isn't\n"
-	    "spread evenly.  The vector width is how much one instruction\n"
-	    "can calculate with; wide vectors make the AI model faster.");
-	/* State the online-vs-hardware split up front: kappara runs
-	 * single-core on the virt/AWS build (SMP secondary bring-up is
-	 * compiled out), so a machine the firmware reports as N cores
-	 * shows only the 1 core kappara is actually scheduling on.  This
-	 * line makes that a stated fact rather than a mystery. */
+	    "CURRENT.  The first core runs the kernel; the others only run\n"
+	    "programs that calculate.  DISPQ is how many ready threads wait:\n"
+	    "all wait in the queue of the first core, and a core that has\n"
+	    "nothing to do takes one from there.  The vector width is how\n"
+	    "much one instruction can calculate with; wide vectors make the\n"
+	    "AI model faster.");
 	unsigned online = sched_ncpu();
 	pb_str(&cpu_pb, "cores online: ");
 	pb_pad_dec(&cpu_pb, online, 0);
-	if (acpi_present && acpi_nr_cpus) {
-		pb_str(&cpu_pb, "  (hardware reports ");
+	if (acpi_present && acpi_nr_cpus > online) {
+		pb_str(&cpu_pb, "  (the hardware has ");
 		pb_pad_dec(&cpu_pb, acpi_nr_cpus, 0);
-		pb_str(&cpu_pb, "; kappara schedules on one)");
+		pb_str(&cpu_pb, ")");
 	}
 	pb_str(&cpu_pb, "\nvector width: ");
 	pb_pad_dec(&cpu_pb, sve_vector_bytes() * 8, 0);

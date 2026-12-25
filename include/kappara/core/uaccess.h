@@ -36,8 +36,11 @@
 
 #include <stddef.h>
 
-/* Set/cleared by each arch's trap_dispatch around the SVC handler. */
-extern int syscall_from_user;
+#include "kappara/proc/sched.h"
+
+/* Set/cleared by trap_dispatch around the SVC handler.  One per thread,
+ * because another thread's system call can run while this one sleeps. */
+#define syscall_from_user	(curthread->t_syscall_from_user)
 
 int  user_ptr_ok(const void *p, size_t n);
 

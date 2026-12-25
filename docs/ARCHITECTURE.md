@@ -55,8 +55,9 @@ boots two ways:
 (`uts/virt/psci.c`): HVC when the kernel was entered at EL1, SMC when it was
 entered at EL2.
 
-Any core other than core 0 parks in `.Lpark` at WFI (see commit `aa8759f`
-for why not WFE).  Today only core 0 runs; see [SMP](#smp).
+Any core other than core 0 that comes this way parks in `.Lpark` at WFI (see
+commit `aa8759f` for why not WFE).  Normally the firmware keeps the others
+switched off until `kmain` asks for them; see [SMP](#smp).
 
 `kmain` (in `uts/os/main.c`) runs a fixed init sequence:
 
@@ -371,9 +372,17 @@ next command.
 
 The highest priority runs first, first in first out within a priority; the
 queues and the two scheduling classes are described under
-[SMP](#dispatch-queues-push-side-balance-and-idle-steal).  `kthread_yield()`
+[SMP](#the-queue-and-the-classes).  `kthread_yield()`
 puts the running thread back on its queue and `switch_to_next` picks the
 next one, switching page tables too when the process differs.
+
+**A thread in the kernel is not interrupted by another one.**  An interrupt
+that finds a reason to switch does it at once only if the thread was in user
+mode.  Otherwise it sets `cpu_runrun` (SVR4's `runrun`), and
+`sched_leave_kernel` switches when the system call returns.  So kernel code
+is alone until it sleeps or yields, and only what an interrupt handler also
+touches needs a lock.  The other side of it: a kernel thread must not loop
+for long without `kthread_yield` or a sleep.
 
 `context_switch` (in `uts/aarch64/switch.S`) saves callee-saved regs
 plus DAIF, swaps SP, restores callee-saved + DAIF from the new
@@ -403,7 +412,7 @@ links itself, then passes `&sq_lock` to `switch_to_next` as
 A waker therefore cannot acquire `sq_lock` until the sleeper's `sp`
 has been committed by the save phase.  Without this, a waker that
 ran between `wq->head = t` and `context_switch`'s `str x2,[x0]`
-could move `t` to the dispq and let another CPU `try_steal` `t` with
+could move `t` to the dispq and let another CPU take `t` with
 its `sp` field still holding the previous value — the same
 steal-mid-save race that Phase 2 closed for the yield path, just
 reached via the wake side instead of `dispq_push`.
@@ -1507,51 +1516,60 @@ verbs.  See `docs/FTRACE.md`.
 
 ## SMP
 
-**kappara runs on one core today.**  The scheduler, locks and wake-up
-interrupts below are written for four (`KSCHED_NCPU`), and ran on four on
-the Raspberry Pi 3.  On `virt` and Graviton the firmware keeps the other
-cores switched off until the kernel asks for them with a PSCI `CPU_ON` call,
-and that call is not written yet.  `smp_wake_secondary` and
-`secondary_main` in `uts/os/main.c` are compiled out there.  So
-`/proc/cpuload` lists one CPU, whatever `-smp` says.
+**The first CPU, the master, runs the kernel.  Up to three others
+(`KSCHED_NCPU` is 4) run only programs, in user mode.**  This is how Unix first
+used a second processor: the kernel needs no lock for each of its data
+structures, because two CPUs are never in it at once.  Programs that compute,
+such as an AI model, run in parallel; what they ask of the kernel is done one
+after the other.  See ADR-0006.
+
+How a thread moves:
+
+- The timer stops a program in user mode: `trap_dispatch` sets `t_in_user`,
+  and as long as it is set, any CPU may go on with the thread.  Everything
+  the thread needs is in its trap frame and its `struct kthread`.
+- It makes a system call or faults on another CPU: `sched_enter_kernel` puts
+  it into the queue without `t_in_user`, and only the master takes it.
+- The system call ends: the thread stays on the master, unless something else
+  waits for it.  Then `sched_leave_kernel` lets any CPU have the thread.
 
 Each core has its own `struct cpu` (the Solaris `cpu_t` shape) stored in the
 static `cpus[4]` array in `uts/os/proc/sched.c`; TPIDR_EL1 on each core
 holds the address of its slot.  `curcpu()` is a single `mrs` instruction.
 
-What starting a second core needs: the PSCI call with an entry point in
-`uts/virt/boot.S` that sets the stack and drops to EL1, then the steps
-`secondary_main` already has: `mmu_enable_this_cpu`, `trap_init`,
-`sched_secondary_init`, the per-CPU timer and GIC interface, and the idle
-loop.
+### Starting the others
 
-### Per-CPU scheduler state
+`smp_start_cpus` in `uts/os/main.c`, for each CPU that the firmware knows
+(`psci_cpu_exists`):
 
-`sched_secondary_init(cpu_id)` in `uts/os/proc/sched.c`:
-- Allocates a `kthread` for the idle thread (via `kmalloc`); this
-  kthread represents the current execution context on this CPU.
-- Sets `c->cpu_id`, `c->cpu_thread = idle`, `c->cpu_idle = idle`.
-- Calls `set_curcpu(c)` to publish the struct via TPIDR_EL1.
-- The idle thread's `stack_base` is NULL (the stack was allocated by
-  `smp_wake_secondary` and lives forever).
+1. a page for the stack, cleaned out of the cache because the new CPU starts
+   with its own cache off;
+2. `sched_cpu_prepare`: an idle thread, which stands for what the CPU does
+   until it takes a first program;
+3. `psci_cpu_on`: the CPU starts at `secondary_start` (`uts/virt/boot.S`), at
+   the exception level the kernel was entered at, and drops to EL1;
+4. `secondary_main`: MMU, vectors, then `sched_cpu_start` with FP control,
+   GIC interface and timer, and the idle loop.
 
-### Dispatch queues, push-side balance, and idle steal
+The master waits up to a second for each to report.  `smp: 4 CPUs` in the boot
+messages and `/proc/cpuload` say how many run.  `make run SMP=1` starts one.
 
-Each `struct cpu` carries an SVR4 `disp_t` -- one FIFO per priority
-level guarded by `cpu_disp_lock`.  Priorities are `0..KSCHED_NPRI-1`
-(64 levels); the active-priority bitmap `cpu_qactmap` is a single
-`uint64_t` so picking the highest-priority runnable thread is one
-`__builtin_clzll`.  `cpu_maxrunpri` caches the same value for
-lock-free reads by the steal-side balancer, and `cpu_nrunnable` is
-the total thread count across all priorities.
+### The queue and the classes
+
+There is one dispatch queue, that of the master.  It is an SVR4 `disp_t`:
+one FIFO per priority level guarded by `cpu_disp_lock`.  Priorities are
+`0..KSCHED_NPRI-1` (64 levels); the active-priority bitmap `cpu_qactmap` is a
+single `uint64_t`, so the highest priority is one `__builtin_clzll`.
+`cpu_maxrunpri` caches the same value, `cpu_nrunnable` counts the threads and
+`cpu_nmovable` those that any CPU may take.  The master takes the first
+thread; another CPU takes the first with `t_in_user`.
 
 Priorities are driven by a scheduling-class layer (phase 4).  Two
 classes ship today:
 
-* **`SCLASS_SYS`** -- every kernel-only kthread (`uart_rx`, idle,
-  `/proc/ps` readers, ...).  Fixed at `KSCHED_PRI_SYS_DEFAULT = 60`,
-  no quantum tracking; `cl_tick` returns "no class-driven preempt"
-  so SYS threads run until they voluntarily yield or block.
+* **`SCLASS_SYS`** -- every kernel-only kthread (`uart_rx`, idle, ...).
+  Fixed at `KSCHED_PRI_SYS_DEFAULT = 60`,
+  no quantum tracking; SYS threads run until they yield or block.
 
   **Pollers must block, not tight-yield.**  A SYS thread that loops
   `for(;;){ poll(); kthread_yield(); }` ping-pongs with any other
@@ -1578,50 +1596,39 @@ right after `kthread_create` and before the wake path picks it up,
 so user processes pick up the aging behaviour automatically.
 `kthread_setclass(t, cid)` is the public entry point.
 
-Idle threads carry `KSCHED_PRI_IDLE = -1` as a documentation marker
--- they're never enqueued, they're the fallback that runs when every
-priority is empty AND the cross-CPU steal also turns up nothing.
+`switch_to_next` holds `cpu_disp_lock` while it takes the next thread; IRQs
+stay masked throughout.  The outgoing thread goes into the queue only after
+`context_switch` has saved it, because another CPU may take it at once.  When
+the queue has nothing for this CPU, the current thread goes on if it may, and
+otherwise the idle thread runs.
 
-Both directions of load balancing are in play:
+### Idle CPUs
 
-**Push-side** (`dispq_push` / `pick_push_target`).  When a thread
-becomes runnable — `kthread_create` for a new thread,
-`kthread_wake_all` / `kthread_signal` for a waker — we don't blindly
-queue on the caller's CPU.  `pick_push_target` reads
-`cpu_idle_mask` first; if any CPU is parked on its idle thread it
-gets the work (and an IPI wakes it within microseconds).
-Otherwise, if the caller's own queue already has ≥2 threads
-waiting, we scan `cpus[]` for a strictly-shorter queue elsewhere
-and push there.  Single-shot wakes onto an empty local queue stay
-local for cache locality.
+`c->cpu_idle` is owned by its CPU and never enters the queue
+(`KSCHED_PRI_IDLE = -1` is only a marker).  `sched_idle_loop` looks into the
+queue and sleeps in WFI.  An idle CPU other than the master switches its timer
+off, so it costs the host nothing.
 
-The remote `cpu_nrunnable` and `cpu_maxrunpri` reads are unlocked
-— each is a single word, atomic on AArch64.  A stale value just
-means a slightly worse pick; the subsequent locked push/pop lands
-on whatever target we chose, which is correct either way.
+Whoever queues a thread calls `dispq_notify`: it sends an interrupt to a
+sleeping CPU, the master last, or to the master if only that may run the
+thread.  No wake-up is lost: the queue is changed before `cpu_idling` is read
+here, and `cpu_idling` is set before the queue is read there, with IRQs masked
+until WFI.
 
-**Pull-side** (`try_steal`, in `switch_to_next`).  When a CPU has
-nothing in its own queue, it scans `cpus[]` for the peer with the
-highest `cpu_maxrunpri` (so we steal the most important pending
-work first, not just whatever's on the lowest-numbered CPU) and
-pops one thread from its dispatch queue under that CPU's lock.
-This is the catch-net for cases push-side missed (e.g. the waker
-guessed wrong, or a thread is now blocking too long on another
-CPU and a sibling went idle in the meantime).  If steal also
-returns nothing:
+### What goes to every CPU
 
-- `requeue_current=1` (yield): keep running the current thread.
-- `requeue_current=0` (block / exit): switch to `c->cpu_idle` so the
-  core can WFI rather than spin.
+- **Pages.**  Each CPU keeps translations of its own.  `mmu_vmap_unmap_user_4k`
+  takes the page out for all of them (`tlbi vaae1is`) before it frees it,
+  because another thread of the process may run elsewhere.
+- **Instructions.**  New code is made visible with `ic ialluis`.
+- **Ticks do not.**  Clocks, STREAMS service procedures, TCP timers and the
+  threads that wait for a tick are work of the master; elsewhere the tick only
+  counts the time of the running program.  Devices interrupt the master.
 
-Lock discipline: `switch_to_next` holds `cpu_disp_lock` for the
-queue mutations and `cur` swap; IRQs stay masked throughout (the
-lock is acquired with `spin_lock_irq_save` and only the spinlock is
-released before `context_switch` — IRQs are restored from the saved
-`flags` at the end of the function, after `context_switch` returns).
-`dispq_push` acquires the *target* CPU's lock — possibly a remote
-one — but it's a leaf lock (nothing else is held while it's held)
-so cross-CPU deadlock isn't possible.
+`cmd/test cpus` checks all of this from user mode: threads that calculate while
+they move between CPUs, two that take turns without the kernel, a page
+that is freed while another CPU uses it, and how much faster all CPUs are than
+one.
 
 ### GIC v3 (QEMU virt + AWS Graviton)
 
@@ -1690,11 +1697,11 @@ per-CPU via the redistributor SGI bank; `irq_dispatch` matches on
 `intid == PLAT_TIMER_PPI`.
 
 `timer_init_this_cpu()` (`uts/virt/timer.c`):
-1. Calls `gic_cpu_init()` + `gic_enable_irq(PLAT_TIMER_PPI)`.
+1. Calls `gic_cpu_init()`, and `gic_enable_irq` for the timer and for SGI 0.
 2. Writes `CNTP_TVAL_EL0 = tick_cycles` and sets `CNTP_CTL_EL0 = 1`.
 
-Core 0 calls it from `timer_init(hz)`; a second core would call it from
-`secondary_main` after MMU + traps are up.
+Core 0 calls it from `timer_init(hz)`, the others from `sched_cpu_start`.
+`timer_tick_enable` switches the tick of one CPU on and off.
 
 ### IPI (GIC SGI 0)
 
@@ -1702,29 +1709,9 @@ Cross-CPU interrupts use **SGI 0** (software-generated interrupt,
 `PLAT_IPI_SGI`).  `gic_send_sgi(cpu, 0)` writes `ICC_SGI1R_EL1` with
 the target's Aff0 bit set; the GIC delivers INTID 0 to that CPU.
 
-`uts/virt/ipi.c`:
-- `ipi_init_this_cpu()` — no per-CPU MMIO setup needed; SGIs are
-  always enabled in the redistributor Group 1 NS by `gic_cpu_init`.
-- `ipi_send(cpu)` writes `ICC_SGI1R_EL1` + `isb`.
-- `ipi_handle()` — the SGI is self-clearing; just re-enter the
-  scheduler.  No payload: the IRQ itself is the signal.
-- `ipi_wake_idle()` reads `sched_idle_mask()` and pokes every CPU
-  currently parked on its idle thread.
-
-The scheduler maintains `cpu_idle_mask`: a 4-bit bitmask, one bit
-per core, set whenever a CPU switches TO its idle thread and cleared
-when it leaves.  Updates happen under the per-CPU `cpu_disp_lock`.
-Each `dispq_push` (from `kthread_create`, wake_one/wake_all,
-`kthread_signal`, …) calls `ipi_wake_idle()` so idle cores notice
-new work immediately instead of waiting for their next 10 ms tick.
-
-### Idle thread is not a runqueue citizen
-
-`c->cpu_idle` is a singleton owned by the CPU; it never goes on
-`cpu_dispq`.  `switch_to_next` skips the requeue when the outgoing
-thread IS the idle thread.  The empty-queue path returns to
-`cpu_idle` directly whenever neither the local queue nor a remote
-steal turn up real work.
+It has no payload: the interrupt means "look at the queue again".  On the
+master `sched_ipi` switches threads if one waits; anywhere else it only ends the
+WFI, and the idle loop looks.
 
 ### UART kprintf lock
 
@@ -1739,6 +1726,6 @@ the panic message must get out.
 
 | Gap                             | Notes                                       |
 |---------------------------------|---------------------------------------------|
-| Per-thread CPU affinity         | No affinity: push-side balancer picks the least-loaded CPU; idle steal redistributes |
-| Starting the other cores        | Needs a PSCI `CPU_ON` call; see the top of this section |
+| The kernel on several CPUs      | Needs a lock for each data structure: STREAMS, VFS, kfs, buffers, TCP.  Worth it when system calls, not calculations, are what programs wait for |
+| Per-thread CPU affinity         | None: a thread runs wherever a CPU is free  |
 | Per-CPU `printk_buffered`       | The kprintf lock serialises but a CPU spinning waiting for the lock burns cycles -- per-CPU ring + a flusher would be lock-free |

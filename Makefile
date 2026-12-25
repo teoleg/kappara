@@ -88,7 +88,9 @@ QEMU          := qemu-system-aarch64
 # FTP needs the control port (21 -> host 2121) plus a small range
 # of data ports (30000..30007 -> host 30000..30007) for PASV.  The
 # range must match cmd/ftpd.c's PASV_BASE / PASV_N.
-QEMU_ARGS     := -M virt,gic-version=3 -cpu cortex-a72 -nographic -m 256 \
+# CPUs of the virtual machine; kappara uses up to 4.
+SMP           ?= 4
+QEMU_ARGS     := -M virt,gic-version=3 -cpu cortex-a72 -smp $(SMP) -nographic -m 256 \
                  -global virtio-mmio.force-legacy=false \
                  -netdev user,id=n0,hostfwd=tcp::2323-:23,hostfwd=tcp::2121-:21,hostfwd=tcp::30000-:30000,hostfwd=tcp::30001-:30001,hostfwd=tcp::30002-:30002,hostfwd=tcp::30003-:30003,hostfwd=tcp::30004-:30004,hostfwd=tcp::30005-:30005,hostfwd=tcp::30006-:30006,hostfwd=tcp::30007-:30007 \
                  -device virtio-net-device,netdev=n0
@@ -645,8 +647,8 @@ test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-tellme sm
 	 wait; \
 	 for cpu in default max; do \
 	     grep -aE '^test:' $$TMPDIR/$$cpu | tail -1; \
-	     grep -aq 'test: 18 passed, 0 failed' $$TMPDIR/$$cpu \
-	         || { echo "test: cmd/test all did not pass 18/18 ($$cpu)"; \
+	     grep -aq 'test: 19 passed, 0 failed' $$TMPDIR/$$cpu \
+	         || { echo "test: cmd/test all did not pass 19/19 ($$cpu)"; \
 	              tail -20 $$TMPDIR/$$cpu; exit 1; }; \
 	 done; \
 	 echo "==> ALL TESTS PASS"

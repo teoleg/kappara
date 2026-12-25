@@ -67,8 +67,8 @@ A shallow clone cannot count commits and gives `0.0`; run
 
 | Target          | Behavior                                                      |
 |-----------------|---------------------------------------------------------------|
-| `make run`      | Boots `build/kernel.img` in QEMU `virt`, networking forwarded (FTP 2121, telnet 2323, FTP-PASV 30000-30007) |
-| `make test`     | Full health check: smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-tellme + smoke-disk + `cmd/test all 18/18` |
+| `make run`      | Boots `build/kernel.img` in QEMU `virt`, networking forwarded (FTP 2121, telnet 2323, FTP-PASV 30000-30007).  4 CPUs; `SMP=1` gives it one, for the tests too |
+| `make test`     | Full health check: smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-tellme + smoke-disk + `cmd/test all 19/19` |
 | `make smoke-ftp` | One smoke test alone; also `smoke-sdk`, `smoke-linux`, `smoke-linux-mmap`, `smoke-tcp`, `smoke-tellme`, `smoke-disk` |
 | `make sdk`      | Headers, `libc.so` and the `kappara-cc` wrapper, for building programs outside this tree (`docs/INDIE.md`); `make sdk-tarball` packs them |
 | `make ami`      | Build a GPT+ESP raw disk image at `build/kappara-ami.img` (AWS.md stage G) -- requires `parted`, `dosfstools`, `mtools` |

@@ -663,6 +663,14 @@ uint64_t mmu_vmap_unmap_user_4k(struct vm_map *vm, uint64_t va)
 	if (!(e3 & D_VALID)) return 0;
 	uint64_t pa = e3 & D_PA_MASK;
 	l3[l3_idx] = 0;
+	/* Another thread of the process may run on another CPU: the page is
+	 * free only when none of them still has its address. */
+	__asm__ volatile (
+		"dsb	ishst\n"
+		"tlbi	vaae1is, %0\n"
+		"dsb	ish\n"
+		"isb\n"
+		:: "r"((va >> PAGE_SHIFT) & 0xfffffffffffUL) : "memory");
 	pmm_free((void *)(uintptr_t)pa);
 	return pa;
 }

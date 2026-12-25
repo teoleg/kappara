@@ -206,6 +206,10 @@ struct kthread {
 	 * priority ages with CPU consumption.
 	 */
 	enum sclass_id t_cid;
+	/* 1 while a timer or another interrupt has stopped the thread in user
+	 * mode.  Only then may it go on on any CPU. */
+	int            t_in_user;
+	int            t_syscall_from_user;	/* see uaccess.h */
 	/* TS-class quantum bookkeeping.  cl_tick decrements
 	 * t_quantum_left each tick; when it reaches 0 the priority is
 	 * demoted and the quantum is reloaded from the dptbl.  Unused
@@ -265,11 +269,9 @@ struct kthread {
  * SVR4-style per-CPU dispatcher state -- one struct cpu per core.
  *
  * Solaris terminology: this is the kernel's `cpu_t`.  Each CPU has
- * its own dispatch queue (so the scheduler doesn't contend on a
- * single global ready queue), its own idle thread, and -- because
- * STREAMS service work is naturally local to whichever CPU
- * qenable'd it -- its own service-procedure runqueue.  The
- * `cpu_thread` field is the per-CPU "currently running" -- what we
+ * its own idle thread.  The dispatch queue and the STREAMS service
+ * queue are used on the first CPU only ("Several CPUs" in
+ * uts/os/proc/sched.c).  The `cpu_thread` field is the per-CPU "currently running" -- what we
  * used to call `cur` and still expose as `curthread`.
  *
  * Lookup is via TPIDR_EL1: each core writes the address of its
@@ -277,10 +279,10 @@ struct kthread {
  * MRS instruction.  `curthread` is sugar for `curcpu()->cpu_thread`.
  *
  * The cpu_disp_lock guards cpu_dispq + the queue links of every
- * thread that's currently on it (kthread.next).  Other CPUs touch
- * this lock only when stealing work or migrating a thread; the
- * common case is uncontended.
+ * thread that's currently on it (kthread.next).
  */
+#define KSCHED_NCPU	4	/* the most that are used */
+
 struct queue;	/* fwd; STREAMS queue_t -- see kappara/io/streams.h */
 
 struct cpu {
@@ -307,7 +309,7 @@ struct cpu {
 	 * context_switch and pushes the stashed thread onto the
 	 * dispq with its t_lockp transitioned to cpu_disp_lock.
 	 * Deferring the push to the after-switch side is what closes
-	 * the steal-mid-save race -- a stealer that gets the stashed
+	 * the steal-mid-save race -- a CPU that takes the stashed
 	 * thread reads a sp that has been committed by
 	 * context_switch's save phase.
 	 */
@@ -329,19 +331,20 @@ struct cpu {
 	 * by `__builtin_clzll(cpu_qactmap)` (or rather flsl-style:
 	 * 63 - clzll = highest bit set = highest priority with work).
 	 *
-	 * cpu_maxrunpri is maintained as a cache of the same value, so
-	 * the steal-side load balancer can read it without computing
-	 * clzll.  Set to KSCHED_PRI_IDLE (-1) when nothing is runnable.
+	 * cpu_maxrunpri is a cache of the same value.  Set to KSCHED_PRI_IDLE (-1) when nothing is runnable.
 	 *
 	 * cpu_nrunnable is the total thread count across all priorities,
-	 * read unlocked by pick_push_target and /proc/cpuload.  A stale
-	 * value just costs a slightly-suboptimal pick.
+	 * read unlocked by dispq_notify and /proc/cpuload.
 	 */
 	struct kthread  *cpu_dispq_head[KSCHED_NPRI];
 	struct kthread  *cpu_dispq_tail[KSCHED_NPRI];
 	uint64_t         cpu_qactmap;
 	int              cpu_maxrunpri;
-	unsigned         cpu_nrunnable;
+	volatile unsigned cpu_nrunnable;
+	volatile unsigned cpu_nmovable;	/* those with t_in_user */
+	volatile int     cpu_idling;	/* runs its idle thread */
+	volatile int     cpu_runrun;	/* switch before going to user mode */
+	volatile int     cpu_online;	/* takes part in scheduling */
 	/* STREAMS service-procedure runqueue, drained from this CPU's
 	 * sched_tick + sys_yield.  qenable on this CPU pushes here;
 	 * the per-CPU drain is what gives us "natural" SVR4 streams
@@ -374,11 +377,13 @@ static inline struct cpu *curcpu(void) { return _only_cpu; }
 
 void            sched_init(void);
 
-/* Per-secondary-CPU initialisation.  Called once per secondary core
- * after that core has its MMU on and VBAR_EL1 installed.  Allocates
- * the per-CPU idle kthread, writes TPIDR_EL1, and makes curcpu() /
- * curthread valid on that core. */
-void            sched_secondary_init(unsigned cpu_id);
+/* Several CPUs: see the top of uts/os/proc/sched.c. */
+int             sched_cpu_prepare(unsigned cpu_id);
+void            sched_cpu_start(unsigned cpu_id);
+void            sched_enter_kernel(void);
+void            sched_leave_kernel(void);
+void            sched_ipi(void);
+void            sched_idle_loop(void) __attribute__((noreturn));
 
 /* Diagnostic snapshot of a single CPU's dispatcher state -- consumed
  * by /proc/cpuload.  Cheap to fill (single-word reads, no locks).

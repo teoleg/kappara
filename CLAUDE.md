@@ -48,12 +48,12 @@
 
 - Canonical "is HEAD healthy?": `make test`.  Runs `smoke-ftp +
   smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-tellme + smoke-disk` plus `cmd/test all
-  18/18` and reports a single "ALL TESTS PASS" line.
+  19/19` and reports a single "ALL TESTS PASS" line.
 - Run interactively: `make run` (Ctrl-A x to quit QEMU).
 - Drive specific shell commands:
   ```
   /tmp/test_in.sh | timeout NN qemu-system-aarch64 \
-      -M virt,gic-version=3 -cpu cortex-a72 -nographic -m 256 \
+      -M virt,gic-version=3 -cpu cortex-a72 -smp 4 -nographic -m 256 \
       -netdev user,id=n0 -device virtio-net-device,netdev=n0 \
       -kernel build/kernel.img 2>&1 | tail -N
   ```
@@ -108,6 +108,10 @@
   and `vfs_iget` / `vfs_iput` for inodes — those are the only
   acceptable touchpoints.  If you add a new shared refcount,
   follow the same shape and document it here.
+- **Only the first CPU runs kernel code, and nothing preempts it
+  there** (`uts/os/proc/sched.c`, "Several CPUs").  Kernel threads must
+  yield or sleep, never spin on something another thread does.  Pages and
+  code that go away must go away on all CPUs: `tlbi ...is`, `ic ialluis`.
 - **SMP-shared allocator/freelist state needs a spinlock.**  pmm
   and kmem are guarded by `pmm_lock` and `kmem_lock`.  Lock
   order is **kmem → pmm** (`grow_cache` holds `kmem_lock` across

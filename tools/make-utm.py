@@ -51,8 +51,8 @@ def config(vm_name):
             "Architecture": "aarch64", "Target": "virt", 
             # The CPU with the widest vectors, for `tellme` (ADR-0004).
             "CPU": "max",
-            "CPUFlagsAdd": [], "CPUFlagsRemove": [], "CPUCount": 1,
-            "ForceMulticore": False, "MemorySize": 256, "JITCacheSize": 0,
+            "CPUFlagsAdd": [], "CPUFlagsRemove": [], "CPUCount": 4,
+            "ForceMulticore": True, "MemorySize": 256, "JITCacheSize": 0,
         },
         "QEMU": {
             "DebugLog": False, "UEFIBoot": False, "RNGDevice": False,
@@ -91,7 +91,7 @@ def config(vm_name):
 def test_config(vm_name, memory):
     c = config(vm_name)
     c["Information"]["Notes"] = "Measures speed and memory. Delete it afterwards."
-    c["System"].update(CPUCount=4, ForceMulticore=True, MemorySize=memory)
+    c["System"].update(MemorySize=memory)
     c["QEMU"]["AdditionalArguments"] = []
     del c["Drive"][1:]
     c["Network"] = []

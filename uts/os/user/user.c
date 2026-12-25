@@ -527,6 +527,7 @@ long sys_mmap_impl(uint64_t addr, uint64_t length, int prot,
 			(unsigned long)(aligned / 1024));
 		return -1;
 	}
+	vm->anon_next = base + aligned;	/* ours, also if the read below sleeps */
 	unsigned n_pages = (unsigned)(aligned / PAGE_SIZE);
 	if (vmap_alloc_pages(vm, base, n_pages, /*zero=*/1) < 0) {
 		kprintf("mmap: PMM exhausted (asked %lu KB)\n",
@@ -580,7 +581,6 @@ long sys_mmap_impl(uint64_t addr, uint64_t length, int prot,
 		vfs_iput(uf->f_inode);
 	}
 
-	vm->anon_next = base + aligned;
 	return (long)base;
 }
 
@@ -597,7 +597,7 @@ long sys_munmap_impl(uint64_t addr, uint64_t length)
 		mmu_vmap_unmap_user_4k(vm, v);
 	__asm__ volatile (
 		"dsb	ishst\n"
-		"tlbi	vmalle1\n"
+		"tlbi	vmalle1is\n"
 		"dsb	ish\n"
 		"isb\n" ::: "memory");
 	return 0;
@@ -648,7 +648,7 @@ long sys_brk_impl(uint64_t addr)
 	 * map" case. */
 	__asm__ volatile (
 		"dsb	ishst\n"
-		"tlbi	vmalle1\n"
+		"tlbi	vmalle1is\n"
 		"dsb	ish\n"
 		"isb\n" ::: "memory");
 	return (long)vm->heap_brk;
@@ -773,7 +773,7 @@ long sys_fork_impl(struct trap_frame *parent_tf)
 	 * code pages so the child fetches them cleanly. */
 	__asm__ volatile (
 		"dsb  ish\n"
-		"ic   iallu\n"
+		"ic   ialluis\n"
 		"dsb  ish\n"
 		"isb\n"
 		::: "memory");
@@ -1678,7 +1678,7 @@ long sys_execve_impl(const char *path, int argc, const char *const argv[])
 	/* Flush D-cache and invalidate I-cache for the new code pages. */
 	__asm__ volatile (
 		"dsb  ish\n"
-		"ic   iallu\n"
+		"ic   ialluis\n"
 		"dsb  ish\n"
 		"isb\n"
 		::: "memory");
@@ -2000,7 +2000,7 @@ uint64_t sys_dlopen_impl(const char *path)
 	/* D-cache flush + I-cache invalidate for the new code pages. */
 	__asm__ volatile (
 		"dsb  ish\n"
-		"ic   iallu\n"
+		"ic   ialluis\n"
 		"dsb  ish\n"
 		"isb\n"
 		::: "memory");
@@ -2107,7 +2107,7 @@ long sys_dlclose_impl(uint64_t handle)
 	 * code there. */
 	__asm__ volatile (
 		"dsb  ish\n"
-		"ic   iallu\n"
+		"ic   ialluis\n"
 		"dsb  ish\n"
 		"isb\n"
 		::: "memory");

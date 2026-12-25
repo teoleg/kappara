@@ -13,6 +13,7 @@
 
 void timer_init(unsigned hz);
 void timer_init_this_cpu(void);
+void timer_tick_enable(int on);		/* on this CPU */
 void irq_dispatch(void);
 
 #endif

@@ -60,8 +60,6 @@
 #define USER_SIZE	0x00200000UL
 
 
-int syscall_from_user;
-
 int user_ptr_ok(const void *p, size_t n)
 {
 	uintptr_t a = (uintptr_t)p;

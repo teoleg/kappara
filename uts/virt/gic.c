@@ -182,13 +182,13 @@ void gic_cpu_init(void)
 {
 	unsigned cpu = this_cpu_id();
 
-	kprintf("gic: cpu_init cpu=%u redist_base=0x%lx\n",
+	if (cpu == 0) kprintf("gic: cpu_init cpu=%u redist_base=0x%lx\n",
 		cpu, (unsigned long)(gic_redist_base + (uintptr_t)cpu * PLAT_GIC_REDIST_STRIDE));
 
 	/* Wake the per-CPU redistributor: clear ProcessorSleep, then
 	 * spin until the GIC clears ChildrenAsleep. */
 	uint32_t waker = r_read(cpu, GICR_WAKER);
-	kprintf("gic: GICR_WAKER initial=0x%x\n", waker);
+	if (cpu == 0) kprintf("gic: GICR_WAKER initial=0x%x\n", waker);
 	waker &= ~GICR_WAKER_PS;
 	r_write(cpu, GICR_WAKER, waker);
 	{
@@ -207,7 +207,7 @@ void gic_cpu_init(void)
 			}
 		}
 	}
-	kprintf("gic: GICR_WAKER woken\n");
+	if (cpu == 0) kprintf("gic: GICR_WAKER woken\n");
 
 	if (!acpi_present) {
 		/* QEMU -kernel: redistributor is in reset state, configure
@@ -302,8 +302,8 @@ void gic_eoi(uint32_t iar)
 void gic_send_sgi(unsigned target_cpu, unsigned sgi)
 {
 	/* ICC_SGI1R_EL1 layout for targeting a single CPU's aff0:
-	 *   bits 23:16  TargetList (1 << aff0)
-	 *   bits  3:0   INTID
+	 *   bits 15:0   TargetList (1 << aff0)
+	 *   bits 27:24  INTID
 	 * Other affinity / cluster bits = 0 for single-cluster systems. */
 	uint64_t v = ((uint64_t)(1u << (target_cpu & 0xf)) << 0)
 	           | ((uint64_t)(sgi & 0xf) << 24);

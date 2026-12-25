@@ -1,5 +1,5 @@
 /*
- * uts/os/proc/sched.c -- thread scheduler: priorities, one queue set per CPU
+ * uts/os/proc/sched.c -- thread scheduler: priorities, one queue for all CPUs
  * =========================================================================
  *
  * What this file is
@@ -9,8 +9,8 @@
  * interrupts, or CPU-specific register layouts -- that all lives in
  * the arch tree (timer driver + context_switch in uts/aarch64/).
  *
- * 64 priorities, one FIFO queue for each, per CPU
- * -----------------------------------------------
+ * 64 priorities, one FIFO queue for each
+ * --------------------------------------
  * The next thread is the first one in the highest priority that has any.
  * A bitmap of the priorities in use finds it in one step.  Threads of the
  * same priority take turns:
@@ -26,6 +26,31 @@
  * (SCLASS_TS): one that uses up its quantum of 5 ticks loses priority, and
  * one that wakes up after waiting gets it back, so programs that wait for
  * keys or packets are served before those that only compute.
+ *
+ * Several CPUs
+ * ------------
+ * The first CPU (the master) runs the kernel.  The others run only programs,
+ * in user mode.  That is how Unix first used a second processor: the kernel
+ * needs no lock for each of its data structures, because two CPUs are never
+ * in it at once.  Only this file, and the locks it uses, know of the others.
+ *
+ *   - All ready threads wait in the queue of the master.  A thread may run
+ *     elsewhere only if the timer stopped it in user mode (t_in_user, set by
+ *     trap_dispatch); dispq_pop_locked gives the others no other ones.
+ *   - A system call or a fault on another CPU first moves the thread to the
+ *     master: sched_enter_kernel.  From then on it is there until the timer
+ *     stops it in user mode again.
+ *   - An idle CPU sleeps, the others even without a timer, until one that
+ *     queues a thread wakes it: dispq_notify.
+ *
+ * So programs that compute run in parallel, and what they ask of the kernel
+ * is done one after the other.
+ *
+ * A thread in the kernel is not interrupted by another one either: it goes on
+ * until it sleeps, yields or returns to user mode.  An interrupt that finds a
+ * reason to switch only notes it in cpu_runrun (SVR4's runrun), and
+ * sched_leave_kernel does it.  A kernel thread therefore must not loop for
+ * long without kthread_yield or a sleep.
  *
  * Per-thread state
  * ----------------
@@ -83,6 +108,7 @@
 #include <stdint.h>
 
 #include "kappara/arch/ipi.h"
+#include "kappara/arch/timer.h"
 #include "kappara/core/kmem.h"
 #include "kappara/arch/mmu.h"
 #include "kappara/core/pmm.h"
@@ -98,18 +124,11 @@
 extern void context_switch(void **save_sp, void *new_sp);
 
 /*
- * Per-CPU dispatcher state.  One slot per core; cpu_id is the
- * index.  Core 0's slot is set up in sched_init; secondary cores
- * (next commit) initialize their own and write TPIDR_EL1 at
- * bring-up time.
- *
- * This is the SVR4 dispatcher shape: each CPU has its own runqueue
- * + lock, so the common case (this CPU schedules its own threads)
- * touches no shared state.  Cross-CPU traffic (idle steal, wake-
- * other-cpu) is bounded and goes through the target's lock.
+ * One slot per CPU; cpu_id is the index.  Only the dispatch queue of the
+ * first is used: see "Several CPUs" above.
  */
-#define KSCHED_NCPU	4
 static struct cpu cpus[KSCHED_NCPU];
+#define MASTER	(&cpus[0])
 
 #ifndef __aarch64__
 struct cpu *_only_cpu = &cpus[0];
@@ -251,36 +270,12 @@ struct wait_queue thread_exit_wq;
 /* See sched.h note: kernel pollers sleep on this instead of yielding. */
 struct wait_queue sched_tick_wq;
 
-/*
- * Bitmask of CPUs currently running their idle thread.  Wakers use
- * ipi_wake_idle() to nudge idle CPUs to come look for work without
- * waiting up to one tick for them to notice on their own.  Plain
- * read/write -- a stale bit just costs one wasted IPI or one missed
- * IPI, neither of which is a correctness issue (the next tick covers
- * both).
- */
-static volatile uint32_t cpu_idle_mask;
-
-uint32_t sched_idle_mask(void)
-{
-	return cpu_idle_mask;
-}
-
-/* Number of cores actually ONLINE (brought up + participating in the
- * scheduler), NOT the compile-time KSCHED_NCPU table size.  A slot is
- * online once its idle thread is installed -- cpu0 in sched_init, each
- * secondary in sched_secondary_init.  On the virt/AWS build the SMP
- * secondary bring-up is compiled out, so this is 1; without this,
- * /proc/cpuload printed KSCHED_NCPU phantom rows for cores that were
- * never started (all reading as "CPU 0 BUSY ?").  Online cores are
- * contiguous from index 0 (cpu0 first, secondaries in order), so a
- * plain 0..n loop over sched_get_cpu_info stays correct. */
+/* CPUs that take part, not the size of the table. */
 unsigned sched_ncpu(void)
 {
-	unsigned n = 0;
-	for (unsigned i = 0; i < KSCHED_NCPU; i++)
-		if (cpus[i].cpu_idle) n++;
-	return n ? n : 1;	/* cpu0 is always up by the time this runs */
+	unsigned n = 1;
+	while (n < KSCHED_NCPU && cpus[n].cpu_online) n++;
+	return n;
 }
 
 void sched_get_cpu_info(unsigned i, struct sched_cpu_info *out)
@@ -300,7 +295,7 @@ void sched_get_cpu_info(unsigned i, struct sched_cpu_info *out)
 	struct cpu *c = &cpus[i];
 	out->cpu_id    = c->cpu_id;
 	out->dispq_len = c->cpu_nrunnable;
-	out->idle      = (cpu_idle_mask >> i) & 1u;
+	out->idle      = c->cpu_idling;
 	out->cur_name  = (c->cpu_thread && c->cpu_thread->name)
 			 ? c->cpu_thread->name
 			 : "?";
@@ -322,10 +317,10 @@ static spinlock_t      tid_lock = SPINLOCK_INIT;
  * cpu_dispq_head[p]/cpu_dispq_tail[p] is the FIFO at priority p.
  * cpu_qactmap has bit p set iff that FIFO is non-empty.
  * cpu_maxrunpri caches the highest set bit (or KSCHED_PRI_IDLE).
- * cpu_nrunnable totals every priority -- read unlocked by the load
- * balancer and /proc/cpuload.
+ * cpu_nrunnable totals every priority; cpu_nmovable counts those that any
+ * CPU may run.  Both are read unlocked as well.
  *
- * All four fields are touched by every push/pop and protected by
+ * All these fields are touched by every push/pop and protected by
  * c->cpu_disp_lock.
  */
 static inline int dispq_clamp_pri(int pri)
@@ -356,103 +351,71 @@ static void dispq_push_locked(struct cpu *c, struct kthread *t)
 	if (pri > c->cpu_maxrunpri)
 		c->cpu_maxrunpri = pri;
 	c->cpu_nrunnable++;
+	c->cpu_nmovable += (unsigned)t->t_in_user;
 }
 
-/* Pop highest-priority head.  Caller MUST hold c->cpu_disp_lock. */
-static struct kthread *dispq_pop_locked(struct cpu *c)
+/* Take the first thread of the highest priority that CPU `for_cpu` may run.
+ * Caller MUST hold c->cpu_disp_lock. */
+static struct kthread *dispq_pop_locked(struct cpu *c, const struct cpu *for_cpu)
 {
-	if (!c->cpu_qactmap)
+	int any = for_cpu == MASTER;
+	if (!any && !c->cpu_nmovable)
 		return NULL;
-	int pri = (int)(63 - (unsigned)__builtin_clzll(c->cpu_qactmap));
-	struct kthread *t = c->cpu_dispq_head[pri];
-	c->cpu_dispq_head[pri] = t->next;
-	if (!c->cpu_dispq_head[pri]) {
-		c->cpu_dispq_tail[pri] = NULL;
-		c->cpu_qactmap &= ~((uint64_t)1 << pri);
-		dispq_recompute_max(c);
+	for (uint64_t map = c->cpu_qactmap; map; ) {
+		int pri = (int)(63 - (unsigned)__builtin_clzll(map));
+		map &= ~((uint64_t)1 << pri);
+		struct kthread *before = NULL, *t = c->cpu_dispq_head[pri];
+		while (t && !any && !t->t_in_user) {
+			before = t;
+			t = t->next;
+		}
+		if (!t) continue;
+		if (before) before->next = t->next;
+		else c->cpu_dispq_head[pri] = t->next;
+		if (c->cpu_dispq_tail[pri] == t)
+			c->cpu_dispq_tail[pri] = before;
+		if (!c->cpu_dispq_head[pri]) {
+			c->cpu_qactmap &= ~((uint64_t)1 << pri);
+			dispq_recompute_max(c);
+		}
+		t->next = NULL;
+		c->cpu_nrunnable--;
+		c->cpu_nmovable -= (unsigned)t->t_in_user;
+		return t;
 	}
-	t->next = NULL;
-	c->cpu_nrunnable--;
-	return t;
+	return NULL;
 }
 
 /*
- * Pick a target CPU for a newly-runnable thread.
+ * Wake a CPU that sleeps for the threads in the queue.  Not under its lock.
  *
- * Default policy until now: always queue on the caller's CPU and let
- * idle steal redistribute.  Pull-side only.  That works for the
- * common case where one CPU is keeping up but degrades badly when a
- * burst of wakeups (e.g. timer expiries hitting many sleeping
- * threads at once) all hit the same source CPU faster than the
- * idlers can steal them -- the source's dispq grows long while
- * other CPUs sit empty for a tick.
- *
- * Push-side selection: prefer an idle CPU if there is one (idle
- * mask is a single volatile word, cheap to read); otherwise pick
- * the CPU with the shortest dispatch queue.  Ties go to the caller
- * so steady-state behaviour matches the old policy when load is
- * balanced.  All reads of cpu_nrunnable are unlocked -- a stale
- * value just costs us a slightly worse pick, the subsequent locked
- * push lands on whatever CPU we settled on.
- *
- * The threshold (`>= 2 local-queued threads`) avoids spreading
- * single short-running work items across cores -- a one-off wake
- * stays on the waker's CPU for cache locality.  Only when there's
- * a real pile-up do we hand work off.
+ * No wake-up is lost: this queues first and then looks who sleeps, and a CPU
+ * says that it sleeps first and then looks into the queue (sched_idle_loop),
+ * both with a barrier in between.
  */
-static struct cpu *pick_push_target(struct cpu *caller)
+static void dispq_notify(void)
 {
-	/* Path 1: any CPU idle?  ipi_wake_idle handles the wake. */
-	uint32_t idle = cpu_idle_mask & ~(1u << caller->cpu_id);
-	if (idle) {
-		for (unsigned i = 0; i < KSCHED_NCPU; i++) {
-			if (idle & (1u << i))
-				return &cpus[i];
+	struct cpu *me = curcpu();
+	__asm__ volatile ("dmb ish" ::: "memory");
+	if (me != MASTER && MASTER->cpu_nrunnable > MASTER->cpu_nmovable)
+		ipi_send(0);		/* only the master can run that one */
+	if (!MASTER->cpu_nmovable)
+		return;
+	/* The master last: it is needed for the kernel. */
+	for (unsigned i = KSCHED_NCPU; i-- > 0; )
+		if (&cpus[i] != me && cpus[i].cpu_online && cpus[i].cpu_idling) {
+			ipi_send(i);
+			return;
 		}
-	}
-
-	/* Path 2: every CPU busy.  Hand the new thread to the
-	 * least-loaded CPU only if our own queue is non-trivial --
-	 * otherwise keep it local for cache locality.
-	 *
-	 * A peer is only a valid push target if it has been brought
-	 * up (sched_init or sched_secondary_init has run on it,
-	 * setting cpu_idle).  On virt + single-CPU boots, cpus[1..3]
-	 * are BSS-zero zombies; pushing there silently strands threads
-	 * because nothing on those CPUs ever runs. */
-	if (caller->cpu_nrunnable < 2)
-		return caller;
-
-	struct cpu *best   = caller;
-	unsigned    best_n = caller->cpu_nrunnable;
-	for (unsigned i = 0; i < KSCHED_NCPU; i++) {
-		struct cpu *v = &cpus[i];
-		if (v == caller) continue;
-		if (!v->cpu_idle) continue;	/* not brought up yet */
-		unsigned n = v->cpu_nrunnable;
-		if (n + 1 < best_n) {	/* strict: avoid bouncing on ties */
-			best   = v;
-			best_n = n;
-		}
-	}
-	return best;
 }
 
-/* Lock + push (used by wake paths from outside switch_to_next).
- *
- * Push-side load balancing: instead of always queuing on `c` (the
- * caller's CPU), pick_push_target may redirect to an idle peer or
- * a less-loaded peer.  After pushing, IPI any idle CPUs so the
- * pick reaches WFI'd cores immediately.
- */
-static void dispq_push(struct cpu *c, struct kthread *t)
+/* Queue a thread that was woken or created. */
+static void dispq_push(struct kthread *t)
 {
-	struct cpu *tgt = pick_push_target(c);
-	unsigned long f = spin_lock_irq_save(&tgt->cpu_disp_lock);
-	dispq_push_locked(tgt, t);
-	spin_unlock_irq_restore(&tgt->cpu_disp_lock, f);
-	if (cpu_idle_mask)
-		ipi_wake_idle();
+	unsigned long f = spin_lock_irq_save(&MASTER->cpu_disp_lock);
+	dispq_push_locked(MASTER, t);
+	spin_unlock_irq_restore(&MASTER->cpu_disp_lock, f);
+	dispq_notify();
 }
 
 void sched_init(void)
@@ -500,7 +463,8 @@ void sched_init(void)
 	main_thread.t_lockp   = &cpus[0].cpu_thread_lock;
 
 	/* Core 0 starts on its idle (== main) thread.  Mark it so. */
-	cpu_idle_mask |= (1u << 0);
+	cpus[0].cpu_idling = 1;
+	cpus[0].cpu_online = 1;
 
 	fpsimd_init_this_cpu();
 
@@ -591,7 +555,7 @@ static struct kthread *kthread_create_internal(const char *name,
 void kthread_dispatch(struct kthread *t)
 {
 	if (!t) return;
-	dispq_push(curcpu(), t);
+	dispq_push(t);
 }
 
 struct kthread *kthread_create_no_dispatch(const char *name,
@@ -608,44 +572,8 @@ struct kthread *kthread_create(const char *name, void (*fn)(void *), void *arg)
 	return t;
 }
 
-/*
- * Idle steal: scan other CPUs' dispatch queues and pull one thread.
- * Called with IRQs already masked (we only reach here after
- * spin_lock_irq_save + spin_unlock on our own lock, so DAIF is still
- * set).  spin_lock_irq_save on the victim lock is idempotent when IRQs
- * are already masked -- save captures the masked state, restore keeps
- * it.
- *
- * Quick lockless peek at cpu_qactmap before acquiring the victim's
- * lock; a stale 0 just costs one missed steal, which is harmless.
- * Highest cpu_maxrunpri across victims wins -- steal the most
- * important pending work first.
- */
-static struct kthread *try_steal(struct cpu *my_cpu)
-{
-	struct cpu *best = NULL;
-	int         best_pri = KSCHED_PRI_IDLE;
-	for (unsigned i = 0; i < KSCHED_NCPU; i++) {
-		struct cpu *v = &cpus[i];
-		if (v == my_cpu)        continue;
-		if (!v->cpu_idle)       continue;  /* not brought up yet */
-		if (!v->cpu_qactmap)    continue;  /* racy but harmless */
-		int p = v->cpu_maxrunpri;          /* racy but harmless */
-		if (p > best_pri) {
-			best     = v;
-			best_pri = p;
-		}
-	}
-	if (!best)
-		return NULL;
-	unsigned long f = spin_lock_irq_save(&best->cpu_disp_lock);
-	struct kthread *t = dispq_pop_locked(best);
-	spin_unlock_irq_restore(&best->cpu_disp_lock, f);
-	return t;
-}
-
 /* Common scheduler step.  If requeue_current is set, the outgoing
- * thread goes back on THIS CPU's dispatch queue (cooperative yield);
+ * thread goes back on the dispatch queue (cooperative yield);
  * if not, it has already been parked somewhere else (a wait queue,
  * exit limbo, ...) and we MUST NOT put it back.
  *
@@ -662,10 +590,9 @@ static struct kthread *try_steal(struct cpu *my_cpu)
  *
  * Lock discipline: spin_lock_irq_save at entry masks IRQs for the
  * entire switch; spin_unlock releases the queue lock but KEEPS IRQs
- * masked until the end.  When the local queue is empty we release the
- * queue lock (keeping IRQs masked) and try to steal from another CPU.
- * If that also turns up nothing we fall through to the per-CPU idle
- * thread so the CPU can WFI rather than spin.
+ * masked until the end.  When the queue has nothing for this CPU, the
+ * outgoing thread goes on if it may, and otherwise the idle thread of
+ * this CPU runs, which sleeps in WFI.
  */
 static void switch_to_next(int requeue_current, spinlock_t *extra_release)
 {
@@ -678,16 +605,15 @@ static void switch_to_next(int requeue_current, spinlock_t *extra_release)
 	 *     context_switch; released by the resumed thread (or
 	 *     thread_trampoline for first-run threads).
 	 * (2) Acquire cpu_disp_lock for the dispatch-queue scan.
-	 * (3) Pop next.  If absent, try_steal from a peer.  Re-acquire
-	 *     local cpu_disp_lock if we have to.
+	 * (3) Pop next.
 	 * (4) If requeuing the outgoing thread, transition its t_lockp
 	 *     cpu_thread_lock -> cpu_disp_lock atomically under both
-	 *     locks held, then push onto the local dispq.  Other CPUs
+	 *     locks held, then push onto the dispq.  Other CPUs
 	 *     that see the outgoing thread on the dispq are seeing a
 	 *     thread whose sp will be committed AFTER context_switch
-	 *     completes.  However any try_steal that pops it will read
+	 *     completes.  However another CPU that pops it will read
 	 *     prev->sp -- if the read happens before context_switch's
-	 *     save phase commits, the stealer sees STALE sp.  That's
+	 *     save phase commits, it sees a STALE sp.  That's
 	 *     the steal-mid-save race.
 	 *
 	 *     The fix that actually closes the race: DEFER the dispq
@@ -713,42 +639,15 @@ static void switch_to_next(int requeue_current, spinlock_t *extra_release)
 	 * steps (8)-(9) before unmasking IRQs.
 	 */
 	unsigned long flags = spin_lock_irq_save(&c->cpu_thread_lock);
-	spin_lock(&c->cpu_disp_lock);
-
-	struct kthread *next = dispq_pop_locked(c);
-	if (!next) {
-		/* Drop disp_lock so try_steal can hit other CPUs' locks
-		 * without nesting.  cpu_thread_lock stays held. */
-		spin_unlock(&c->cpu_disp_lock);
-		next = try_steal(c);
-		if (!next) {
-			if (requeue_current) {
-				/* Yield with nothing to do: keep running.
-				 * Defensive: release any extra_release the
-				 * caller passed -- in practice yield never
-				 * passes one, but if a future caller does
-				 * it would deadlock without this. */
-				if (extra_release)
-					spin_unlock(extra_release);
-				spin_unlock(&c->cpu_thread_lock);
-				__asm__ volatile ("msr daif, %0"
-						  :: "r"(flags) : "memory");
-				return;
-			}
-			next = c->cpu_idle;
-		}
-		if (!next) {
-			kprintf("sched: cpu %u nothing to run; deadlock\n",
-				c->cpu_id);
-			for (;;)
-				__asm__ volatile ("wfe");
-		}
-		spin_lock(&c->cpu_disp_lock);
-	}
+	spin_lock(&MASTER->cpu_disp_lock);
 
 	struct kthread *prev = c->cpu_thread;
+	struct kthread *next = dispq_pop_locked(MASTER, c);
+	if (!next)
+		next = requeue_current && (c == MASTER || prev->t_in_user)
+		       ? prev : c->cpu_idle;
 	if (next == prev) {
-		spin_unlock(&c->cpu_disp_lock);
+		spin_unlock(&MASTER->cpu_disp_lock);
 		if (extra_release)
 			spin_unlock(extra_release);
 		spin_unlock(&c->cpu_thread_lock);
@@ -786,14 +685,14 @@ static void switch_to_next(int requeue_current, spinlock_t *extra_release)
 	next->state   = KT_RUNNING;
 	c->cpu_thread = next;
 
-	uint32_t mybit = 1u << c->cpu_id;
-	if (next == c->cpu_idle)
-		cpu_idle_mask |=  mybit;
-	else if (prev == c->cpu_idle)
-		cpu_idle_mask &= ~mybit;
+	c->cpu_idling = next == c->cpu_idle;
+	c->cpu_runrun = 0;
+	/* Only the master needs a tick when there is nothing to run. */
+	if (c != MASTER && (prev == c->cpu_idle || next == c->cpu_idle))
+		timer_tick_enable(next != c->cpu_idle);
 
 	/* (6) Release disp_lock; cpu_thread_lock stays held across (7). */
-	spin_unlock(&c->cpu_disp_lock);
+	spin_unlock(&MASTER->cpu_disp_lock);
 
 	/* (6b) Phase R1c2: swap TTBR0_EL1 when crossing a process
 	 * boundary.  Done BEFORE context_switch so the new process's
@@ -828,13 +727,12 @@ static void switch_to_next(int requeue_current, spinlock_t *extra_release)
 		struct kthread *to_push = c2->cpu_pending_requeue;
 		c2->cpu_pending_requeue = NULL;
 		if (to_push) {
-			spin_lock(&c2->cpu_disp_lock);
-			to_push->t_lockp = &c2->cpu_disp_lock;
-			dispq_push_locked(c2, to_push);
-			spin_unlock(&c2->cpu_disp_lock);
-			if (cpu_idle_mask)
-				ipi_wake_idle();
+			spin_lock(&MASTER->cpu_disp_lock);
+			to_push->t_lockp = &MASTER->cpu_disp_lock;
+			dispq_push_locked(MASTER, to_push);
+			spin_unlock(&MASTER->cpu_disp_lock);
 		}
+		dispq_notify();
 
 		/* (8b) Release the optional extra_release lock that the
 		 * sleeper stashed.  Order matters: release this BEFORE
@@ -854,7 +752,11 @@ static void switch_to_next(int requeue_current, spinlock_t *extra_release)
 		spin_unlock(&c2->cpu_thread_lock);
 	}
 
-	/* (10) Drain the to-reap list. */
+	/* (10) Drain the to-reap list.  That is kernel work: master only. */
+	if (curcpu() != MASTER) {
+		__asm__ volatile ("msr daif, %0" :: "r"(flags) : "memory");
+		return;
+	}
 	unsigned long f2 = spin_lock_irq_save(&to_reap_lock);
 	struct kthread *grab = to_reap;
 	to_reap = NULL;
@@ -889,6 +791,55 @@ void kthread_yield(void)
 	switch_to_next(1, NULL);
 }
 
+/* A thread comes from user mode into the kernel, by a system call or a fault,
+ * with IRQs masked.  When this returns, it is on the master. */
+void sched_enter_kernel(void)
+{
+	if (curcpu() != MASTER)
+		kthread_yield();
+}
+
+/* The thread goes back to user mode, IRQs masked.  From here it may go on on
+ * any CPU. */
+void sched_leave_kernel(void)
+{
+	struct kthread *cur = curthread;
+	if (!curcpu()->cpu_runrun)
+		return;
+	curcpu()->cpu_runrun = 0;
+	cur->t_in_user = 1;
+	kthread_yield();
+	cur->t_in_user = 0;
+}
+
+/* An interrupt says that another thread should run. */
+static void sched_preempt(void)
+{
+	struct cpu *c = curcpu();
+	if (c->cpu_thread == c->cpu_idle || c->cpu_thread->t_in_user)
+		kthread_yield();
+	else
+		c->cpu_runrun = 1;
+}
+
+/* Another CPU queued something for us.  The idle loop looks by itself. */
+void sched_ipi(void)
+{
+	if (curcpu() == MASTER && MASTER->cpu_thread != MASTER->cpu_idle)
+		sched_preempt();
+}
+
+/* What a CPU does when there is nothing to run.  IRQs stay masked between the
+ * look into the queue and WFI, which wakes for a masked one as well. */
+void sched_idle_loop(void)
+{
+	for (;;) {
+		__asm__ volatile ("msr daifset, #2; dmb ish" ::: "memory");
+		kthread_yield();
+		__asm__ volatile ("dsb sy; wfi; msr daifclr, #2; isb" ::: "memory");
+	}
+}
+
 /*
  * sched_finish_switch -- called by thread_trampoline (switch.S) as
  * the very first act of a brand-new thread, before it executes any
@@ -913,13 +864,12 @@ void sched_finish_switch(void)
 	struct kthread *to_push = c->cpu_pending_requeue;
 	c->cpu_pending_requeue = NULL;
 	if (to_push) {
-		spin_lock(&c->cpu_disp_lock);
-		to_push->t_lockp = &c->cpu_disp_lock;
-		dispq_push_locked(c, to_push);
-		spin_unlock(&c->cpu_disp_lock);
-		if (cpu_idle_mask)
-			ipi_wake_idle();
+		spin_lock(&MASTER->cpu_disp_lock);
+		to_push->t_lockp = &MASTER->cpu_disp_lock;
+		dispq_push_locked(MASTER, to_push);
+		spin_unlock(&MASTER->cpu_disp_lock);
 	}
+	dispq_notify();
 	spinlock_t *extra = c->cpu_pending_release_lock;
 	c->cpu_pending_release_lock = NULL;
 	if (extra)
@@ -994,13 +944,10 @@ void kthread_wake_all(struct wait_queue *wq)
 		sclass[p->t_cid]->cl_wakeup(p);
 	}
 	spin_unlock_irq_restore(&wq->sq_lock, flags);
-	/* Wake each onto the WAKER's CPU.  dispq_push picks an idle peer
-	 * via push-side load balancing and IPIs idle cores. */
-	struct cpu *c = curcpu();
 	while (t) {
 		struct kthread *n = t->next;
 		t->next = NULL;
-		dispq_push(c, t);
+		dispq_push(t);
 		t = n;
 	}
 }
@@ -1018,7 +965,7 @@ void kthread_wake_one(struct wait_queue *wq)
 	}
 	spin_unlock_irq_restore(&wq->sq_lock, flags);
 	if (t)
-		dispq_push(curcpu(), t);
+		dispq_push(t);
 }
 
 struct kthread *kthread_find(unsigned tid)
@@ -1138,7 +1085,7 @@ int kthread_signal(struct kthread *t, unsigned sig)
 
 	irq_restore(flags);
 	if (needs_dispq_push)
-		dispq_push(curcpu(), t);
+		dispq_push(t);
 	return 0;
 }
 
@@ -1158,6 +1105,12 @@ int kthread_signal_pgrp(unsigned pgrp, unsigned sig)
 
 void sched_tick(void)
 {
+	if (curcpu() != MASTER) {
+		/* A program: give its place up when its time is used. */
+		if (sclass[curthread->t_cid]->cl_tick(curthread))
+			kthread_yield();
+		return;
+	}
 	/* Each tick: drain any deferred STREAMS work, then consult the
 	 * scheduling class.  Phase 8: honour the cl_tick preempt
 	 * signal.  cl_tick returns 1 for TS threads whose quantum just
@@ -1186,66 +1139,50 @@ void sched_tick(void)
 		return;
 	int preempt = sclass[cur->t_cid]->cl_tick(cur);
 	if (preempt || curcpu()->cpu_maxrunpri >= cur->t_pri)
-		kthread_yield();
+		sched_preempt();
 }
 
 /*
- * Per-secondary-CPU scheduler bring-up.  Called from secondary_main
- * (uts/os/main.c) once the core is in EL1 with MMU on and VBAR_EL1
- * installed.
- *
- * The current execution context (running on the stack allocated by
- * smp_wake_secondary) becomes this CPU's idle thread.  The idle thread
- * is never put on the dispatch queue; it's the fallback that runs when
- * there is nothing else and lets the core WFI.
- *
- * stack_base is left NULL: the stack page belongs to the idle thread
- * for the lifetime of the kernel and is never reaped.
+ * Another CPU, in two halves.  sched_cpu_prepare runs on the master, before the
+ * CPU is switched on, and makes its idle thread, which stands for what the CPU
+ * does until it takes a first thread.  The stack is not in stack_base, because
+ * nobody reaps an idle thread.  sched_cpu_start runs on the CPU itself.
  */
-void sched_secondary_init(unsigned cpu_id)
+int sched_cpu_prepare(unsigned cpu_id)
 {
-	if (cpu_id >= KSCHED_NCPU) return;
 	struct cpu *c = &cpus[cpu_id];
-
 	struct kthread *idle = kmalloc(sizeof(*idle));
-	if (!idle) {
-		kprintf("sched: cpu %u: idle alloc failed -- parking\n",
-			cpu_id);
-		for (;;) __asm__ volatile ("wfi");
-	}
+	if (!idle) return -1;
 	kmemset(idle, 0, sizeof(*idle));
 
-	{
-		unsigned long f = spin_lock_irq_save(&tid_lock);
-		idle->tid = next_tid++;
-		if (idle->tid < KSCHED_MAX_TID)
-			tid_table[idle->tid] = idle;
-		spin_unlock_irq_restore(&tid_lock, f);
-	}
+	unsigned long f = spin_lock_irq_save(&tid_lock);
+	idle->tid = next_tid++;
+	if (idle->tid < KSCHED_MAX_TID)
+		tid_table[idle->tid] = idle;
+	spin_unlock_irq_restore(&tid_lock, f);
+
 	idle->name       = "idle";
 	idle->state      = KT_RUNNING;
 	idle->t_pri      = KSCHED_PRI_IDLE;	/* never enqueued; marker */
 	idle->t_cid      = SCLASS_SYS;
 	idle->t_proc     = &init_process;
-	idle->stack_base = NULL;	/* never reaped; stack lives forever */
+	idle->t_lockp    = &c->cpu_thread_lock;
 
 	c->cpu_id     = cpu_id;
 	c->cpu_thread = idle;
 	c->cpu_idle   = idle;
-	/* idle is KT_RUNNING on this CPU: t_lockp = cpu_thread_lock
-	 * per the discipline on struct kthread::t_lockp. */
-	idle->t_lockp = &c->cpu_thread_lock;
+	c->cpu_idling = 1;
+	return 0;
+}
 
-	/* Mark this CPU as starting in its idle thread so a waker on
-	 * another core knows to send a wake-up IPI when it parks work. */
-	cpu_idle_mask |= (1u << cpu_id);
-
+void sched_cpu_start(unsigned cpu_id)
+{
+	set_curcpu(&cpus[cpu_id]);
 	fpsimd_init_this_cpu();
-
-	/* Publish: after this, curcpu() / curthread are valid on this core. */
-	set_curcpu(c);
-
-	kprintf("sched: cpu %u up  idle tid=%u\n", cpu_id, idle->tid);
+	timer_init_this_cpu();
+	timer_tick_enable(0);
+	__asm__ volatile ("dmb ish" ::: "memory");
+	cpus[cpu_id].cpu_online = 1;
 }
 
 /* ---- exit-status table ------------------------------------------------- */
@@ -1327,11 +1264,10 @@ void kthread_exit(int status)
 	}
 	spin_unlock(&thread_exit_wq.sq_lock);
 
-	struct cpu *c = curcpu();
 	while (t) {
 		struct kthread *n = t->next;
 		t->next = NULL;
-		dispq_push(c, t);
+		dispq_push(t);
 		t = n;
 	}
 

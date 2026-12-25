@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stropts.h>
+#include <time.h>
 #include <unistd.h>
 #include "../user/syscall.h"
 #include "kappara/net/pktfilter.h"
@@ -1248,6 +1249,172 @@ static int test_sve(void)
 	return 0;
 }
 
+/* ---- cpus (threads of one process on several CPUs) --------------- */
+
+#define CPU_THREADS	4
+#define CPU_ROUNDS	60
+#define CPU_TURNS	2000
+
+static volatile unsigned cpu_turn;
+static volatile uint64_t cpu_sum[CPU_THREADS];
+static volatile uint64_t * volatile cpu_page;
+
+static unsigned cpu_count(void)
+{
+	static char text[2048];
+	int fd = open("/proc/cpuload", 0);
+	long n = fd < 0 ? 0 : read(fd, text, sizeof(text) - 1);
+	if (fd >= 0) close(fd);
+	text[n > 0 ? n : 0] = 0;
+	const char *p = strstr(text, "cores online: ");
+	return p ? (unsigned)atoi(p + 14) : 1;
+}
+
+static unsigned cpu_ms(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (unsigned)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
+
+static uint64_t cpu_work(uint64_t x, unsigned n)
+{
+	while (n--) x = x * 6364136223846793005u + 1442695040888963407u;
+	return x;
+}
+
+static void cpu_compute(long me)
+{
+	cpu_sum[me] = cpu_work((uint64_t)me, 30000000);
+	sys_exit(0);
+}
+
+/* Wait in user mode until it is the turn of `t`. */
+static void cpu_wait(unsigned t)
+{
+	while (__atomic_load_n(&cpu_turn, __ATOMIC_ACQUIRE) != t)
+		;
+}
+
+static void cpu_pass(unsigned t)
+{
+	__atomic_store_n(&cpu_turn, t, __ATOMIC_RELEASE);
+}
+
+/* The odd turns are ours, up to the one after the last. */
+static void cpu_partner(long unused)
+{
+	(void)unused;
+	for (unsigned t = 1; t < 2 * CPU_TURNS; t += 2) {
+		cpu_wait(t);
+		cpu_pass(t + 1);
+	}
+	sys_exit(0);
+}
+
+static void cpu_page_reader(long unused)
+{
+	(void)unused;
+	int bad = 0;
+	for (unsigned t = 1; t < 2 * CPU_ROUNDS; t += 2) {
+		cpu_wait(t);
+		if (*cpu_page != 0) bad = 1;	/* that of the page before */
+		*cpu_page = t;
+		cpu_pass(t + 1);
+	}
+	sys_exit(bad);
+}
+
+/* Calculate with integers and FP registers, and go into the kernel and out of
+ * it all the time, which moves the thread from one CPU to the next. */
+static void cpu_mover(long me)
+{
+	uint64_t want = cpu_work((uint64_t)me, 50000);
+	fp_fill((uint64_t)me << 32);
+	for (int i = 0; i < CPU_ROUNDS; i++) {
+		if (cpu_work((uint64_t)me, 50000) != want) sys_exit(1);
+		if (fp_check((uint64_t)me << 32)) sys_exit(2);
+		uint64_t *p = mmap(0, 8192, PROT_READ | PROT_WRITE,
+				   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (p == MAP_FAILED) sys_exit(3);
+		for (int k = 0; k < 1024; k++) p[k] = want + (uint64_t)k;
+		for (int k = 0; k < 1024; k++)
+			if (p[k] != want + (uint64_t)k) sys_exit(4);
+		munmap(p, 8192);
+	}
+	sys_exit(0);
+}
+
+static int cpu_run(void (*fn)(long), unsigned n)
+{
+	long tid[CPU_THREADS];
+	int bad = 0;
+	for (unsigned i = 0; i < n; i++) tid[i] = sys_spawn(fn, (long)i);
+	for (unsigned i = 0; i < n; i++) {
+		int rc = tid[i] < 0 ? -1 : (int)sys_wait((int)tid[i]);
+		if (rc) bad = rc;
+	}
+	return bad;
+}
+
+static int test_cpus(void)
+{
+	unsigned cpus = cpu_count();
+	int rc = cpu_run(cpu_mover, CPU_THREADS);
+	if (rc) {
+		printf("cpus: FAIL thread that moves, exit=%d (1=int 2=fp 3=mmap 4=memory)\n", rc);
+		return 1;
+	}
+	if (cpus == 1) { puts("cpus: PASS (this machine has one)"); return 0; }
+
+	/* Two threads take turns without the kernel.  On one CPU every turn
+	 * would last until the timer. */
+	cpu_turn = 0;
+	unsigned t0 = cpu_ms();
+	long tid = sys_spawn(cpu_partner, 0);
+	if (tid < 0) { puts("cpus: FAIL spawn"); return 1; }
+	for (unsigned t = 0; t < 2 * CPU_TURNS; t += 2) {
+		cpu_wait(t);
+		cpu_pass(t + 1);
+	}
+	sys_wait((int)tid);
+	unsigned turns = cpu_ms() - t0;
+	if (turns > 10000) {
+		printf("cpus: FAIL two threads do not run together (%u ms)\n", turns);
+		return 1;
+	}
+
+	/* A page that goes away has to go away for the other CPU too: it reads
+	 * the first word of a page that is a new one, all zeros, every time. */
+	uint64_t top = ((uint64_t)sys_brk(0) + 4095) & ~4095ul;
+	cpu_turn = 0;
+	cpu_page = (volatile uint64_t *)top;
+	tid = sys_spawn(cpu_page_reader, 0);
+	if (tid < 0) { puts("cpus: FAIL spawn 2"); return 1; }
+	for (unsigned t = 0; t < 2 * CPU_ROUNDS; t += 2) {
+		cpu_wait(t);
+		sys_brk(top);
+		sys_brk(top + 4096);
+		cpu_pass(t + 1);
+	}
+	rc = (int)sys_wait((int)tid);
+	sys_brk(top);
+	if (rc) { puts("cpus: FAIL a CPU still had the old page"); return 1; }
+
+	t0 = cpu_ms();
+	cpu_run(cpu_compute, 1);
+	unsigned one = cpu_ms() - t0;
+	uint64_t first = cpu_sum[0];
+	t0 = cpu_ms();
+	cpu_run(cpu_compute, cpus);
+	unsigned all = cpu_ms() - t0;
+	if (cpu_sum[0] != first) { puts("cpus: FAIL wrong sum"); return 1; }
+	unsigned speed = one * cpus * 10 / (all ? all : 1);
+	printf("cpus: PASS (%u CPUs, together %u.%u times as fast as one)\n",
+	       cpus, speed / 10, speed % 10);
+	return 0;
+}
+
 static const struct test_entry tests[] = {
 	{ "fork",     test_fork },
 	{ "wait",     test_wait },
@@ -1267,6 +1434,7 @@ static const struct test_entry tests[] = {
 	{ "mmap",     test_mmap },
 	{ "fp",       test_fp },
 	{ "sve",      test_sve },
+	{ "cpus",     test_cpus },
 };
 
 #define N_TESTS (sizeof(tests) / sizeof(tests[0]))

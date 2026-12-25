@@ -24,6 +24,11 @@ A thread that waits for something is in none of the queues and takes no CPU
 time. It sleeps until its data arrives. When nothing is ready to run, the CPU
 itself sleeps until the next interrupt.
 
-The scheduler is written for four CPU cores, with queues for each and work
-moving to an idle one. Today kappara starts only one core, so more cores in the
-settings of the machine change nothing.
+With several CPU cores, up to four, they all take threads from the same queues. The
+first core runs the kernel and may take every thread. The others take only programs
+that were calculating. When such a program asks the kernel for something, it goes
+back into the queue and continues on the first core. So two cores are never in the
+kernel at the same time, and it needs few locks.
+
+A thread that is in the kernel is not interrupted by another thread. The switch
+happens when it returns to its program or when it has to wait.

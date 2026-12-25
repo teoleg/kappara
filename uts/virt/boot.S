@@ -234,6 +234,40 @@ efi_pe_entry:
 	wfi
 	b	.Lefi_halt
 
+/* What EL2 has to allow EL1, on every CPU.  Changes x0 and x1. */
+.macro EL2_SETUP
+	/* EL1/EL0 can read the physical and virtual counters. */
+	mrs	x0, cnthctl_el2
+	orr	x0, x0, #(1 << 0)	/* EL1PCTEN */
+	orr	x0, x0, #(1 << 1)	/* EL1PCEN  */
+	msr	cnthctl_el2, x0
+	msr	cntvoff_el2, xzr
+
+	/* HCR_EL2.RW = 1: EL1 runs AArch64. */
+	mov	x0, #(1 << 31)
+	msr	hcr_el2, x0
+
+	/* CPTR_EL2: RES1 bits only, so TFP=0 and EL2 doesn't trap FP/SIMD.
+	 * EL0 access is CPACR_EL1's job (uts/aarch64/fpsimd.c). */
+	mov	x0, #0x33ff
+	msr	cptr_el2, x0
+	/* With SVE, bit 8 (TZ) traps it, and ZCR_EL2 limits the vector length. */
+	mrs	x1, id_aa64pfr0_el1
+	ubfx	x1, x1, #32, #4
+	cbz	x1, 1f
+	bic	x0, x0, #(1 << 8)
+	msr	cptr_el2, x0
+	isb
+	mov	x1, #15
+	msr	s3_4_c1_c2_0, x1		/* ZCR_EL2 */
+1:
+	/* SCTLR_EL1: just the RES1 bits, MMU/caches OFF.  mmu_init() in
+	 * C turns them on. */
+	mov	x0, #0x0800
+	movk	x0, #0x30d0, lsl #16
+	msr	sctlr_el1, x0
+.endm
+
 /* ---- existing -kernel boot path ---- */
 
 .Lreal_start:
@@ -278,36 +312,7 @@ efi_pe_entry:
 	add	x0, x0, :lo12:stack_top
 	msr	sp_el1, x0
 
-	/* EL1/EL0 can read the physical and virtual counters. */
-	mrs	x0, cnthctl_el2
-	orr	x0, x0, #(1 << 0)	/* EL1PCTEN */
-	orr	x0, x0, #(1 << 1)	/* EL1PCEN  */
-	msr	cnthctl_el2, x0
-	msr	cntvoff_el2, xzr
-
-	/* HCR_EL2.RW = 1: EL1 runs AArch64. */
-	mov	x0, #(1 << 31)
-	msr	hcr_el2, x0
-
-	/* CPTR_EL2: RES1 bits only, so TFP=0 and EL2 doesn't trap FP/SIMD.
-	 * EL0 access is CPACR_EL1's job (uts/aarch64/fpsimd.c). */
-	mov	x0, #0x33ff
-	msr	cptr_el2, x0
-	/* With SVE, bit 8 (TZ) traps it, and ZCR_EL2 limits the vector length. */
-	mrs	x1, id_aa64pfr0_el1
-	ubfx	x1, x1, #32, #4
-	cbz	x1, 1f
-	bic	x0, x0, #(1 << 8)
-	msr	cptr_el2, x0
-	isb
-	mov	x1, #15
-	msr	s3_4_c1_c2_0, x1		/* ZCR_EL2 */
-1:
-	/* SCTLR_EL1: just the RES1 bits, MMU/caches OFF.  mmu_init() in
-	 * C turns them on. */
-	mov	x0, #0x0800
-	movk	x0, #0x30d0, lsl #16
-	msr	sctlr_el1, x0
+	EL2_SETUP
 
 	/* SPSR_EL2 = EL1h, all DAIF masked.  ERET to .Lin_el1. */
 	mov	x0, #0x03C5
@@ -344,9 +349,31 @@ efi_pe_entry:
 3:	wfi
 	b	3b
 
+/* ---- the other CPUs ----
+ *
+ * The firmware starts them here when smp_start_cpus (uts/os/main.c) asks for
+ * it: at the level the kernel was entered at, MMU off, x0 = top of the stack.
+ * Nothing touches memory before the MMU is on, in secondary_main. */
+	.global secondary_start
+secondary_start:
+	mov	x20, x0
+	mrs	x0, CurrentEL
+	cmp	x0, #(2 << 2)
+	b.ne	2f
+	EL2_SETUP
+	mov	x0, #0x03C5
+	msr	spsr_el2, x0
+	adr	x0, 2f
+	msr	elr_el2, x0
+	eret
+2:	msr	spsel, #1
+	mov	sp, x20
+	mrs	x0, mpidr_el1
+	and	x0, x0, #0xff
+	b	secondary_main
+
 /* ---- BSS-allocated kernel stack ------------------------------------ */
-/* 64 KB single-core stack -- plenty for early init.  When SMP comes
- * online we'll move to per-CPU stacks just like the raspi3b path. */
+/* 64 KB for the first CPU.  The others get theirs from smp_start_cpus. */
 	.section ".bss"
 	.balign 16
 	.global stack_bottom

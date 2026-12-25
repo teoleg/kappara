@@ -108,8 +108,8 @@ User programs can use floating point, NEON and SVE.  A thread gets FP state at
 its first FP instruction, so everything else switches as cheaply as
 before; the kernel itself stays integer-only (`docs/adr/0002-*`).
 
-kappara uses one CPU core today.  The scheduler and locks are written for
-four; starting the others is not done yet (`docs/ARCHITECTURE.md`, "SMP").
+kappara uses up to four CPU cores.  The first runs the kernel, the others run
+programs that calculate (`docs/ARCHITECTURE.md`, "SMP").
 
 No soup for you.
 
@@ -144,7 +144,7 @@ To verify the tree is healthy:
 
 ```
 make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-tellme + smoke-disk
-                # + cmd/test all 18/18.  ~1 minute, all from one make.
+                # + cmd/test all 19/19.  ~1 minute, all from one make.
 ```
 
 ## Targets
