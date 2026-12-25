@@ -195,18 +195,23 @@ static long sys_kill(long a0, long a1, long a2, long a3, long a4, long a5)
 }
 
 /*
- * sys_halt -- switch the machine off, like uadmin(A_SHUTDOWN, AD_POWEROFF).
+ * Switch the machine off, like uadmin(A_SHUTDOWN, AD_POWEROFF).
  * File systems write through, so there is nothing to flush first.
  */
-__attribute__((noreturn))
-static long sys_halt(long a0, long a1, long a2, long a3, long a4, long a5)
+void machine_off(void)
 {
-	(void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
 	kprintf("halt: switching off\n");
 	psci_system_off();
 	kprintf("halt: no power control here; it is safe to stop the machine\n");
 	__asm__ volatile ("msr daifset, #0xf");
 	for (;;) __asm__ volatile ("wfi");
+}
+
+__attribute__((noreturn))
+static long sys_halt(long a0, long a1, long a2, long a3, long a4, long a5)
+{
+	(void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+	machine_off();
 }
 
 static long sys_ll(long a0, long a1, long a2, long a3, long a4, long a5)

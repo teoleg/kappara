@@ -110,6 +110,15 @@ static void pb_pad_dec(struct procbuf *b, unsigned long v, int width)
 	while (i--) pb_putc(b, tmp[i]);
 }
 
+/* 1234 ms: "1.23" */
+static void pb_seconds(struct procbuf *b, unsigned long ms, int width)
+{
+	pb_pad_dec(b, ms / 1000, width - 3);
+	pb_putc(b, '.');
+	pb_putc(b, (char)('0' + ms / 100 % 10));
+	pb_putc(b, (char)('0' + ms / 10 % 10));
+}
+
 /* Lowercase hex, zero-padded to `width` digits (use 0 for compact).
  * `width` 0 means "as many digits as needed, minimum 1". */
 static void pb_hex(struct procbuf *b, unsigned long v, int width)
@@ -174,8 +183,9 @@ static int proc_ps_qopen(queue_t *q)
 	    "  STATE = RUN (on a CPU now), READY (waiting its turn),\n"
 	    "          BLOCK (asleep until something it needs happens)\n"
 	    "  PRI   = priority: higher numbers get picked first\n"
-	    "  CL    = class: SYS = kernel's own threads, TS = your programs");
-	pb_str(&ps_pb, "  TID  STATE  PRI  CL   NAME\n");
+	    "  CL    = class: SYS = kernel's own threads, TS = your programs\n"
+	    "  TIME  = how many seconds a CPU has worked for it");
+	pb_str(&ps_pb, "  TID  STATE  PRI  CL       TIME  NAME\n");
 	for (unsigned tid = 0; tid < kthread_max_tid(); tid++) {
 		struct kthread *t = kthread_at(tid);
 		if (!t) continue;
@@ -193,7 +203,9 @@ static int proc_ps_qopen(queue_t *q)
 		}
 		pb_str(&ps_pb, "  ");
 		pb_pad_str(&ps_pb, sclass[t->t_cid]->name, 4);
-		pb_str(&ps_pb, " ");
+		if (t->t_pri == KSCHED_PRI_IDLE) pb_str(&ps_pb, "      -");
+		else pb_seconds(&ps_pb, kthread_cpu_ms(t), 7);
+		pb_str(&ps_pb, "  ");
 		pb_str(&ps_pb, t->name ? t->name : "?");
 		pb_putc(&ps_pb, '\n');
 	}
@@ -419,7 +431,8 @@ static int proc_cpu_qopen(queue_t *q)
 	    "CURRENT.  The first core runs the kernel; the others only run\n"
 	    "programs that calculate.  DISPQ is how many ready threads wait:\n"
 	    "all wait in the queue of the first core, and a core that has\n"
-	    "nothing to do takes one from there.  The vector width is how\n"
+	    "nothing to do takes one from there.  TIME is how many seconds\n"
+	    "the core has worked so far.  The vector width is how\n"
 	    "much one instruction can calculate with; wide vectors make the\n"
 	    "AI model faster.");
 	unsigned online = sched_ncpu();
@@ -434,7 +447,7 @@ static int proc_cpu_qopen(queue_t *q)
 	pb_pad_dec(&cpu_pb, sve_vector_bytes() * 8, 0);
 	pb_str(&cpu_pb, " bits\n\n");
 
-	pb_str(&cpu_pb, "CPU  STATE  DISPQ  CURRENT\n");
+	pb_str(&cpu_pb, "CPU  STATE  DISPQ     TIME  CURRENT\n");
 	for (unsigned i = 0; i < online; i++) {
 		struct sched_cpu_info info;
 		sched_get_cpu_info(i, &info);
@@ -443,6 +456,8 @@ static int proc_cpu_qopen(queue_t *q)
 		pb_pad_str(&cpu_pb, info.idle ? "IDLE" : "BUSY", 5);
 		pb_str(&cpu_pb, "  ");
 		pb_pad_dec(&cpu_pb, info.dispq_len, 5);
+		pb_str(&cpu_pb, "  ");
+		pb_seconds(&cpu_pb, info.busy_ms, 7);
 		pb_str(&cpu_pb, "  ");
 		pb_str(&cpu_pb, info.cur_name);
 		pb_putc(&cpu_pb, '\n');
@@ -995,7 +1010,15 @@ static int mount_row(struct block_device *bd, struct dentry *mp, void *arg)
 	pb_str(b, bd->bd_name ? bd->bd_name : "?");
 	pb_str(b, "  on  ");
 	pb_dentry_path(b, mp);
-	pb_str(b, "  type kfs\n");
+	pb_str(b, "  type kfs  ");
+	uint32_t total, unused;
+	if (kfs_space(bd, &total, &unused) == 0) {
+		pb_pad_dec(b, total / 2, 0);
+		pb_str(b, " KB, ");
+		pb_pad_dec(b, unused / 2, 0);
+		pb_str(b, " KB free");
+	}
+	pb_putc(b, '\n');
 	return 0;
 }
 
@@ -1008,8 +1031,9 @@ static int proc_mounts_qopen(queue_t *q)
 	    "at '/'.  A physical disk or in-memory area is 'mounted' onto\n"
 	    "a folder, so its files appear there.  Each row says which\n"
 	    "device is attached at which folder, and what format\n"
-	    "(filesystem) its data is stored in.");
-	pb_str(&mounts_pb, "DEVICE     MOUNTPOINT     FSTYPE\n");
+	    "(filesystem) its data is stored in, and how much space it\n"
+	    "has: disk space in all, and what is still free.");
+	pb_str(&mounts_pb, "DEVICE     MOUNTPOINT     FSTYPE  SPACE\n");
 	kfs_for_each_mount(mount_row, &mounts_pb);
 	pb_flush_to_q(&mounts_pb, q);
 	return 0;

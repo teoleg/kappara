@@ -753,6 +753,16 @@ int kfs_mount(struct block_device *bd, struct dentry *mountpoint)
 
 /* Walk the static mount table; cheap (N <= MAX_KFS_MOUNTS).  Used
  * by /proc/mounts. */
+int kfs_space(struct block_device *bd, uint32_t *total, uint32_t *unused)
+{
+	struct kfs_mnt *m = kfs_mnt_for(bd);
+	if (!m) return -1;
+	*total  = bd->bd_nblocks < BLK_SIZE * 8 ? bd->bd_nblocks : BLK_SIZE * 8;
+	*unused = 0;
+	for (uint32_t i = 0; i < *total; i++) *unused += !kfs_bit_get(m, i);
+	return 0;
+}
+
 int kfs_for_each_mount(int (*cb)(struct block_device *,
 				 struct dentry *, void *),
 		       void *arg)

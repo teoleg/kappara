@@ -22,6 +22,7 @@ static __weak Machine *the_machine;
 
 @interface Machine ()
 - (void)show;
+- (void)stopped:(BOOL)again;
 @end
 
 static void output(uint8_t c)
@@ -40,9 +41,11 @@ static void *run(void *unused)
 	(void)unused;
 	pthread_setname_np("kappara CPU 0");
 	machine_run();
+	const BOOL again = machine.again;	/* kappara itself wants that */
+	machine_free();
 	dispatch_async(dispatch_get_main_queue(), ^{
 		[the_machine show];
-		[the_machine.screen machineStopped];
+		[the_machine stopped:again];
 	});
 	return NULL;
 }
@@ -58,7 +61,13 @@ static BOOL have_disk(const char *path)
 	return ok;
 }
 
-@implementation Machine
+@implementation Machine {
+	BOOL             _again;	/* start again when it has stopped */
+	BOOL             _stopping;	/* it was asked to stop */
+	NSDate          *_started;
+	NSMutableData   *_waiting;	/* typed, but the serial port was full */
+	dispatch_queue_t _asking;
+}
 
 static NSString *in_folder(NSString *name)
 {
@@ -78,7 +87,7 @@ static NSString *in_folder(NSString *name)
 	_hasModel = [NSFileManager.defaultManager fileExistsAtPath:model];
 
 	the_machine   = self;
-	wrote         = [NSMutableData data];
+	if (!wrote) wrote = [NSMutableData data];
 	copy_to_log   = [NSUserDefaults.standardUserDefaults boolForKey:@"log"];
 	serial_output = output;
 	const struct machine_parts parts = {
@@ -97,7 +106,69 @@ static NSString *in_folder(NSString *name)
 	pthread_attr_setstacksize(&a, 1 << 20);
 	int failed = pthread_create(&thread, &a, run, NULL);
 	pthread_attr_destroy(&a);
-	return failed ? @"cannot start a thread" : nil;
+	if (failed) return @"cannot start a thread";
+	_isOn    = YES;
+	_again   = _stopping = NO;
+	_started = [NSDate date];
+	_waiting = [NSMutableData data];
+	return nil;
+}
+
+- (void)stopped:(BOOL)again
+{
+	_isOn = NO;
+	NSString *wrong = again || _again ? [self start] : nil;
+	if (!_isOn) [self.screen machineStopped];
+	if (wrong) NSLog(@"kappara cannot start: %@", wrong);
+}
+
+- (NSTimeInterval)onFor { return _isOn ? -_started.timeIntervalSinceNow : 0; }
+
+/* Questions wait for kappara's answer, so not on the main thread. */
+- (dispatch_queue_t)asking
+{
+	if (!_asking) _asking = dispatch_queue_create("kappara status", DISPATCH_QUEUE_SERIAL);
+	return _asking;
+}
+
+- (void)switchOff
+{
+	if (!_isOn || _stopping) return;
+	_stopping = YES;
+	dispatch_async(self.asking, ^{ free(monitor_ask("halt")); });
+}
+
+- (void)restart
+{
+	_again = YES;
+	if (_isOn) [self switchOff];
+	else [self stopped:YES];
+}
+
+static BOOL ask(struct status *s, const char *file, int (*parse)(struct status *, const char *))
+{
+	char *text = monitor_ask(file);
+	BOOL ok = text && parse(s, text);
+	free(text);
+	return ok;
+}
+
+- (void)status:(void (^)(BOOL, struct status))then
+{
+	dispatch_async(self.asking, ^{
+		struct status s = { 0 };
+		BOOL ok = ask(&s, "cpuload", status_cpuload) && ask(&s, "ps", status_ps)
+		       && ask(&s, "meminfo", status_meminfo) && ask(&s, "mounts", status_mounts);
+		dispatch_async(dispatch_get_main_queue(), ^{ then(ok, s); });
+	});
+}
+
+- (BOOL)modelReads:(double *)reads writes:(double *)writes
+{
+	const struct model_speed m = model_speed();
+	*reads  = m.read;
+	*writes = m.write;
+	return m.working != 0;
 }
 
 - (void)show
@@ -113,15 +184,15 @@ static NSString *in_folder(NSString *name)
 /* The serial port holds only so much: what does not fit waits. */
 - (void)type:(NSData *)bytes
 {
-	static NSMutableData *waiting;
-	if (!waiting) waiting = [NSMutableData data];
-	BOOL idle = waiting.length == 0;
-	[waiting appendData:bytes];
-	if (idle) [self feed:waiting];
+	if (!_isOn) return;
+	BOOL idle = _waiting.length == 0;
+	[_waiting appendData:bytes];
+	if (idle) [self feed:_waiting];
 }
 
 - (void)feed:(NSMutableData *)waiting
 {
+	if (waiting != _waiting) return;	/* that was for the machine before */
 	size_t took = serial_input(waiting.bytes, waiting.length);
 	[waiting replaceBytesInRange:NSMakeRange(0, took) withBytes:NULL length:0];
 	if (!waiting.length) return;

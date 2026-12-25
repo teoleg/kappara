@@ -5,10 +5,13 @@
  *
  *   -log YES         what kappara writes goes to stderr too
  *   -fetch YES       fetch the model without waiting for a finger
- *   -type COMMANDS   type these, `;` between them, each when kappara has been silent for a while
+ *   -type COMMANDS   type these, `;` between them, each when kappara has been silent for a while.
+ *                    @restart and @dashboard are not typed but do what the buttons do
  */
 #import <UIKit/UIKit.h>
 
+#import "Charts.h"
+#import "Dashboard.h"
 #import "Machine.h"
 #import "ModelDownload.h"
 #import "TerminalView.h"
@@ -34,7 +37,8 @@
 	[_modelButton addTarget:self action:@selector(modelPressed)
 	       forControlEvents:UIControlEventTouchUpInside];
 	_modelButton.hidden = YES;
-	UIStackView *all = [[UIStackView alloc] initWithArrangedSubviews:@[_modelButton, _terminal]];
+	UIStackView *all = [[UIStackView alloc]
+		initWithArrangedSubviews:@[self.bar, _modelButton, _terminal]];
 	all.axis = UILayoutConstraintAxisVertical;
 	all.translatesAutoresizingMaskIntoConstraints = NO;
 	[self.view addSubview:all];
@@ -56,12 +60,43 @@
 	NSString *wrong = [_machine start];
 	if (wrong) [self say:[@"kappara cannot start: " stringByAppendingString:wrong]];
 	if (_machine.hasModel) return;
-
 	_model = [[ModelDownload alloc] initWithFile:Machine.modelFile];
 	__weak TerminalController *me = self;
 	_model.changed = ^{ [me showModel]; };
 	[self showModel];
 	if ([NSUserDefaults.standardUserDefaults boolForKey:@"fetch"]) [_model start];
+}
+
+/* The line above the terminal. */
+- (UIView *)bar
+{
+	UILabel *name = [UILabel new];
+	name.text = @"kappara";
+	name.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+	name.textColor = quiet_colour();
+	UIButtonConfiguration *look = UIButtonConfiguration.plainButtonConfiguration;
+	look.title = @"Dashboard";
+	look.image = [UIImage systemImageNamed:@"gauge.with.dots.needle.50percent"];
+	look.imagePadding = 6;
+	look.baseForegroundColor = accent_colour();
+	look.contentInsets = NSDirectionalEdgeInsetsMake(6, 12, 6, 4);
+	UIButton *button = [UIButton buttonWithConfiguration:look primaryAction:nil];
+	[button addTarget:self action:@selector(dashboard) forControlEvents:UIControlEventTouchUpInside];
+	[button setContentHuggingPriority:UILayoutPriorityRequired
+	                          forAxis:UILayoutConstraintAxisHorizontal];
+	UIStackView *bar = [[UIStackView alloc] initWithArrangedSubviews:@[name, button]];
+	bar.layoutMarginsRelativeArrangement = YES;
+	bar.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(0, 10, 0, 6);
+	return bar;
+}
+
+- (void)dashboard
+{
+	if (self.presentedViewController) return;
+	[_terminal resignFirstResponder];
+	Dashboard *d = [[Dashboard alloc] initWithMachine:_machine model:_model];
+	d.modalPresentationStyle = UIModalPresentationFullScreen;
+	[self presentViewController:d animated:YES completion:nil];
 }
 
 - (void)showModel
@@ -79,7 +114,7 @@
 		text = @"Checking the model...";
 		break;
 	case ModelHere:
-		text = @"The model is here.  Close kappara and open it again";
+		text = @"The model is here.  Tap to restart kappara";
 		break;
 	case ModelFailed:
 		text = [NSString stringWithFormat:@"No model: %@  Tap to try again", _model.problem];
@@ -88,13 +123,14 @@
 	UIButtonConfiguration *look = _modelButton.configuration;
 	look.title = text;
 	_modelButton.configuration = look;
-	_modelButton.hidden = NO;
+	_modelButton.hidden = _machine.hasModel;
 	if (_model.state != ModelComing) fprintf(stderr, "\nmodel: %s\n", text.UTF8String);
 }
 
 - (void)modelPressed
 {
-	if (_model.state == ModelComing) [_model stop];
+	if (_model.state == ModelHere) [_machine restart];
+	else if (_model.state == ModelComing) [_model stop];
 	else [_model start];
 }
 
@@ -115,6 +151,7 @@
 - (void)machineWrote:(NSData *)bytes
 {
 	[_terminal write:bytes];
+	if (_machine.hasModel) _modelButton.hidden = YES;	/* it restarted with it */
 	if (!_toType.count) return;
 	/* Not at a prompt: when kappara starts, its messages end up in the middle of it. */
 	[NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(typeNext) object:nil];
@@ -124,14 +161,17 @@
 - (void)typeNext
 {
 	if (!_terminal.showsEnd) fputs("\napp: the last line is not on the screen\n", stderr);
-	NSString *next = [_toType.firstObject stringByAppendingString:@"\r"];
+	NSString *next = _toType.firstObject;
 	[_toType removeObjectAtIndex:0];
+	if ([next isEqualToString:@"@restart"]) return [_machine restart];
+	if ([next isEqualToString:@"@dashboard"]) return [self dashboard];
+	next = [next stringByAppendingString:@"\r"];
 	[_machine type:[next dataUsingEncoding:NSUTF8StringEncoding]];
 }
 
 - (void)machineStopped
 {
-	[self say:@"kappara is off.  To start it again, close the app and open it."];
+	[self say:@"kappara is off.  The dashboard can switch it on again."];
 }
 
 @end

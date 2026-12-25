@@ -73,6 +73,10 @@ if [ -z "$model" ]; then
 	save=uptime
 fi
 start prompt 120 'wrote [0-9]* in' "$save;uptime;tellme -v how do i delete a folder"
+# The dashboard, after kappara was switched off and on inside the app, and while something runs.
+start dashboard 60 '^dashboard: 4 cores' "@restart;tellme how do i delete a folder;spawn;@dashboard"
+[ "$(grep -ac 'pages free' "$out/dashboard.txt")" = 2 ] ||
+    { echo "test-app: no restart"; tail -30 "$out/dashboard.txt"; exit 1; }
 start vi 30 'motd *1:1' "cat /home/kept;vi /etc/motd"
 grep -aq '^no soup for you' "$out/vi.txt" || { echo "test-app: /home was lost"; tail -30 "$out/vi.txt"; exit 1; }
 grep -a 'tokens' "$out/prompt.txt" || true

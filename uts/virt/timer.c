@@ -20,6 +20,7 @@
 #include "kappara/arch/gic.h"
 #include "kappara/arch/ipi.h"
 #include "kappara/arch/timer.h"
+#include "kappara/arch/virtio_console.h"
 #include "kappara/arch/virtio_model.h"
 #include "kappara/arch/virtio_net.h"
 #include "kappara/core/printk.h"
@@ -119,6 +120,7 @@ void irq_dispatch(void)
 		gic_eoi(iar);
 		virtio_net_irq();
 		virtio_model_irq();
+		virtio_console_irq();
 		return;
 	}
 	if (intid >= 1020) {

@@ -92,17 +92,32 @@ const char *machine_new(const struct machine_parts *p)
 	if (machine.ram == MAP_FAILED) return "there is too little memory";
 	device_tree((uint32_t *)machine.ram);
 	if (p->disk && disk_open(p->disk) < 0) return "cannot use the disk";
+	machine.rom = NULL;
+	machine.rom_size = 0;
 	if (p->model && model_open(p->model) < 0) return "cannot use the model";
 
-	machine.ncpus = p->cpus;
 	for (unsigned i = 0; i < p->cpus; i++) machine.cpus[i] = cpu_new(i);
 	struct cpu *first = machine.cpus[0];
 	first->pc = load_kernel(p->kernel);
 	if (!first->pc) return "cannot use the kernel";
 	first->x[0] = RAM_BASE;
 	first->on = 1;
+	machine.stop = machine.again = 0;
+	machine.ncpus = p->cpus;
 	devices_init();
 	return NULL;
 }
 
-void machine_run(void) { cpu_run(machine.cpus[0]); }
+void machine_run(void)
+{
+	cpu_run(machine.cpus[0]);
+	for (unsigned i = 1; i < machine.ncpus; i++)
+		if (machine.cpus[i]->on) pthread_join(machine.cpus[i]->thread, NULL);
+}
+
+void machine_free(void)
+{
+	devices_free();
+	munmap(machine.ram, machine.ram_size);
+	machine.ram = NULL;
+}

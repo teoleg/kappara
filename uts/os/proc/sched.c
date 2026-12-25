@@ -269,12 +269,29 @@ struct wait_queue thread_exit_wq;
 /* See sched.h note: kernel pollers sleep on this instead of yielding. */
 struct wait_queue sched_tick_wq;
 
+static uint64_t cntpct(void)
+{
+	uint64_t t;
+	__asm__ volatile ("mrs %0, cntpct_el0" : "=r"(t));
+	return t;
+}
+
 /* CPUs that take part, not the size of the table. */
 unsigned sched_ncpu(void)
 {
 	unsigned n = 1;
 	while (n < KSCHED_NCPU && cpus[n].cpu_online) n++;
 	return n;
+}
+
+unsigned long kthread_cpu_ms(const struct kthread *t)
+{
+	uint64_t hz, time = t->t_time;
+	for (unsigned i = 0; i < KSCHED_NCPU; i++)	/* and the turn that it has now */
+		if (cpus[i].cpu_online && cpus[i].cpu_thread == t)
+			time += cntpct() - cpus[i].cpu_since;
+	__asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(hz));
+	return hz ? time / (hz / 1000) : 0;
 }
 
 void sched_get_cpu_info(unsigned i, struct sched_cpu_info *out)
@@ -285,6 +302,7 @@ void sched_get_cpu_info(unsigned i, struct sched_cpu_info *out)
 		out->dispq_len = 0;
 		out->idle      = 0;
 		out->cur_name  = "?";
+		out->busy_ms   = 0;
 		return;
 	}
 	/* All single-word reads; the snapshot may be stale by the time
@@ -298,6 +316,12 @@ void sched_get_cpu_info(unsigned i, struct sched_cpu_info *out)
 	out->cur_name  = (c->cpu_thread && c->cpu_thread->name)
 			 ? c->cpu_thread->name
 			 : "?";
+	/* What is not the idle thread's time is work. */
+	unsigned long idle = c->cpu_idle ? kthread_cpu_ms(c->cpu_idle) : 0;
+	uint64_t hz;
+	__asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(hz));
+	unsigned long on = c->cpu_online && hz ? (cntpct() - c->cpu_start) / (hz / 1000) : 0;
+	out->busy_ms   = on > idle ? on - idle : 0;
 }
 
 /*
@@ -463,6 +487,7 @@ void sched_init(void)
 
 	/* Core 0 starts on its idle (== main) thread.  Mark it so. */
 	cpus[0].cpu_idling = 1;
+	cpus[0].cpu_start = cpus[0].cpu_since = cntpct();
 	cpus[0].cpu_online = 1;
 
 	fpsimd_init_this_cpu();
@@ -722,6 +747,9 @@ static void switch_to_next(int requeue_current, spinlock_t *extra_release)
 	next->t_lockp = &c->cpu_thread_lock;
 	next->state   = KT_RUNNING;
 	c->cpu_thread = next;
+	uint64_t now = cntpct();
+	prev->t_time += now - c->cpu_since;
+	c->cpu_since  = now;
 
 	c->cpu_idling = next == c->cpu_idle;
 	c->cpu_runrun = 0;
@@ -1220,6 +1248,7 @@ void sched_cpu_start(unsigned cpu_id)
 	timer_init_this_cpu();
 	timer_tick_enable(0);
 	__asm__ volatile ("dmb ish" ::: "memory");
+	cpus[cpu_id].cpu_start = cpus[cpu_id].cpu_since = cntpct();
 	cpus[cpu_id].cpu_online = 1;
 }
 

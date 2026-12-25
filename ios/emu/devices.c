@@ -37,6 +37,11 @@ struct machine machine = {
 	.busy = PTHREAD_COND_INITIALIZER,
 };
 
+static pthread_cond_t model_work = PTHREAD_COND_INITIALIZER;
+static pthread_t model_runs, ticker_runs;
+static pthread_cond_t answered = PTHREAD_COND_INITIALIZER;	/* see monitor_ask */
+#define MONITOR_MOST	16384
+
 static void lock(void)   { pthread_mutex_lock(&machine.lock); }
 static void unlock(void) { pthread_mutex_unlock(&machine.lock); }
 
@@ -305,12 +310,20 @@ void cpu_wait(struct cpu *s)
 
 /* ---- power --------------------------------------------------------- */
 
-void machine_stop(void)
+static void stop_locked(void)
 {
-	lock();
+	if (!machine.ncpus) return;
 	__atomic_store_n(&machine.stop, 1, __ATOMIC_SEQ_CST);
 	cpus_kick_locked();
 	pthread_cond_signal(&machine.busy);
+	pthread_cond_signal(&model_work);
+	pthread_cond_broadcast(&answered);
+}
+
+void machine_stop(void)
+{
+	lock();
+	stop_locked();
 	unlock();
 }
 
@@ -322,7 +335,8 @@ uint64_t psci(struct cpu *s, uint64_t fn, uint64_t a, uint64_t b, uint64_t c)
 	(void)s;
 	switch (fn) {
 	case 0x84000000: return 0x10000;			/* version 1.0 */
-	case 0x84000008: case 0x84000009: machine_stop(); return 0;
+	case 0x84000009: machine.again = 1; machine_stop(); return 0;
+	case 0x84000008: machine_stop(); return 0;
 	case 0xc4000004:					/* does it exist, is it on? */
 		if (a >= machine.ncpus) return invalid;
 		return !machine.cpus[a]->on;
@@ -334,6 +348,7 @@ uint64_t psci(struct cpu *s, uint64_t fn, uint64_t a, uint64_t b, uint64_t c)
 		t->x[0] = c;
 		lock();
 		__atomic_store_n(&t->on, 1, __ATOMIC_SEQ_CST);
+		t->attention = 1;		/* it may have to stop at once */
 		pthread_cond_signal(&machine.busy);
 		unlock();
 		pthread_create(&t->thread, NULL, cpu_thread, t);
@@ -482,7 +497,7 @@ static void done(struct virtio *d, struct queue *q, unsigned first, uint32_t len
 
 /* ---- disk ---------------------------------------------------------- */
 
-static int disk = -1;
+static int disk = -1;	/* also -1 after devices_free */
 
 static bool disk_transfer(bool write, uint8_t *p, uint64_t len, uint64_t at)
 {
@@ -540,7 +555,6 @@ int disk_open(const char *path)
 
 /* ---- the language model -------------------------------------------- */
 
-static pthread_cond_t model_work = PTHREAD_COND_INITIALIZER;
 
 static void model_notify(struct virtio *d, unsigned which)
 {
@@ -555,7 +569,7 @@ static void *model_thread(void *arg)
 	struct virtio *d = arg;
 	struct queue *q = &d->q[0];
 	lock();
-	for (;;) {
+	while (!machine.stop) {
 		struct desc e;
 		struct model_req r;
 		struct model_ans a;
@@ -578,19 +592,18 @@ static void *model_thread(void *arg)
 		memcpy(p, &a, sizeof a);
 		done(d, q, (unsigned)first, sizeof a);
 	}
+	unlock();
 	return NULL;
 }
 
 static void model_start(void)
 {
-	pthread_t t;
 	struct virtio *d = &slots[30];
 	d->id       = 0x4b41;
 	d->features = 1UL << 32;
 	d->notify   = model_notify;
 	memcpy(d->config, &machine.rom_size, 8);
-	pthread_create(&t, NULL, model_thread, d);
-	pthread_detach(t);
+	pthread_create(&model_runs, NULL, model_thread, d);
 }
 
 /* ---- all of them --------------------------------------------------- */
@@ -628,12 +641,112 @@ void device_write(struct cpu *s, uint64_t pa, unsigned size, uint64_t v)
 	unlock();
 }
 
+/* ---- how is kappara? ------------------------------------------------ */
+
+/* A virtio console.  kappara puts a buffer for the question into queue 0, and the answer, in
+ * pieces and with a 0 at the end, into queue 1. */
+static struct {
+	char    ask[32];		/* empty: nothing to ask, or kappara has it */
+	char   *text;			/* the answer so far */
+	size_t  n;
+	bool    complete;
+	unsigned late;			/* answers to come for which nobody waits any more */
+} monitor;
+
+static void monitor_notify(struct virtio *d, unsigned which)
+{
+	struct queue *q = &d->q[which];
+	struct desc e;
+	uint8_t *p;
+	int first;
+	if (which == 0) {
+		size_t n = strlen(monitor.ask);
+		if (!n || !q->ready || (first = next_request(q)) < 0) return;
+		if (!get_desc(q, (unsigned)first, &e) || e.len < n || !(p = dma(e.addr, n))) return;
+		memcpy(p, monitor.ask, n);
+		monitor.ask[0] = 0;
+		done(d, q, (unsigned)first, (uint32_t)n);
+		return;
+	}
+	while ((first = next_request(q)) >= 0) {
+		if (!get_desc(q, (unsigned)first, &e) || !(p = dma(e.addr, e.len))) return;
+		for (uint32_t i = 0; i < e.len; i++) {
+			if (monitor.late) {
+				monitor.late -= !p[i];
+			} else if (monitor.text && !monitor.complete && monitor.n < MONITOR_MOST) {
+				monitor.text[monitor.n++] = (char)p[i];
+				monitor.complete = !p[i];
+			}
+		}
+		if (monitor.complete) pthread_cond_broadcast(&answered);
+		done(d, q, (unsigned)first, 0);
+	}
+}
+
+static void monitor_start(void)
+{
+	memset(&monitor, 0, sizeof monitor);
+	struct virtio *d = &slots[29];
+	d->id       = 3;
+	d->features = 1UL << 32;
+	d->notify   = monitor_notify;
+}
+
+char *monitor_ask(const char *what)
+{
+	static pthread_mutex_t turn = PTHREAD_MUTEX_INITIALIZER;
+	struct virtio *d = &slots[29];
+	struct timespec until;
+	char *text = NULL;
+	pthread_mutex_lock(&turn);
+	lock();
+	if (machine.ncpus && !machine.stop && d->status & 4		/* the driver is there */
+	 && (text = malloc(MONITOR_MOST))) {
+		clock_gettime(CLOCK_REALTIME, &until);
+		until.tv_sec += 2;
+		snprintf(monitor.ask, sizeof monitor.ask, "%s\n", what);
+		monitor.text     = text;
+		monitor.n        = 0;
+		monitor.complete = false;
+		monitor_notify(d, 0);
+		while (!monitor.complete && !machine.stop
+		    && !pthread_cond_timedwait(&answered, &machine.lock, &until)) { }
+		if (!monitor.complete) {
+			if (!monitor.ask[0]) monitor.late++;
+			monitor.ask[0] = 0;
+			free(text);
+			text = NULL;
+		}
+		monitor.text = NULL;
+	}
+	if (!strcmp(what, "halt")) stop_locked();	/* it did not do it itself */
+	unlock();
+	pthread_mutex_unlock(&turn);
+	return text;
+}
+
 void devices_init(void)
 {
-	pthread_t t;
 	started = host_ticks();
 	for (unsigned i = 0; i < VIRTIO_SLOTS; i++) slots[i].intid = 48 + i;
 	if (machine.rom) model_start();
-	pthread_create(&t, NULL, ticker, NULL);
-	pthread_detach(t);
+	monitor_start();
+	pthread_create(&ticker_runs, NULL, ticker, NULL);
+}
+
+/* After all CPUs have stopped.  Others may still call machine_stop, serial_input and
+ * monitor_ask: without CPUs those do nothing. */
+void devices_free(void)
+{
+	pthread_join(ticker_runs, NULL);
+	if (machine.rom) pthread_join(model_runs, NULL);
+	lock();
+	for (unsigned i = 0; i < machine.ncpus; i++) cpu_free(machine.cpus[i]);
+	machine.ncpus = 0;
+	memset(slots, 0, sizeof slots);
+	memset(&gic, 0, sizeof gic);
+	memset(&input, 0, sizeof input);
+	if (disk >= 0) close(disk);
+	disk = -1;
+	unlock();
 }

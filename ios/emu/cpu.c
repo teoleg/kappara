@@ -1691,6 +1691,15 @@ void cpu_run(struct cpu *s)
 	}
 }
 
+void cpu_free(struct cpu *s)
+{
+	for (unsigned i = 0; i < s->pool_size; i++) free(s->pool[i]);
+	free(s->pool);
+	free(s->by_pfn);
+	pthread_cond_destroy(&s->wake);
+	free(s);
+}
+
 struct cpu *cpu_new(unsigned id)
 {
 	struct cpu *s = calloc(1, sizeof *s);

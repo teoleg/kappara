@@ -35,6 +35,7 @@ ARCH_OBJS   := \
     $(BUILD)/uts/virt/virtio_net.o \
     $(BUILD)/uts/virt/virtio_blk.o \
     $(BUILD)/uts/virt/virtio_model.o \
+    $(BUILD)/uts/virt/virtio_console.o \
     $(BUILD)/uts/virt/telnetd.o \
     $(BUILD)/uts/virt/efi_main.o \
     $(BUILD)/uts/virt/acpi.o \
@@ -648,8 +649,14 @@ check-vt:
 	@cc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -o $(BUILD)/test-vt \
 	    tools/test-vt.c ios/app/vt.c && $(BUILD)/test-vt
 
+# The numbers of the app's dashboard, asked from a real kappara.
+.PHONY: check-status
+check-status: $(EMU) $(KERNEL)
+	@$(EMUCC) $(EMU_CFLAGS) -o $(BUILD)/test-status tools/test-status.c ios/app/status.c \
+	    $(filter-out %/main.c,$(EMU_SRC)) -lm -lpthread && timeout 60 $(BUILD)/test-status $(KERNEL)
+
 # Single instructions against QEMU; then kappara itself, with one and four CPUs.
-smoke-emu: $(EMU) $(KERNEL) check-vt
+smoke-emu: $(EMU) $(KERNEL) check-vt check-status
 	@echo "==> the iPhone app's emulator: instructions as in QEMU, test all, tellme, a disk"; \
 	 D=$$(mktemp -d); trap "rm -rf $$D" EXIT; truncate -s 64M $$D/home; \
 	 python3 tools/test-emulator.py $(EMU) --count 150 > $$D/instructions 2>&1 & ISA=$$!; \

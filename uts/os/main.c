@@ -20,6 +20,7 @@
 #include "kappara/arch/mmu.h"
 #include "kappara/arch/nvme.h"
 #include "kappara/arch/virtio_blk.h"
+#include "kappara/arch/virtio_console.h"
 #include "kappara/arch/virtio_model.h"
 #include "kappara/arch/pcie.h"
 #include "kappara/arch/timer.h"
@@ -494,10 +495,12 @@ void kmain(void)
 	{
 		extern void virtio_net_init(void);
 		extern void telnetd_init(void);
-		if (!ena_present())
+		if (!ena_present()) {
 			virtio_net_init();
-		else
+			virtio_console_init();
+		} else {
 			ena_init();
+		}
 		telnetd_init();
 	}
 #endif

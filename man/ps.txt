@@ -1,6 +1,6 @@
 ps, pid - show the running programs
 
-ps lists the running programs, processes and threads with their number and
-state. $threads threads are running now.
+ps lists the running programs, processes and threads with their number,
+state, and the CPU time each has used. $threads threads are running now.
 
 pid shows the number of the shell itself.

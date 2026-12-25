@@ -2,7 +2,8 @@
  * ios/emu/main.c -- the emulator as a program for a PC
  *
  *   emu [-smp N] [-m MB] [-disk FILE] [-model FILE] [-v] KERNEL
- *                         Ctrl-A x ends it
+ *                         Ctrl-A x ends it, Ctrl-A r switches it off and on again,
+ *                         Ctrl-A s shows what the app's dashboard would ask for
  *   emu -check FILE...    lists instructions in ELF files that it does not know
  */
 
@@ -17,12 +18,26 @@
 #include "emu.h"
 
 static struct termios before;
+static int over;
 
 static void restore(void) { tcsetattr(0, TCSANOW, &before); }
 
 static void output(uint8_t c)
 {
 	while (write(1, &c, 1) < 0) { }
+}
+
+static void show(void)
+{
+	static const char *const files[] = { "ps", "meminfo", "mounts", "cpuload", "nothing" };
+	const struct model_speed m = model_speed();
+	for (int i = 0; i < 5; i++) {
+		char *text = monitor_ask(files[i]);
+		printf("\r\n[%s] %s", files[i], text ? text : "no answer");
+		free(text);
+	}
+	printf("\r\n[model] %.0f and %.0f tokens/s\r\n", m.read, m.write);
+	fflush(stdout);
 }
 
 /* The terminal, until the machine stops. */
@@ -32,7 +47,10 @@ static void *keyboard(void *unused)
 	uint8_t c;
 	bool prefix = false;
 	while (read(0, &c, 1) == 1) {
-		if (prefix && (c == 'x' || c == 'X')) { machine_stop(); break; }
+		if (prefix && (c == 'x' || c == 'X')) { over = 1; machine_stop(); break; }
+		if (prefix && c == 'r') { machine.again = 1; free(monitor_ask("halt")); }
+		if (prefix && c == 's') show();
+		if (prefix && (c == 'r' || c == 's')) { prefix = false; continue; }
 		prefix = !prefix && c == 1;
 		if (!prefix) serial_input(&c, 1);
 	}
@@ -86,11 +104,6 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	const struct machine_parts parts = { cpus, mb, kernel, file, model };
-	const char *wrong = machine_new(&parts);
-	if (wrong) {
-		fprintf(stderr, "emu: %s\n", wrong);
-		return 1;
-	}
 	serial_output = output;
 	if (isatty(0)) {
 		struct termios raw;
@@ -101,7 +114,17 @@ int main(int argc, char **argv)
 		tcsetattr(0, TCSANOW, &raw);
 	}
 	pthread_t keys;
-	pthread_create(&keys, NULL, keyboard, NULL);
-	machine_run();
+	bool keys_run = false, again;
+	do {
+		const char *wrong = machine_new(&parts);
+		if (wrong) {
+			fprintf(stderr, "emu: %s\r\n", wrong);
+			return 1;
+		}
+		if (!keys_run) keys_run = !pthread_create(&keys, NULL, keyboard, NULL);
+		machine_run();
+		again = machine.again && !over;
+		machine_free();
+	} while (again);
 	return 0;
 }

@@ -137,6 +137,10 @@ int  kfs_mount  (struct block_device *bd, struct dentry *mountpoint);
 /* Walk the live kfs mount table.  `cb` is invoked once per
  * mounted slot with the block_device and the mountpoint dentry;
  * non-zero return stops the iteration.  Backs /proc/mounts. */
+/* How many blocks of 512 bytes the file system can use, and how many are free.  -1: bd
+ * has none. */
+int  kfs_space(struct block_device *bd, uint32_t *total, uint32_t *unused);
+
 int  kfs_for_each_mount(int (*cb)(struct block_device *bd,
 				  struct dentry *mountpoint,
 				  void *arg),

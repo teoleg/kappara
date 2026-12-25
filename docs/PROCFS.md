@@ -75,23 +75,24 @@ snapshot.  The examples leave out the `# ` preamble.
 
 ```
 kappara:/# cat - /proc/ps
-  TID  STATE  PRI  CL   NAME
-    0  RUN      -  SYS  main
-    1  BLOCK   60  SYS  tcp_rtx
-    2  BLOCK   60  SYS  telnetd
-    3  BLOCK   60  SYS  uart_rx
-    4  BLOCK   30  TS   user-init-0
-    5  BLOCK   30  TS   user-init-1
-    6  BLOCK   30  TS   user-init-2
-    7  BLOCK   30  TS   user-init-3
-    8  BLOCK   30  TS   user-init-4
-   10  BLOCK   30  TS   ftpd
-   11  RUN     30  TS   cat
+  TID  STATE  PRI  CL       TIME  NAME
+    0  RUN      -  SYS       -  main
+    1  BLOCK   60  SYS    0.00  tcp_rtx
+    2  BLOCK   60  SYS    0.00  telnetd
+    3  BLOCK   60  SYS    0.00  uart_rx
+    4  BLOCK   30  TS     0.01  user-init-0
+    5  BLOCK   30  TS     0.00  user-init-1
+    6  BLOCK   30  TS     0.00  user-init-2
+    7  BLOCK   30  TS     0.00  user-init-3
+    8  BLOCK   30  TS     0.00  user-init-4
+   10  BLOCK   30  TS     0.00  ftpd
+   11  RUN     30  TS     0.00  cat
 ```
 
 Columns:
 - **TID** — thread id, monotonic
 - **STATE** — `READY`/`RUN`/`BLOCK`/`DEAD` (= KT_* enum)
+- **TIME** — seconds of CPU time so far, in user mode and in the kernel.  Not shown for idle threads
 - **PRI** — dispatch priority.  Higher = picked first.  Idle threads
   show ` - ` (they carry `KSCHED_PRI_IDLE = -1` as a marker; they're
   never enqueued, so the number wouldn't mean anything).  SYS threads
@@ -252,12 +253,15 @@ kappara:/# cat - /proc/cpuload
 cores online: 4
 vector width: 2048 bits
 
-CPU  STATE  DISPQ  CURRENT
-  0  BUSY       0  cat
-  1  IDLE       0  idle
-  2  BUSY       0  spawn
-  3  BUSY       0  spawn
+CPU  STATE  DISPQ     TIME  CURRENT
+  0  BUSY       0     0.31  cat
+  1  IDLE       0     0.12  idle
+  2  BUSY       0     1.04  spawn
+  3  BUSY       0     0.98  spawn
 ```
+
+`TIME` is how many seconds the CPU was not on its idle thread, since it was switched on.  Two readings
+give the load between them; the app's dashboard does that.
 
 The first is always `BUSY` here, because it is running the `cat`.
 
@@ -475,14 +479,15 @@ Empty / "no controller" line when no PCI device with class
 ### /proc/mounts
 
 Live kfs mount table.  One row per mounted block_device with its
-mountpoint path and filesystem type.  Backs the `mount` userspace
+mountpoint path, filesystem type, and the space that the file system can use and has free.  kfs
+uses at most 2 MB of a disk.  Backs the `mount` userspace
 command.
 
 ```
 kappara:/# mount
-DEVICE     MOUNTPOINT     FSTYPE
-ramdisk0  on  /usr/bin  type kfs
-nvme0n1p1  on  /home  type kfs
+DEVICE     MOUNTPOINT     FSTYPE  SPACE
+ramdisk0  on  /usr/bin  type kfs  1024 KB, 190 KB free
+nvme0n1p1  on  /home  type kfs  2048 KB, 2014 KB free
 ```
 
 `nvme0n1p1` only shows up under UEFI boot when an NVMe controller

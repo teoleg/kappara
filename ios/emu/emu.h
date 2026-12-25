@@ -11,7 +11,8 @@
  *   cpu.c      decodes and runs instructions
  *   simd.c     what the vector instructions compute
  *   mmu.c      page tables, TLB, exceptions
- *   devices.c  interrupt controller, timer, serial port, disk, power switch
+ *   devices.c  interrupt controller, timer, serial port, disk, power switch, and the
+ *              line on which one can ask kappara how it is
  *   model.c    the language model, computed by the host
  *   boot.c     putting the machine together
  *   main.c     the program for a PC
@@ -144,7 +145,8 @@ struct machine {
 	struct cpu     *cpus[MAX_CPUS];
 	pthread_mutex_t lock;		/* devices, interrupts, WFI */
 	pthread_cond_t  busy;		/* a CPU left WFI: the ticker has work */
-	int             stop;		/* atomic; the machine is switched off */
+	int             stop;		/* atomic; the machine is switched off, */
+	int             again;		/* and wants to be switched on again */
 	int             verbose;
 };
 extern struct machine machine;
@@ -152,6 +154,7 @@ extern struct machine machine;
 /* cpu.c */
 void cpu_run(struct cpu *s);		/* returns when the machine stops */
 struct cpu *cpu_new(unsigned id);
+void cpu_free(struct cpu *s);
 void cpu_kick(struct cpu *s);		/* look at interrupts and flushes soon */
 void cpu_flush(struct cpu *s, int what, bool everywhere);
 unsigned decode_unknown(const uint32_t *code, size_t n, void (*tell)(size_t, uint32_t));
@@ -195,16 +198,23 @@ struct machine_parts {
 };
 const char *machine_new(const struct machine_parts *p);	/* NULL, or what is wrong */
 void        machine_run(void);			/* until it is switched off */
+void        machine_free(void);			/* then: ready for another machine_new */
 void       *emu_map_file(const char *path, size_t *size);
 
 /* model.c */
 struct model_req;
 struct model_ans;
-int model_open(const char *path);
+int  model_open(const char *path);	/* maps it once; later calls only forget all texts */
+struct model_speed {
+	double read, write;		/* tokens per second, lately; 0: not known yet */
+	int    working;
+};
+struct model_speed model_speed(void);
 int model_answer(const struct model_req *r, struct model_ans *a);
 
 /* devices.c */
 void     devices_init(void);
+void     devices_free(void);
 int      disk_open(const char *path);
 uint64_t device_read(struct cpu *s, uint64_t pa, unsigned size);
 void     device_write(struct cpu *s, uint64_t pa, unsigned size, uint64_t v);
@@ -219,6 +229,9 @@ void     cpus_kick_locked(void);
 uint64_t psci(struct cpu *s, uint64_t fn, uint64_t a, uint64_t b, uint64_t c);
 void     machine_stop(void);
 size_t   serial_input(const uint8_t *p, size_t n);	/* how many it took */
+/* Ask kappara (uts/virt/virtio_console.c): its file /proc/WHAT, or "halt".  The caller frees
+ * the text.  NULL: it is off, not that far yet, or does not answer.  "halt" always works. */
+char    *monitor_ask(const char *what);
 extern void (*serial_output)(uint8_t c);
 
 #define CNTFRQ		62500000UL	/* as in QEMU: 16 ns */

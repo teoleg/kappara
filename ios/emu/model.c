@@ -15,6 +15,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "emu.h"
@@ -31,6 +32,9 @@ static struct text {
 
 static struct text *now;		/* whose tokens the model has read, */
 static int          known;		/* and how many of them */
+static struct model_speed speed;
+static struct { double read_s, write_s; int read, wrote; } spent;	/* on the text `now` */
+static int          after_next;		/* the program has just asked what comes next */
 static int          last, n_last;	/* those that were read together at the end */
 static float        kept[BIG_BATCH][BIG_DIM_MAX];	/* what big_after() needs of them */
 
@@ -92,7 +96,7 @@ static int take_ahead(struct text *t, int number)
 	return EINVAL;
 }
 
-int model_answer(const struct model_req *r, struct model_ans *a)
+static int answer(const struct model_req *r, struct model_ans *a)
 {
 	struct text *t = text_of(r->text);
 	memset(a, 0, sizeof *a);
@@ -130,12 +134,54 @@ int model_answer(const struct model_req *r, struct model_ans *a)
 	return EINVAL;
 }
 
+static double seconds(void)
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+}
+
+/* Whoever writes asks for the next token and gives it back to be read; everything else is
+ * reading.  Few tokens say little about the speed. */
+int model_answer(const struct model_req *r, struct model_ans *a)
+{
+	const struct text *before = now;
+	const double start = seconds();
+	__atomic_store_n(&speed.working, 1, __ATOMIC_RELAXED);
+	int error = answer(r, a);
+	__atomic_store_n(&speed.working, 0, __ATOMIC_RELAXED);
+	const double took = seconds() - start;
+	if (now != before || r->op == MODEL_AHEAD) memset(&spent, 0, sizeof spent);
+	if (error || (r->op != MODEL_READ && r->op != MODEL_NEXT)) return error;
+	if (r->op == MODEL_NEXT || (after_next && r->n == 1)) {
+		spent.write_s += took;
+		spent.wrote   += r->op == MODEL_READ;
+	} else {
+		spent.read_s += took;
+		spent.read   += r->n;
+	}
+	after_next = r->op == MODEL_NEXT;
+	if (spent.read  >= 8) speed.read  = spent.read  / spent.read_s;
+	if (spent.wrote >= 4) speed.write = spent.wrote / spent.write_s;
+	return 0;
+}
+
+struct model_speed model_speed(void) { return speed; }
+
 static void *helper(void *unused) { big_worker(); return unused; }
 
 /* Map the file and start the helpers.  Returns 0 or -1. */
 int model_open(const char *path)
 {
+	static const struct big_file *here;
 	struct stat st;
+	memset(texts, 0, sizeof texts);
+	now = NULL;
+	if (here) {
+		machine.rom      = (const uint8_t *)here;
+		machine.rom_size = here->size;
+		return 0;
+	}
 	int fd = open(path, O_RDONLY);
 	if (fd < 0 || fstat(fd, &st) < 0 || st.st_size < 4096) return -1;
 	void *p = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_SHARED, fd, 0);
@@ -155,5 +201,6 @@ int model_open(const char *path)
 	}
 	machine.rom      = p;
 	machine.rom_size = f->size;
+	here = f;
 	return 0;
 }

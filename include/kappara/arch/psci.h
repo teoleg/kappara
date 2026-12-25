@@ -16,4 +16,7 @@ void psci_system_off(void);
 int  psci_cpu_exists(unsigned cpu);
 long psci_cpu_on(unsigned cpu, unsigned long entry, unsigned long arg);
 
+/* What the command halt does (uts/os/proc/syscall.c). */
+void machine_off(void) __attribute__((noreturn));
+
 #endif

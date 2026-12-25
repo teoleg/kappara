@@ -6,3 +6,6 @@ contacts, camera or location.
 
 In its own app the language model is a file beside kappara, and the phone's chip
 computes it directly. The app has no network yet.
+
+The button Dashboard above the terminal shows the load, the memory, the programs
+and the speed of the model, and can restart kappara.

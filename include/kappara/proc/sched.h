@@ -221,6 +221,8 @@ struct kthread {
 	 * demoted and the quantum is reloaded from the dptbl.  Unused
 	 * by SCLASS_SYS. */
 	short          t_quantum_left;
+	/* CPU time before the current turn, in ticks of cntpct_el0; see kthread_cpu_ms. */
+	uint64_t       t_time;
 	struct kthread *next;
 	/* Pending-signal bitmap.  sys_kill sets bits, check_signals
 	 * (from trap_dispatch's SVC return) consumes them.  See
@@ -349,6 +351,8 @@ struct cpu {
 	volatile unsigned cpu_nrunnable;
 	volatile unsigned cpu_nmovable;	/* those with t_in_user */
 	volatile int     cpu_idling;	/* runs its idle thread */
+	uint64_t         cpu_start;	/* cntpct_el0 when it came into use */
+	volatile uint64_t cpu_since;	/* cntpct_el0 when cpu_thread got its turn */
 	volatile int     cpu_runrun;	/* switch before going to user mode */
 	volatile int     cpu_online;	/* takes part in scheduling */
 	/* STREAMS service-procedure runqueue, drained from this CPU's
@@ -400,6 +404,7 @@ struct sched_cpu_info {
 	unsigned     dispq_len;
 	int          idle;		/* 1 if this CPU is in its idle thread */
 	const char  *cur_name;		/* curthread->name on this CPU         */
+	unsigned long busy_ms;		/* how long it was not idle            */
 };
 
 unsigned        sched_ncpu(void);
@@ -509,6 +514,9 @@ struct kthread *kthread_find(unsigned tid);
  * caller scans 0..max-1 and skips NULLs. */
 unsigned        kthread_max_tid(void);
 struct kthread *kthread_at(unsigned tid);
+/* CPU time that t has used, in milliseconds.  For an idle thread: how long there was
+ * nothing to do. */
+unsigned long   kthread_cpu_ms(const struct kthread *t);
 
 /* Human-readable name for a state.  Returns a small static string. */
 const char     *kthread_state_name(enum kt_state s);

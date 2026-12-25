@@ -139,6 +139,13 @@ queue of the device, and the interrupt sends the answer up the stream.  The weig
 address, but not in RAM; programs map them for the list of tokens.  How a program finds
 out: the first request is `MODEL_HELLO`, and without the device `read()` returns 0.
 
+**The monitor** (`uts/virt/virtio_console.c`).  The dashboard of the iPhone app shows what `/proc`
+says.  Its question comes over a virtio console, a line with the name of a file, and the kernel
+thread `monitor` opens `/proc/NAME` and sends back what it reads, with a 0 byte at the end.  `halt`
+instead of a name switches the machine off.  There is no other command, and nothing outside `/proc` can
+be read.  The thread sleeps until the interrupt of a question.  Without a virtio console there is no
+such thread.
+
 The user windows need no holes in this range: their virtual addresses are
 all below 1 GB, where `virt` has no RAM.  `pmm_add_range(start, end)` can
 add further ranges.
@@ -535,6 +542,11 @@ sys_wait, ...), the signaler then takes THAT queue's sq_lock and
 does the existing surgical-remove + dispq_push.  Lock order is
 `sigwait_wq.sq_lock` outer, peer wq sq_lock inner -- consistent
 because nothing else acquires those two together.
+
+**CPU time.**  `switch_to_next` adds the time since the last switch on this CPU, in ticks of
+`CNTPCT_EL0`, to the thread that leaves (`t_time`).  `kthread_cpu_ms()` gives it, with the
+running turn, for `/proc/ps`.  How long a CPU has worked, in `/proc/cpuload`, is the time since it
+was switched on without that of its idle thread.
 
 ## STREAMS
 

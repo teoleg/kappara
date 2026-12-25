@@ -1,6 +1,6 @@
 # Plan: kappara as an iPhone app
 
-Status: accepted, steps 1 to 4 are done, step 5 is being built.  The two choices that are hard to take back
+Status: accepted, steps 1 to 4 and 6 are done, of step 5 the network is missing.  The two choices that are hard to take back
 are in [ADR-0007](adr/0007-own-emulator-and-ai-device.md).
 
 ## Why
@@ -71,6 +71,10 @@ A comparison and the branch after it are one record.  `emu.h` and `cpu.c` explai
 - **Its CPU** is a Cortex-A72 with SDOT, without SVE, AES, SHA and half-precision arithmetic.
 - **One to four CPUs**, each a thread of the host.  They sleep when kappara has nothing to do.
 - **Devices** at the addresses of QEMU's `virt`: interrupt controller, timer, serial port, disk.
+- **A line to ask kappara how it is**, a virtio console: `monitor_ask()` gets a file of `/proc` over it
+  (`ARCHITECTURE.md`, "The monitor").  Ctrl-A s shows what comes.
+- **Off and on.**  `machine_free()` after `machine_run()` leaves nothing, so the app can start kappara again.
+  The model stays in memory.  Ctrl-A r does that on a PC.
 - **Unknown instructions** are undefined, as on a real CPU; `-v` prints them.  The FP rounding mode
   is ignored: always to nearest.
 
@@ -155,11 +159,16 @@ before.
   iOS does the download, over Wi-Fi only, also when the app is not on the screen; if it refuses that,
   the app does it while it is open.  The file is
   kept only when its SHA-256 is right.
+- **`Dashboard.m`** is the screen behind the button above the terminal: the model and how many tokens
+  a second it read and wrote last, the load of each core with a line for the last minute, memory, `/home`, programs, and buttons
+  to restart, switch off or on, and fetch the model.  It asks kappara once a second for `ps`,
+  `cpuload`, `meminfo` and `mounts`, and not at all while nobody looks.  `status.c` reads the
+  answers; `make check-status` tests it on a PC with a real kappara.  `Charts.m` draws.
 - **`main.m`** is the rest.
 
 The app's folder, which the Files app shows, has `home.img`, the disk with `/home`, made at the
-first start, and `smollm2.model`.  kappara sees a new model after the app was closed and opened
-again.  Without the model `tellme` only finds and does not answer in its own words.
+first start, and `smollm2.model`.  kappara sees a new model after a restart, for which the app then has
+a button.  Without the model `tellme` only finds and does not answer in its own words.
 
 The model is a file of its own in the release `phone`.  GitHub takes it out of the UTM bundle when
 `models/smollm2/sha256` changes (jobs `model` and `publish-model`).  The app has the same number in it.
