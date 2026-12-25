@@ -256,17 +256,6 @@ static void put_error(const char *status, const char *what)
 
 /* ---- Scores -------------------------------------------------------- */
 
-/* The natural logarithm of a > 0: a = m * 2^e with m near 1, and a series for m. */
-static double log1(double a)
-{
-	int e = 0;
-	while (a > 1.4142135623730951) { a *= 0.5; e++; }
-	while (a < 0.7071067811865476) { a *= 2; e--; }
-	double s = (a - 1) / (a + 1), z = s * s;
-	return e * 0.6931471805599453 + 2 * s * (1 + z * (1.0/3 + z * (1.0/5
-	       + z * (1.0/7 + z * (1.0/9 + z * (1.0/11))))));
-}
-
 static int   seen[ROOM + 1], n_seen;	/* the tokens in the cache */
 static float seen_score[ROOM + 1];	/* how likely each was after those before it */
 static int   best[ROOM];		/* the most likely token after each */
@@ -285,16 +274,11 @@ static void read_to(const int *token, int n)
 		int k = n - at >= BIG_BATCH ? BIG_BATCH : 1;
 		big_read(token + at, k, at);
 		for (int t = 0; t < k; t++) {
-			int   b = big_after(t);
-			float top = big_logits[b];
-			v4    all = v4_all(0);
-			for (int i = 0; i < (int)big->vocab; i += 4)
-				all += v4_exp(V(big_logits + i) - top);
-			float rest = (float)log1((double)v4_sum(all));
-			best[at + t]       = b;
-			best_score[at + t] = -rest;
-			if (at + t + 1 < n)
-				seen_score[at + t + 1] = big_logits[token[at + t + 1]] - top - rest;
+			int   last = at + t + 1 >= n;
+			float wanted;
+			best[at + t] = big_rate(t, last ? 0 : token[at + t + 1],
+			                        &best_score[at + t], &wanted);
+			if (!last) seen_score[at + t + 1] = wanted;
 		}
 		memcpy(seen + at, token + at, (size_t)k * sizeof(*seen));
 		n_seen = at += k;

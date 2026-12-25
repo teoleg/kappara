@@ -1,6 +1,6 @@
 # Plan: kappara as an iPhone app
 
-Status: accepted, step 1 is being built.  The two choices that are hard to take back
+Status: accepted, step 1 is done, step 2 is being built.  The two choices that are hard to take back
 are in [ADR-0007](adr/0007-own-emulator-and-ai-device.md).
 
 ## Why
@@ -89,6 +89,15 @@ difference.  About 1 in 200 is missing in ours, and kappara uses none of these.
 | vectors        | 112  | 150                            |
 
 UTM SE runs only on Apple's devices, so the comparison with it has to wait for step 4.
+
+## The model as a device
+
+`ios/emu/model.c`; `build/emu -model FILE` switches it on.  A program writes a request to `/dev/model`
+and reads the answer (`ARCHITECTURE.md`).  The host computes it with `cmd/bigmodel.h` on threads of its
+own.  The file is mapped, so its 0.9 GB are not kappara's memory, and kappara runs with 256 MB.
+
+What the model keeps while it reads takes 100 MB, so there is one of that.  Each program has a text of
+its own, and when another one has a turn, its text is read again.  `make smoke-emu-model` tests that.
 
 ## What the owner does, for step 4
 

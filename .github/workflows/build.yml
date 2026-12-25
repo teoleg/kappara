@@ -97,6 +97,46 @@ jobs:
       - name: Speed
         run: make emu-speed
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-for-mac
+          path: |
+            build/kernel.img
+            build/emu-speed.elf
+          retention-days: 1
+
+  # The same on an Apple chip, and the big model with its loops for ARM.  The model
+  # is taken out of the published phone bundle.
+  emulator-on-mac:
+    needs: emulator-on-arm
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-for-mac
+          path: build
+
+      - name: Get the model
+        run: |
+          curl -fL --retry 5 --no-progress-meter -o build/phone.zip \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/phone/kappara.utm.zip"
+          python3 tools/join-model.py --out build/phone.zip build/smollm2.model
+          rm build/phone.zip
+
+      - name: The model, computed by this chip
+        run: |
+          sysctl -n machdep.cpu.brand_string hw.ncpu
+          make -o build/smollm2.model model-check
+
+      - name: The emulator
+        run: |
+          make emu
+          build/emu build/emu-speed.elf < /dev/null
+          python3 tools/test-emu-model.py build/emu build/kernel.img build/smollm2.model
+
   big:
     needs: build-and-test
     if: >-

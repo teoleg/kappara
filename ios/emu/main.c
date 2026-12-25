@@ -1,11 +1,11 @@
 /*
  * ios/emu/main.c -- the emulator as a program for a PC
  *
- *   emu [-smp N] [-m MB] [-disk FILE] [-v] KERNEL     Ctrl-A x ends it
+ *   emu [-smp N] [-m MB] [-disk FILE] [-model FILE] [-v] KERNEL
+ *                         Ctrl-A x ends it
  *   emu -check FILE...    lists instructions in ELF files that it does not know
  */
 
-#include <elf.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <stdio.h>
@@ -17,6 +17,26 @@
 #include <unistd.h>
 
 #include "emu.h"
+
+/* What is needed of ELF files; a Mac has no <elf.h>. */
+struct elf {
+	uint8_t  ident[16];
+	uint16_t type, machine;
+	uint32_t version;
+	uint64_t entry, phoff, shoff;
+	uint32_t flags;
+	uint16_t ehsize, phentsize, phnum, shentsize, shnum, shstrndx;
+};
+struct segment {
+	uint32_t type, flags;		/* 1: load it */
+	uint64_t offset, vaddr, paddr, filesz, memsz, align;
+};
+struct section {
+	uint32_t name, type;		/* 1: bytes from the file */
+	uint64_t flags, addr, offset, size;	/* flag 4: code */
+	uint32_t link, info;
+	uint64_t addralign, entsize;
+};
 
 static struct termios before;
 
@@ -83,20 +103,20 @@ static uint64_t load_kernel(const char *path)
 {
 	size_t size;
 	const uint8_t *f = map_file(path, &size);
-	const Elf64_Ehdr *e = (const void *)f;
+	const struct elf *e = (const void *)f;
 	uint64_t entry = 0;
-	if (size > sizeof *e && !memcmp(e->e_ident, ELFMAG, SELFMAG)) {
-		const Elf64_Phdr *p = (const void *)(f + e->e_phoff);
-		for (int i = 0; i < e->e_phnum; i++, p++) {
-			if (p->p_type != PT_LOAD) continue;
-			uint8_t *to = ram_at(p->p_paddr);
-			if (!to || p->p_memsz > machine.ram_size - (p->p_paddr - RAM_BASE)) {
+	if (size > sizeof *e && !memcmp(e->ident, "\177ELF", 4)) {
+		const struct segment *p = (const void *)(f + e->phoff);
+		for (int i = 0; i < e->phnum; i++, p++) {
+			if (p->type != 1) continue;
+			uint8_t *to = ram_at(p->paddr);
+			if (!to || p->memsz > machine.ram_size - (p->paddr - RAM_BASE)) {
 				fprintf(stderr, "%s does not fit in memory\n", path);
 				exit(1);
 			}
-			memcpy(to, f + p->p_offset, p->p_filesz);
+			memcpy(to, f + p->offset, p->filesz);
 		}
-		entry = e->e_entry;
+		entry = e->entry;
 	} else if (size > 64 && !memcmp(f + 0x38, "ARM\x64", 4)) {
 		uint64_t offset;
 		memcpy(&offset, f + 8, 8);
@@ -128,13 +148,13 @@ static int check(int n, char **files)
 	for (; n; n--, files++) {
 		size_t size;
 		checked = map_file(*files, &size);
-		const Elf64_Ehdr *e = (const void *)checked;
-		const Elf64_Shdr *s = (const void *)(checked + e->e_shoff);
-		for (int i = 0; i < e->e_shnum; i++, s++) {
-			if (s->sh_type != SHT_PROGBITS || !(s->sh_flags & SHF_EXECINSTR)) continue;
-			checked_va = s->sh_addr;
-			unknown += decode_unknown((const void *)(checked + s->sh_offset),
-			                          s->sh_size / 4, tell);
+		const struct elf *e = (const void *)checked;
+		const struct section *s = (const void *)(checked + e->shoff);
+		for (int i = 0; i < e->shnum; i++, s++) {
+			if (s->type != 1 || !(s->flags & 4)) continue;
+			checked_va = s->addr;
+			unknown += decode_unknown((const void *)(checked + s->offset),
+			                          s->size / 4, tell);
 		}
 	}
 	printf("%u unknown\n", unknown);
@@ -144,17 +164,18 @@ static int check(int n, char **files)
 int main(int argc, char **argv)
 {
 	unsigned cpus = 1, mb = 256;
-	const char *kernel = NULL, *file = NULL;
+	const char *kernel = NULL, *file = NULL, *model = NULL;
 	if (argc > 2 && !strcmp(argv[1], "-check")) return check(argc - 2, argv + 2);
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "-smp") && i + 1 < argc) cpus = (unsigned)atoi(argv[++i]);
 		else if (!strcmp(argv[i], "-m") && i + 1 < argc) mb = (unsigned)atoi(argv[++i]);
 		else if (!strcmp(argv[i], "-disk") && i + 1 < argc) file = argv[++i];
+		else if (!strcmp(argv[i], "-model") && i + 1 < argc) model = argv[++i];
 		else if (!strcmp(argv[i], "-v")) machine.verbose = 1;
 		else kernel = argv[i];
 	}
 	if (!kernel || !cpus || cpus > MAX_CPUS || mb < 64 || mb > 3072) {
-		fprintf(stderr, "usage: emu [-smp 1..4] [-m MB] [-disk FILE] [-v] KERNEL\n"
+		fprintf(stderr, "usage: emu [-smp 1..4] [-m MB] [-disk FILE] [-model FILE] [-v] KERNEL\n"
 		                "       emu -check ELF-FILE...\n");
 		return 1;
 	}
@@ -164,6 +185,11 @@ int main(int argc, char **argv)
 	if (machine.ram == MAP_FAILED) { perror("memory"); return 1; }
 	device_tree((uint32_t *)machine.ram);
 	if (file && disk_open(file) < 0) { perror(file); return 1; }
+	if (model && mb > (MODEL_BASE - RAM_BASE) >> 20) {
+		fprintf(stderr, "with a model, -m can be at most %lu\n", (MODEL_BASE - RAM_BASE) >> 20);
+		return 1;
+	}
+	if (model && model_open(model) < 0) { perror(model); return 1; }
 
 	machine.ncpus = cpus;
 	for (unsigned i = 0; i < cpus; i++) machine.cpus[i] = cpu_new(i);

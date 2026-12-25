@@ -81,7 +81,8 @@ switched off until `kmain` asks for them; see [SMP](#smp).
     They must precede `exec_space_init`, which fills `/usr/bin`; the other
     order silently wipes it.
 11. `nvme_init` — probe for a disk (needs PCIe, so UEFI only); then
-    `virtio_blk_init`, the disk of the iPhone bundle, except on Graviton.
+    `virtio_blk_init`, the disk of the iPhone bundle, and `virtio_model_init`, a machine that
+    computes the model, except on Graviton.
 12. `exec_space_init` — create `/bin`, `/etc`, `/lib` and `/usr/share` from
     blobs in the kernel image, copy the cmd ELFs into a kfs on `/usr/bin`,
     and mount `/home` from the NVMe disk, the virtio disk, or `ramdisk1`.
@@ -127,6 +128,16 @@ for `/proc/meminfo`.
 second segment of the kernel file.  `model_find` knows it by a header with a magic number, the size
 and a checksum of the header, and then everything from there on is kept from pmm.  Without
 the header there is no model and pmm gets all memory below 2 GB.
+
+**Or the machine computes it** (`uts/virt/virtio_model.c`, ADR-0007).  In the iPhone app
+the emulator has a virtio device with the number `0x4b41`.  `virtio_model_init` finds it, and then
+`/dev/model` takes requests: `write()` a `struct model_req`, `read()` the `struct model_ans`
+(`include/kappara/io/model_req.h`).  "Read these 1 or 4 tokens" and "what follows this one, and how likely
+is that one" are all that `cmd/bigmodel.h` needs.  Each open file has a text of its own, numbered by
+`model_open`, so several programs can ask in turn.  The driver puts the message itself into the
+queue of the device, and the interrupt sends the answer up the stream.  The weights are at the same
+address, but not in RAM; programs map them for the list of tokens.  How a program finds
+out: the first request is `MODEL_HELLO`, and without the device `read()` returns 0.
 
 The user windows need no holes in this range: their virtual addresses are
 all below 1 GB, where `virt` has no RAM.  `pmm_add_range(start, end)` can

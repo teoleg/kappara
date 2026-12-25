@@ -186,6 +186,7 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `uts/virt/gic.c`               | GIC v3 distributor + redistributor + sysreg CPU interface         |
 | `uts/virt/virtio_net.c`        | virtio-mmio network driver                                        |
 | `uts/virt/virtio_blk.c`        | virtio-mmio disk driver: `/home` in the iPhone bundle             |
+| `uts/virt/virtio_model.c`      | driver for a machine that computes the big model: the iPhone app  |
 | `uts/virt/efi_main.c`          | UEFI entry: ACPI 2.0 RSDP lookup + ExitBootServices               |
 | `uts/virt/acpi.c`              | Walk RSDP → XSDT → MADT/MCFG/GTDT/FADT (AWS.md stage C)           |
 | `uts/virt/pcie.c`              | ECAM bus enumeration; identifies AWS ENA + NVMe (AWS.md stage D)  |
@@ -238,6 +239,8 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `tools/serve-model.c`, `test-modeld.py`, `run-benchmark.py` | The server of `modeld` on a PC, the test for both, and the benchmarks |
 | `ios/emu/`                     | Our own emulator, for the iPhone app (`docs/APP.md`)               |
 | `tools/test-emulator.py`       | Compares it with QEMU, instruction by instruction                 |
+| `tools/test-emu-model.py`      | Asks kappara in it, with the model as a device                    |
+| `tools/test-loops.c`           | Do the model's loops for this machine compute the same?           |
 | `tools/convert-minilm.py`      | Turns the `tellme` model's weights into 1-byte numbers            |
 | `tools/make-utm.py`            | Packs the iPhone virtual machine for `make phone`                 |
 | `docs/`                        | Reference documentation                                            |

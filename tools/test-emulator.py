@@ -165,27 +165,34 @@ def main():
     if a.one is not None:
         old, new = ([t for t in l if t[1] == a.one][:1] for l in (old, new))
         if not old and not new: old = [('?', a.one, 0, 0, 0, 0)]
-    results = []
-    for cpu, tests in ('cortex-a72', old), ('cortex-a76', new):
-        if not tests: continue
+    def run(cpu, tests, dump):
         qemu = ['qemu-system-aarch64', '-M', 'virt,gic-version=3', '-cpu', cpu, '-m', '128',
                 '-nographic', '-nic', 'none', '-kernel']
         with tempfile.TemporaryDirectory() as tmp:
-            elf = build(tmp, tests, sets, 6, a.one is not None)
-            want, got = output(qemu + [elf]), output([a.emu, elf])
-        if a.one is not None:
-            for w, g in zip(want, got): print(w if w == g else f'QEMU {w}\nours {g}')
-            return
+            elf = build(tmp, tests, sets, 6, dump)
+            return output(qemu + [elf]), output([a.emu, elf])
+
+    def show(cpu, test):
+        for w, g in zip(*run(cpu, [test], True)): print(w if w == g else f'QEMU {w}\nours {g}')
+
+    results = []
+    for cpu, tests in ('cortex-a72', old), ('cortex-a76', new):
+        if not tests: continue
+        if a.one is not None: return show(cpu, tests[0])
+        want, got = run(cpu, tests, False)
         if len(want) != len(tests) or len(got) != len(tests):
             sys.exit(f'{len(tests)} instructions, but QEMU printed {len(want)} and ours {len(got)}')
-        results += zip(tests, want, got)
+        results += zip(tests, want, got, [cpu] * len(tests))
     wrong, missing, undefined = collections.defaultdict(list), collections.Counter(), 0
-    for t, w, g in results:
+    first = {}
+    for t, w, g, cpu in results:
         undefined += w.endswith('E00') and g.endswith('E00')
         if w == g: continue
         if t[0] == 'vector element' and t[1] >> 12 & 15 == 14: continue   # 'dot product element'
         if g.endswith('E00') and ' E' not in w: missing[t[0]] += 1; wrong['missing: ' + t[0]].append(t[1])
-        else: wrong[t[0]].append(t[1])
+        else:
+            wrong[t[0]].append(t[1])
+            first.setdefault(t[0], (cpu, t))
     bad = sum(len(v) for k, v in wrong.items() if not k.startswith('missing'))
     print(f'{len(results)} instructions: {len(results) - bad - sum(missing.values())} equal '
           f'({undefined} of them undefined), {sum(missing.values())} not in ours, {bad} different')
@@ -200,6 +207,9 @@ def main():
         print(f'  {name}: {len(words)}  ' + ' '.join(f'{k}:{v}' for k, v in names.most_common(14)))
         if not name.startswith('missing'):
             for l in lines[:6]: print('      ' + l)
+    for name, (cpu, t) in list(first.items())[:4]:
+        print(f'{name}, {t[1]:08x}:')
+        show(cpu, t)
     sys.exit(bad != 0)
 
 main()

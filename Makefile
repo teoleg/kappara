@@ -34,6 +34,7 @@ ARCH_OBJS   := \
     $(BUILD)/uts/virt/slip-stubs.o \
     $(BUILD)/uts/virt/virtio_net.o \
     $(BUILD)/uts/virt/virtio_blk.o \
+    $(BUILD)/uts/virt/virtio_model.o \
     $(BUILD)/uts/virt/telnetd.o \
     $(BUILD)/uts/virt/efi_main.o \
     $(BUILD)/uts/virt/acpi.o \
@@ -272,12 +273,29 @@ BIG_MB     := 1536
 # A compiler may round a * b + c once or twice.  Always twice, and the big model gives
 # exactly the same numbers in kappara and on a PC (docs/BENCHMARK.md).
 SAME_MATHS := -ffp-contract=off
+HOST_CPU   := $(if $(filter x86_64,$(shell uname -m)),-march=native,-mcpu=native -DBIG_NEON)
+HOST_TOOL   = cc -O3 $(HOST_CPU) $(SAME_MATHS) -fno-math-errno -Wall -Wextra \
+              -Wno-unused-function -Wno-unused-variable -pthread
 $(BUILD)/ask-model: tools/ask-model.c cmd/bigmodel.h cmd/rules.h cmd/maths.h
 	@mkdir -p $(BUILD)
-	@cc -O3 -march=native $(SAME_MATHS) -fno-math-errno -Wall -Wextra -Wno-unused-function -Wno-unused-variable -pthread -o $@ $<
+	@$(HOST_TOOL) -o $@ $<
 $(BUILD)/serve-model: tools/serve-model.c cmd/completions.h cmd/bigmodel.h cmd/maths.h
 	@mkdir -p $(BUILD)
-	@cc -O3 -march=native $(SAME_MATHS) -fno-math-errno -Wall -Wextra -Wno-unused-function -Wno-unused-variable -pthread -o $@ $<
+	@$(HOST_TOOL) -o $@ $<
+# Do the loops for this machine compute the same as the plain ones?  With the model, also:
+# is every score the same as on other machines, and how fast is it?
+MODEL_SUM  := 6befe0d4
+.PHONY: check-loops model-check
+check-loops:
+	@mkdir -p $(BUILD)
+	@$(HOST_TOOL) -o $(BUILD)/loops tools/test-loops.c
+	@$(HOST_TOOL) -DBIG_PLAIN -o $(BUILD)/loops-plain tools/test-loops.c
+	@$(BUILD)/loops > $(BUILD)/loops.txt; $(BUILD)/loops-plain | cmp - $(BUILD)/loops.txt
+	@echo "==> check-loops PASS"
+model-check: check-loops $(BUILD)/ask-model
+	@$(BUILD)/ask-model -c $(MODEL) | tee $(BUILD)/check.txt
+	@grep -q "checksum $(MODEL_SUM)" $(BUILD)/check.txt || { echo "not the same as elsewhere"; exit 1; }
+	@echo "==> model-check PASS"
 $(MODEL): tools/convert-model.py tools/get-model.sh models/smollm2/importance $(BUILD)/ask-model
 	@tools/get-model.sh $(MODEL_FROM)
 	@tools/convert-model.py $(MODEL_FROM) models/smollm2/importance $@.new
@@ -600,12 +618,12 @@ smoke-disk: $(TEST_ZIP)
 EMU     := $(BUILD)/emu
 EMUCC   ?= clang
 EMU_SRC := $(wildcard ios/emu/*.c)
-EMU_CFLAGS := -O2 -g -Wall -Wextra -Werror -std=gnu11 -fno-strict-aliasing $(SAME_MATHS) \
-              $(if $(filter x86_64,$(shell uname -m)),-march=x86-64-v3)
+EMU_CFLAGS := -O2 -g -Wall -Wextra -Werror -std=gnu11 -fno-strict-aliasing -fno-math-errno \
+              $(SAME_MATHS) $(HOST_CPU)
 
 .PHONY: emu run-emu smoke-emu emu-speed
 emu: $(EMU)
-$(EMU): $(EMU_SRC) ios/emu/emu.h
+$(EMU): $(EMU_SRC) ios/emu/emu.h cmd/bigmodel.h cmd/maths.h include/kappara/io/model_req.h
 	@mkdir -p $(@D)
 	$(EMUCC) $(EMU_CFLAGS) -o $@ $(EMU_SRC) -lm -lpthread
 
@@ -635,7 +653,7 @@ smoke-emu: $(EMU) $(KERNEL)
 	 ( echo "1 cp /etc/motd /home/m2" | ARGS="-disk $$D/home" boot > $$D/disk1; \
 	   echo "1 ls /home" | ARGS="-disk $$D/home" boot > $$D/disk2 ) & C=$$!; \
 	 wait $$A $$B $$C; \
-	 wait $$ISA || { echo "smoke-emu: differs from QEMU"; cat $$D/instructions; exit 1; }; \
+	 wait $$ISA || { echo "smoke-emu: differs from QEMU"; cat $$D/instructions; head -3 /proc/cpuinfo | tail -1; $(QEMU) --version | head -1; exit 1; }; \
 	 grep instructions: $$D/instructions; \
 	 for f in one four; do grep -q '^test: 20 passed, 0 failed' $$D/$$f \
 	     || { echo "smoke-emu: test all with $$f CPU"; tail -40 $$D/$$f; exit 1; }; done; \
@@ -643,6 +661,12 @@ smoke-emu: $(EMU) $(KERNEL)
 	     || { echo "smoke-emu: tellme"; tail $$D/one; exit 1; }; \
 	 grep -q '^m2' $$D/disk2 || { echo "smoke-emu: disk"; tail $$D/disk1 $$D/disk2; exit 1; }; \
 	 echo "==> smoke-emu PASS"
+
+# The big model as a device of our emulator (ADR-0007).
+.PHONY: smoke-emu-model
+smoke-emu-model: $(EMU) $(KERNEL)
+	@test -f $(MODEL) || { echo "make $(MODEL) first"; exit 1; }
+	@python3 tools/test-emu-model.py $(EMU) $(KERNEL) $(MODEL)
 
 # tellme, teach and man.  The questions are not listed anywhere in kappara; the
 # answers come from man/, the documents, the source, /proc, and what teach was

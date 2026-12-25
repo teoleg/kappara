@@ -3,9 +3,10 @@
  *
  *     ask-model MODEL [SYSTEM]     one question per line on stdin, \n in it is a new line
  *     ask-model -p MODEL           read cmd/rules.h ahead and add that to the file
+ *     ask-model -c MODEL           how fast is this machine, and does it compute the same
+ *                                  as others?  (make model-check)
  *
- * The multiplications give the same whole numbers as in kappara.  What is between them
- * is rounded a little differently, so now and then the same answer has other words.
+ * It gives exactly the same numbers as in kappara.
  */
 #include <fcntl.h>
 #include <pthread.h>
@@ -69,18 +70,53 @@ static void read_ahead(const char *path)
 		die("cannot write the model");
 }
 
+/* The checksum is over all scores after each of 133 tokens: any bit that differs shows. */
+static void check(void)
+{
+	int token[ROOM], n = big_encode(use_rules, token, 0, ROOM);
+	n = big_encode(how_rules, token, n, ROOM);
+	while (n < 128) { token[n] = token[n - 40]; n++; }
+
+	long start = big_ms();
+	read_all(token, 0, 128);
+	long read = big_ms();
+	for (int i = 0; i < 32; i++) {
+		int next = big_next();
+		big_read(&next, 1, 128 + i);
+	}
+	long end = big_ms();
+	printf("read %.1f tokens/s, wrote %.1f tokens/s\n",
+	       128e3 / (double)(read - start), 32e3 / (double)(end - read));
+
+	uint32_t sum = 0;
+	for (int at = 0; at < 133; ) {
+		int k = at < 128 ? BIG_BATCH : 1;
+		big_read(token + at % 128, k, at);
+		for (int t = 0; t < k; t++, at++) {
+			big_after(t);
+			sum = sum * 31 + crc32(big_logits, big->vocab * sizeof(float));
+		}
+	}
+	printf("checksum %08x\n", sum);
+}
+
 int main(int argc, char **argv)
 {
 	char line[8192], text[8192];
-	int token[ROOM], quiet = getenv("TOKENS") == 0, ahead = argc > 2 && !strcmp(argv[1], "-p");
+	int token[ROOM], quiet = getenv("TOKENS") == 0, ahead = argc > 2 && !strcmp(argv[1], "-p"),
+	    checks = argc > 2 && !strcmp(argv[1], "-c");
 	long size;
 	pthread_t t;
-	if (argc < 2) die("usage: ask-model [-p] MODEL [SYSTEM]");
-	big_open(map_file(argv[1 + ahead], &size), ROOM);
+	if (argc < 2) die("usage: ask-model [-p | -c] MODEL [SYSTEM]");
+	big_open(map_file(argv[1 + (ahead || checks)], &size), ROOM);
 	if (pipe(big_pipe)) die("no pipe");
 	for (int i = 0; i < BIG_WORKERS; i++) pthread_create(&t, 0, worker, 0);
 	if (ahead) {
 		read_ahead(argv[2]);
+		return 0;
+	}
+	if (checks) {
+		check();
 		return 0;
 	}
 

@@ -155,7 +155,8 @@ static bool where(struct cpu *s, uint64_t va, enum access how, uint64_t *pa)
 		return false;
 	}
 	*pa = m.pa;
-	uint8_t *host = ram_at(m.pa & ~(PAGE - 1));
+	const uint8_t *host = ram_at(m.pa & ~(PAGE - 1));
+	if (!host && (host = rom_at(m.pa & ~(PAGE - 1)))) m.write = false;
 	if (host && how != EXEC) {
 		struct tlbe *e = &s->tlb[va / PAGE % TLB_SIZE];
 		uint64_t page = va & ~(PAGE - 1);
@@ -185,6 +186,7 @@ bool mem_read(struct cpu *s, uint64_t va, unsigned size, void *to)
 		if (n > size) n = size;
 		if (!where(s, va, READ, &pa)) return false;
 		const void *host = ram_at(pa);
+		if (!host) host = rom_at(pa);
 		if (host) {
 			memcpy(to, host, n);
 		} else {

@@ -26,6 +26,7 @@
 #define CMD_BIGMODEL_H
 
 #include "maths.h"
+#include "../include/kappara/io/model_req.h"
 
 #define BIG_BATCH	4		/* tokens read at the same time */
 #define BIG_HEAD	64		/* numbers per attention head */
@@ -84,6 +85,10 @@ static float  *big_kscale, *big_vscale;
  * and the other 16; and after each 64 columns their scales, where 2^31 is big_top. */
 static int8_t *big_in;
 static float   big_top[BIG_BATCH];
+
+/* Set when the machine under kappara computes the model (ADR-0007).  Then big_read(),
+ * big_next(), big_rate() and big_ahead() only ask it; it runs the same code. */
+static void (*big_remote)(const struct model_req *req, struct model_ans *ans);
 
 /* ---- Several CPUs -------------------------------------------------- */
 
@@ -153,7 +158,7 @@ static void big_wake(void)
 
 /* ---- Vectors ------------------------------------------------------- */
 
-#ifdef __aarch64__
+#ifdef HAS_SVE_CODE
 
 #define SVE __attribute__((target("arch=armv8.6-a+sve2+i8mm")))
 #define ALL svptrue_b32()
@@ -360,10 +365,128 @@ static long big_ms(void)
 	return t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
+#if defined(BIG_NEON) && !defined(BIG_PLAIN)	/* a real ARM chip: vectors of 128 bits, and SDOT */
+
+#include <arm_neon.h>
+
+#define NEON static inline __attribute__((always_inline))
+
+/* 64 columns of n tokens and 4 * v rows, from this lane on. */
+NEON void big_neon64(int32_t (*sum)[256], int lane, const uint8_t *scales, int which,
+		     const uint8_t *w, const int8_t *in, const int n, const int v)
+{
+	const uint8x16_t half = vdupq_n_u8(15);
+	int32x4_t b[BIG_BATCH][4];
+
+	scales += 4 * lane;
+	w += 4 * lane;
+	for (int g = 0; g < 2; g++, w += 4096, in += 36 * n) {
+		int32x4_t s[BIG_BATCH][4];
+		for (int t = 0; t < n; t++)
+			for (int i = 0; i < v; i++) s[t][i] = vld1q_dup_s32((const int32_t *)in + t);
+#define EIGHT(at, x, lo, hi)							\
+		for (int i = 0; i < v; i++) {					\
+			uint8x16_t both = vld1q_u8(w + 1024 * at + 16 * i);	\
+			int8x16_t  l = vreinterpretq_s8_u8(vandq_u8(both, half));	\
+			int8x16_t  h = vreinterpretq_s8_u8(vshrq_n_u8(both, 4));	\
+			for (int t = 0; t < n; t++) {				\
+				int8x16_t y = vld1q_s8(in + 4 * n + 16 * (n * x + t));	\
+				s[t][i] = vdotq_laneq_s32(s[t][i], l, y, lo);	\
+				s[t][i] = vdotq_laneq_s32(s[t][i], h, y, hi);	\
+			}							\
+		}
+		EIGHT(0, 0, 0, 1) EIGHT(1, 0, 2, 3) EIGHT(2, 1, 0, 1) EIGHT(3, 1, 2, 3)
+#undef EIGHT
+		for (int i = 0; i < v; i++) {
+			uint32x4_t k = vld1q_u32((const uint32_t *)scales + 4 * i);
+			k = vandq_u32(vshlq_u32(k, vdupq_n_s32(-8 * (which + g))), vdupq_n_u32(255));
+			for (int t = 0; t < n; t++) {
+				int32x4_t m = vmulq_s32(s[t][i], vreinterpretq_s32_u32(k));
+				b[t][i] = g ? vaddq_s32(b[t][i], m) : m;
+			}
+		}
+	}
+	for (int t = 0; t < n; t++) {
+		int32x4_t top = vld1q_dup_s32((const int32_t *)in + t);
+		for (int i = 0; i < v; i++) {
+			int64x2_t lo = vmull_s32(vget_low_s32(b[t][i]), vget_low_s32(top));
+			int64x2_t hi = vmull_high_s32(b[t][i], top);
+			int32_t *to = sum[t] + lane + 4 * i;
+			vst1q_s32(to, vaddq_s32(vld1q_s32(to),
+			          vuzp2q_s32(vreinterpretq_s32_s64(lo), vreinterpretq_s32_s64(hi))));
+		}
+	}
+}
+
+static void big_rows(int32_t (*sum)[256], const uint8_t *w, int cols)
+{
+	const int8_t *in = big_in;
+	int n = big_n;
+
+	memset(sum, 0, (size_t)n * sizeof(*sum));
+	for (int c = 0; c < cols; c += 128) {
+		const uint8_t *scales = w;
+		w += 1024;
+		for (int g = 0; g < 4; g += 2, w += 8192, in += 76 * n) {
+			if (n == 1)
+				for (int r = 0; r < 256; r += 16) big_neon64(sum, r, scales, g, w, in, 1, 4);
+			else
+				for (int r = 0; r < 256; r += 8)  big_neon64(sum, r, scales, g, w, in, 4, 2);
+		}
+	}
+}
+
+static void big_floats(float *out, const int32_t *sum, const float *scale, float by)
+{
+	for (int i = 0; i < 256; i += 4)
+		vst1q_f32(out + i, vmulq_f32(vcvtq_f32_s32(vld1q_s32(sum + i)),
+		                             vmulq_n_f32(vld1q_f32(scale + i), by)));
+}
+
+static void big_match(int32_t *sum, const int8_t *keys, const int8_t *query)
+{
+	for (int t = 0; t < 64; t += 16) {
+		int32x4_t s[4] = { vdupq_n_s32(0), vdupq_n_s32(0), vdupq_n_s32(0), vdupq_n_s32(0) };
+		for (int c = 0; c < BIG_HEAD; c += 16) {
+			const int8_t *k = keys + 64 * c + 4 * t;
+			int8x16_t q = vld1q_s8(query + c);
+			for (int i = 0; i < 4; i++, k += 16) {
+				s[i] = vdotq_laneq_s32(s[i], vld1q_s8(k),       q, 0);
+				s[i] = vdotq_laneq_s32(s[i], vld1q_s8(k + 256), q, 1);
+				s[i] = vdotq_laneq_s32(s[i], vld1q_s8(k + 512), q, 2);
+				s[i] = vdotq_laneq_s32(s[i], vld1q_s8(k + 768), q, 3);
+			}
+		}
+		for (int i = 0; i < 4; i++) vst1q_s32(sum + t + 4 * i, s[i]);
+	}
+}
+
+static void big_mix(int32_t *sum, const int8_t *values, const int8_t *hi,
+		    const int8_t *lo, int n)
+{
+	for (int c = 0; c < BIG_HEAD; c += 32) {
+		int32x4_t h[8], l[8];
+		for (int i = 0; i < 8; i++) h[i] = l[i] = vdupq_n_s32(0);
+		for (int t = 0; t < n; t += 4) {
+			int8x16_t by_h = vreinterpretq_s8_s32(vld1q_dup_s32((const int32_t *)(hi + t)));
+			int8x16_t by_l = vreinterpretq_s8_s32(vld1q_dup_s32((const int32_t *)(lo + t)));
+			for (int i = 0; i < 8; i++) {
+				int8x16_t v = vld1q_s8(values + 64 * t + 4 * c + 16 * i);
+				h[i] = vdotq_s32(h[i], v, by_h);
+				l[i] = vdotq_s32(l[i], v, by_l);
+			}
+		}
+		for (int i = 0; i < 8; i++)
+			vst1q_s32(sum + c + 4 * i, vaddq_s32(vshlq_n_s32(h[i], 7), l[i]));
+	}
+}
+
+#else	/* any CPU */
+
 /* sum[lane] += the 4 weights of each of 256 lanes * 4 inputs */
 static inline void big_dot(int32_t *sum, const uint8_t *w, const int8_t *x)
 {
-#ifdef __AVX512VNNI__
+#if defined(__AVX512VNNI__) && !defined(BIG_PLAIN)
 	__m512i in = _mm512_set1_epi32(*(const int32_t *)x), half = _mm512_set1_epi8(15);
 	__m512i in2 = _mm512_set1_epi32(*(const int32_t *)(x + 4));
 	for (int i = 0; i < 256; i += 16) {
@@ -429,6 +552,8 @@ static void big_mix(int32_t *sum, const int8_t *values, const int8_t *hi,
 			for (int j = 0; j < 4; j++)
 				sum[c] += values[j] * (hi[t + j] * 128 + lo[t + j]);
 }
+
+#endif
 
 static int big_can_run(void) { return 1; }
 
@@ -640,6 +765,15 @@ static void big_sincos(double a, float *s, float *c)
 /* Run n tokens, 1 or BIG_BATCH, that come after the first pos. */
 static void big_read(const int *token, int n, int pos)
 {
+	if (big_remote) {
+		struct model_req r = { .op = MODEL_READ, .at = pos, .n = n };
+		struct model_ans a;
+		memcpy(r.token, token, (size_t)n * sizeof(*token));
+		big_remote(&r, &a);
+		big_n   = n;
+		big_pos = pos;
+		return;
+	}
 	big_wake();
 	big_n   = n;
 	big_pos = pos;
@@ -691,8 +825,44 @@ static int big_after(int t)
 	return best;
 }
 
+/* The natural logarithm, for a >= 1e-300. */
+static double big_log(double a)
+{
+	int e = 0;
+	while (a > 1.4142135623730951) { a *= 0.5; e++; }
+	while (a < 0.7071067811865476) { a *= 2; e--; }
+	double s = (a - 1) / (a + 1), z = s * s;
+	return e * 0.6931471805599453 + 2 * s * (1 + z * (1.0/3 + z * (1.0/5
+	       + z * (1.0/7 + z * (1.0/9 + z * (1.0/11))))));
+}
+
+/* The same as big_after(), and how likely that token and `wanted` are, as logarithms. */
+static int big_rate(int t, int wanted, float *score, float *wanted_score)
+{
+	if (big_remote) {
+		struct model_req r = { .op = MODEL_NEXT, .at = big_pos + t, .n = wanted };
+		struct model_ans a;
+		big_remote(&r, &a);
+		*score = a.score;
+		*wanted_score = a.wanted;
+		return a.best;
+	}
+	int   b = big_after(t);
+	float top = big_logits[b];
+	v4    all = v4_all(0);
+	for (int i = 0; i < (int)big->vocab; i += 4) all += v4_exp(V(big_logits + i) - top);
+	float rest = (float)big_log((double)v4_sum(all));
+	*score = -rest;
+	*wanted_score = big_logits[wanted] - top - rest;
+	return b;
+}
+
 /* The most likely token after the last one that was read. */
-static int big_next(void) { return big_after(big_n - 1); }
+static int big_next(void)
+{
+	float score, other;
+	return big_remote ? big_rate(big_n - 1, 0, &score, &other) : big_after(big_n - 1);
+}
 
 /* ---- Text to tokens ------------------------------------------------ */
 
@@ -816,11 +986,14 @@ static int big_ahead(const int *token, int n)
 {
 	if (!big->ahead) return 0;
 	const char *p = (const char *)big + (size_t)big->ahead * 4096;
-	for (int k; (k = *(const int *)p) != 0; ) {
+	for (int k, number = 0; (k = *(const int *)p) != 0; number++) {
 		const int *t = (const int *)p + 1;
 		p += (4 * ((size_t)k + 1) + 255) & ~(size_t)255;
 		if (k < n && k <= big_room && !memcmp(t, token, (size_t)k * sizeof(*t))) {
-			big_ahead_copy((char *)p, k, 0);
+			struct model_req r = { .op = MODEL_AHEAD, .n = number };
+			struct model_ans a;
+			if (big_remote) big_remote(&r, &a);
+			else big_ahead_copy((char *)p, k, 0);
 			return k;
 		}
 		p += big_ahead_bytes(k);
@@ -881,6 +1054,7 @@ static void big_open(const void *file, int tokens)
 		big_speed[i] = exp1(-(float)i / (BIG_HEAD / 2) * big->log_theta);
 
 	big_room   = (tokens + 63) & ~63;
+	if (big_remote) return;		/* the machine has all that follows */
 	size_t cache = (size_t)big->layers * big->heads * (size_t)big_room;
 	big_tok    = need(BIG_BATCH * sizeof(*big_tok));
 	big_logits = need((size_t)v * sizeof(float));

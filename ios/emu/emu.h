@@ -12,6 +12,7 @@
  *   simd.c     what the vector instructions compute
  *   mmu.c      page tables, TLB, exceptions
  *   devices.c  interrupt controller, timer, serial port, disk, power switch
+ *   model.c    the language model, computed by the host
  *   main.c     the program for a PC
  *
  * How it is fast without making machine code.  An instruction is decoded once,
@@ -34,6 +35,7 @@
 #define unlikely(x)	__builtin_expect(!!(x), 0)
 
 #define RAM_BASE	0x40000000UL
+#define MODEL_BASE	0x60000000UL	/* as in include/kappara/io/modeldev.h */
 #define PAGE		4096UL
 #define MAX_CPUS	4
 
@@ -135,6 +137,8 @@ struct cpu {
 struct machine {
 	uint8_t        *ram;
 	uint64_t        ram_size;
+	const uint8_t  *rom;		/* the model at MODEL_BASE, or NULL */
+	uint64_t        rom_size;
 	unsigned        ncpus;
 	struct cpu     *cpus[MAX_CPUS];
 	pthread_mutex_t lock;		/* devices, interrupts, WFI */
@@ -176,6 +180,18 @@ static inline void *ram_at(uint64_t pa)
 {
 	return pa - RAM_BASE < machine.ram_size ? machine.ram + (pa - RAM_BASE) : NULL;
 }
+
+/* The same in the model, which can only be read. */
+static inline const void *rom_at(uint64_t pa)
+{
+	return pa - MODEL_BASE < machine.rom_size ? machine.rom + (pa - MODEL_BASE) : NULL;
+}
+
+/* model.c */
+struct model_req;
+struct model_ans;
+int model_open(const char *path);
+int model_answer(const struct model_req *r, struct model_ans *a);
 
 /* devices.c */
 void     devices_init(void);

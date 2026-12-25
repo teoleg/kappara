@@ -2,12 +2,13 @@
 """Put the kernel and a language model in one ELF file (ADR-0005).
 
     join-model.py KERNEL.img MODEL OUT.elf
+    join-model.py --out BUNDLE.utm.zip MODEL     take the model out of a phone bundle
 
 QEMU loads each segment to its place before the kernel starts.  The model goes to
 MODEL_BASE of include/kappara/io/modeldev.h.  With "test:MEGABYTES" as MODEL,
 it is a file of that size which only has the right start: for `test model`.
 """
-import os, shutil, struct, sys, zlib
+import os, shutil, struct, sys, zipfile, zlib
 
 KERNEL, MODEL = 0x40200000, 0x60000000
 PAGE = 1 << 16
@@ -45,5 +46,19 @@ def join(kernel, model, out):
                 shutil.copyfileobj(src, f, 1 << 24)
 
 
+def take_out(bundle, model):
+    with zipfile.ZipFile(bundle) as z:
+        name = [n for n in z.namelist() if n.endswith("/Data/kernel.img")][0]
+        with z.open(name) as f, open(model, "wb") as out:
+            head = f.read(64 + 2 * 56)
+            at, to, _, n = struct.unpack_from("<QQQQ", head, 64 + 56 + 8)
+            if to != MODEL: sys.exit("there is no model in this bundle")
+            f.read(at - len(head))
+            while n and (b := f.read(min(n, 1 << 24))):
+                out.write(b)
+                n -= len(b)
+
+
 if __name__ == "__main__":
-    join(*sys.argv[1:])
+    if sys.argv[1] == "--out": take_out(*sys.argv[2:])
+    else: join(*sys.argv[1:])

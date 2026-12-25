@@ -20,6 +20,7 @@
 #include <unistd.h>
 
 #include "emu.h"
+#include "../../include/kappara/io/model_req.h"
 
 #define GICD		0x08000000UL
 #define GICR		0x080a0000UL
@@ -531,6 +532,61 @@ int disk_open(const char *path)
 	return 0;
 }
 
+/* ---- the language model -------------------------------------------- */
+
+static pthread_cond_t model_work = PTHREAD_COND_INITIALIZER;
+
+static void model_notify(struct virtio *d, unsigned which)
+{
+	(void)d;
+	(void)which;
+	pthread_cond_signal(&model_work);
+}
+
+/* One request after the other, on a thread of its own: each takes milliseconds. */
+static void *model_thread(void *arg)
+{
+	struct virtio *d = arg;
+	struct queue *q = &d->q[0];
+	lock();
+	for (;;) {
+		struct desc e;
+		struct model_req r;
+		struct model_ans a;
+		uint8_t *p;
+		int first = q->ready ? next_request(q) : -1;
+		if (first < 0) {
+			pthread_cond_wait(&model_work, &machine.lock);
+			continue;
+		}
+		if (!get_desc(q, (unsigned)first, &e) || e.len < sizeof r || !(e.flags & DESC_NEXT)
+		 || !(p = dma(e.addr, sizeof r))) continue;
+		memcpy(&r, p, sizeof r);
+		if (!get_desc(q, e.next, &e) || e.len < sizeof a || !(e.flags & DESC_WRITE)
+		 || !(p = dma(e.addr, sizeof a))) continue;
+		unlock();
+		a.error = 0;
+		int error = model_answer(&r, &a);
+		lock();
+		a.error = error;
+		memcpy(p, &a, sizeof a);
+		done(d, q, (unsigned)first, sizeof a);
+	}
+	return NULL;
+}
+
+static void model_start(void)
+{
+	pthread_t t;
+	struct virtio *d = &slots[30];
+	d->id       = 0x4b41;
+	d->features = 1UL << 32;
+	d->notify   = model_notify;
+	memcpy(d->config, &machine.rom_size, 8);
+	pthread_create(&t, NULL, model_thread, d);
+	pthread_detach(t);
+}
+
 /* ---- all of them --------------------------------------------------- */
 
 uint64_t device_read(struct cpu *s, uint64_t pa, unsigned size)
@@ -570,6 +626,7 @@ void devices_init(void)
 {
 	pthread_t t;
 	for (unsigned i = 0; i < VIRTIO_SLOTS; i++) slots[i].intid = 48 + i;
+	if (machine.rom) model_start();
 	pthread_create(&t, NULL, ticker, NULL);
 	pthread_detach(t);
 }

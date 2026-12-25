@@ -29,8 +29,9 @@ days.  The PC server runs the same source code, without the emulator, about 25
 times as fast.  So the PC takes the whole benchmark, and kappara a part of it.  When the
 two agree on that part, the PC's score is kappara's.
 
-Both must calculate exactly the same.  The innermost loops are written twice, for SVE and for
-the PC, and work with whole numbers.  For the rest `SAME_MATHS` in the `Makefile` keeps the
+Both must calculate exactly the same.  The innermost loops are written three times, for SVE, for
+ARM chips with NEON and for the PC, and work with whole numbers.  `make check-loops` compares them, and
+`make model-check` compares all scores after 133 tokens with those of other machines.  For the rest `SAME_MATHS` in the `Makefile` keeps the
 compilers from rounding `a * b + c` once on one machine and twice on the other.  Before
 that, a last digit that differed grew through the rounding to 8 bits: scores were 0.2 apart
 in the middle and 1.0 at most, and 1 of 40 questions got another result.

@@ -15,17 +15,24 @@
  * processes share them, fork passes them on, and nobody can write them.  read()
  * says end of file at once: a gigabyte of numbers is of no use as a stream.
  *
+ * In the iPhone app the machine computes the model itself (ADR-0007).  Then write() takes a
+ * struct model_req and read() gives the answer; each open file has a text of its own.
+ * The pages can be mapped all the same: programs need the list of tokens from there.
+ *
  * Without a model there is no /dev/model, and all memory is for everyone.
  */
 
 #include <stddef.h>
 #include <stdint.h>
 
+#include "kappara/arch/virtio_model.h"
 #include "kappara/core/printk.h"
 #include "kappara/fs/vfs.h"
 #include "kappara/io/cdevsw.h"
+#include "kappara/io/model_req.h"
 #include "kappara/io/modeldev.h"
 #include "kappara/io/streams.h"
+#include "kappara/core/string.h"
 
 /* The start of the file that tools/convert-model.py writes. */
 struct model_header {
@@ -68,6 +75,14 @@ uintptr_t model_find(uintptr_t ram_end)
 	return MODEL_BASE;
 }
 
+int model_attach(uint64_t size)
+{
+	if (model_size || !size || size > MODEL_MAX) return -1;
+	model_size = size;
+	model_init();
+	return 0;
+}
+
 uint64_t model_bytes(void) { return model_size; }
 
 static int64_t model_mmap(dev_t dev, uint64_t off)
@@ -76,13 +91,35 @@ static int64_t model_mmap(dev_t dev, uint64_t off)
 	return off < model_size ? (int64_t)(MODEL_BASE + off) : -1;
 }
 
-static int model_open(queue_t *q)
+static void model_hangup(queue_t *rq)
 {
 	mblk_t *hup = allocb(1, 0);
-	if (hup) {
-		hup->b_datap->db_type = M_HANGUP;
-		putnext(q, hup);
-	}
+	if (!hup) return;
+	hup->b_datap->db_type = M_HANGUP;
+	putnext(rq, hup);
+}
+
+static int model_open(queue_t *q)
+{
+	static uint32_t texts;		/* only the first CPU runs this */
+	if (virtio_model_present())
+		q->q_ptr = (void *)(uintptr_t)++texts;
+	else
+		model_hangup(q);
+	return 0;
+}
+
+static int model_close(queue_t *q)
+{
+	if (!virtio_model_present()) return 0;
+	virtio_model_forget(q);
+	mblk_t *mp = allocb(sizeof(struct model_req), 0);
+	if (!mp) return 0;
+	kmemset(mp->b_wptr, 0, sizeof(struct model_req));
+	((struct model_req *)mp->b_wptr)->op   = MODEL_CLOSE;
+	((struct model_req *)mp->b_wptr)->text = (uint32_t)(uintptr_t)q->q_ptr;
+	mp->b_wptr += sizeof(struct model_req);
+	if (virtio_model_ask(NULL, mp) < 0) freemsg(mp);
 	return 0;
 }
 
@@ -90,8 +127,23 @@ static int model_rput(queue_t *q, mblk_t *mp) { return putnext(q, mp); }
 
 static int model_wput(queue_t *q, mblk_t *mp)
 {
-	(void)q;
-	freemsg(mp);
+	if (mp->b_datap->db_type == M_IOCTL) {
+		mp->b_datap->db_type = M_IOCNAK;
+		return putnext(RD(q), mp);
+	}
+	struct model_req *r = (struct model_req *)mp->b_rptr;
+	if (!virtio_model_present() || mp->b_datap->db_type != M_DATA
+	 || mp->b_wptr - mp->b_rptr != (long)sizeof(struct model_req)
+	 || r->op >= MODEL_CLOSE) {
+		freemsg(mp);
+		if (virtio_model_present()) model_hangup(RD(q));	/* or it waits forever */
+		return 0;
+	}
+	r->text = (uint32_t)(uintptr_t)RD(q)->q_ptr;
+	if (virtio_model_ask(RD(q), mp) < 0) {
+		freemsg(mp);
+		model_hangup(RD(q));
+	}
 	return 0;
 }
 
@@ -100,7 +152,8 @@ static struct module_info model_minfo = {
 	.mi_maxpsz = 4096, .mi_hiwat = 4096, .mi_lowat = 1024,
 };
 static struct qinit model_rinit = {
-	.qi_putp = model_rput, .qi_qopen = model_open, .qi_minfo = &model_minfo,
+	.qi_putp = model_rput, .qi_qopen = model_open, .qi_qclose = model_close,
+	.qi_minfo = &model_minfo,
 };
 static struct qinit model_winit = { .qi_putp = model_wput, .qi_minfo = &model_minfo };
 static struct streamtab model_streamtab = {

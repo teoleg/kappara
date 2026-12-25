@@ -16,5 +16,6 @@
 uintptr_t model_find(uintptr_t ram_end);
 uint64_t  model_bytes(void);		/* 0: none */
 void      model_init(void);		/* make /dev/model */
+int       model_attach(uint64_t size);	/* the machine has one: virtio_model.c */
 
 #endif

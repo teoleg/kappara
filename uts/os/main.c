@@ -20,6 +20,7 @@
 #include "kappara/arch/mmu.h"
 #include "kappara/arch/nvme.h"
 #include "kappara/arch/virtio_blk.h"
+#include "kappara/arch/virtio_model.h"
 #include "kappara/arch/pcie.h"
 #include "kappara/arch/timer.h"
 #include "kappara/arch/fdt.h"
@@ -377,8 +378,10 @@ void kmain(void)
 	nvme_init();
 	/* The disk of the iPhone bundle.  Not on Graviton, where nothing
 	 * answers at the virtio-mmio addresses. */
-	if (!ena_present())
+	if (!ena_present()) {
 		virtio_blk_init();
+		virtio_model_init();
+	}
 	/* ENA hardware probe moved: ena_init() now runs after ip_init() so
 	 * that ip_ctl_sd is live when wire_ena_into_ip calls ip_attach_stream.
 	 * ena_present() still works here (pure PCI scan, no side effects). */

@@ -35,7 +35,7 @@ Other names people use for them go to `man/proc-words`.
 | `/dev/udp`     | 18    | UDP endpoint; also takes the `SIOCSIF*` ioctls |
 | `/dev/tcp`     | 19    | TCP endpoint                                  |
 | `/dev/ksyms`   | 27    | Kernel symbol table                           |
-| `/dev/model`   | 31    | The big language model of `tellme`, when this version has one; only `mmap`, read-only (ADR-0005) |
+| `/dev/model`   | 31    | The big language model of `tellme`, when this version has one: `mmap`, read-only (ADR-0005).  In the iPhone app also `write` a request and `read` the answer (ADR-0007) |
 | `/dev/eth0`    | 29    | Raw Ethernet frames; see below                |
 | `/dev/ramdisk0`, `ramdisk1` | 3 (block) | The disks in memory behind `/usr/bin` and `/home` |
 | `/dev/nvme0n1`, `nvme0n1p1` | 4 (block) | The NVMe disk and its `/home` part, when there is one |

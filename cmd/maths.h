@@ -10,6 +10,9 @@
 
 #ifdef __aarch64__
 #include <arm_neon.h>
+#endif
+#if defined(__aarch64__) && !defined(BIG_NEON)	/* BIG_NEON: an ARM chip that is not QEMU */
+#define HAS_SVE_CODE
 #include <arm_sve.h>
 #endif
 #ifdef __AVX2__
@@ -130,7 +133,7 @@ static inline v4 v4_exp(v4 a)
 
 static inline float exp1(float a) { return v4_exp(v4_all(a))[0]; }
 
-#ifdef __aarch64__
+#ifdef HAS_SVE_CODE
 
 /* out = a * in8, for 4*N rows starting at r.  Nearly all the time goes here.
  * Each step takes 4 columns: x repeats the 4 inputs, and every vector of

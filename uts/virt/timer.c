@@ -20,6 +20,7 @@
 #include "kappara/arch/gic.h"
 #include "kappara/arch/ipi.h"
 #include "kappara/arch/timer.h"
+#include "kappara/arch/virtio_model.h"
 #include "kappara/arch/virtio_net.h"
 #include "kappara/core/printk.h"
 #include "kappara/proc/sched.h"
@@ -112,11 +113,12 @@ void irq_dispatch(void)
 		return;
 	}
 	/* Virtio-mmio SPIs start at INTID 48 (SPI 16 + base 32) per
-	 * QEMU virt's machine description.  Fan out to the virtio-net
-	 * driver if it's plausibly its IRQ. */
+	 * QEMU virt's machine description.  Each driver looks
+	 * whether its device has something. */
 	if (intid >= 48 && intid <= 79) {
 		gic_eoi(iar);
 		virtio_net_irq();
+		virtio_model_irq();
 		return;
 	}
 	if (intid >= 1020) {
