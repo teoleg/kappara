@@ -8,5 +8,6 @@
 
 @interface TerminalView : UIScrollView <UIKeyInput>
 @property (nonatomic, copy) void (^typed)(NSData *bytes);
+@property (nonatomic, readonly) BOOL showsEnd;	/* the last line can be seen */
 - (void)write:(NSData *)bytes;
 @end

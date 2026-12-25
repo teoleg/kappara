@@ -113,6 +113,7 @@ static bool fits(uint32_t ch)
 	struct vt    *_vt;
 	TerminalPage *_page;
 	CGFloat       _size, _sizeBefore;	/* of the letters; 0: not known yet */
+	BOOL          _follow;			/* show the end, unless a finger went elsewhere */
 }
 
 /* For the terminal's answers.  There is one terminal. */
@@ -127,6 +128,7 @@ static void reply(const char *s)
 {
 	if (!(self = [super initWithFrame:frame])) return nil;
 	the_view = self;
+	_follow = YES;
 	_vt = vt_new(start_cols, 24);
 	_vt->reply = reply;
 	_page = [TerminalPage new];
@@ -168,27 +170,27 @@ static void reply(const char *s)
 		[self useSize:10 * (MIN(whole.width, whole.height) - 2 * margin)
 		              / (start_cols * _page.cell.width) * 0.999];
 	}
-	BOOL below = [self atEnd];
+	if (self.tracking || self.dragging || self.decelerating) _follow = self.showsEnd;
 	int cols = (int)((room.width - 2 * margin) / _page.cell.width);
 	int rows = (int)(room.height / _page.cell.height);
 	vt_resize(_vt, cols, rows);
-	[self fit:below];
+	[self fit];
 	[self place];
 }
 
-- (BOOL)atEnd
+- (BOOL)showsEnd
 {
 	return self.contentOffset.y + self.bounds.size.height
 	    >= self.contentSize.height - _page.cell.height;
 }
 
-/* The content is the history and the screen.  Stay at the end if we were there. */
-- (void)fit:(BOOL)end
+/* The content is the history and the screen. */
+- (void)fit
 {
 	const CGFloat h = _page.cell.height, room = self.bounds.size.height;
 	CGSize size = CGSizeMake(self.bounds.size.width, _vt->history * h + MAX(room, _vt->rows * h));
 	if (!CGSizeEqualToSize(size, self.contentSize)) self.contentSize = size;
-	if (end && !self.tracking && !self.decelerating)
+	if (_follow && !self.tracking && !self.decelerating)
 		self.contentOffset = CGPointMake(0, size.height - room);
 }
 
@@ -206,10 +208,9 @@ static void reply(const char *s)
 
 - (void)write:(NSData *)bytes
 {
-	BOOL end = [self atEnd];
 	vt_write(_vt, bytes.bytes, bytes.length);
 	if (!_size) return;
-	[self fit:end];
+	[self fit];
 	[self place];
 }
 
@@ -234,8 +235,8 @@ static void reply(const char *s)
 	text = [text stringByReplacingOccurrencesOfString:@"\n" withString:@"\r"];
 	NSData *bytes = [text dataUsingEncoding:NSUTF8StringEncoding];
 	if (self.typed && bytes) self.typed(bytes);
-	[self setContentOffset:CGPointMake(0, MAX(0, self.contentSize.height
-	                                             - self.bounds.size.height)) animated:NO];
+	_follow = YES;
+	[self setNeedsLayout];
 }
 
 - (void)deleteBackward { [self insertText:@"\x7f"]; }

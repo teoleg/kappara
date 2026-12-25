@@ -71,6 +71,7 @@
 
 - (void)typeNext
 {
+	if (!_terminal.showsEnd) fputs("\napp: the last line is not on the screen\n", stderr);
 	NSString *next = [_toType.firstObject stringByAppendingString:@"\r"];
 	[_toType removeObjectAtIndex:0];
 	[_machine type:[next dataUsingEncoding:NSUTF8StringEncoding]];

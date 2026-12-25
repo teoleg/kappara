@@ -1,6 +1,6 @@
 # Plan: kappara as an iPhone app
 
-Status: accepted, steps 1 and 2 are built, step 3 is being built.  The two choices that are hard to take back
+Status: accepted, steps 1 to 3 are done, step 4 is being done.  The two choices that are hard to take back
 are in [ADR-0007](adr/0007-own-emulator-and-ai-device.md).
 
 ## Why
@@ -51,7 +51,7 @@ Each ends with something that can be checked.  After steps 1 and 2 we decide whe
 | Step | What | Done when |
 |---|---|---|
 | 1 | The emulator, on a PC | kappara reaches its prompt, `test all` passes 20/20, and it is about as fast as in UTM or faster |
-| 2 | The model on ARM chips and the AI device | the scores are the same to the last bit as in [`BENCHMARK.md`](BENCHMARK.md), and the speed is measured on GitHub's Macs, whose chips are relatives of the iPhone's |
+| 2 | The model on ARM chips and the AI device | the scores are the same to the last bit as in [`BENCHMARK.md`](BENCHMARK.md), and the speed is measured on a real ARM chip |
 | 3 | The app in the simulated iPhone | a picture of the prompt, made by GitHub |
 | 4 | TestFlight | kappara starts on the owner's iPhone |
 | 5 | Network, keyboard row, model download, `/home` | `tellme`, `ping` and `vi` work, and files survive an update |
@@ -108,7 +108,7 @@ All scores after 133 tokens are the same to the last bit on a PC and on an ARM s
 | `tellme how do i delete a folder` in our emulator | 36 tokens in 0.4 s | 13 tokens in 0.3 s |
 | the same on the owner's iPhone in UTM SE | 36 tokens in 15.8 s | 13 tokens in 8.2 s |
 
-An Apple chip is still to be measured: GitHub had no free Mac.
+An Apple chip is still to be measured, on the owner's iPhone: GitHub never had a free Mac with one.
 
 ## What the owner does, for step 4
 

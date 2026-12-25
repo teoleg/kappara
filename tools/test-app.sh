@@ -60,6 +60,7 @@ start() {
 	echo "picture $1 $(base64 < "$out/$1.jpg" | tr -d '\n')"
 	grep -aq "$2" "$out/$1.txt" ||
 	    { echo "test-app: $1: no '$2'"; tail -30 "$out/$1.txt"; exit 1; }
+	! grep -a '^app: ' "$out/$1.txt" || { echo "test-app: $1: see above"; exit 1; }
 }
 
 save="cp /etc/motd /home/kept"
