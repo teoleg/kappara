@@ -277,6 +277,7 @@ The last four are populated only under the UEFI boot path; on
 | `docs/TELLME.md`         | `tellme`, `teach` and `man`: asking the system, and writing pages |
 | `docs/BENCHMARK.md`      | The big model in public AI benchmarks                     |
 | `docs/PHONE.md`          | Running on an iPhone in UTM SE (`make phone`)             |
+| `docs/APP.md`            | Plan: kappara as an iPhone app of its own                 |
 | `docs/FTPD.md`           | The FTP server: getting files onto a running kappara      |
 | `docs/DLPI.md`           | ARP, `/dev/eth0` and DHCP in user space                   |
 | `docs/FTRACE.md`         | Per-CPU function tracer (`make TRACE=1`)                  |
