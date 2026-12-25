@@ -546,6 +546,27 @@ static long free_kb(void) { return number("/proc/meminfo", "pmm_free_KiB:"); }
 
 static long own_kb;		/* memory that tellme itself takes */
 
+/* Column i of a table row, counted from 0, or "". */
+static void column(const char *l, int i, char out[24])
+{
+	int n = 0;
+	for (;; i--) {
+		while (*l == ' ') l++;
+		if (i == 0) break;
+		while (*l > ' ') l++;
+	}
+	while (l[n] > ' ' && n < 23) { out[n] = l[n]; n++; }
+	out[n] = 0;
+}
+
+/* Add to a list with commas, as far as there is room.  Returns its length. */
+static size_t more_of(char *out, size_t size, size_t n, const char *what)
+{
+	size_t need = strlen(what) + 2;
+	if (n + need >= size) return n;
+	return n + (size_t)snprintf(out + n, size - n, "%s%s", n ? ", " : "", what);
+}
+
 static void value(const char *name, int len, char *out, size_t size)
 {
 	#define IS(s) (len == (int)sizeof(s) - 1 && !memcmp(name, s, sizeof(s) - 1))
@@ -562,20 +583,20 @@ static void value(const char *name, int len, char *out, size_t size)
 		snprintf(out, size, "%ld %s%s", n,
 		         s < 120 ? "second" : s < 7200 ? "minute" : "hour",
 		         n == 1 ? "" : "s");
-	} else if (IS("ip")) {
-		snprintf(out, size, "not set yet");
+	} else if (IS("ip") || IS("network")) {
+		int state = IS("network");
+		snprintf(out, size, state ? "not ready, because it has no IP address yet"
+		                          : "not set yet");
 		for (const char *l = read_proc("/proc/netif"); (l = next_line(l)); ) {
-			char f[5][24];
-			const char *p = l;
-			for (int i = 0; i < 5; i++) {
-				int n = 0;
-				while (*p == ' ') p++;
-				while (*p > ' ' && n < 23) f[i][n++] = *p++;
-				f[i][n] = 0;
-			}
-			if (f[3][0] < '1' || f[3][0] > '9' || !strncmp(f[3], "127.", 4))
+			char name[24], up[24], ip[24];
+			column(l, 0, name);
+			column(l, 1, up);
+			column(l, 3, ip);
+			if (ip[0] < '1' || ip[0] > '9' || !strncmp(ip, "127.", 4))
 				continue;
-			snprintf(out, size, "%s", f[3]);
+			if (state) snprintf(out, size, "%s, with the IP address %s on %s",
+			                    strcmp(up, "UP") ? "down" : "up", ip, name);
+			else snprintf(out, size, "%s", ip);
 			break;
 		}
 	} else if (IS("threads")) {
@@ -585,6 +606,64 @@ static void value(const char *name, int len, char *out, size_t size)
 			if (*l >= '0' && *l <= '9') n++;
 		}
 		snprintf(out, size, "%d", n);
+	} else if (IS("programs")) {
+		/* Those in user mode, without the shells and tellme itself. */
+		size_t n = 0;
+		char class[24], program[24];
+		for (const char *l = read_proc("/proc/ps"); (l = next_line(l)); ) {
+			column(l, 3, class);
+			column(l, 5, program);
+			if (strcmp(class, "TS") || !strncmp(program, "user-init", 9)
+			 || !strcmp(program, "tellme")) continue;
+			n = more_of(out, size, n, program);
+		}
+		if (!n) snprintf(out, size, "none");
+	} else if (IS("busy")) {
+		/* tellme is always one of them: leave it out. */
+		int busy = 0;
+		char state[24], program[24];
+		for (const char *l = read_proc("/proc/cpuload"); (l = next_line(l)); ) {
+			column(l, 1, state);
+			column(l, 4, program);
+			if (!strcmp(state, "BUSY") && strcmp(program, "tellme")) busy++;
+		}
+		snprintf(out, size, "%d", busy);
+	} else if (IS("disks")) {
+		size_t n = 0;
+		char row[24], where[24], total[24], left[24], text[120];
+		for (const char *l = read_proc("/proc/mounts"); (l = next_line(l)); ) {
+			column(l, 1, row);
+			if (strcmp(row, "on")) continue;
+			column(l, 2, where);
+			column(l, 5, total);
+			column(l, 7, left);
+			snprintf(text, sizeof(text), "%s with %s of %s KB free", where, left, total);
+			n = more_of(out, size, n, text);
+		}
+		if (!n) snprintf(out, size, "none");
+	} else if (IS("neighbours")) {
+		size_t n = 0;
+		char ip[24], mac[24], text[60];
+		for (const char *l = read_proc("/proc/arp"); (l = next_line(l)); ) {
+			column(l, 0, ip);
+			column(l, 1, mac);
+			if (ip[0] < '1' || ip[0] > '9') continue;
+			snprintf(text, sizeof(text), "%s (%s)", ip, mac);
+			n = more_of(out, size, n, text);
+		}
+		if (!n) snprintf(out, size, "none");
+	} else if (IS("connections")) {
+		size_t n = 0;
+		char state[24], port[24], peer[24], text[60];
+		for (const char *l = read_proc("/proc/tcp"); (l = next_line(l)); ) {
+			column(l, 0, state);
+			column(l, 1, port);
+			column(l, 2, peer);
+			if (strcmp(state, "ESTABLISHED")) continue;
+			snprintf(text, sizeof(text), "%s to port %s here", peer, port);
+			n = more_of(out, size, n, text);
+		}
+		if (!n) snprintf(out, size, "none");
 	} else if (IS("drivers")) {
 		/* The registry comes first in the file, one name per line. */
 		int n = 0;

@@ -1,7 +1,7 @@
 ifconfig, dhcpagent - show the network status and set addresses
 
-ifconfig shows the status of the network: which interfaces there are, whether
-each one is up, and its IP address and netmask.
+The network is $network. ifconfig shows the status of the network: which interfaces
+there are, whether each one is up, and its IP address and netmask.
 
 Your IP address is $ip. The router gives it out by DHCP when the system
 starts.

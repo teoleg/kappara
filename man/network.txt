@@ -1,6 +1,9 @@
 network - how the network is built
 
-The network is kappara's own TCP/IP stack, IP version 4 only, no IPv6. TCP,
+The network is $network. Neighbours on the local network: $neighbours. Open ports:
+$ports. Connections: $connections.
+
+The network stack is kappara's own TCP/IP stack, IP version 4 only, no IPv6. TCP,
 UDP, ICMP and ARP are STREAMS modules.
 
 There is no wifi here. The network card is a virtual one, eth0, and the app

@@ -18,56 +18,53 @@ on it and knows it](#ai-inside-the-operating-system).  It runs
 
 ## AI inside the operating system
 
-A neural network is built into the kernel image and runs on kappara itself: no
-cloud, no API key, no network, no GPU and no AI library.  It works on an iPhone too, inside
-an emulator without a just-in-time compiler.
+kappara has **one language model**, SmolLM2 with 1.7 billion weights.  It runs on the
+device itself: no cloud, no API key, no network, no GPU and no AI library, on an iPhone too.
 
 **Ask the system about itself.**  `tellme` answers from the manual with live numbers, from
 the documents, from the comments in kappara's own source, and from `/proc`:
 
 ```
-kappara:/# tellme how much memory is free
-You have 203 MB of memory (RAM) free. That is what is left of 256 MB in total. ...
-(man memory)
+kappara:/# tellme how do i leave vi
+To leave vi, press Esc and type :wq and Enter.
+...
+(man vi)
 
 kappara:/# teach what do zebras like = Zebras like jazz.
 kappara:/# tellme which music do zebras enjoy
 Zebras like jazz.
 ```
 
-| | |
-|---|---|
-| Model | [all-MiniLM-L6-v2](models/minilm/README.md), made by the sentence-transformers project |
-| What it does | turns a text into 384 numbers that stand for its meaning |
-| Size | 22 million weights, 22 MB |
-| Trained on | a billion pairs of English sentences |
-| Code | `cmd/tellme.c`, `cmd/meaning.h`, `cmd/maths.h` |
+It works in two steps, and only the second one writes:
 
-**A model with 1.7 billion weights runs on it too.**  The version for the phone
-([`docs/PHONE.md`](docs/PHONE.md)) has [SmolLM2-1.7B](models/smollm2/README.md) at 4 bits per weight,
-0.9 GB that programs map through `/dev/model`.  It answers in its own words, from the
-paragraph of the manual that the small model found, and each sentence is checked against that before it is shown
-(`cmd/bigmodel.h`, `cmd/wording.h`).
+| | 1. Find the text | 2. Answer |
+|---|---|---|
+| Who | a search index, made with the small neural network [all-MiniLM-L6-v2](models/minilm/README.md) | the language model, [SmolLM2-1.7B](models/smollm2/README.md) |
+| What it does | compares the meaning of the question with that of about 3100 passages | answers from the passage, in its own words |
+| Can it write? | no, it only turns a text into 384 numbers | yes; each sentence is checked against the passage before it is shown |
+| Size | 22 MB, in every kernel | 0.9 GB, 4 bits per weight, in the versions for the iPhone |
+| Code | `cmd/meaning.h`, `cmd/maths.h` | `cmd/bigmodel.h`, `cmd/wording.h`, `/dev/model` |
+
+Without the language model, as after a plain `make`, `tellme` shows the passage as it is.
 
 How it works:
 
-- **It cannot make up an answer.**  Without the big model `tellme` does not write text.  It compares the meaning of the
-  question with that of about 3100 passages and shows the closest one and where it
-  is from.  It can pick the wrong one, and says so when nothing is close.
+- **It does not answer from memory.**  Without a passage that fits there is no answer, and the
+  passage and where it is from follow the answer.  The search can pick the wrong one, and says
+  so when nothing is close.
 - **Nobody lists questions.**  Every build collects the documents and the source comments and
   works out what each passage means.  A better comment in the source is a better answer.
 - **It learns from you.**  `teach` adds an answer, which also serves other questions that
   mean the same.
-- **It is written from scratch in C**: about 500 lines for the network (`cmd/meaning.h`,
-  `cmd/maths.h`).  Each weight takes 1 byte instead of 4, and the innermost
-  loop does up to 256 multiply-adds per instruction with SVE, 16 with NEON SDOT, or fewer
-  on CPUs without either.
+- **It is written from scratch in C**: about 500 lines for the search and 1100 for the language
+  model.  The innermost loops use the vector instructions of the CPU: SVE, or NEON as on the
+  iPhone's chip.
 - **It is an ordinary program.**  It runs in user mode, and the kernel gives it what it
   needs: files mapped into memory, and floating point registers that are saved only for
   threads that use them ([ADR-0002](docs/adr/0002-fp-state-allocated-on-first-use.md),
   [ADR-0004](docs/adr/0004-sve-state-allocated-on-first-use.md)).
 
-It is a small model, and it shows: of 62 test questions about the source code, 32 got the
+The search is not perfect: of 62 test questions about the source code, 32 got the
 right text.  The numbers, what was tried and how to teach it are in
 [`docs/TELLME.md`](docs/TELLME.md).
 

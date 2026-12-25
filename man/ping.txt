@@ -1,4 +1,4 @@
 ping - test whether the network or another machine answers
 
-ping tests if the internet works and if another machine can be reached: ping
-google.com. It shows how long each answer took.
+The network is $network. ping tests if you are online, if the internet works and if
+another machine can be reached: ping google.com. It shows how long each answer took.

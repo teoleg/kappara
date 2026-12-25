@@ -1,5 +1,4 @@
 netstat - show network connections and open ports
 
-netstat shows the network connections and who is connected to this machine.
-
-Ports that are open and wait for connections: $ports.
+Connected to this machine at the moment: $connections. netstat shows the network
+connections and who is connected. Ports that are open and wait for connections: $ports.

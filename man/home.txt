@@ -6,4 +6,4 @@ On the phone /home is on a disk, so files are saved and kept when the machine is
 switched off or restarted. A new version of the kappara app keeps them too. In UTM
 a new version comes with a new, empty disk.
 
-mount shows how much space is left in /home. It holds 2 MB.
+Space left on the disks: $disks. Your files are in /home. mount shows it too.

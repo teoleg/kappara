@@ -1,0 +1,9 @@
+status - what the system is doing now
+
+This is the state of the system now. It has been running for $uptime. The network is
+$network. $free_mb MB of $total_mb MB of memory are free. Besides tellme, $busy of $cores
+CPU cores are busy. Disks: $disks. Programs running in the background: $programs.
+Connections: $connections.
+
+For more about one of these, ask for it, or look at the lists that ifconfig, netstat,
+ps and mount print.

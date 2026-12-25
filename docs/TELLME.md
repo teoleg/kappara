@@ -26,10 +26,11 @@ Nobody writes down questions.  `tellme` searches what is there anyway:
   in the source, which say how it is made,
 - `/proc`, which shows its state now.
 
-A language model that already knows English finds the text closest in meaning to the
-question, and `tellme` shows it and where it is from.
+A search index that already knows English finds the text closest in meaning to the
+question, and `tellme` shows it and where it is from.  It cannot write; in the documents it is
+also called the small model.
 
-On the phone [a second, big model](#the-big-model) answers the question from that
+On the phone [the language model](#the-big-model) then answers the question from that
 text.
 
 ```
@@ -78,8 +79,14 @@ tables.
 - One thing per paragraph.  A long one about several things is close to none.
 - Put the most important sentence first, and write as you would say it.  `tellme` may start
   with another sentence, so do not begin one with "After that".
-- `tellme` fills in `$free_mb`, `$ip`, `$uptime`, `$threads`, `$cores`, `$ports`,
-  `$version`, `$drivers` and `$total_mb`.
+- A page about something that has a state now begins with that state, not with the command that
+  shows it: "The network is $network. ifconfig shows ...".  Who asks how the network is wants to
+  know that, and not what to type.
+- `tellme` fills in the live values: `$network` (up, with which address), `$ip`, `$ports`,
+  `$connections`, `$neighbours`, `$programs` (those in the background), `$threads`, `$busy` (cores,
+  without `tellme` itself), `$cores`, `$disks` (with the free space), `$free_mb`, `$total_mb`,
+  `$uptime`, `$drivers` and `$version`.  `value()` in `cmd/tellme.c` reads them from `/proc`.  The language model
+  does not reword a paragraph with a live value, so the numbers are exact.
 - After a line `How it works`, on its own between empty lines, explain what happens inside.
   Say it in plain words, in the order in which it happens, and check it against the source.
 - A last line `? word word` limits the paragraph to questions that have one of those
@@ -207,7 +214,7 @@ alone it would make things up.  Therefore:
 - **Live numbers are shown as the page has them.**  Asked how much memory is left, it once took the
   total.  A paragraph with `$free_mb` or another live value is short anyway.
 
-**Why there are two.**  The big model is worse at finding the text.  With 216 questions about
+**Why it does not search as well.**  The big model is worse at finding the text.  With 216 questions about
 commands the small one has the right page first 168 times, and the big one, used the same way, 120
 times at best.  When the small one is not sure, the big one does not pick a better page out
 of its first three either, and takes minutes.  It is the small one that keeps `tellme` honest, for 22 MB.

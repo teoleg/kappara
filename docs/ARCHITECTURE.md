@@ -38,6 +38,26 @@ order, so each section assumes only the layers above it.
                 +-----------------------------------------+
 ```
 
+## Where the ideas come from
+
+SVR4's way first, and another one only when SVR4's is more complicated and brings too little.
+`man compare` has the same in more words, for `tellme`.
+
+| Part | kappara | From | Others |
+|---|---|---|---|
+| Network, terminals | STREAMS modules that pass messages; TPI and DLPI | SVR4 | Linux, BSD: sockets and direct calls.  Solaris 10 joined TCP and IP |
+| Setting up the network | `dhcpagent` over the raw card, then plumbing | Solaris | Linux: a program too, with packet sockets |
+| Devices | `cdevsw[major]`, clone devices | SVR4 | Linux: `file_operations` for each device |
+| Scheduler | 64 priorities, two classes, one queue | SVR4 | Solaris: a queue per CPU.  Linux: a fair share of the time |
+| CPUs in the kernel | the first only (ADR-0006) | the first Unix systems with two CPUs | Linux, Solaris: all, with many locks |
+| Files | inodes that live like vnodes, and a cache of names | SVR4, BSD | Linux: inodes and dentries |
+| Disk | buffer cache, `bread`/`bwrite`, written at once | Unix, SVR4 | Linux, Solaris: page cache, written later |
+| Small pieces of memory | slab, eight sizes | Solaris | Linux: slab too |
+| `fork`, memory | copies all; no swap | Unix before copy-on-write | nearly all: copy-on-write, swap |
+| Signals | reliable, `sigaction` | BSD, POSIX | the same |
+| `/proc` | text, each file a STREAMS device | the text from Linux | Linux: a file system with a directory per process |
+| Programs | ELF, and some system calls of Linux (`INDIE.md`) | SVR4, Linux | FreeBSD: Linux emulation too |
+
 ## Boot
 
 `uts/virt/boot.S` holds two entry points, because the same `kernel.img`
@@ -111,12 +131,12 @@ no metadata table.
 
 Pages that were never used are not on the list.  `fresh[]` has the start and end of each
 range, and alloc takes the next page from there when the list is empty.  So free memory is not
-touched, and the host of a virtual machine does not have to provide it: with the big
+touched, and the host of a virtual machine does not have to provide it: with the language
 model that saves a phone about 400 MB.
 
 `pmm_init(start, end)` is told two boundaries:
 - `start` = `__kernel_end` (linker symbol, page-aligned past BSS)
-- `end` = where the RAM ends, or the big model starts
+- `end` = where the RAM ends, or the language model starts
 
 `fdt_ram_end()` (`uts/virt/fdt.c`) reads the end from the device tree, `PLAT_RAM_END` (256 MB
 from `0x40000000`) if there is none.  The tree is where `x0` points at the start, or at
@@ -124,7 +144,8 @@ from `0x40000000`) if there is none.  The tree is where `x0` points at the start
 the kernel, which is why the kernel is linked at `0x40200000`.  `ram_bytes` keeps the size
 for `/proc/meminfo`.
 
-**The big model** (`uts/os/io/modeldev.c`, ADR-0005) is loaded by QEMU at `0x60000000`, as a
+**The language model** (`uts/os/io/modeldev.c`, ADR-0005; there is only one, the 22 MB in
+`/usr/share/minilm` are the search index of `tellme` and write nothing) is loaded by QEMU at `0x60000000`, as a
 second segment of the kernel file.  `model_find` knows it by a header with a magic number, the size
 and a checksum of the header, and then everything from there on is kept from pmm.  Without
 the header there is no model and pmm gets all memory below 2 GB.
@@ -289,7 +310,7 @@ Where the programs come from:
 |------|---------|----------|
 | `/usr/bin` | kfs on `ramdisk0`, filled at boot from `uts/aarch64/usrblobs.S` | the `cmd/*` programs |
 | `/bin` | blobs in the kernel image | `hello`, and `tellme`, `teach` and `man` (one program with three names) |
-| `/usr/share/minilm` | blob | the model weights, 22 MB |
+| `/usr/share/minilm` | blob | the search index of `tellme`, 22 MB |
 | `/usr/share/man` | blob | the manual pages, documents and source comments, packed (`docs/TELLME.md`) |
 | `/lib`, `/etc` | blobs | shared libraries; `motd` and `readme` |
 

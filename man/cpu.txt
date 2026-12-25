@@ -1,6 +1,7 @@
 cpu - the processor
 
-cat /proc/cpuload shows how busy the CPU is and what each core is doing.
+Besides tellme, $busy of the $cores CPU cores are busy now. cat /proc/cpuload shows how
+busy the CPU is and what each core is doing.
 
 The number of CPU cores in use is $cores.
 

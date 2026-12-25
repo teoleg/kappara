@@ -707,6 +707,7 @@ tellme is there swap
 tellme how your network is working
 tellme how many processes now running
 tellme fix nginx 502 error
+tellme what is the state of the system
 tellme what is the mtu
 tellme what is the congestion window
 tellme what is the round trip time
@@ -729,6 +730,8 @@ ls | more
 halt
 endef
 define TELLME_EXPECT
+This is the state of the system now. It has been running for
+The network is not ready, because it has no IP address yet.
 ifconfig shows the status of the network
 (reading schules as schedules)
 The scheduler is preemptive
@@ -736,7 +739,7 @@ I am tellme, the built-in help of kappara.
 MB of memory (RAM) free
 There is no swap. Memory is handed out
 TCP makes sure that no data gets lost.
- threads are running now. ps lists
+ threads are running now, with the shells
 I do not know that. I only know about this system.
 MTU is the biggest chunk of data
 This is congestion control.

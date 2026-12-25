@@ -1,4 +1,4 @@
 arp - the other machines on the local network
 
-cat /proc/arp shows the neighbours on the local network, with the hardware
-(MAC) address of each.
+Neighbours on the local network that this machine knows: $neighbours. cat /proc/arp
+shows them, with the hardware (MAC) address of each.
