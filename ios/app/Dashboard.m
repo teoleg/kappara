@@ -4,12 +4,15 @@
 #import "Dashboard.h"
 #import "Charts.h"
 
+/* One line, smaller letters if it must be.  A label with several lines wants another width after each
+ * change of its width, and two of them beside each other may never agree. */
 static UILabel *label(CGFloat size, UIFontWeight weight, UIColor *colour)
 {
 	UILabel *l = [UILabel new];
 	l.font = [UIFont monospacedDigitSystemFontOfSize:size weight:weight];
 	l.textColor = colour;
-	l.numberOfLines = 0;
+	l.adjustsFontSizeToFitWidth = YES;
+	l.minimumScaleFactor = 0.6;
 	return l;
 }
 
@@ -150,6 +153,8 @@ static UIView *tile(NSString *what, UILabel *value)
 	speeds.distribution = UIStackViewDistributionFillEqually;
 	_speeds = speeds;
 	_modelText = label(13, UIFontWeightRegular, quiet_colour());
+	_modelText.adjustsFontSizeToFitWidth = NO;
+	_modelText.numberOfLines = 0;		/* it has the whole width of the card */
 	_fetch = [self button:@"" does:@selector(fetchPressed) colour:text_colour()];
 	return card(@[line(title(@"Language model"), _modelState), _speeds, _modelText, _fetch]);
 }
@@ -217,7 +222,8 @@ static UIView *tile(NSString *what, UILabel *value)
 	UILayoutGuide *safe = self.view.safeAreaLayoutGuide, *inside = scroll.contentLayoutGuide;
 	NSLayoutConstraint *wide = [all.widthAnchor constraintEqualToAnchor:safe.widthAnchor
 	                                                           constant:-32];
-	wide.priority = UILayoutPriorityDefaultHigh;	/* a phone held sideways: not all of it */
+	/* A phone held sideways: not all of it.  But nothing else may make it narrower. */
+	wide.priority = UILayoutPriorityRequired - 1;
 	[NSLayoutConstraint activateConstraints:@[
 		[scroll.topAnchor constraintEqualToAnchor:self.view.topAnchor],
 		[scroll.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
