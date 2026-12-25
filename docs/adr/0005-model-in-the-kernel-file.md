@@ -1,7 +1,7 @@
 ---
 id: ADR-0005
 title: A big model comes in the kernel file, and programs map it through /dev/model
-status: proposed
+status: accepted
 date: 2026-12-25
 paths:
   - "tools/make-utm.py"
