@@ -54,7 +54,7 @@ static uint32_t crc32(const uint8_t *p, size_t n)
 uintptr_t model_find(uintptr_t ram_end)
 {
 	const struct model_header *h = (const void *)MODEL_BASE;
-	static const char magic[8] = "KAPMODEL";
+	static const char magic[] = "KAPMODEL";
 	if (ram_end < MODEL_BASE + sizeof(*h)) return ram_end;
 	for (int i = 0; i < 8; i++)
 		if (h->magic[i] != magic[i]) return ram_end;
