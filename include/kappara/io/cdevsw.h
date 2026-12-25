@@ -85,6 +85,8 @@ typedef uint32_t dev_t;
 					 * minor on the target.  /dev/tcp etc.
 					 * are clone nodes. */
 
+#define CDEV_MAJ_MODEL		31	/* /dev/model -- weights to be mapped  */
+
 #define CDEV_MAX		32
 
 #define CDEV_OPEN_EXCL	0x1	/* every open builds a fresh stream even
@@ -96,6 +98,11 @@ struct cdev_entry {
 	struct streamtab   *streamtab;	/* STREAMS driver entry points  */
 	unsigned            flags;	/* CDEV_OPEN_EXCL */
 	uint64_t            minors;	/* clone-minor bitmap (64 per major) */
+	/* SVR4's d_mmap: the physical address of the 2 MB of the device that
+	 * start at `off`, or -1 past its end.  NULL: cannot be mapped.  SVR4
+	 * asks for one page at a time, at each fault; ours are mapped at
+	 * once, so larger pieces do. */
+	int64_t           (*d_mmap)(dev_t dev, uint64_t off);
 };
 
 /* Install `st` at cdevsw[major].  Returns 0 on success, -1 if the
@@ -110,6 +117,7 @@ int                cdev_register(unsigned major, const char *name,
  * path to find the streamtab for a chrdev inode. */
 struct cdev_entry *cdev_lookup(unsigned major);
 void cdev_set_flags(unsigned major, unsigned flags);
+void cdev_set_mmap(unsigned major, int64_t (*d_mmap)(dev_t dev, uint64_t off));
 /* Clone-minor allocation: framework-side (SVR4 lets the driver pick
  * in its qopen; centralizing it here is the documented divergence
  * that keeps qi_qopen a one-arg function). */

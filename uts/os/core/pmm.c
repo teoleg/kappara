@@ -72,6 +72,7 @@
 #include "kappara/core/printk.h"
 #include "kappara/core/spinlock.h"
 
+uintptr_t        ram_bytes;
 static uintptr_t freelist;
 static size_t    free_count;
 

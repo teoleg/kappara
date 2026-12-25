@@ -67,7 +67,8 @@ switched off until `kmain` asks for them; see [SMP](#smp).
    M+C+I in SCTLR.
 3. `acpi_init`, `pcie_init` — read the ACPI tables and list PCIe devices.
    Both do nothing on `-kernel`, where there is no ACPI.
-4. `pmm_init` — put `[__kernel_end, PLAT_RAM_END)` on the page freelist.
+4. `model_find(fdt_ram_end())`, then `pmm_init` — put the memory between `__kernel_end`
+   and the end, or the model, on the page freelist.
 5. `kmem_init` — build the eight size-cache slabs.
 6. `gic_dist_init` — before `user_init`, which remaps a 2 MB window that
    may hold the interrupt controller on Graviton.
@@ -109,7 +110,18 @@ no metadata table.
 
 `pmm_init(start, end)` is told two boundaries:
 - `start` = `__kernel_end` (linker symbol, page-aligned past BSS)
-- `end` = `PLAT_RAM_END` (256 MB of RAM starting at `0x40000000`)
+- `end` = where the RAM ends, or the big model starts
+
+`fdt_ram_end()` (`uts/virt/fdt.c`) reads the end from the device tree, `PLAT_RAM_END` (256 MB
+from `0x40000000`) if there is none.  The tree is where `x0` points at the start, or at
+`0x40000000`, where QEMU puts it for an ELF kernel.  It does that only when there is a gap of 1 MB before
+the kernel, which is why the kernel is linked at `0x40200000`.  `ram_bytes` keeps the size
+for `/proc/meminfo`.
+
+**The big model** (`uts/os/io/modeldev.c`, ADR-0005) is loaded by QEMU at `0x60000000`, as a
+second segment of the kernel file.  `model_find` knows it by a header with a magic number, the size
+and a checksum of the header, and then everything from there on is kept from pmm.  Without
+the header there is no model and pmm gets all memory below 2 GB.
 
 The user windows need no holes in this range: their virtual addresses are
 all below 1 GB, where `virt` has no RAM.  `pmm_add_range(start, end)` can
@@ -182,6 +194,7 @@ VA              Size    Purpose
 0x21200000      4 MB    exec heap          (EXEC_HEAP_VA)
                         Grows up, controlled by SYS_brk
 0x22000000    128 MB    anonymous mmap     (ANON_VA, INDIE.md stage 3)
+0x2000000000  up to 1 GB  /dev/model, read-only  (MODEL_VA, ADR-0005)
                         `tellme` keeps its model here
 0x30000000      1 MB    ld-kappara.so      (LD_VA, ET_EXEC loader,
                         DYNAMIC.md stage 5 -- only mapped for ET_DYN apps)
@@ -221,6 +234,7 @@ pages.
    ```
    [auxv AT_NULL    ]   16 bytes
    [auxv AT_HWCAP=16]   16 bytes (CPU features user code may use)
+   [auxv AT_HWCAP2=26]  16 bytes (more of them: SVE2, SVE I8MM)
    [auxv AT_ENTRY=9 ]   16 bytes (a_val = app's e_entry + load_base)
    [auxv LIBC_BASE  ]   16 bytes (0x101, AT_KAPPARA_LIBC_BASE)
    [auxv APP_BASE   ]   16 bytes (0x100, AT_KAPPARA_APP_BASE)
@@ -544,6 +558,13 @@ a `dev_t` (encoded `(major<<24)|minor`); `vfs_lookup` + open uses
 MAJOR(rdev) to find the streamtab and build a stream around it.  No
 Linux-style "f_ops on every inode" — drivers live in cdevsw, not on
 the inode.
+
+**Mapping a device.**  A driver can have SVR4's `d_mmap(dev, offset)`, set with `cdev_set_mmap`,
+which returns the physical address behind an offset or -1.  `mmap` on such a device maps that
+memory itself: nothing is copied, `fork` shares it, and `exit` frees only the page tables.  So
+far only `/dev/model` has it.  It is read-only in the page tables, in 2 MB blocks, at `MODEL_VA`,
+and `mmap` refuses `PROT_WRITE` and lengths past the end.  A system call does not
+take pointers into it: a program copies what it wants to `write`.
 
 ### Clone devices (clone(7))
 

@@ -34,6 +34,7 @@
 #include "kappara/arch/pcie.h"
 #include "kappara/fs/kfs.h"
 #include "kappara/io/cdevsw.h"
+#include "kappara/io/modeldev.h"
 #include "kappara/core/ftrace.h"
 #include "kappara/core/kmem.h"
 #include "kappara/net/arp.h"
@@ -214,13 +215,21 @@ static int proc_mem_qopen(queue_t *q)
 	    "called 'pages'.  'free' pages are unused and available.\n"
 	    "The 'slab' numbers track a finer allocator the kernel uses\n"
 	    "for many small objects so it doesn't waste a whole page on\n"
-	    "each.  Watch these across a workload to spot memory leaks.");
+	    "each.  Watch these across a workload to spot memory leaks.\n"
+	    "'model' is a language model that all programs share through\n"
+	    "/dev/model; 0 means this version comes without one.");
 
+	pb_str(&mem_pb, "ram_total_KiB:   ");
+	pb_pad_dec(&mem_pb, ram_bytes / 1024, 8); pb_putc(&mem_pb, '\n');
 	size_t free_pages = pmm_free_count();
 	pb_str(&mem_pb, "pmm_free_pages:  ");
 	pb_pad_dec(&mem_pb, free_pages, 8); pb_putc(&mem_pb, '\n');
 	pb_str(&mem_pb, "pmm_free_KiB:    ");
 	pb_pad_dec(&mem_pb, free_pages * 4, 8); pb_putc(&mem_pb, '\n');
+
+	/* A language model is outside of what pmm counts. */
+	pb_str(&mem_pb, "model_KiB:       ");
+	pb_pad_dec(&mem_pb, model_bytes() / 1024, 8); pb_putc(&mem_pb, '\n');
 
 	unsigned nc = kmem_num_size_caches();
 	unsigned long total_free = 0, total_used = 0, total_bytes = 0;

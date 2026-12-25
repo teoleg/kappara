@@ -25,6 +25,7 @@ ARCH_OBJS   := \
     $(BUILD)/uts/virt/timer.o \
     $(BUILD)/uts/virt/ipi.o \
     $(BUILD)/uts/virt/psci.o \
+    $(BUILD)/uts/virt/fdt.o \
     $(BUILD)/uts/virt/gic.o \
     $(BUILD)/uts/virt/framebuffer.o \
     $(BUILD)/uts/virt/fbcon.o \
@@ -64,6 +65,7 @@ KERNEL_OBJS := \
     $(BUILD)/uts/os/io/bdevsw.o \
     $(BUILD)/uts/os/io/buf.o \
     $(BUILD)/uts/os/io/bram.o \
+    $(BUILD)/uts/os/io/modeldev.o \
     $(BUILD)/uts/os/io/stream_head.o \
     $(BUILD)/uts/os/io/vt.o \
     $(BUILD)/uts/os/io/ldterm.o \
@@ -299,7 +301,7 @@ phone-run: $(UTM_ZIP)
 # Use this when you want to drive the shell over telnet -- the kernel
 # splash + boot trace go to /tmp/kappara-virt.log instead of stdout,
 # and stdin/stdout belong to the telnet session on tty4.
-.PHONY: run-telnet run-ftp smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-tellme smoke-disk test
+.PHONY: run-telnet run-ftp smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-tellme smoke-disk smoke-model test
 run-telnet: $(KERNEL)
 	@command -v nc >/dev/null 2>&1 || { \
 		echo "run-telnet: need 'nc' on PATH (apt install netcat-openbsd)"; \
@@ -630,9 +632,23 @@ smoke-tellme: $(KERNEL)
 	 done; \
 	 echo "==> smoke-tellme PASS"
 
+# /dev/model with a file that only has the right start.  
+smoke-model: $(KERNEL) tools/join-model.py
+	@echo "==> /dev/model: map, share, refuse writes, give the memory back"; \
+	 TMPDIR=$$(mktemp -d); trap "rm -rf $$TMPDIR" EXIT; \
+	 python3 tools/join-model.py $(KERNEL) test:5 $$TMPDIR/k.elf; \
+	 ( sleep 4; echo "test model"; sleep 4; echo "test model"; sleep 4; \
+	   echo "cat /proc/meminfo"; sleep 1 ) \
+	   | timeout 30 $(QEMU) -M virt,gic-version=3 -cpu cortex-a72 -nographic -m 640 \
+	     -nic none -kernel $$TMPDIR/k.elf > $$TMPDIR/out 2>&1; \
+	 [ $$(grep -ac '^model: PASS (5 MB' $$TMPDIR/out) = 2 ] \
+	     && grep -aq 'model_KiB: *5120' $$TMPDIR/out \
+	     || { echo "smoke-model: failed"; tail -30 $$TMPDIR/out; exit 1; }; \
+	 echo "==> smoke-model PASS"
+
 # Unified test runner.  Runs every smoke target in sequence + cmd/test
 # all under QEMU.  This is the canonical "is HEAD healthy?" check.
-test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-tellme smoke-disk
+test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-tellme smoke-disk smoke-model
 	@TMPDIR=$$(mktemp -d); \
 	 trap "rm -rf $$TMPDIR" EXIT; \
 	 printf '#!/bin/sh\nsleep 5\necho "test all"\nsleep 14\n' \
@@ -647,8 +663,8 @@ test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-tellme sm
 	 wait; \
 	 for cpu in default max; do \
 	     grep -aE '^test:' $$TMPDIR/$$cpu | tail -1; \
-	     grep -aq 'test: 19 passed, 0 failed' $$TMPDIR/$$cpu \
-	         || { echo "test: cmd/test all did not pass 19/19 ($$cpu)"; \
+	     grep -aq 'test: 20 passed, 0 failed' $$TMPDIR/$$cpu \
+	         || { echo "test: cmd/test all did not pass 20/20 ($$cpu)"; \
 	              tail -20 $$TMPDIR/$$cpu; exit 1; }; \
 	 done; \
 	 echo "==> ALL TESTS PASS"

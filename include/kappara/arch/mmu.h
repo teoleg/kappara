@@ -71,6 +71,13 @@ void    *mmu_vmap_user_va_to_kva (const struct vm_map *vm, unsigned long va);
 /* Remove a 4 KB user page mapping and pmm_free the backing page.
  * Returns the freed PA, or 0 if unmapped. */
 unsigned long mmu_vmap_unmap_user_4k(struct vm_map *vm, unsigned long va);
+
+/* Memory of a device, for user programs to read: 2 MB at a time, at addresses
+ * from 2 GB to 512 GB.  Nobody can write or execute it, and it stays when the
+ * process ends; only the tables are freed.  Both return -1 without memory for
+ * a table.  mmu_vmap_share_ro gives a child what its parent has. */
+int mmu_vmap_map_ro_2mb(struct vm_map *vm, unsigned long va, unsigned long pa);
+int mmu_vmap_share_ro(struct vm_map *child, const struct vm_map *parent);
 #endif
 
 #endif

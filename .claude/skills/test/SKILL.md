@@ -9,7 +9,7 @@ Single-arch test rig.  `make` produces `build/kernel.img`; that
 image boots in QEMU `virt` and on an iPhone in UTM (docs/PHONE.md).  Boot to prompt is ~3s in QEMU TCG.
 
 For the canonical "is HEAD healthy?" check, prefer `make test` --
-it runs all seven smoke targets plus `cmd/test all` 19/19 and
+it runs all eight smoke targets plus `cmd/test all` 20/20 and
 reports a single "ALL TESTS PASS" line.  Use this skill when you
 want to drive specific commands into the shell or inspect a
 particular boot transcript.

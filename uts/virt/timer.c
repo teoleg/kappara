@@ -50,6 +50,9 @@ void timer_init_this_cpu(void)
 	 * banked per-CPU but the enable register lives in the
 	 * distributor's GICD_ISENABLER0 with a per-CPU view; writing
 	 * to it from each CPU is the canonical sequence. */
+	/* CNTKCTL_EL1: programs may read the virtual counter and its frequency,
+	 * so that they can tell the time without a system call. */
+	__asm__ volatile ("msr cntkctl_el1, %0; isb" :: "r"(2UL));
 	gic_cpu_init();
 	gic_enable_irq(PLAT_TIMER_PPI);
 	gic_enable_irq(PLAT_IPI_SGI);

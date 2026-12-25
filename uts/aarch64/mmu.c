@@ -151,6 +151,7 @@
 #define D_ATTRIDX(n)		(((uint64_t)(n) & 0x7) << 2)
 #define D_AP_RW_EL1		(0UL << 6)	/* AP[2:1]=00: RW EL1, no EL0 */
 #define D_AP_RW_EL0		(1UL << 6)	/* AP[2:1]=01: RW EL1+EL0    */
+#define D_AP_RO			(3UL << 6)	/* AP[2:1]=11: read-only EL1+EL0 */
 #define D_SH_INNER		(3UL << 8)
 #define D_SH_NONE		(0UL << 8)
 #define D_AF			(1UL << 10)
@@ -537,6 +538,50 @@ int mmu_vmap_create(struct vm_map *vm)
 	return 0;
 }
 
+/* Mask of PA bits in a descriptor: bits 12..47 (4 KB-aligned, 48-bit PA). */
+#define D_PA_MASK	0x0000fffffffff000UL
+
+/* Is this entry i of a process's L1 a table that mmu_vmap_map_ro_2mb made?
+ * All others were copied from the boot table. */
+static int is_own_table(uint64_t e, int i)
+{
+	return (e & (D_VALID | D_TABLE)) == (D_VALID | D_TABLE) && e != l1_table[i];
+}
+
+int mmu_vmap_map_ro_2mb(struct vm_map *vm, uint64_t va, uint64_t pa)
+{
+	uint64_t *l1 = (uint64_t *)(uintptr_t)vm->l1_phys;
+	unsigned i = (unsigned)(va >> BLOCK_1G_SHIFT);
+	if (i < 2 || i >= ENTRIES_PER_TABLE) return -1;
+	if (!is_own_table(l1[i], (int)i)) {
+		if (l1[i] & D_VALID) return -1;		/* the kernel uses it */
+		void *l2 = pmm_alloc();
+		if (!l2) return -1;
+		l1[i] = (uint64_t)(uintptr_t)l2 | D_VALID | D_TABLE;
+	}
+	uint64_t *l2 = (uint64_t *)(uintptr_t)(l1[i] & D_PA_MASK);
+	l2[(va >> BLOCK_2M_SHIFT) & (ENTRIES_PER_TABLE - 1)] =
+		pa | D_VALID | D_ATTRIDX(ATTR_NORMAL_IDX) |
+		D_AP_RO | D_SH_INNER | D_AF | D_PXN | D_UXN;
+	__asm__ volatile ("dsb ishst\nisb" ::: "memory");
+	return 0;
+}
+
+int mmu_vmap_share_ro(struct vm_map *child, const struct vm_map *parent)
+{
+	uint64_t *to = (uint64_t *)(uintptr_t)child->l1_phys;
+	const uint64_t *from = (const uint64_t *)(uintptr_t)parent->l1_phys;
+	for (int i = 2; i < ENTRIES_PER_TABLE; i++) {
+		if (!is_own_table(from[i], i)) continue;
+		uint64_t *l2 = pmm_alloc();
+		if (!l2) return -1;
+		const uint64_t *old = (const uint64_t *)(uintptr_t)(from[i] & D_PA_MASK);
+		for (int j = 0; j < ENTRIES_PER_TABLE; j++) l2[j] = old[j];
+		to[i] = (uint64_t)(uintptr_t)l2 | D_VALID | D_TABLE;
+	}
+	return 0;
+}
+
 /* Defined further down with the rest of the 4 KB-mapping code. */
 static void vmap_free_user_l3s(uint64_t *l2);
 
@@ -547,6 +592,12 @@ void mmu_vmap_destroy(struct vm_map *vm)
 		/* Walk L2 for user L3 tables; free user pages + the L3
 		 * itself.  Kernel BLOCK entries are skipped (D_TABLE off). */
 		vmap_free_user_l3s((uint64_t *)(uintptr_t)vm->l2_phys);
+	}
+	if (vm->l1_phys) {
+		uint64_t *l1 = (uint64_t *)(uintptr_t)vm->l1_phys;
+		for (int i = 2; i < ENTRIES_PER_TABLE; i++)
+			if (is_own_table(l1[i], i))
+				pmm_free((void *)(uintptr_t)(l1[i] & D_PA_MASK));
 	}
 	if (vm->l0_phys) pmm_free((void *)(uintptr_t)vm->l0_phys);
 	if (vm->l1_phys) pmm_free((void *)(uintptr_t)vm->l1_phys);
@@ -568,9 +619,6 @@ void mmu_vmap_map_user_2mb(struct vm_map *vm, uint64_t va, uint64_t pa)
 }
 
 /* ---- R6: 4 KB user page mappings via L3 tables -------------------- */
-
-/* Mask of PA bits in a descriptor: bits 12..47 (4 KB-aligned, 48-bit PA). */
-#define D_PA_MASK	0x0000fffffffff000UL
 
 /* Get or allocate the L3 table covering `va` in `vm`.  Converts the
  * L2 entry from a (possibly-stale kernel) BLOCK into a TABLE pointing

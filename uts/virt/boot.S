@@ -45,7 +45,7 @@
 _start:
 	add	x13, x18, #0x16		/* code0: "MZ\x00\x91" -- DOS magic */
 	b	.Lreal_start		/* code1: skip past header */
-	.quad	0x80000			/* text_offset = 0x80000 */
+	.quad	0x200000		/* text_offset; see linker.ld */
 	.long	_kernel_image_size_lo32	/* image_size (lo32) */
 	.long	_kernel_image_size_hi32	/* image_size (hi32) */
 	.quad	0x0A			/* flags: 4K pages, anywhere */
@@ -91,14 +91,14 @@ optional_header:
 	.long	_text_rva			/* BaseOfCode (RVA of .text) */
 
 extra_header_fields:
-	.quad	0x40080000			/* ImageBase = our linker's fixed
+	.quad	0x40200000			/* ImageBase = our linker's fixed
 						 * load address.  Combined with
 						 * RELOCS_STRIPPED above, EFI must
 						 * load us here verbatim; if firmware
 						 * insists on relocating elsewhere it
 						 * fails the load.  Works on QEMU virt
 						 * and AWS Graviton because RAM there
-						 * starts at 0x40000000 and 0x80000
+						 * starts at 0x40000000 and 0x200000
 						 * is free. */
 	.long	0x1000				/* SectionAlignment (4 KB) */
 	.long	0x0200				/* FileAlignment (512 B) */
@@ -271,6 +271,7 @@ efi_pe_entry:
 /* ---- existing -kernel boot path ---- */
 
 .Lreal_start:
+	mov	x21, x0			/* for boot_x0, once BSS is clear */
 	/* Only core 0 of cluster 0 proceeds.  Should be the only one
 	 * here on virt since secondaries are PSCI-parked, but defend
 	 * anyway -- a future -bios or fw_cfg boot might start more. */
@@ -342,6 +343,8 @@ efi_pe_entry:
 2:
 	adrp	x0, boot_el
 	str	x19, [x0, :lo12:boot_el]
+	adrp	x0, boot_x0
+	str	x21, [x0, :lo12:boot_x0]
 .Lpost_bss:
 	bl	kmain
 

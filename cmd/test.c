@@ -1415,6 +1415,85 @@ static int test_cpus(void)
 	return 0;
 }
 
+/* ---- model ------------------------------------------------------ */
+
+/* The number in a line of /proc/meminfo. */
+static long meminfo(const char *name)
+{
+	static char text[4096];
+	int fd = open("/proc/meminfo", 0), n = 0, r;
+	if (fd < 0) return -1;
+	while (n < (int)sizeof(text) - 1
+	    && (r = (int)read(fd, text + n, sizeof(text) - 1 - (size_t)n)) > 0) n += r;
+	close(fd);
+	text[n] = 0;
+	const char *p = strstr(text, name);
+	return p ? atol(p + strlen(name)) : -1;
+}
+
+/* A number from each page. */
+static uint64_t model_sum(const uint64_t *p, uint64_t bytes)
+{
+	uint64_t sum = 0;
+	for (uint64_t i = 0; i < bytes / 8; i += 512) sum = sum * 31 + p[i];
+	return sum;
+}
+
+/* /dev/model: two processes map it and read the same, a write ends the one that
+ * tries, and all of that costs no memory. */
+static int test_model(void)
+{
+	long kb = meminfo("model_KiB:");
+	int fd = open("/dev/model", 0);
+	if (kb <= 0) {
+		if (kb == 0 && fd < 0) { puts("model: PASS (this version has none)"); return 0; }
+		puts("model: FAIL /proc/meminfo and /dev/model do not agree");
+		return 1;
+	}
+	if (fd < 0) { puts("model: FAIL cannot open /dev/model"); return 1; }
+	uint64_t bytes = (uint64_t)kb * 1024;
+	if (mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) != MAP_FAILED
+	 || mmap(0, bytes + (2 << 20), PROT_READ, MAP_SHARED, fd, 0) != MAP_FAILED) {
+		puts("model: FAIL mapped for writing, or past the end");
+		return 1;
+	}
+	long before = 0;
+	uint64_t sum = 0;
+	for (int round = 0; round < 3; round++) {
+		pid_t kid = fork();
+		if (kid == 0) {
+			volatile uint64_t *p = mmap(0, bytes, PROT_READ, MAP_SHARED, fd, 0);
+			if (p == MAP_FAILED || memcmp((const void *)p, "KAPMODEL", 8)) _exit(1);
+			sum = model_sum((const void *)p, bytes);
+			pid_t grandkid = fork();
+			if (grandkid == 0) {
+				if (model_sum((const void *)p, bytes) != sum) _exit(1);
+				p[1] = 5;	/* ends it */
+				_exit(2);
+			}
+			int rc = wait((int)grandkid);
+			_exit(rc == 1 || rc == 2 || model_sum((const void *)p, bytes) != sum
+			      ? 1 : 42);
+		}
+		if (kid < 0 || wait((int)kid) != 42) {
+			puts("model: FAIL in the child or its child");
+			return 1;
+		}
+		long now = meminfo("pmm_free_KiB:");
+		if (round == 0) before = now;	/* the first round fills caches */
+		else if (now != before) {
+			printf("model: FAIL free memory was %ld KB, is %ld\n", before, now);
+			return 1;
+		}
+	}
+	/* Here as well: the same as in the child, seen through another map. */
+	const void *p = mmap(0, bytes, PROT_READ, MAP_SHARED, fd, 0);
+	if (p == MAP_FAILED) { puts("model: FAIL mmap"); return 1; }
+	printf("model: PASS (%ld MB, sum %lx)\n", kb / 1024, (unsigned long)model_sum(p, bytes));
+	close(fd);
+	return 0;
+}
+
 static const struct test_entry tests[] = {
 	{ "fork",     test_fork },
 	{ "wait",     test_wait },
@@ -1435,6 +1514,7 @@ static const struct test_entry tests[] = {
 	{ "fp",       test_fp },
 	{ "sve",      test_sve },
 	{ "cpus",     test_cpus },
+	{ "model",    test_model },
 };
 
 #define N_TESTS (sizeof(tests) / sizeof(tests[0]))

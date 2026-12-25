@@ -46,6 +46,12 @@ void cdev_set_flags(unsigned major, unsigned flags)
 		cdevsw[major].flags = flags;
 }
 
+void cdev_set_mmap(unsigned major, int64_t (*d_mmap)(dev_t dev, uint64_t off))
+{
+	if (major < CDEV_MAX)
+		cdevsw[major].d_mmap = d_mmap;
+}
+
 int cdev_minor_alloc(unsigned major)
 {
 	if (major >= CDEV_MAX) return -1;

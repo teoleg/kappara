@@ -7,10 +7,9 @@
  *   0x08000000   peripherals (GIC, PL011, virtio-mmio)
  *   0x40000000   start of usable RAM
  *
- * QEMU `-kernel` on the virt machine loads the image at 0x40080000 (=
- * RAM_BASE + 0x80000) by default, mirroring the Pi 3 convention.  That
- * gives us 512 KB of scratch below the kernel for early boot
- * structures and matches the offset hardcoded into `-bios` paths.
+ * QEMU `-kernel` loads the image at RAM_BASE + text_offset, which the header
+ * in boot.S gives as 2 MB.  The device tree of QEMU needs 1 MB, and for an ELF
+ * file QEMU puts it at the start of memory if it fits there (uts/virt/fdt.c).
  *
  * Same kallsyms-after-BSS shape as the Pi 3 linker so the two-pass
  * link works identically.
@@ -20,7 +19,7 @@ ENTRY(_start)
 
 SECTIONS
 {
-	. = 0x40080000;
+	. = 0x40200000;
 	__kernel_start = .;
 
 	.text : {

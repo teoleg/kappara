@@ -71,7 +71,7 @@ What landed:
 - `uts/virt/boot.S` already carried a placeholder Image header
   (QEMU's `-kernel` checks for the "ARM\x64" magic at offset 0x38
   to identify the image).  Stage A fills in the rest of the
-  fields: `text_offset = 0x80000` (Linux convention),
+  fields: `text_offset = 0x200000` (Linux's old 0x80000 until ADR-0005),
   `image_size = __kernel_end - __kernel_start`, `flags = 0x0A`
   (bit 1 = 4K pages, bit 3 = "anywhere" placement).
 - `uts/virt/linker.ld` exports `_kernel_image_size_lo32` and
@@ -120,7 +120,7 @@ What landed:
   the 64-byte Linux Image header: PE signature, COFF header
   (Machine=0xAA64, Characteristics=0x0207 = RELOCS_STRIPPED |
   EXECUTABLE_IMAGE | LINE_NUMS_STRIPPED | DEBUG_STRIPPED), PE32+
-  optional header (Magic=0x020B, ImageBase=0x40080000,
+  optional header (Magic=0x020B, ImageBase=0x40200000,
   SectionAlignment=0x1000, FileAlignment=0x200, Subsystem=0x0A
   EFI_APPLICATION, NumberOfRvaAndSizes=16), and a single `.text`
   section descriptor.  `.balign 0x1000` after the section table

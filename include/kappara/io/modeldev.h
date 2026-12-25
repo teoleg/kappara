@@ -1,0 +1,20 @@
+/*
+ * include/kappara/io/modeldev.h -- the language model in memory, /dev/model
+ *
+ * See uts/os/io/modeldev.c and ADR-0005.
+ */
+#ifndef KAPPARA_MODELDEV_H
+#define KAPPARA_MODELDEV_H
+
+#include <stdint.h>
+
+#define MODEL_BASE	0x60000000UL	/* where the kernel file puts it */
+#define MODEL_VA	0x2000000000UL	/* where a program sees it */
+#define MODEL_MAX	0x40000000UL	/* 1 GB: one entry of the L1 table */
+
+/* Look for a model.  Returns where the memory that is for everyone ends. */
+uintptr_t model_find(uintptr_t ram_end);
+uint64_t  model_bytes(void);		/* 0: none */
+void      model_init(void);		/* make /dev/model */
+
+#endif

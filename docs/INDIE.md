@@ -117,7 +117,7 @@ Limitations:
 - mprotect is a no-op.  RELRO is silently un-enforced.  Real
   W^X requires page-table flag flips.
 - We don't yet handle Linux auxv conventions (AT_RANDOM,
-  AT_PAGESZ, etc.), except `AT_HWCAP` and `AT_ENTRY`.  Plain static-pie binaries don't read them;
+  AT_PAGESZ, etc.), except `AT_HWCAP`, `AT_HWCAP2` and `AT_ENTRY`.  Plain static-pie binaries don't read them;
   musl-linked ones will once stages 4-6 land.
 
 ### Stage 2 -- Bigger / flexible exec window

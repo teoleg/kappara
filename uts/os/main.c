@@ -22,6 +22,7 @@
 #include "kappara/arch/virtio_blk.h"
 #include "kappara/arch/pcie.h"
 #include "kappara/arch/timer.h"
+#include "kappara/arch/fdt.h"
 #include "kappara/arch/trap.h"
 #include "kappara/arch/uart.h"
 #include "kappara/core/ftrace.h"
@@ -36,6 +37,7 @@
 #include "kappara/fs/proc.h"
 #include "kappara/fs/vfs.h"
 #include "kappara/io/fbcon.h"
+#include "kappara/io/modeldev.h"
 #include "kappara/io/stream_head.h"
 #include "kappara/io/streams.h"
 #include "kappara/io/tty.h"
@@ -70,9 +72,8 @@ extern char __kernel_end[];
  * QEMU's raspi3b honours the same mailbox protocol and returns a PA
  * inside the modelled RAM (typically 0x3c100000 for a 1024x768 FB),
  * so the same code path exercises the carve in the emulator. */
-static uintptr_t discover_gpu_reserve(void)
+static uintptr_t discover_gpu_reserve(uintptr_t end)
 {
-	uintptr_t end = AARCH64_RAM_END;
 	if (framebuffer_init(1024, 768) == 0) {
 		const struct framebuffer *fb = framebuffer_get();
 		uintptr_t fb_pa = (uintptr_t)fb->fb;
@@ -287,7 +288,13 @@ void kmain(void)
 	/* framebuffer_init must run before pmm_init so we can exclude
 	 * the GPU's reserved region from the freelist.  See the comment
 	 * on discover_gpu_reserve(). */
-	uintptr_t pmm_end = discover_gpu_reserve();
+	/* A model may be in memory, and then what follows it is not ours.
+	 * The kernel's own map reaches to 0x80000000. */
+	uintptr_t pmm_end = fdt_ram_end();
+	ram_bytes = pmm_end - PLAT_RAM_BASE;
+	pmm_end = model_find(pmm_end);
+	if (pmm_end > 0x80000000UL) pmm_end = 0x80000000UL;
+	pmm_end = discover_gpu_reserve(pmm_end);
 	/*
 	 * Carve the user-mapped VA windows out of the PMM.
 	 *
@@ -317,7 +324,7 @@ void kmain(void)
 	uintptr_t k_end = (uintptr_t)__kernel_end;
 #if defined(PLATFORM_VIRT)
 	/* virt: usable RAM lives entirely above kernel BSS (kernel is
-	 * loaded at 0x40080000, RAM ends at PLAT_RAM_END).  The Pi's
+	 * loaded at 0x40200000, RAM ends where fdt_ram_end() says).  The Pi's
 	 * user/exec VA windows (0x10000000, 0x20000000) aren't part of
 	 * our backing RAM at all -- they get remapped to BSS-allocated
 	 * storage when user_init / exec_space_init runs, and the BSS
@@ -354,6 +361,7 @@ void kmain(void)
 	vfs_init();
 	streams_head_init();
 	proc_init();
+	model_init();
 	user_init();
 	/* ramdisk_init zeroes the backing storage and must run BEFORE
 	 * exec_space_init, which calls kfs_mkimage to populate /usr/bin.

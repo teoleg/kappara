@@ -35,6 +35,7 @@ Other names people use for them go to `man/proc-words`.
 | `/dev/udp`     | 18    | UDP endpoint; also takes the `SIOCSIF*` ioctls |
 | `/dev/tcp`     | 19    | TCP endpoint                                  |
 | `/dev/ksyms`   | 27    | Kernel symbol table                           |
+| `/dev/model`   | 31    | The big language model of `tellme`, when this version has one; only `mmap`, read-only (ADR-0005) |
 | `/dev/eth0`    | 29    | Raw Ethernet frames; see below                |
 | `/dev/ramdisk0`, `ramdisk1` | 3 (block) | The disks in memory behind `/usr/bin` and `/home` |
 | `/dev/nvme0n1`, `nvme0n1p1` | 4 (block) | The NVMe disk and its `/home` part, when there is one |
@@ -109,13 +110,17 @@ reap path; usually you don't see them at all.
 
 ```
 kappara:/# cat - /proc/meminfo
+ram_total_KiB:     262144
 pmm_free_pages:     56172
 pmm_free_KiB:      224688
+model_KiB:              0
 slab_objs_used:       469
 slab_objs_free:       335
 slab_bytes_tot:     84256
 ```
 
+- `ram_total_KiB` — all memory of the machine, from the device tree
+- `model_KiB` — the big model, which all programs share; 0 without one
 - `pmm_free_*` — the page-frame freelist (kfree/pmm_free return here)
 - `slab_*` — totals across all `kmalloc` size caches
 
@@ -424,9 +429,9 @@ EFI memory map snapshot captured by `efi_main` before
 ```
 kappara:/# cat /proc/efi
 TYPE          START              PAGES     END
-Conventional  0x0000000040000000      128  0x0000000040080000
-LoaderCode    0x0000000040080000     1925  0x0000000040805000
-Conventional  0x0000000040805000    14331  0x0000000044000000
+Conventional  0x0000000040000000      512  0x0000000040200000
+LoaderCode    0x0000000040200000     8197  0x0000000042205000
+Conventional  0x0000000042205000     7675  0x0000000044000000
 BootData      0x0000000044000000       32  0x0000000044020000
 ...
 ACPIReclaim   0x000000004c760000       16  0x000000004c770000

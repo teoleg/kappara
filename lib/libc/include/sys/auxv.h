@@ -8,6 +8,7 @@
 
 #define AT_NULL		0
 #define AT_HWCAP	16
+#define AT_HWCAP2	26
 
 /* AT_HWCAP bits.  Same values as Linux; only features the kernel supports
  * for user programs are reported. */
@@ -15,6 +16,10 @@
 #define HWCAP_ASIMD	(1UL << 1)
 #define HWCAP_ASIMDDP	(1UL << 20)	/* SDOT / UDOT */
 #define HWCAP_SVE	(1UL << 22)
+
+/* AT_HWCAP2 bits */
+#define HWCAP2_SVE2	(1UL << 1)
+#define HWCAP2_SVEI8MM	(1UL << 9)	/* USDOT, USMMLA */
 
 /* Value of entry `type`, or 0. */
 static inline unsigned long getauxval_from(char **envp, unsigned long type)

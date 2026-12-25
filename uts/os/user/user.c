@@ -68,6 +68,8 @@
 #include "kappara/fs/blkdev.h"
 #include "kappara/abi/elf.h"
 #include "kappara/arch/nvme.h"
+#include "kappara/io/cdevsw.h"
+#include "kappara/io/modeldev.h"
 #include "kappara/arch/virtio_blk.h"
 #include "kappara/fs/kfs.h"
 #include "kappara/core/kmem.h"
@@ -314,9 +316,6 @@ static void spawn_thread_main(void *p)
 {
 	struct spawn_args a = *(struct spawn_args *)p;
 	kfree(p);
-	kprintf("user: spawn entering EL0 (entry=0x%lx, sp=0x%lx, arg=0x%lx)\n",
-		(unsigned long)a.entry, (unsigned long)a.sp,
-		(unsigned long)a.arg);
 	aarch64_enter_userspace(a.entry, a.sp, a.arg);
 	/* unreachable */
 }
@@ -357,7 +356,7 @@ long sys_spawn_impl(uint64_t entry, uint64_t arg)
 	a->sp    = stack_top;
 	a->arg   = arg;
 
-	struct kthread *t = kthread_create("spawn", spawn_thread_main, a);
+	struct kthread *t = kthread_create(curthread->name, spawn_thread_main, a);
 	if (!t) { kfree(a); return -1; }
 
 	/* Hand the child a copy of the parent's fd table so it inherits
@@ -462,6 +461,30 @@ static int vmap_copyin(struct vm_map *vm, uint64_t user_va,
 	return 0;
 }
 
+/* The part of sys_mmap for a device.  Returns 0 when fd is none that can be
+ * mapped. */
+static long mmap_device(struct vm_map *vm, uint64_t length, int prot, int fd,
+			uint64_t offset)
+{
+	const uint64_t step = 1UL << 21;
+	struct file *f = fd < 0 ? NULL : fd_get(fd);
+	if (!f || !f->f_inode || f->f_inode->i_type != INODE_CHRDEV) return 0;
+	struct cdev_entry *c = cdev_lookup(MAJOR(f->f_inode->i_rdev));
+	if (!c || !c->d_mmap) return 0;
+
+	const int PROT_WRITE = 2;
+	uint64_t end;
+	if ((prot & PROT_WRITE) || (offset & (step - 1))
+	 || __builtin_add_overflow(offset, length, &end) || end > MODEL_MAX)
+		return -1;
+	for (uint64_t off = offset; off < end; off += step) {
+		int64_t pa = c->d_mmap(f->f_inode->i_rdev, off);
+		if (pa < 0 || mmu_vmap_map_ro_2mb(vm, MODEL_VA + off, (uint64_t)pa) < 0)
+			return -1;
+	}
+	return (long)(MODEL_VA + offset);
+}
+
 /* INDIE.md Path B stage 3 + LLM-on-kappara stage 1: SYS_mmap.
  *
  * mmap(addr, length, prot, flags, fd, offset) -> user VA or -1
@@ -477,6 +500,11 @@ static int vmap_copyin(struct vm_map *vm, uint64_t user_va,
  *                  open an internal struct file with its own cursor,
  *                  same trick read_file_kernel uses.
  *
+ *   a character device with d_mmap: the memory of the device itself,
+ *                  read-only and shared, at MODEL_VA.  Only /dev/model has
+ *                  it.  Mapping it again gives the same address, so a
+ *                  program can map the start, read the size, and map all.
+ *
  * Caller-provided `addr` is ignored (kernel always picks).
  * `prot` is accepted but every mapping is user-RW currently;
  * proper PROT_READ-only / PROT_NONE landing is a follow-up that
@@ -490,7 +518,7 @@ static int vmap_copyin(struct vm_map *vm, uint64_t user_va,
 long sys_mmap_impl(uint64_t addr, uint64_t length, int prot,
 		   int flags, int fd, uint64_t offset)
 {
-	(void)addr; (void)prot;
+	(void)addr;
 	struct kthread *t = curthread;
 	if (!t || !t->t_proc || !t->t_proc->vm) return -1;
 	struct vm_map *vm = t->t_proc->vm;
@@ -504,6 +532,8 @@ long sys_mmap_impl(uint64_t addr, uint64_t length, int prot,
 	 * SHARED yet) and a real fd.  Either it's anon or fd is sane. */
 	struct file *uf = NULL;
 	if (!is_anon) {
+		long at = mmap_device(vm, length, prot, fd, offset);
+		if (at) return at;
 		if (!(flags & MAP_PRIVATE) || fd < 0) {
 			kprintf("mmap: unsupported flags=0x%x fd=%d\n",
 				flags, fd);
@@ -745,7 +775,8 @@ long sys_fork_impl(struct trap_frame *parent_tf)
 	     * is zero for processes that don't dlopen. */
 	    fork_clone_pages(cvm, pvm, DLOPEN_VA, DLOPEN_VA + DLOPEN_SIZE) < 0 ||
 	    /* INDIE.md Path B stage 3: clone the anon mmap window. */
-	    fork_clone_pages(cvm, pvm, ANON_VA, ANON_VA + ANON_SIZE) < 0) {
+	    fork_clone_pages(cvm, pvm, ANON_VA, ANON_VA + ANON_SIZE) < 0 ||
+	    mmu_vmap_share_ro(cvm, pvm) < 0) {
 		kprintf("fork: PMM exhausted during page clone\n");
 		vm_map_put(cvm);	/* destroy frees the partial mappings */
 		return -1;
@@ -1217,6 +1248,17 @@ static uint64_t user_hwcap(void)
 	uint64_t cap = (1UL << 0) | (1UL << 1);		/* FP, ASIMD */
 	if ((isar0 >> 44) & 0xf) cap |= 1UL << 20;	/* ASIMDDP: SDOT */
 	if (sve_present()) cap |= 1UL << 22;		/* SVE */
+	return cap;
+}
+
+/* AT_HWCAP2: more of them. */
+static uint64_t user_hwcap2(void)
+{
+	uint64_t zfr0, cap = 0;
+	if (!sve_present()) return 0;
+	__asm__ volatile ("mrs %0, S3_0_C0_C4_4" : "=r"(zfr0));	/* id_aa64zfr0_el1 */
+	if (zfr0 & 0xf) cap |= 1UL << 1;			/* SVE2 */
+	if ((zfr0 >> 44) & 0xf) cap |= 1UL << 9;		/* SVEI8MM: USDOT */
 	return cap;
 }
 
@@ -1745,7 +1787,7 @@ long sys_execve_impl(const char *path, int argc, const char *const argv[])
 	 * object.  Order doesn't matter -- ld_main walks all entries; we
 	 * just terminate with AT_NULL.  Layout pushed top-down:
 	 *   AT_NULL                  | terminator
-	 *   AT_HWCAP                 | CPU features, see user_hwcap()
+	 *   AT_HWCAP, AT_HWCAP2      | CPU features, see user_hwcap()
 	 *   AT_ENTRY = app's _start  | where ld.so jumps after relocs
 	 *   AT_KAPPARA_LIBC_BASE     | libc.so load_base (0 for ET_EXEC)
 	 *   AT_KAPPARA_APP_BASE      | app load_base (0 for ET_EXEC)
@@ -1754,6 +1796,11 @@ long sys_execve_impl(const char *path, int argc, const char *const argv[])
 		uint64_t at_null[2] = { 0, 0 };
 		sp -= sizeof(at_null);
 		vmap_copyin(vm, sp, at_null, sizeof(at_null));
+	}
+	{
+		uint64_t at_hwcap2[2] = { 26 /* AT_HWCAP2 */, user_hwcap2() };
+		sp -= sizeof(at_hwcap2);
+		vmap_copyin(vm, sp, at_hwcap2, sizeof(at_hwcap2));
 	}
 	{
 		uint64_t at_hwcap[2] = { 16 /* AT_HWCAP */, user_hwcap() };

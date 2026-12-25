@@ -23,6 +23,9 @@
  * [__kernel_end .. start_of_MMIO_window).
  */
 void   pmm_init(uintptr_t start, uintptr_t end);
+
+/* All the memory of the machine, also what pmm never gets.  Set by kmain. */
+extern uintptr_t ram_bytes;
 /* Enrol an additional [start, end) range onto the freelist after
  * pmm_init has run.  Used by main.c to enrol non-contiguous chunks
  * so the user/exec VA windows (whose L2 entries are later overwritten
