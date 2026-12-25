@@ -233,8 +233,9 @@ with 900 MB of it:
 | a second segment of an ELF kernel file | 1172 MB |
 | an initrd | 1985 MB, because QEMU keeps a copy |
 
-kappara started as fast as before with either.  Whether iOS allows as much, and how fast it
-would be, is what the phone test measures ([`PHONE.md`](PHONE.md)).
+kappara started as fast as before with either.  The phone test measured what an iPhone allows
+([`PHONE.md`](PHONE.md)), and [ADR-0005](adr/0005-model-in-the-kernel-file.md) proposes how to
+build it.
 
 `cmd/look.h` searches `/proc`.  A word counts for more the fewer files have it,
 and more as a file's name, in its live data or where it is explained ("MTU is

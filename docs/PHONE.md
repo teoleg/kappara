@@ -95,6 +95,16 @@ It takes about a minute and prints:
   When iOS does not allow more, it closes UTM without a message, so watch the numbers.
   Nothing is damaged by that, but save what you are doing in other virtual machines first.
 
+On an iPhone with 6 GB, with UTM SE:
+
+| Million weights per second | 1 CPU | 2 CPUs | 4 CPUs |
+|----------------------------|-------|--------|--------|
+| 8 bits, writing            | 2498  | 4467   | 5766   |
+| 4 bits, writing            | 2632  | 4500   | 5910   |
+| 8 bits, reading (SMOPA)    | 2513  | 4618   | 4841   |
+
+SMOPA was correct at every vector size, but no faster.  All 2816 MB could be used.
+
 Delete it afterwards.  `make phonetest-run` runs the same bundle on a PC.
 
 ## If the network does not work
