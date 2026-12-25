@@ -1,7 +1,7 @@
 ---
 id: ADR-0006
 title: Only the first CPU runs the kernel, the others run programs
-status: proposed
+status: accepted
 date: 2026-12-25
 paths:
   - "uts/os/proc/sched.c"
