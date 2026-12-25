@@ -69,7 +69,8 @@ jobs:
           last=$(curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/phone/release.txt" || true)
           [ "$last" = "$(cat models/smollm2/release)" ] || echo "wanted=yes" >> "$GITHUB_OUTPUT"
 
-  # The emulator of the iPhone app on an ARM chip, as in the iPhone (docs/APP.md).
+  # The emulator of the iPhone app on an ARM chip, as in the iPhone, and the big model with
+  # its loops for ARM (docs/APP.md).  The model is taken out of the published phone bundle.
   emulator-on-arm:
     runs-on: ubuntu-24.04-arm
     steps:
@@ -97,6 +98,18 @@ jobs:
       - name: Speed
         run: make emu-speed
 
+      - name: Get the model
+        run: |
+          curl -fL --retry 5 --no-progress-meter -o build/phone.zip \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/phone/kappara.utm.zip"
+          python3 tools/join-model.py --out build/phone.zip build/smollm2.model
+          rm build/phone.zip
+
+      - name: The model, computed by this chip
+        run: |
+          grep -m1 'CPU part' /proc/cpuinfo; nproc
+          make -o build/smollm2.model model-check smoke-emu-model
+
       - uses: actions/upload-artifact@v4
         with:
           name: kernel-for-mac
@@ -105,8 +118,7 @@ jobs:
             build/emu-speed.elf
           retention-days: 1
 
-  # The same on an Apple chip, and the big model with its loops for ARM.  The model
-  # is taken out of the published phone bundle.
+  # The same on an Apple chip.
   emulator-on-mac:
     needs: emulator-on-arm
     runs-on: macos-latest
