@@ -1,6 +1,6 @@
 # Plan: kappara as an iPhone app
 
-Status: proposed.  Nothing here is built.  The two choices that are hard to take back
+Status: accepted, step 1 is being built.  The two choices that are hard to take back
 are in [ADR-0007](adr/0007-own-emulator-and-ai-device.md).
 
 ## Why
@@ -31,6 +31,9 @@ real chip.
   "read these tokens" and "how likely is each next token", and the card answers.  Choosing the
   words, the manual, and the check of every sentence stay in `tellme`.
 - **Screen.**  A terminal, and a row of keys: Esc, Ctrl, Tab, arrows, `|`, `/`.
+- **Dashboard.**  A screen beside the terminal: the model and its speed, load, memory, programs, space
+  in `/home`, network, and buttons to restart, switch off and fetch the model.  kappara's numbers come
+  from `/proc`.
 - **`/home`.**  A disk file in the app's folder.  It stays when the app is updated, and the Files
   app shows it.
 - **Network.**  Outgoing connections as today, through the app's sockets.
@@ -52,8 +55,40 @@ Each ends with something that can be checked.  After steps 1 and 2 we decide whe
 | 3 | The app in the simulated iPhone | a picture of the prompt, made by GitHub |
 | 4 | TestFlight | kappara starts on the owner's iPhone |
 | 5 | Network, keyboard row, model download, `/home` | `tellme`, `ping` and `vi` work, and files survive an update |
+| 6 | The dashboard | it shows the same numbers as `/proc` while `tellme` answers |
 
 Until step 4 no Apple account is needed, and at no point a Mac: GitHub builds, signs and uploads.
+
+## The emulator
+
+`ios/emu/`, about 4,000 lines of C.  `make run-emu` starts kappara in it on a PC.
+
+It cannot translate kappara's instructions into the host's, as QEMU does on a PC, because iOS does
+not let an app make machine code.  It decodes each instruction once, into a small record with a
+function and its operands.  Each function ends with a jump to the function of the next record.
+A comparison and the branch after it are one record.  `emu.h` and `cpu.c` explain the details.
+
+- **Its CPU** is a Cortex-A72 with SDOT, without SVE, AES, SHA and half-precision arithmetic.
+- **One to four CPUs**, each a thread of the host.  They sleep when kappara has nothing to do.
+- **Devices** at the addresses of QEMU's `virt`: interrupt controller, timer, serial port, disk.
+- **Unknown instructions** are undefined, as on a real CPU; `-v` prints them.  The FP rounding mode
+  is ignored: always to nearest.
+
+`tools/test-emulator.py` runs random instructions of all kinds, valid or not, in QEMU and in ours, with
+difficult numbers in the registers, and compares all registers and memory.  247,500 of them: no
+difference.  About 1 in 200 is missing in ours, and kappara uses none of these.
+
+`make emu-speed`, on the cloud PC that this was developed on:
+
+| Milliseconds   | Ours | QEMU, which makes machine code |
+|----------------|------|--------------------------------|
+| sorting        | 252  | 150                            |
+| checksum       | 237  | 94                             |
+| text           | 97   | 25                             |
+| floating point | 225  | 218                            |
+| vectors        | 112  | 150                            |
+
+UTM SE runs only on Apple's devices, so the comparison with it has to wait for step 4.
 
 ## What the owner does, for step 4
 

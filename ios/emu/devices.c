@@ -1,0 +1,575 @@
+/*
+ * ios/emu/devices.c -- interrupt controller, timer, serial port, disk
+ *
+ * The addresses are those of QEMU's `virt` machine, and each device does only what
+ * the drivers in uts/virt/ need:
+ *
+ *   0x08000000  GICv3 distributor      0x080a0000  redistributors, one for each CPU
+ *   0x09000000  PL011 serial port      0x0a000000  32 places for virtio devices
+ *
+ * All priorities are equal, so an interrupt never interrupts another.
+ */
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "emu.h"
+
+#define GICD		0x08000000UL
+#define GICR		0x080a0000UL
+#define UART		0x09000000UL
+#define VIRTIO		0x0a000000UL
+#define VIRTIO_SLOTS	32
+#define VIRTIO_STRIDE	0x200UL
+#define TIMER_PPI	30
+#define VTIMER_PPI	27
+#define NO_IRQ		1023
+
+struct machine machine = {
+	.lock = PTHREAD_MUTEX_INITIALIZER,
+	.busy = PTHREAD_COND_INITIALIZER,
+};
+
+static void lock(void)   { pthread_mutex_lock(&machine.lock); }
+static void unlock(void) { pthread_mutex_unlock(&machine.lock); }
+
+/* ---- time ---------------------------------------------------------- */
+
+uint64_t counter(void)
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return ((uint64_t)t.tv_sec * 1000000000 + (uint64_t)t.tv_nsec) / 16;
+}
+
+static bool timer_rings(uint64_t ctl, uint64_t cval, uint64_t now)
+{
+	return (ctl & 3) == 1 && now >= cval;
+}
+
+static struct { uint64_t ctl, cval; } dummy;
+
+static bool timer_field(struct cpu *s, unsigned reg, uint64_t **ctl, uint64_t **cval)
+{
+	switch (reg & ~7u) {
+	case SYSREG(3, 3, 14, 2, 0): *ctl = &s->cntp_ctl; *cval = &s->cntp_cval; return true;
+	case SYSREG(3, 3, 14, 3, 0): *ctl = &s->cntv_ctl; *cval = &s->cntv_cval; return true;
+	}
+	*ctl = &dummy.ctl;
+	*cval = &dummy.cval;
+	return false;
+}
+
+bool timer_read(struct cpu *s, unsigned reg, uint64_t *v)
+{
+	uint64_t *ctl, *cval, now = counter();
+	if (reg == SYSREG(3, 3, 14, 0, 0)) { *v = CNTFRQ; return true; }
+	if (reg == SYSREG(3, 3, 14, 0, 1) || reg == SYSREG(3, 3, 14, 0, 2)) { *v = now; return true; }
+	if (!timer_field(s, reg, &ctl, &cval)) return false;
+	switch (reg & 7) {
+	case 0: *v = (uint32_t)(*cval - now); return true;
+	case 1: *v = (*ctl & 3) | (*ctl & 1 && now >= *cval ? 4 : 0); return true;
+	case 2: *v = *cval; return true;
+	}
+	return false;
+}
+
+bool timer_write(struct cpu *s, unsigned reg, uint64_t v)
+{
+	uint64_t *ctl, *cval;
+	if (!timer_field(s, reg, &ctl, &cval)) return false;
+	lock();
+	switch (reg & 7) {
+	case 0: *cval = counter() + (uint64_t)(int64_t)(int32_t)v; break;
+	case 1: *ctl = v & 3; break;
+	case 2: *cval = v; break;
+	}
+	unlock();
+	return true;
+}
+
+/* ---- interrupts ---------------------------------------------------- */
+
+static struct {
+	uint32_t enabled[32], level[32], group[32];	/* one bit for each */
+	uint32_t ctlr;
+} gic;
+
+/* The interrupt to deliver now, or NO_IRQ.  Under the lock. */
+static unsigned pending(struct cpu *s)
+{
+	if (s->irq_active || !s->igrpen || s->pmr <= 0xa0) return NO_IRQ;
+	uint64_t now = counter();
+	uint32_t mine = s->private_pending;
+	if (timer_rings(s->cntp_ctl, s->cntp_cval, now)) mine |= 1u << TIMER_PPI;
+	if (timer_rings(s->cntv_ctl, s->cntv_cval, now)) mine |= 1u << VTIMER_PPI;
+	mine &= s->private_enabled;
+	if (mine) return (unsigned)__builtin_ctz(mine);
+	if (s->id == 0)			/* the shared ones all go to the first CPU */
+		for (unsigned i = 1; i < 32; i++) {
+			uint32_t on = gic.level[i] & gic.enabled[i];
+			if (on) return 32 * i + (unsigned)__builtin_ctz(on);
+		}
+	return NO_IRQ;
+}
+
+bool irq_waiting(struct cpu *s)
+{
+	lock();
+	bool yes = pending(s) != NO_IRQ;
+	unlock();
+	return yes;
+}
+
+static void notice(struct cpu *s)	/* under the lock */
+{
+	cpu_kick(s);
+	pthread_cond_signal(&s->wake);
+}
+
+void cpus_kick_locked(void)
+{
+	for (unsigned i = 0; i < machine.ncpus; i++) notice(machine.cpus[i]);
+}
+
+/* A shared interrupt's line; the lock is held. */
+static void set_level(unsigned intid, bool on)
+{
+	uint32_t bit = 1u << intid % 32, *w = &gic.level[intid / 32];
+	*w = on ? *w | bit : *w & ~bit;
+	if (on) notice(machine.cpus[0]);
+}
+
+bool icc_read(struct cpu *s, unsigned reg, uint64_t *v)
+{
+	switch (reg) {
+	case SYSREG(3, 0, 12, 12, 0): {		/* IAR1 */
+		lock();
+		unsigned irq = pending(s);
+		if (irq != NO_IRQ) s->irq_active = 1;
+		if (irq < 16) s->private_pending &= ~(1u << irq);
+		unlock();
+		*v = irq;
+		return true;
+	}
+	case SYSREG(3, 0, 12, 12, 5): *v = 7; return true;		/* SRE */
+	case SYSREG(3, 0, 12, 12, 7): *v = (uint64_t)s->igrpen; return true;
+	case SYSREG(3, 0, 4, 6, 0):   *v = s->pmr; return true;
+	case SYSREG(3, 0, 12, 12, 3): case SYSREG(3, 0, 12, 12, 4): *v = 0; return true;
+	}
+	return false;
+}
+
+bool icc_write(struct cpu *s, unsigned reg, uint64_t v)
+{
+	switch (reg) {
+	case SYSREG(3, 0, 12, 12, 1):		/* EOIR1 */
+		lock();
+		s->irq_active = 0;
+		cpu_kick(s);			/* there may be another one */
+		unlock();
+		return true;
+	case SYSREG(3, 0, 12, 11, 5):		/* SGI1R: to other CPUs */
+		lock();
+		for (unsigned i = 0; i < machine.ncpus; i++)
+			if (v >> 40 & 1 ? i != s->id : v >> i & 1) {
+				machine.cpus[i]->private_pending |= 1u << (v >> 24 & 15);
+				notice(machine.cpus[i]);
+			}
+		unlock();
+		return true;
+	case SYSREG(3, 0, 12, 12, 7): s->igrpen = v & 1; cpu_kick(s); return true;
+	case SYSREG(3, 0, 4, 6, 0):   s->pmr = v & 0xff; cpu_kick(s); return true;
+	case SYSREG(3, 0, 12, 12, 3): case SYSREG(3, 0, 12, 12, 4):
+	case SYSREG(3, 0, 12, 12, 5): return true;
+	}
+	return false;
+}
+
+static uint32_t gicd_read(uint64_t at)
+{
+	unsigned n = (unsigned)(at & 0x7f) / 4;
+	switch (at >> 7) {
+	case 0x000 / 0x80:
+		return at == 0 ? gic.ctlr : at == 4 ? 0x780000 | 7 : 0;	/* TYPER: 256 lines */
+	case 0x080 / 0x80: return gic.group[n];
+	case 0x100 / 0x80: case 0x180 / 0x80: return gic.enabled[n];
+	case 0x200 / 0x80: case 0x280 / 0x80: return gic.level[n];
+	}
+	if (at >= 0x400 && at < 0x800) return 0xa0a0a0a0;
+	if (at == 0xffe8) return 0x3b;		/* PIDR2: GICv3 */
+	return 0;
+}
+
+static void gicd_write(uint64_t at, uint32_t v)
+{
+	unsigned n = (unsigned)(at & 0x7f) / 4;
+	switch (at >> 7) {
+	case 0x000 / 0x80: if (at == 0) gic.ctlr = v; break;
+	case 0x080 / 0x80: gic.group[n] = v; break;
+	case 0x100 / 0x80: gic.enabled[n] |= v; notice(machine.cpus[0]); break;
+	case 0x180 / 0x80: gic.enabled[n] &= ~v; break;
+	}
+}
+
+static uint32_t gicr_read(uint64_t at)
+{
+	unsigned id = (unsigned)(at >> 17);
+	if (id >= machine.ncpus) return 0;
+	at &= 0x1ffff;
+	if (at == 8) return id << 8 | (id + 1 == machine.ncpus ? 1u << 4 : 0);	/* TYPER */
+	if (at == 0xc) return id;
+	if (at == 0xffe8) return 0x3b;
+	if (at == 0x10100 || at == 0x10180) return machine.cpus[id]->private_enabled;
+	return 0;
+}
+
+static void gicr_write(uint64_t at, uint32_t v)
+{
+	unsigned id = (unsigned)(at >> 17);
+	if (id >= machine.ncpus) return;
+	struct cpu *s = machine.cpus[id];
+	at &= 0x1ffff;
+	if (at == 0x10100) { s->private_enabled |= v; notice(s); }
+	if (at == 0x10180) s->private_enabled &= ~v;
+}
+
+/* ---- WFI and the clock's tick --------------------------------------- */
+
+static bool all_idle(void)
+{
+	for (unsigned i = 0; i < machine.ncpus; i++)
+		if (machine.cpus[i]->on && !machine.cpus[i]->idle) return false;
+	return true;
+}
+
+/* A CPU that waits looks at its timers itself.  For those that run, this thread
+ * does it every half millisecond; it sleeps when there are none. */
+static void *ticker(void *unused)
+{
+	(void)unused;
+	const struct timespec nap = { 0, 500000 };
+	while (!__atomic_load_n(&machine.stop, __ATOMIC_SEQ_CST)) {
+		nanosleep(&nap, NULL);
+		lock();
+		while (all_idle() && !machine.stop) pthread_cond_wait(&machine.busy, &machine.lock);
+		uint64_t now = counter();
+		for (unsigned i = 0; i < machine.ncpus; i++) {
+			struct cpu *s = machine.cpus[i];
+			if (s->on && !s->idle && !s->irq_active
+			 && (timer_rings(s->cntp_ctl, s->cntp_cval, now)
+			  || timer_rings(s->cntv_ctl, s->cntv_cval, now))) cpu_kick(s);
+		}
+		unlock();
+	}
+	return NULL;
+}
+
+/* Until an interrupt is pending, masked or not. */
+void cpu_wait(struct cpu *s)
+{
+	lock();
+	__atomic_store_n(&s->idle, 1, __ATOMIC_SEQ_CST);
+	while (pending(s) == NO_IRQ && !machine.stop) {
+		uint64_t next = ~0UL;
+		if ((s->cntp_ctl & 3) == 1) next = s->cntp_cval;
+		if ((s->cntv_ctl & 3) == 1 && s->cntv_cval < next) next = s->cntv_cval;
+		if (next == ~0UL) {
+			pthread_cond_wait(&s->wake, &machine.lock);
+			continue;
+		}
+		uint64_t now = counter(), ns = next > now ? (next - now) * 16 : 0;
+		struct timespec t;
+		clock_gettime(CLOCK_REALTIME, &t);
+		if (ns > 1000000000) ns = 1000000000;
+		t.tv_nsec += (long)ns;
+		if (t.tv_nsec >= 1000000000) { t.tv_nsec -= 1000000000; t.tv_sec++; }
+		pthread_cond_timedwait(&s->wake, &machine.lock, &t);
+	}
+	__atomic_store_n(&s->idle, 0, __ATOMIC_SEQ_CST);
+	pthread_cond_signal(&machine.busy);
+	unlock();
+	cpu_kick(s);
+}
+
+/* ---- power --------------------------------------------------------- */
+
+void machine_stop(void)
+{
+	lock();
+	__atomic_store_n(&machine.stop, 1, __ATOMIC_SEQ_CST);
+	cpus_kick_locked();
+	pthread_cond_signal(&machine.busy);
+	unlock();
+}
+
+static void *cpu_thread(void *s) { cpu_run(s); return NULL; }
+
+uint64_t psci(struct cpu *s, uint64_t fn, uint64_t a, uint64_t b, uint64_t c)
+{
+	const uint64_t invalid = (uint64_t)-2, already = (uint64_t)-4;
+	(void)s;
+	switch (fn) {
+	case 0x84000000: return 0x10000;			/* version 1.0 */
+	case 0x84000008: case 0x84000009: machine_stop(); return 0;
+	case 0xc4000004:					/* does it exist, is it on? */
+		if (a >= machine.ncpus) return invalid;
+		return !machine.cpus[a]->on;
+	case 0xc4000003: {
+		if (a >= machine.ncpus) return invalid;
+		struct cpu *t = machine.cpus[a];
+		if (t->on) return already;
+		t->pc   = b;
+		t->x[0] = c;
+		lock();
+		__atomic_store_n(&t->on, 1, __ATOMIC_SEQ_CST);
+		pthread_cond_signal(&machine.busy);
+		unlock();
+		pthread_create(&t->thread, NULL, cpu_thread, t);
+		return 0;
+	}
+	}
+	return (uint64_t)-1;
+}
+
+/* ---- serial port --------------------------------------------------- */
+
+static struct { uint8_t buf[4096]; unsigned head, tail; } input;
+void (*serial_output)(uint8_t c);
+
+void serial_input(const uint8_t *p, size_t n)
+{
+	lock();
+	while (n-- && input.tail - input.head < sizeof input.buf)
+		input.buf[input.tail++ % sizeof input.buf] = *p++;
+	unlock();
+}
+
+static uint32_t uart_read(uint64_t at)
+{
+	bool empty = input.head == input.tail;
+	switch (at) {
+	case 0x00: return empty ? 0 : input.buf[input.head++ % sizeof input.buf];
+	case 0x18: return 0x80 | (empty ? 0x10 : 0);
+	}
+	return 0;
+}
+
+/* ---- virtio -------------------------------------------------------- */
+
+struct queue {
+	uint32_t num, ready;
+	uint64_t desc, avail, used;
+	uint16_t seen;			/* requests taken from `avail` so far */
+};
+
+struct virtio {
+	uint32_t     id;		/* 0: nothing here */
+	uint32_t     status, dev_sel, drv_sel, qsel, interrupt;
+	uint64_t     features;
+	uint8_t      config[16];
+	struct queue q[2];
+	void       (*notify)(struct virtio *d, unsigned q);
+	unsigned     intid;
+};
+static struct virtio slots[VIRTIO_SLOTS];
+
+struct desc { uint64_t addr; uint32_t len; uint16_t flags, next; };
+#define DESC_NEXT	1
+#define DESC_WRITE	2
+
+static uint32_t virtio_read(struct virtio *d, uint64_t at, unsigned size)
+{
+	if (at >= 0x100) {
+		uint32_t v = 0;
+		if (at - 0x100 + size <= sizeof d->config) memcpy(&v, d->config + at - 0x100, size);
+		return v;
+	}
+	const struct queue *q = &d->q[d->qsel & 1];
+	switch (at) {
+	case 0x00: return 0x74726976;
+	case 0x04: return 2;
+	case 0x08: return d->id;
+	case 0x0c: return 0x4150504b;
+	case 0x10: return (uint32_t)(d->dev_sel ? d->features >> 32 : d->features);
+	case 0x34: return d->id && d->qsel < 2 ? 256 : 0;
+	case 0x44: return q->ready;
+	case 0x60: return d->interrupt;
+	case 0x70: return d->status;
+	}
+	return 0;
+}
+
+static void half(uint64_t *v, bool high, uint32_t x)
+{
+	*v = high ? (*v & 0xffffffff) | (uint64_t)x << 32 : (*v & ~0xffffffffUL) | x;
+}
+
+static void virtio_write(struct virtio *d, uint64_t at, uint32_t v)
+{
+	struct queue *q = &d->q[d->qsel & 1];
+	switch (at) {
+	case 0x14: d->dev_sel = v; break;
+	case 0x24: d->drv_sel = v; break;
+	case 0x30: d->qsel = v; break;
+	case 0x38: q->num = v; break;
+	case 0x44: q->ready = v; break;
+	case 0x50: if (v < 2 && d->notify && d->q[v].ready) d->notify(d, v); break;
+	case 0x64:
+		d->interrupt &= ~v;
+		if (!d->interrupt) set_level(d->intid, false);
+		break;
+	case 0x70:
+		d->status = v;
+		if (!v) memset(d->q, 0, sizeof d->q);
+		break;
+	case 0x80: case 0x84: half(&q->desc,  at & 4, v); break;
+	case 0x90: case 0x94: half(&q->avail, at & 4, v); break;
+	case 0xa0: case 0xa4: half(&q->used,  at & 4, v); break;
+	}
+}
+
+/* Bytes in RAM from pa on, or NULL if they are not all there. */
+static uint8_t *dma(uint64_t pa, uint64_t len)
+{
+	return pa >= RAM_BASE && len <= machine.ram_size
+	    && pa - RAM_BASE <= machine.ram_size - len ? ram_at(pa) : NULL;
+}
+
+/* The next request of a queue: its first descriptor, or -1. */
+static int next_request(struct queue *q)
+{
+	uint16_t *avail = (uint16_t *)dma(q->avail, 4 + 2 * (uint64_t)q->num);
+	if (!avail || !q->num) return -1;
+	if (__atomic_load_n(&avail[1], __ATOMIC_ACQUIRE) == q->seen) return -1;
+	return avail[2 + q->seen++ % q->num];
+}
+
+static bool get_desc(struct queue *q, unsigned i, struct desc *d)
+{
+	const uint8_t *p = i < q->num ? dma(q->desc + 16 * (uint64_t)i, 16) : NULL;
+	if (p) memcpy(d, p, 16);
+	return p != NULL;
+}
+
+static void done(struct virtio *d, struct queue *q, unsigned first, uint32_t len)
+{
+	uint8_t *used = dma(q->used, 4 + 8 * (uint64_t)q->num);
+	uint16_t *avail = (uint16_t *)dma(q->avail, 4), at;
+	if (!used || !avail) return;
+	memcpy(&at, used + 2, 2);
+	uint32_t e[2] = { first, len };
+	memcpy(used + 4 + 8 * (at % q->num), e, 8);
+	__atomic_store_n((uint16_t *)(used + 2), (uint16_t)(at + 1), __ATOMIC_RELEASE);
+	if (!(avail[0] & 1)) {
+		d->interrupt |= 1;
+		set_level(d->intid, true);
+	}
+}
+
+/* ---- disk ---------------------------------------------------------- */
+
+static int disk = -1;
+
+static bool disk_transfer(bool write, uint8_t *p, uint64_t len, uint64_t at)
+{
+	while (len) {
+		ssize_t n = write ? pwrite(disk, p, len, (off_t)at) : pread(disk, p, len, (off_t)at);
+		if (n < 0 && errno == EINTR) continue;
+		if (n <= 0) return false;
+		p += n;
+		at += (uint64_t)n;
+		len -= (uint64_t)n;
+	}
+	return true;
+}
+
+static void disk_notify(struct virtio *d, unsigned which)
+{
+	struct queue *q = &d->q[which];
+	int first;
+	while ((first = next_request(q)) >= 0) {
+		struct { uint32_t type, reserved; uint64_t sector; } head;
+		struct desc e;
+		uint8_t *status = NULL, *p;
+		uint32_t written = 1;
+		if (!get_desc(q, (unsigned)first, &e) || e.len < sizeof head
+		 || !(p = dma(e.addr, e.len))) return;
+		memcpy(&head, p, sizeof head);
+		bool ok = head.type <= 1 || head.type == 4;
+		uint64_t at = head.sector * 512;
+		for (unsigned n = 0; e.flags & DESC_NEXT && n < 256; n++) {
+			if (!get_desc(q, e.next, &e) || !(p = dma(e.addr, e.len))) return;
+			if (!(e.flags & DESC_NEXT)) { status = p; break; }
+			if (head.type <= 1) ok = ok && disk_transfer(head.type, p, e.len, at);
+			if (head.type == 0) written += e.len;
+			at += e.len;
+		}
+		if (head.type == 4) ok = fsync(disk) == 0;
+		if (status) *status = ok ? 0 : 1;
+		done(d, q, (unsigned)first, written);
+	}
+}
+
+int disk_open(const char *path)
+{
+	struct stat st;
+	disk = open(path, O_RDWR);
+	if (disk < 0 || fstat(disk, &st) < 0) return -1;
+	struct virtio *d = &slots[31];
+	uint64_t sectors = (uint64_t)st.st_size / 512;
+	d->id       = 2;
+	d->features = 1UL << 32 | 1UL << 9;	/* VERSION_1, FLUSH */
+	d->notify   = disk_notify;
+	memcpy(d->config, &sectors, 8);
+	return 0;
+}
+
+/* ---- all of them --------------------------------------------------- */
+
+uint64_t device_read(struct cpu *s, uint64_t pa, unsigned size)
+{
+	uint64_t v = 0;
+	(void)s;
+	lock();
+	if (pa - GICD < 0x10000)      v = gicd_read(pa - GICD);
+	else if (pa - GICR < 0x20000 * MAX_CPUS) v = gicr_read(pa - GICR);
+	else if (pa - UART < PAGE)    v = uart_read(pa - UART);
+	else if (pa - VIRTIO < VIRTIO_SLOTS * VIRTIO_STRIDE)
+		v = virtio_read(&slots[(pa - VIRTIO) / VIRTIO_STRIDE],
+		                (pa - VIRTIO) % VIRTIO_STRIDE, size);
+	else v = ~0UL;			/* an empty bus */
+	unlock();
+	return v;
+}
+
+void device_write(struct cpu *s, uint64_t pa, unsigned size, uint64_t v)
+{
+	(void)s;
+	(void)size;
+	if (pa == UART) {
+		if (serial_output) serial_output((uint8_t)v);
+		return;
+	}
+	lock();
+	if (pa - GICD < 0x10000)      gicd_write(pa - GICD, (uint32_t)v);
+	else if (pa - GICR < 0x20000 * MAX_CPUS) gicr_write(pa - GICR, (uint32_t)v);
+	else if (pa - VIRTIO < VIRTIO_SLOTS * VIRTIO_STRIDE)
+		virtio_write(&slots[(pa - VIRTIO) / VIRTIO_STRIDE],
+		             (pa - VIRTIO) % VIRTIO_STRIDE, (uint32_t)v);
+	unlock();
+}
+
+void devices_init(void)
+{
+	pthread_t t;
+	for (unsigned i = 0; i < VIRTIO_SLOTS; i++) slots[i].intid = 48 + i;
+	pthread_create(&t, NULL, ticker, NULL);
+	pthread_detach(t);
+}

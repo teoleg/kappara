@@ -149,7 +149,7 @@ To quit, type `halt`.  If the shell doesn't answer:
 To verify the tree is healthy:
 
 ```
-make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-tellme + smoke-disk + smoke-model
+make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-tellme + smoke-disk + smoke-model + smoke-emu
                 # + cmd/test all 20/20.  ~1 minute, all from one make.
 ```
 
@@ -236,6 +236,8 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `tools/index-manual.c`         | Packs these and `man/` for `tellme`; the build runs it            |
 | `tools/convert-model.py`, `join-model.py`, `ask-model.c` | Make the big model's file, put it behind the kernel, try it on a PC |
 | `tools/serve-model.c`, `test-modeld.py`, `run-benchmark.py` | The server of `modeld` on a PC, the test for both, and the benchmarks |
+| `ios/emu/`                     | Our own emulator, for the iPhone app (`docs/APP.md`)               |
+| `tools/test-emulator.py`       | Compares it with QEMU, instruction by instruction                 |
 | `tools/convert-minilm.py`      | Turns the `tellme` model's weights into 1-byte numbers            |
 | `tools/make-utm.py`            | Packs the iPhone virtual machine for `make phone`                 |
 | `docs/`                        | Reference documentation                                            |
@@ -277,7 +279,7 @@ The last four are populated only under the UEFI boot path; on
 | `docs/TELLME.md`         | `tellme`, `teach` and `man`: asking the system, and writing pages |
 | `docs/BENCHMARK.md`      | The big model in public AI benchmarks                     |
 | `docs/PHONE.md`          | Running on an iPhone in UTM SE (`make phone`)             |
-| `docs/APP.md`            | Plan: kappara as an iPhone app of its own                 |
+| `docs/APP.md`            | kappara as an iPhone app of its own: the plan, and the emulator |
 | `docs/FTPD.md`           | The FTP server: getting files onto a running kappara      |
 | `docs/DLPI.md`           | ARP, `/dev/eth0` and DHCP in user space                   |
 | `docs/FTRACE.md`         | Per-CPU function tracer (`make TRACE=1`)                  |

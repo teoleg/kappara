@@ -22,6 +22,7 @@
   | `/proc/*` or `/dev/*` entries          | `docs/PROCFS.md`                         |
   | Kernel internals (sched, vfs, streams, signals, mmu, boot) | `docs/ARCHITECTURE.md` |
   | Build/run/QEMU flags                   | `docs/BUILDING.md`                       |
+  | The iPhone app and its emulator, `ios/` | `docs/APP.md`                           |
   | Top-level layout, big-picture status   | `README.md`                              |
 
   This is non-optional: a commit that changes a public-facing
@@ -47,7 +48,7 @@
 ## Testing convention
 
 - Canonical "is HEAD healthy?": `make test`.  Runs `smoke-ftp +
-  smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-tellme + smoke-disk + smoke-model` plus `cmd/test all
+  smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-tellme + smoke-disk + smoke-model + smoke-emu` plus `cmd/test all
   20/20` and reports a single "ALL TESTS PASS" line.
 - Run interactively: `make run` (Ctrl-A x to quit QEMU).
 - Drive specific shell commands:
