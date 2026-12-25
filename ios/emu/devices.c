@@ -42,12 +42,16 @@ static void unlock(void) { pthread_mutex_unlock(&machine.lock); }
 
 /* ---- time ---------------------------------------------------------- */
 
-uint64_t counter(void)
+static uint64_t started;		/* when the machine was switched on */
+
+static uint64_t host_ticks(void)
 {
 	struct timespec t;
 	clock_gettime(CLOCK_MONOTONIC, &t);
 	return ((uint64_t)t.tv_sec * 1000000000 + (uint64_t)t.tv_nsec) / 16;
 }
+
+uint64_t counter(void) { return host_ticks() - started; }
 
 static bool timer_rings(uint64_t ctl, uint64_t cval, uint64_t now)
 {
@@ -344,12 +348,14 @@ uint64_t psci(struct cpu *s, uint64_t fn, uint64_t a, uint64_t b, uint64_t c)
 static struct { uint8_t buf[4096]; unsigned head, tail; } input;
 void (*serial_output)(uint8_t c);
 
-void serial_input(const uint8_t *p, size_t n)
+size_t serial_input(const uint8_t *p, size_t n)
 {
+	size_t took = 0;
 	lock();
-	while (n-- && input.tail - input.head < sizeof input.buf)
-		input.buf[input.tail++ % sizeof input.buf] = *p++;
+	while (took < n && input.tail - input.head < sizeof input.buf)
+		input.buf[input.tail++ % sizeof input.buf] = p[took++];
 	unlock();
+	return took;
 }
 
 static uint32_t uart_read(uint64_t at)
@@ -625,6 +631,7 @@ void device_write(struct cpu *s, uint64_t pa, unsigned size, uint64_t v)
 void devices_init(void)
 {
 	pthread_t t;
+	started = host_ticks();
 	for (unsigned i = 0; i < VIRTIO_SLOTS; i++) slots[i].intid = 48 + i;
 	if (machine.rom) model_start();
 	pthread_create(&t, NULL, ticker, NULL);

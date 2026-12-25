@@ -1,6 +1,6 @@
 # Plan: kappara as an iPhone app
 
-Status: accepted, step 1 is done, step 2 is being built.  The two choices that are hard to take back
+Status: accepted, steps 1 and 2 are built, step 3 is being built.  The two choices that are hard to take back
 are in [ADR-0007](adr/0007-own-emulator-and-ai-device.md).
 
 ## Why
@@ -132,3 +132,24 @@ An Apple chip is still to be measured: GitHub had no free Mac.
 ## Not in this plan
 
 A graphics screen, several windows, the iPad, Apple's neural chip, and the public App Store.
+
+## The app
+
+`ios/kappara.xcodeproj`, Objective-C, for iOS 26.  All files in `ios/app/` and `ios/emu/` belong to
+it, except the emulator's PC program and its tests.  It packs `build/kernel.img`, so run `make`
+before.
+
+- **`vt.c`** is the terminal, in plain C: it turns bytes into a screen of characters with 1000 lines
+  of history.  `make check-vt` tests it on a PC.
+- **`TerminalView.m`** draws that screen and takes the keys.  60 columns fit on a phone held upright, as in
+  UTM; two fingers change the size.
+- **`Machine.m`** starts the emulator with 4 CPUs and 256 MB, and connects its serial port.
+- **`main.m`** is the rest.
+
+The app's folder, which the Files app shows, has `home.img`, the disk with `/home`, made at the
+first start, and `smollm2.model` if somebody put it there.  Without the model `tellme` only finds
+and does not answer in its own words.
+
+`tools/test-app.sh OUT MODEL` builds the app on a Mac, starts it twice in the simulated iPhone, types
+commands, and leaves pictures in `OUT`.  GitHub runs it for each push (job `app-on-mac`) and
+keeps the pictures for 14 days.

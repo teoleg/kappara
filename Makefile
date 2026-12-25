@@ -623,7 +623,7 @@ EMU_CFLAGS := -O2 -g -Wall -Wextra -Werror -std=gnu11 -fno-strict-aliasing -fno-
 
 .PHONY: emu run-emu smoke-emu emu-speed
 emu: $(EMU)
-$(EMU): $(EMU_SRC) ios/emu/emu.h cmd/bigmodel.h cmd/maths.h include/kappara/io/model_req.h
+$(EMU): $(EMU_SRC) ios/emu/emu.h ios/emu/elf.h cmd/bigmodel.h cmd/maths.h include/kappara/io/model_req.h
 	@mkdir -p $(@D)
 	$(EMUCC) $(EMU_CFLAGS) -o $@ $(EMU_SRC) -lm -lpthread
 
@@ -641,8 +641,15 @@ emu-speed: $(EMU) $(BUILD)/emu-speed.elf
 	@echo "==> QEMU"; $(QEMU) -M virt,gic-version=3 -cpu cortex-a72 -nographic -nic none -m 128 \
 	    -kernel $(BUILD)/emu-speed.elf < /dev/null
 
+# The terminal of the iPhone app, ios/app/vt.c.
+.PHONY: check-vt
+check-vt:
+	@mkdir -p $(BUILD)
+	@cc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -o $(BUILD)/test-vt \
+	    tools/test-vt.c ios/app/vt.c && $(BUILD)/test-vt
+
 # Single instructions against QEMU; then kappara itself, with one and four CPUs.
-smoke-emu: $(EMU) $(KERNEL)
+smoke-emu: $(EMU) $(KERNEL) check-vt
 	@echo "==> the iPhone app's emulator: instructions as in QEMU, test all, tellme, a disk"; \
 	 D=$$(mktemp -d); trap "rm -rf $$D" EXIT; truncate -s 64M $$D/home; \
 	 python3 tools/test-emulator.py $(EMU) --count 150 > $$D/instructions 2>&1 & ISA=$$!; \

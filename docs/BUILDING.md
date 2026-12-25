@@ -72,6 +72,7 @@ A shallow clone cannot count commits and gives `0.0`; run
 | `make smoke-ftp` | One smoke test alone; also `smoke-sdk`, `smoke-linux`, `smoke-linux-mmap`, `smoke-tcp`, `smoke-tellme`, `smoke-disk`, `smoke-model`, `smoke-emu` |
 | `make run-emu`  | Boots `build/kernel.elf` in our own emulator, `build/emu` (`make emu`, `docs/APP.md`), without a network.  Ctrl-A x quits.  Needs clang |
 | `make smoke-emu` | Compares that emulator with QEMU, instruction by instruction (`tools/test-emulator.py`), then runs `test all` in it, with 1 and 4 CPUs |
+| `make check-vt` | The terminal of the iPhone app (`ios/app/vt.c`), on a PC; part of `smoke-emu` |
 | `make smoke-emu-model` | The big model as a device in that emulator (ADR-0007): a question, two programs at once, one that is stopped.  Needs the model, `build/smollm2.model` |
 | `make check-loops`, `make model-check` | Does this machine compute the model exactly like others, and how fast?  The second needs the model |
 | `make emu-speed` | The same small programs in both, with times |

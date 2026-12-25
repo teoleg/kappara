@@ -1,0 +1,119 @@
+/*
+ * tools/test-vt.c -- the terminal of the iPhone app, on a PC (make check-vt)
+ *
+ *     test-vt                      test it
+ *     test-vt COLS ROWS < bytes    show what the screen looks like after these bytes
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "../ios/app/vt.h"
+
+static struct vt *t;
+static char answer[64];
+static void reply(const char *s) { snprintf(answer, sizeof answer, "%s", s); }
+
+static const char *line(int n)
+{
+	static char s[VT_COLS * 4 + 1];
+	int len = 0, end = 0;
+	const struct cell *c = vt_line(t, n);
+	for (int x = 0; x < t->cols; x++) {
+		uint32_t u = c[x].ch ? c[x].ch : ' ';
+		if (u < 0x80) s[len++] = (char)u;
+		else if (u < 0x800) len += sprintf(s + len, "%c%c", 0xc0 | u >> 6, 0x80 | (u & 63));
+		else len += sprintf(s + len, "%c%c%c", 0xe0 | u >> 12, 0x80 | (u >> 6 & 63), 0x80 | (u & 63));
+		if (u != ' ') end = len;
+	}
+	s[end] = 0;
+	return s;
+}
+
+static void see(const char *what, const char *in, int row, const char *want, int x, int y)
+{
+	free(t);
+	t = vt_new(10, 4);
+	t->reply = reply;
+	vt_write(t, (const uint8_t *)in, strlen(in));
+	if (!strcmp(line(row), want) && t->x == x && t->y == y) return;
+	printf("test-vt: %s: line %d is '%s' and not '%s', the cursor is at %d,%d and not %d,%d\n",
+	       what, row, line(row), want, t->x, t->y, x, y);
+	exit(1);
+}
+
+static void check(const char *what, int ok)
+{
+	if (ok) return;
+	printf("test-vt: %s\n", what);
+	exit(1);
+}
+
+int main(int argc, char **argv)
+{
+	if (argc == 3) {
+		uint8_t b[4096];
+		size_t n;
+		t = vt_new(atoi(argv[1]), atoi(argv[2]));
+		while ((n = fread(b, 1, sizeof b, stdin))) vt_write(t, b, n);
+		for (int y = 0; y < t->rows; y++) printf("%2d|%s\n", y, line(y));
+		printf("cursor %d,%d, %d lines above\n", t->x, t->y, t->history);
+		return 0;
+	}
+	see("text", "hello\r\nyou", 1, "you", 3, 1);
+	see("line feed alone", "ab\nc", 1, "  c", 3, 1);
+	see("a full line does not wrap yet", "0123456789", 0, "0123456789", 9, 0);
+	see("but with one more", "0123456789a", 1, "a", 1, 1);
+	see("a full line and a new line", "0123456789\r\nb", 1, "b", 1, 1);
+	see("scrolling", "a\r\nb\r\nc\r\nd\r\ne", 0, "b", 1, 3);
+	see("what scrolled off", "a\r\nb\r\nc\r\nd\r\ne", -1, "a", 1, 3);
+	see("tellme's thinking", "Counting..\r\033[KTo", 0, "To", 2, 0);
+	see("moving", "\033[2;3Hx\033[Ay", 0, "   y", 4, 0);
+	see("moving too far", "\033[99;99H\033[5Bx\033[99Dy", 3, "y        x", 1, 3);
+	see("clear to the end", "abcdef\033[4G\033[K", 0, "abc", 3, 0);
+	see("clear all", "abc\033[2J\033[H", 0, "", 0, 0);
+	see("backspace", "ab\b \b", 0, "a", 1, 0);
+	see("tab", "a\tb", 0, "a       b", 9, 0);
+	see("insert and delete", "abcdef\033[2G\033[2@\033[5G\033[P", 0, "a  bdef", 4, 0);
+	see("delete a line", "a\r\nb\r\nc\033[2;1H\033[M", 1, "c", 0, 1);
+	see("insert a line", "a\r\nb\033[1;1H\033[L", 1, "a", 0, 0);
+	see("a region that scrolls", "\033[2;3r\033[1;1Ha\r\nb\r\nc\r\nd", 1, "c", 1, 2);
+	see("the line above it stays", "\033[2;3r\033[1;1Ha\r\nb\r\nc\r\nd", 0, "a", 1, 2);
+	see("letters that are not ASCII", "\xe2\x94\x80\xc3\xa4z", 0, "\xe2\x94\x80\xc3\xa4z", 3, 0);
+	see("half a letter", "\xe2\x94z", 0, "\xef\xbf\xbdz", 2, 0);
+	see("a title", "\033]0;kappara\007x\033]2;y\033\\z", 0, "xz", 2, 0);
+	see("an unknown sequence", "\033[?2004h\033[>4;1mx\033(By", 0, "xy", 2, 0);
+	see("save and restore", "ab\0337cd\0338x", 0, "abxd", 3, 0);
+	see("a reset", "abc\033[7m\033cd", 0, "d", 1, 0);
+
+	see("colours", "\033[1;97;44ma\033[0;7mb\033[mc", 0, "abc", 3, 0);
+	const struct cell *c = vt_line(t, 0);
+	check("bold white on blue", c[0].fg == 15 && c[0].bg == 4 && c[0].style == VT_BOLD);
+	check("inverse", c[1].fg == VT_DEFAULT && c[1].style == VT_INVERSE);
+	check("normal", c[2].fg == VT_DEFAULT && c[2].bg == VT_DEFAULT && !c[2].style);
+	see("no cursor", "\033[?25l", 0, "", 0, 0);
+	check("the cursor is off", !t->cursor_on);
+	see("a question", "\033[3;4H\033[6n", 0, "", 3, 2);
+	check("where is the cursor", !strcmp(answer, "\033[3;4R"));
+
+	see("turn the phone", "0123456789\r\nb\r\nc\r\nd", 0, "0123456789", 1, 3);
+	vt_resize(t, 5, 2);
+	check("the cursor's line stays", !strcmp(line(1), "d") && t->y == 1 && t->history == 2);
+	check("the rest is above", !strcmp(line(-2), "01234"));
+	vt_resize(t, 10, 4);
+	check("and wide again", !strcmp(line(-2), "0123456789") && !strcmp(line(2), ""));
+	vt_write(t, (const uint8_t *)"\033[H", 3);
+	for (int i = 0; i < 3000; i++) vt_write(t, (const uint8_t *)"line\r\n", 6);
+	check("the history has an end", t->history == VT_HISTORY && !strcmp(line(-VT_HISTORY), "line"));
+
+	/* Anything at all: with -fsanitize=address,undefined this finds writes outside. */
+	uint32_t r = 1;
+	for (int i = 0; i < 2000000; i++) {
+		static const char some[] = "\033\033\033[[[;;?0123456789ABCDEFGHJKLMPSTXrmhlsu@\r\n\t\bxyz78c\xe2\x94";
+		r ^= r << 13; r ^= r >> 17; r ^= r << 5;
+		vt_write(t, (const uint8_t *)&some[r % (sizeof some - 1)], 1);
+		if (r % 5003 == 0) vt_resize(t, (int)(r >> 8 & 255), (int)(r >> 16 & 127));
+		if (t->x < 0 || t->x >= t->cols || t->y < 0 || t->y >= t->rows) check("the cursor left", 0);
+	}
+	printf("==> check-vt PASS\n");
+	return 0;
+}

@@ -13,6 +13,7 @@
  *   mmu.c      page tables, TLB, exceptions
  *   devices.c  interrupt controller, timer, serial port, disk, power switch
  *   model.c    the language model, computed by the host
+ *   boot.c     putting the machine together
  *   main.c     the program for a PC
  *
  * How it is fast without making machine code.  An instruction is decoded once,
@@ -187,6 +188,15 @@ static inline const void *rom_at(uint64_t pa)
 	return pa - MODEL_BASE < machine.rom_size ? machine.rom + (pa - MODEL_BASE) : NULL;
 }
 
+/* boot.c */
+struct machine_parts {
+	unsigned    cpus, megabytes;
+	const char *kernel, *disk, *model;	/* files; NULL: without the last two */
+};
+const char *machine_new(const struct machine_parts *p);	/* NULL, or what is wrong */
+void        machine_run(void);			/* until it is switched off */
+void       *emu_map_file(const char *path, size_t *size);
+
 /* model.c */
 struct model_req;
 struct model_ans;
@@ -208,7 +218,7 @@ void     cpu_wait(struct cpu *s);		/* WFI */
 void     cpus_kick_locked(void);
 uint64_t psci(struct cpu *s, uint64_t fn, uint64_t a, uint64_t b, uint64_t c);
 void     machine_stop(void);
-void     serial_input(const uint8_t *p, size_t n);
+size_t   serial_input(const uint8_t *p, size_t n);	/* how many it took */
 extern void (*serial_output)(uint8_t c);
 
 #define CNTFRQ		62500000UL	/* as in QEMU: 16 ns */

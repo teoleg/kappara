@@ -1,0 +1,60 @@
+#!/bin/bash
+# tools/test-app.sh -- the iPhone app in the simulated iPhone, on a Mac (docs/APP.md)
+#
+#     tools/test-app.sh OUT [MODEL]
+#
+# Builds the app around build/kernel.img, starts it, types commands, and leaves pictures and
+# what kappara wrote in the folder OUT.  Starts it twice: files in /home have to be there again.
+set -eu
+out=$1 model=${2:-}
+id=org.kappara.app
+mkdir -p "$out"
+
+xcodebuild -version
+xcodebuild -project ios/kappara.xcodeproj -scheme kappara -configuration Release \
+    -sdk iphonesimulator -derivedDataPath build/app CODE_SIGNING_ALLOWED=NO \
+    build > "$out/build.log" 2>&1 ||
+    { grep -E 'error|warning' "$out/build.log" | head -40; tail -5 "$out/build.log"; exit 1; }
+app=build/app/Build/Products/Release-iphonesimulator/kappara.app
+echo "the app: $(du -sh "$app" | cut -f1)"
+
+phone=$(xcrun simctl list devices available -j | python3 -c '
+import json, sys
+every = [(k, d) for k, l in json.load(sys.stdin)["devices"].items() if ".iOS-" in k for d in l]
+new = max((tuple(map(int, k.split(".iOS-")[1].split("-"))), k) for k, d in every)[1]
+names = [d for k, d in every if k == new and d["name"].startswith("iPhone")]
+print(next((d for d in names if d["name"].endswith(" Pro")), names[0])["udid"])')
+xcrun simctl boot "$phone" || true
+xcrun simctl bootstatus "$phone" > /dev/null
+trap 'xcrun simctl shutdown "$phone" || true' EXIT
+xcrun simctl install "$phone" "$app"
+if [ -n "$model" ]; then
+	files=$(xcrun simctl get_app_container "$phone" $id data)/Documents
+	mkdir -p "$files"
+	cp -c "$model" "$files/smollm2.model" || cp "$model" "$files/smollm2.model"
+fi
+
+# start NAME WHAT COMMANDS: until kappara has written WHAT, then a picture
+start() {
+	xcrun simctl launch --console --terminate-running-process "$phone" $id \
+	    -log YES -type "$3" > "$out/$1.txt" 2>&1 &
+	for _ in $(seq 90); do
+		grep -aq "$2" "$out/$1.txt" && break
+		sleep 1
+	done
+	sleep 2
+	xcrun simctl io "$phone" screenshot "$out/$1.png" > /dev/null 2>&1
+	grep -aq "$2" "$out/$1.txt" ||
+	    { echo "test-app: $1: no '$2'"; tail -30 "$out/$1.txt"; exit 1; }
+}
+
+save="cp /etc/motd /home/kept"
+if [ -n "$model" ]; then
+	start prompt 'wrote [0-9]* in' "$save;uptime;tellme -v how do i delete a folder"
+else
+	start prompt '^up ' "$save;uptime"
+fi
+start vi 'motd *1:1' "cat /home/kept;vi /etc/motd"
+grep -aq '^no soup for you' "$out/vi.txt" || { echo "test-app: /home was lost"; tail -30 "$out/vi.txt"; exit 1; }
+grep -a 'tokens' "$out/prompt.txt" || true
+echo "test-app: PASS"

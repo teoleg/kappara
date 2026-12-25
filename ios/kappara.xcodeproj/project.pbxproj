@@ -1,0 +1,169 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+		4B4100000000000000000001 = {
+			isa = PBXProject;
+			attributes = {
+				LastUpgradeCheck = 2600;
+			};
+			buildConfigurationList = 4B4100000000000000000002;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, Base);
+			mainGroup = 4B4100000000000000000003;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 4B4100000000000000000004;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (4B4100000000000000000005);
+		};
+		4B4100000000000000000002 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (4B4100000000000000000006);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		4B4100000000000000000003 = {
+			isa = PBXGroup;
+			children = (
+				4B4100000000000000000010,
+				4B4100000000000000000011,
+				4B4100000000000000000012,
+				4B4100000000000000000004,
+			);
+			sourceTree = "<group>";
+		};
+		4B4100000000000000000004 = {
+			isa = PBXGroup;
+			children = (4B4100000000000000000013);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		4B4100000000000000000005 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 4B4100000000000000000007;
+			buildPhases = (
+				4B4100000000000000000020,
+				4B4100000000000000000021,
+				4B4100000000000000000022,
+			);
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (
+				4B4100000000000000000010,
+				4B4100000000000000000011,
+			);
+			name = kappara;
+			productName = kappara;
+			productReference = 4B4100000000000000000013;
+			productType = "com.apple.product-type.application";
+		};
+		4B4100000000000000000006 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_OPTIMIZATION_LEVEL = 2;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				SDKROOT = iphoneos;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		4B4100000000000000000007 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (4B4100000000000000000008);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		4B4100000000000000000008 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GCC_TREAT_WARNINGS_AS_ERRORS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Info.plist;
+				MARKETING_VERSION = 0.1;
+				OTHER_CFLAGS = (
+					"-mcpu=apple-a13",
+					"-DBIG_NEON",
+					"-ffp-contract=off",
+					"-fno-math-errno",
+					"-fno-strict-aliasing",
+					"-Wall",
+					"-Wextra",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = org.kappara.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		4B4100000000000000000010 = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = app;
+			sourceTree = "<group>";
+		};
+		4B4100000000000000000011 = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (4B4100000000000000000014);
+			path = emu;
+			sourceTree = "<group>";
+		};
+		4B4100000000000000000012 = {
+			isa = PBXFileReference;
+			lastKnownFileType = file;
+			name = kernel.img;
+			path = ../build/kernel.img;
+			sourceTree = "<group>";
+		};
+		4B4100000000000000000013 = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			includeInIndex = 0;
+			path = kappara.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		4B4100000000000000000014 = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				main.c,
+				test/harness.c,
+				test/speed.c,
+			);
+			target = 4B4100000000000000000005;
+		};
+		4B4100000000000000000015 = {
+			isa = PBXBuildFile;
+			fileRef = 4B4100000000000000000012;
+		};
+		4B4100000000000000000020 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		4B4100000000000000000021 = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		4B4100000000000000000022 = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (4B4100000000000000000015);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+	};
+	rootObject = 4B4100000000000000000001;
+}

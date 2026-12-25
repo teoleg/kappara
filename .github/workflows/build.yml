@@ -118,10 +118,11 @@ jobs:
             build/emu-speed.elf
           retention-days: 1
 
-  # The same on an Apple chip.
-  emulator-on-mac:
+  # The app in the simulated iPhone, with pictures; the same as above on an Apple chip.
+  # The app first: it is what is worked on.
+  app-on-mac:
     needs: emulator-on-arm
-    runs-on: macos-latest
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -138,12 +139,24 @@ jobs:
           python3 tools/join-model.py --out build/phone.zip build/smollm2.model
           rm build/phone.zip
 
+      - name: The app
+        run: tools/test-app.sh build/pictures build/smollm2.model
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: pictures
+          path: build/pictures
+          retention-days: 14
+
       - name: The model, computed by this chip
+        if: ${{ !cancelled() }}
         run: |
           sysctl -n machdep.cpu.brand_string hw.ncpu
           make -o build/smollm2.model model-check
 
       - name: The emulator
+        if: ${{ !cancelled() }}
         run: |
           make emu
           build/emu build/emu-speed.elf < /dev/null

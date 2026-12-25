@@ -1,0 +1,56 @@
+/*
+ * ios/app/vt.h -- a terminal: bytes in, a screen of characters out
+ *
+ * It knows what kappara's programs send, and the usual rest of a VT100 with 16 colours.
+ * Plain C without iOS, so that tools/test-vt.c can test it on a PC.
+ *
+ * Lines are always stored VT_COLS wide.  A narrower screen shows the start of them, and
+ * what was cut off is there again when the phone is turned.
+ */
+#ifndef KAPPARA_VT_H
+#define KAPPARA_VT_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define VT_COLS		132
+#define VT_ROWS		100
+#define VT_HISTORY	1000		/* lines that went off the top */
+
+enum { VT_BOLD = 1, VT_INVERSE = 2, VT_UNDERLINE = 4 };
+#define VT_DEFAULT	16		/* a colour: not one of the 16 */
+
+struct cell {
+	uint32_t ch;			/* Unicode; 0: never written */
+	uint8_t  fg, bg, style, unused;
+};
+
+struct vt {
+	int  cols, rows;
+	int  x, y;			/* the cursor */
+	bool cursor_on;
+	int  history;			/* lines in it */
+	void (*reply)(const char *s);	/* the terminal's answer to a question, or NULL */
+
+	/* private */
+	bool wrap;			/* the last column is full: go on in the next line */
+	int  top, bottom;		/* the lines that scroll */
+	int  saved_x, saved_y;
+	struct cell pen, saved_pen;
+	int  state, args[8], n_args;
+	bool question;
+	uint32_t utf8;
+	int  utf8_left;
+	int  oldest;			/* where in `old` it starts */
+	struct cell line[VT_ROWS][VT_COLS], old[VT_HISTORY][VT_COLS];
+};
+
+struct vt *vt_new(int cols, int rows);
+void vt_write(struct vt *t, const uint8_t *s, size_t n);
+void vt_resize(struct vt *t, int cols, int rows);
+
+/* Line n of the screen; -1 is the last that went off the top, down to -t->history. */
+const struct cell *vt_line(const struct vt *t, int n);
+
+#endif
