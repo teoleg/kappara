@@ -242,7 +242,7 @@ static UIView *tile(NSString *what, UILabel *value)
 	__weak Dashboard *me = self;
 	_haveBefore = NO;
 	_timer = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES
-	                                           block:^(NSTimer *t) { [me look]; }];
+	                                           block:^(NSTimer *t) { (void)t; [me look]; }];
 	[self look];
 }
 
@@ -437,7 +437,7 @@ static void show_speed(UILabel *l, double speed)
 		                 message:@"Programs that run now end.  Your files stay."
 		          preferredStyle:UIAlertControllerStyleActionSheet];
 	[a addAction:[UIAlertAction actionWithTitle:button style:UIAlertActionStyleDestructive
-	                                    handler:^(UIAlertAction *x) { then(); }]];
+	                                    handler:^(UIAlertAction *x) { (void)x; then(); }]];
 	[a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
 	a.popoverPresentationController.sourceView = from;
 	[self presentViewController:a animated:YES completion:nil];
