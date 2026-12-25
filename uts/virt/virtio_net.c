@@ -107,6 +107,7 @@ static struct {
 	struct netif  nif;
 	void         *rx_bufs[VQ_NUM];
 	void         *tx_hdrs[VQ_NUM];
+	void         *tx_bufs[VQ_NUM];	/* one for each header slot */
 	int           ready;
 } g_eth0;
 
@@ -196,23 +197,53 @@ static int tx_prepare(void)
 		if (!g_eth0.tx_hdrs[i]) return -1;
 		kmemset(g_eth0.tx_hdrs[i], 0, VNET_HDR_LEN);
 	}
+	for (unsigned i = 0; i < g_eth0.tx.num; i += 2)
+		if (!(g_eth0.tx_bufs[i] = pmm_alloc())) return -1;
 	return 0;
+}
+
+/* How far the card has got in a ring.  The barriers: after a write to a
+ * register before it, and before the entries that it covers. */
+static uint16_t used_idx(const struct vqueue *q)
+{
+	__asm__ volatile ("dsb sy" ::: "memory");
+	uint16_t idx = *(const volatile uint16_t *)&q->used->idx;
+	__asm__ volatile ("dmb sy" ::: "memory");
+	return idx;
 }
 
 /* TX: build a 2-desc chain (header + payload), kick.  Caller passes
  * a flat buffer + length already containing the full Ethernet frame
- * (Ethernet header + payload). */
+ * (Ethernet header + payload).
+ *
+ * A thread sends, and so does the interrupt handler when it answers a packet,
+ * hence IRQs are masked.  The slots are used in turn, and the card sends them in
+ * that order.  If it has not got round to the next one yet, wait a little; then
+ * the packet is lost, as on any network. */
+#define TX_WAIT_US	10000
+
 int virtio_net_tx_bytes(const void *buf, unsigned len)
 {
 	if (!g_eth0.ready || len == 0 || len > PAGE_SIZE) return -1;
 
-	void *payload = pmm_alloc();
-	if (!payload) return -1;
-	kmemcpy(payload, buf, len);
+	unsigned long irq;
+	__asm__ volatile ("mrs %0, daif\n msr daifset, #2" : "=r"(irq) :: "memory");
+
+	uint64_t hz, start, now;
+	__asm__ volatile ("mrs %0, cntfrq_el0\n mrs %1, cntpct_el0" : "=r"(hz), "=r"(start));
+	while ((uint16_t)(g_eth0.tx.avail->idx - used_idx(&g_eth0.tx)) >= g_eth0.tx.num / 2) {
+		__asm__ volatile ("isb\n mrs %0, cntpct_el0" : "=r"(now));
+		if (now - start > hz / 1000000 * TX_WAIT_US) {
+			__asm__ volatile ("msr daif, %0" :: "r"(irq) : "memory");
+			return -1;
+		}
+	}
 
 	uint16_t hslot = g_eth0.tx.free_head;
 	uint16_t pslot = (uint16_t)((hslot + 1) % g_eth0.tx.num);
 	g_eth0.tx.free_head = (uint16_t)((hslot + 2) % g_eth0.tx.num);
+	void *payload = g_eth0.tx_bufs[hslot];
+	kmemcpy(payload, buf, len);
 
 	struct vring_desc *h = &g_eth0.tx.desc[hslot];
 	h->addr  = (uint64_t)(uintptr_t)g_eth0.tx_hdrs[hslot];
@@ -232,6 +263,7 @@ int virtio_net_tx_bytes(const void *buf, unsigned len)
 	g_eth0.tx.avail->idx = idx + 1;
 	__asm__ volatile ("dmb sy" ::: "memory");
 	mw32(VMMIO_QNOTIFY, TXQ);
+	__asm__ volatile ("msr daif, %0" :: "r"(irq) : "memory");
 	return 0;
 }
 
@@ -280,7 +312,8 @@ static void rx_dispatch(const uint8_t *frame, unsigned len)
 	}
 }
 
-/* IRQ entry: drain used rings. */
+/* IRQ entry: drain used rings.  Acknowledge first and look then: a packet that
+ * comes after the look raises the interrupt again. */
 void virtio_net_irq(void)
 {
 	if (!g_eth0.ready) return;
@@ -288,7 +321,7 @@ void virtio_net_irq(void)
 	uint32_t status = mr32(VMMIO_INT_STATUS);
 	mw32(VMMIO_INT_ACK, status);
 
-	while (g_eth0.rx.last_used != g_eth0.rx.used->idx) {
+	while (g_eth0.rx.last_used != used_idx(&g_eth0.rx)) {
 		struct vring_used_elem e;
 		kmemcpy(&e,
 		    &g_eth0.rx.used->ring[g_eth0.rx.last_used % g_eth0.rx.num],

@@ -63,10 +63,9 @@
  *       struct kthread *next;  // dispatch-queue link
  *   };
  *
- * Each thread gets one 4 KB page (carved from pmm) for its kernel
- * stack.  That's also where the trap frame lands when an IRQ
- * preempts the thread, so 4 KB is enough as long as we keep the
- * stack-using code lean.
+ * Each thread gets a kernel stack of KSTACK_SIZE.  That's also where
+ * the trap frame lands when an IRQ preempts the thread, and the IRQ's
+ * work is done on it.  A marker at its end tells of an overflow.
  *
  * Cooperative + preemptive in the same call
  * -----------------------------------------
@@ -483,7 +482,7 @@ static struct kthread *kthread_create_internal(const char *name,
 	 * fields, ...) starts clean instead of holding stale bytes
 	 * from a previously freed thread. */
 	kmemset(t, 0, sizeof(*t));
-	void *stack = pmm_alloc();
+	void *stack = kstack_alloc();
 	if (!stack) {
 		kfree(t);
 		return NULL;
@@ -540,7 +539,7 @@ static struct kthread *kthread_create_internal(const char *name,
 	 * cpu_disp_lock in a later phase; for now this is just a
 	 * stable initial value so nothing reads NULL. */
 	t->t_lockp    = &t->t_lock;
-	t->sp         = arch_thread_init_frame((char *)stack + PAGE_SIZE,
+	t->sp         = arch_thread_init_frame((char *)stack + KSTACK_SIZE,
 					       fn, arg);
 
 	/* Defer dispatch -- the matching kthread_dispatch lives below
@@ -570,6 +569,44 @@ struct kthread *kthread_create(const char *name, void (*fn)(void *), void *arg)
 	if (!t) return NULL;
 	kthread_dispatch(t);
 	return t;
+}
+
+/* ---- Kernel stacks -------------------------------------------------
+ *
+ * Several pages in one piece, which pmm cannot take back, so free ones wait
+ * here for the next thread.  The marker is at the lowest address.  Below it is
+ * somebody else's page: an overflow that nobody notices changes another
+ * program's memory, and that one fails later and elsewhere.
+ */
+#define KSTACK_MARK	0x6b737461636b2121UL
+
+static void      *kstack_list;		/* linked by the second word */
+static spinlock_t kstack_lock = SPINLOCK_INIT;
+
+void *kstack_alloc(void)
+{
+	unsigned long f = spin_lock_irq_save(&kstack_lock);
+	uint64_t *s = kstack_list;
+	if (s) kstack_list = (void *)(uintptr_t)s[1];
+	spin_unlock_irq_restore(&kstack_lock, f);
+	if (!s) s = pmm_alloc_run(KSTACK_SIZE / PAGE_SIZE);
+	if (s) s[0] = KSTACK_MARK;
+	return s;
+}
+
+static void kstack_free(void *stack)
+{
+	unsigned long f = spin_lock_irq_save(&kstack_lock);
+	((uint64_t *)stack)[1] = (uint64_t)(uintptr_t)kstack_list;
+	kstack_list = stack;
+	spin_unlock_irq_restore(&kstack_lock, f);
+}
+
+static void kstack_check(const struct kthread *t)
+{
+	if (!t->stack_base || *(uint64_t *)t->stack_base == KSTACK_MARK) return;
+	kprintf("\nthread %u (%s) used more than its kernel stack\n", t->tid, t->name);
+	kpanic("kernel stack overflow");
 }
 
 /* Common scheduler step.  If requeue_current is set, the outgoing
@@ -642,6 +679,7 @@ static void switch_to_next(int requeue_current, spinlock_t *extra_release)
 	spin_lock(&MASTER->cpu_disp_lock);
 
 	struct kthread *prev = c->cpu_thread;
+	kstack_check(prev);
 	struct kthread *next = dispq_pop_locked(MASTER, c);
 	if (!next)
 		next = requeue_current && (c == MASTER || prev->t_in_user)
@@ -770,7 +808,7 @@ static void switch_to_next(int requeue_current, spinlock_t *extra_release)
 				tid_table[t->tid] = NULL;
 				spin_unlock_irq_restore(&tid_lock, f3);
 			}
-			pmm_free(t->stack_base);
+			kstack_free(t->stack_base);
 			if (t->sig_actions) kfree(t->sig_actions);
 			if (t->t_fp) kfree(t->t_fp);
 			sve_free(t->t_sve);

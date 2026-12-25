@@ -378,7 +378,7 @@ next command.
 `struct kthread` lives in `include/kappara/proc/sched.h`.  Each has:
 
 - `sp` — saved kernel SP (resumed by `context_switch`)
-- `stack_base` — the page allocated for the kernel stack
+- `stack_base` — the kernel stack, `KSTACK_SIZE` (16 KB) from `kstack_alloc`
 - `name`, `comm[32]` — display name for `/proc/ps` and `kprintf`.  `name` always points into the embedded `comm` field; `kthread_create` copies the caller's string in so the source can be a short-lived buffer (e.g. `sys_execve_impl`'s resolved program basename).
 - `state` — READY / RUNNING / BLOCKED / DEAD
 - `next` — link in whatever queue we're on (ready, wait queue, to_reap)
@@ -388,6 +388,14 @@ next command.
 - `t_session`, `t_pgrp` — session and process group
 - `t_fp` — saved FP registers, if it ever used them; `t_sve` the same for SVE
 - `fdt[KT_FD_MAX]` — per-thread fd table (POSIX fork-style inherit)
+
+A kernel stack was one page until `modeld` came.  An interrupt runs on the stack
+of the thread it interrupts, and one that brings a packet goes through IP and TCP and
+sends the answer there: 4656 bytes at the deepest point measured.  What is below the
+stack was overwritten, in that case a user's stack.  The lowest word now holds a mark, and
+`switch_to_next` panics with "kernel stack overflow" when it has gone.  Four pages in a
+row come from `pmm_alloc_run`, which takes them from memory never used before; a free
+stack goes to a list for the next thread, not back to pmm.
 
 The highest priority runs first, first in first out within a priority; the
 queues and the two scheduling classes are described under
@@ -857,6 +865,15 @@ shared kernel cache (`uts/os/net/arp.c`, `/proc/arp`): drivers call
 directly, off-subnet via the gateway).  `I_SRDTMO` is a
 kappara-local stream-head read timeout standing in for poll(2).
 
+### virtio-net: sending and the used ring
+
+Each place in the send ring has one buffer for good.  A sender that
+finds the ring full waits up to 10 ms for the device and then drops the
+packet, as Ethernet may.  The index of the used ring is read through
+`used_idx()`, a volatile read between barriers: the interrupt handler
+must acknowledge first and look at the ring after that.  The other way
+round, a packet that comes in between stays unseen until the next one.
+
 ### IP M_PROTO primitives
 
 Every inter-layer interaction between an upper module and the IP
@@ -1018,10 +1035,21 @@ ACK goes out so the advertised window already reflects the
 just-queued bytes (otherwise the peer reads a stale, too-large
 window).  Inbound segments update `s->snd_wnd` from the wire; the
 write-side cap in `handle_data_req` is `min(TCP_SND_BUF_MAX,
-snd_wnd)`.  No queueing of "deferred" sends yet -- a `T_DATA_REQ`
-that doesn't fit returns `T_DISCON_IND{PROTOERR}` and the user
-re-tries after an ACK opens the window.  `/proc/tcp` shows both as
-`swnd=N rwnd=M`.
+snd_wnd)`.  `/proc/tcp` shows both as `swnd=N rwnd=M`.
+
+A program that sends faster than the network takes it waits in
+`putmsg`, as in SVR4: `tcp_flow` sets `QFULL` on TCP's write queue when
+more than 32 KB are in `snd_buf` and clears it at 16 KB, and the stream
+head looks at that flag before it sends data, once a tick.  Kernel
+callers do not go through the stream head; past 64 KB they still get
+`T_DISCON_IND{PROTOERR}`.  Data may be sent in CLOSE_WAIT too, because
+a peer that has finished sending still listens.  A `T_ORDREL_REQ` while
+bytes wait in `snd_buf` sets `fin_wanted`, and the FIN goes out after
+the last of them.
+
+`putmsg` and `write` split data into blocks of 1 KB (`STR_BLOCK`),
+because `kmalloc` has nothing above 2 KB: one chain below an M_PROTO, a
+message for each block without one.
 
 T1i state machine completion -- the RFC 793 close graph is now
 fully wired:
@@ -1568,7 +1596,7 @@ holds the address of its slot.  `curcpu()` is a single `mrs` instruction.
 `smp_start_cpus` in `uts/os/main.c`, for each CPU that the firmware knows
 (`psci_cpu_exists`):
 
-1. a page for the stack, cleaned out of the cache because the new CPU starts
+1. a kernel stack, cleaned out of the cache because the new CPU starts
    with its own cache off;
 2. `sched_cpu_prepare`: an idle thread, which stands for what the CPU does
    until it takes a first program;

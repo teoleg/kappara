@@ -1466,6 +1466,27 @@ static long stream_ioctl(struct file *f, int cmd, long arg)
 	}
 }
 
+/* Longer data goes in blocks of this size: one chain below its M_PROTO, or a
+ * message each when there is none, as SVR4's write does it.  Half of what
+ * kmalloc has at most, because ldterm makes two characters of a newline. */
+#define STR_BLOCK	1024
+
+/*
+ * SVR4 canputnext(): data waits while the module below has QFULL on its write
+ * queue.  It clears that by itself, and we look once a tick, so there is no
+ * wake-up to miss.  Pipes are left out: their other end does not tell when it
+ * goes, and it has never limited the writer.
+ */
+static int wait_for_room(struct stdata *sd)
+{
+	while (sd->sd_drv_wq && (*(volatile unsigned *)&sd->sd_wq->q_next->q_flag & QFULL)) {
+		if (curthread && (curthread->sig_pending & SIG_FATAL_MASK))
+			return -1;
+		kthread_sleep_on(&sched_tick_wq);
+	}
+	return 0;
+}
+
 static long stream_putmsg(struct file *f, const struct strbuf *ctl,
 			  const struct strbuf *data, int flags)
 {
@@ -1473,6 +1494,8 @@ static long stream_putmsg(struct file *f, const struct strbuf *ctl,
 	if (!sd || !sd->sd_wq->q_next)
 		return -1;
 	(void)flags;
+	if (data && data->len > 0 && wait_for_room(sd) < 0)
+		return -1;
 
 	mblk_t *ctlmp = NULL, *datamp = NULL;
 
@@ -1485,24 +1508,31 @@ static long stream_putmsg(struct file *f, const struct strbuf *ctl,
 		ctlmp->b_wptr += ctl->len;
 	}
 	if (data && data->len > 0 && data->buf) {
-		datamp = allocb((size_t)data->len, 0);
-		if (!datamp) {
-			if (ctlmp) freemsg(ctlmp);
-			return -1;
+		mblk_t **end = &datamp;
+		for (int at = 0; at < data->len; end = &(*end)->b_cont) {
+			int n = data->len - at < STR_BLOCK ? data->len - at : STR_BLOCK;
+			if (!(*end = allocb((size_t)n, 0))) {
+				freemsg(datamp);
+				freemsg(ctlmp);
+				return -1;
+			}
+			kmemcpy((*end)->b_wptr, data->buf + at, (size_t)n);
+			(*end)->b_wptr += n;
+			at += n;
 		}
-		kmemcpy(datamp->b_wptr, data->buf, (size_t)data->len);
-		datamp->b_wptr += data->len;
 	}
 
-	mblk_t *head = ctlmp;
-	if (head)
-		head->b_cont = datamp;
-	else
-		head = datamp;
-	if (!head)
+	if (ctlmp) {
+		ctlmp->b_cont = datamp;
+		putnext(sd->sd_wq, ctlmp);
 		return 0;
-
-	putnext(sd->sd_wq, head);
+	}
+	while (datamp) {
+		mblk_t *next = datamp->b_cont;
+		datamp->b_cont = NULL;
+		putnext(sd->sd_wq, datamp);
+		datamp = next;
+	}
 	return 0;
 }
 

@@ -860,7 +860,7 @@ long sys_fork_impl(struct trap_frame *parent_tf)
 	 * for KERNEL_EXIT.  Parent and child share the EL0 VA, so the
 	 * child's sp_el0 is the parent's verbatim -- different physical
 	 * page underneath. */
-	ct->sp = arch_thread_init_fork_frame((char *)ct->stack_base + 4096,
+	ct->sp = arch_thread_init_fork_frame((char *)ct->stack_base + KSTACK_SIZE,
 					     parent_tf,
 					     parent_tf->sp_el0);
 

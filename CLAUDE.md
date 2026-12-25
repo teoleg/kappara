@@ -71,6 +71,10 @@
 - **`struct file_ops` growth is an ABI break** between .o files unless
   `make clean` runs.  With `-MMD -MP` this is now automatic — don't
   remove it.
+- **Interrupts run on the kernel stack of the thread they interrupt**, and
+  a packet goes through IP and TCP there.  `KSTACK_SIZE` is 16 KB; with
+  4 KB the overflow overwrote other pages without a sound.  No big arrays
+  in kernel functions.  "kernel stack overflow" comes from `kstack_check`.
 - **`context_switch` saves/restores DAIF per thread** (`switch.S`).
   Don't remove the daif slot from the saved-register frame; the
   sleep/wake path depends on each thread carrying its own IRQ-mask

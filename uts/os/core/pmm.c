@@ -113,6 +113,20 @@ void *pmm_alloc(void)
 	return (void *)pa;
 }
 
+void *pmm_alloc_run(size_t pages)
+{
+	uintptr_t pa = 0;
+	unsigned long f = spin_lock_irq_save(&pmm_lock);
+	for (unsigned i = 0; i < n_fresh && !pa; i++)
+		if ((fresh[i].end - fresh[i].next) / PAGE_SIZE >= pages) {
+			pa = fresh[i].next;
+			fresh[i].next += pages * PAGE_SIZE;
+			free_count -= pages;
+		}
+	spin_unlock_irq_restore(&pmm_lock, f);
+	return (void *)pa;
+}
+
 size_t pmm_free_count(void) { return free_count; }
 
 void pmm_add_range(uintptr_t start, uintptr_t end)

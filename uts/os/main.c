@@ -234,14 +234,14 @@ void secondary_main(unsigned cpu)
 static void smp_start_cpus(void)
 {
 	for (unsigned cpu = 1; cpu < KSCHED_NCPU && psci_cpu_exists(cpu); cpu++) {
-		char *stack = pmm_alloc();
+		char *stack = kstack_alloc();
 		if (!stack || sched_cpu_prepare(cpu) != 0)
 			break;
-		for (unsigned i = 0; i < PAGE_SIZE; i += 16)
+		for (unsigned i = 0; i < KSTACK_SIZE; i += 16)
 			__asm__ volatile ("dc civac, %0" :: "r"(stack + i) : "memory");
 		__asm__ volatile ("dsb sy" ::: "memory");
 		if (psci_cpu_on(cpu, (uintptr_t)secondary_start,
-				(uintptr_t)stack + PAGE_SIZE) != 0)
+				(uintptr_t)stack + KSTACK_SIZE) != 0)
 			break;
 		uint64_t start, now, hz;
 		__asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(hz));

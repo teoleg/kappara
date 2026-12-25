@@ -5,7 +5,7 @@
  *
  *   * Each CPU has a queue for each of the 64 priorities; the highest one
  *     that has a thread runs first, equals take turns.
- *   * One per-thread 4 KB kernel stack (allocated by pmm).
+ *   * One kernel stack of KSTACK_SIZE per thread (kstack_alloc).
  *   * Cooperative kthread_yield() + preemptive sched_tick() (called
  *     from the timer IRQ handler) both end up doing the same thing.
  *
@@ -137,9 +137,15 @@ struct wait_queue {
  * far up the chain to start dragging that). */
 struct sigaction_k;
 
+/*
+ * A system call, an interrupt on top of it, and in the interrupt a packet that
+ * comes in and one that goes out: that needs about 8 KB.  Solaris has 20 to 24.
+ */
+#define KSTACK_SIZE	(16 * 1024UL)
+
 struct kthread {
 	void          *sp;		/* saved kernel SP for context switch */
-	void          *stack_base;	/* page allocated for the kernel stack */
+	void          *stack_base;	/* lowest address of the kernel stack */
 	/* Display name for diagnostics (`/proc/ps`, kprintf).  Always
 	 * points into the embedded `comm` field below -- kthread_create
 	 * copies the caller's string in, so the source can be a stack
@@ -383,6 +389,7 @@ void            sched_cpu_start(unsigned cpu_id);
 void            sched_enter_kernel(void);
 void            sched_leave_kernel(void);
 void            sched_ipi(void);
+void           *kstack_alloc(void);
 void            sched_idle_loop(void) __attribute__((noreturn));
 
 /* Diagnostic snapshot of a single CPU's dispatcher state -- consumed

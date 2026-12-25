@@ -35,6 +35,9 @@ extern uintptr_t ram_bytes;
 void   pmm_add_range(uintptr_t start, uintptr_t end);
 void  *pmm_alloc(void);
 void   pmm_free(void *p);
+/* `pages` pages in one piece, not zeroed.  Not for pmm_free: the owner keeps
+ * and reuses them (kstack_alloc). */
+void  *pmm_alloc_run(size_t pages);
 size_t pmm_free_count(void);
 
 #endif

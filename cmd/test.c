@@ -221,7 +221,19 @@ static int test_pipe(void)
 	}
 	char buf[64];
 	long n = read(fds[0], buf, sizeof(buf));
+
+	/* More than one block of the stream head, and more than kmalloc has. */
+	static char longer[5000], back[5000];
+	size_t got = 0;
+	for (size_t i = 0; i < sizeof(longer); i++) longer[i] = (char)(i * 7 + i / 256);
+	if (write(fds[1], longer, sizeof(longer)) == (long)sizeof(longer))
+		for (long k; got < sizeof(back) && (k = read(fds[0], back + got, sizeof(back) - got)) > 0; )
+			got += (size_t)k;
 	close(fds[0]); close(fds[1]);
+	if (got != sizeof(longer) || memcmp(longer, back, sizeof(back)) != 0) {
+		puts("pipe: FAIL long write");
+		return 1;
+	}
 	if (n != (long)strlen(msg)
 	    || memcmp(buf, msg, strlen(msg)) != 0) {
 		puts("pipe: FAIL data mismatch");

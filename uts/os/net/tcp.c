@@ -134,8 +134,8 @@ struct tcp_tcb {
 	/* T1g send queue.  snd_buf holds unACK'd outbound bytes;
 	 * snd_buf_seq is the seq number of the first byte in the
 	 * buffer.  Each T_DATA_REQ appends, each ACK trims from the
-	 * front.  Caps at 8 KB -- T_DATA_REQ above that returns
-	 * DISCON_IND with reason=PROTOERR (no flow control yet). */
+	 * front.  putmsg waits above TCP_SND_HIWAT (tcp_flow); a kernel
+	 * caller that goes past TCP_SND_BUF_MAX gets a T_DISCON_IND. */
 	mblk_t    *snd_buf;
 	uint32_t   snd_buf_seq;
 
@@ -171,6 +171,8 @@ struct tcp_tcb {
 	uint32_t   cwnd;
 	uint32_t   ssthresh;
 	uint16_t   mss;
+	uint8_t    fin_wanted;	/* T_ORDREL_REQ came while snd_buf still had
+				 * bytes to send; the FIN goes after them */
 	uint8_t    in_send;	/* re-entry guard for tcp_try_send_pending --
 				 * lo0's synchronous loopback can drive
 				 * an ACK -> trim -> try_send chain back
@@ -199,6 +201,11 @@ struct tcp_tcb {
  * dumps them into putmsg one after another, so any per-segment cap
  * less than the file size truncates the download. */
 #define TCP_SND_BUF_MAX	65535
+
+/* Above the first a program that sends more waits in putmsg, until it is down to
+ * the second (QFULL on our write queue, tcp_flow). */
+#define TCP_SND_HIWAT	32768
+#define TCP_SND_LOWAT	16384
 /* Max bytes we advertise as receive window.  Caps at 65535 because
  * TCP_LOCAL_WSCALE is 0 (we don't scale the wire window).  8 KB was
  * what we shipped first; 8 KB plus an FTP STOR worth of data hits
@@ -954,6 +961,40 @@ static void tcp_cwnd_on_rto(struct tcp_tcb *s)
 	s->cwnd     = s->mss;
 }
 
+static uint32_t tcp_buffered(const struct tcp_tcb *s)
+{
+	uint32_t n = 0;
+	for (const mblk_t *m = s->snd_buf; m; m = m->b_cont)
+		n += (uint32_t)(m->b_wptr - m->b_rptr);
+	return n;
+}
+
+/* The bytes of snd_buf that have not been sent once. */
+static uint32_t tcp_unsent(const struct tcp_tcb *s)
+{
+	return s->snd_buf ? tcp_buffered(s) - (s->snd_nxt - s->snd_buf_seq) : 0;
+}
+
+/* Flow control towards the program: after a send, an ACK, and every tick, so
+ * that nobody waits for a connection that has gone.  IRQs masked. */
+static void tcp_flow(struct tcp_tcb *s)
+{
+	if (!s->upper_rq) return;
+	queue_t *wq = WR(s->upper_rq);
+	uint32_t n = s->state == TCPS_ESTABLISHED || s->state == TCPS_CLOSE_WAIT
+	           ? tcp_buffered(s) : 0;
+	if (n > TCP_SND_HIWAT)       wq->q_flag |= QFULL;
+	else if (n <= TCP_SND_LOWAT) wq->q_flag &= ~QFULL;
+}
+
+/* Our side has finished: the FIN, behind everything there is to send. */
+static void tcp_send_fin(struct tcp_tcb *s)
+{
+	s->fin_wanted = 0;
+	s->state = s->state == TCPS_CLOSE_WAIT ? TCPS_LAST_ACK : TCPS_FIN_WAIT_1;
+	(void)tcp_send_segment(s, TCP_FLAG_ACK | TCP_FLAG_FIN, NULL);
+}
+
 /* Try to ship snd_buf bytes that are queued past snd_nxt, in
  * MSS-sized chunks, until cwnd or snd_wnd run out.  Called from
  * handle_data_req (after appending) and the ACK trim path (after
@@ -972,9 +1013,7 @@ static void tcp_try_send_pending(struct tcp_tcb *s)
 	for (;;) {
 		if (!s->snd_buf) break;
 		/* Count total bytes across the snd_buf chain. */
-		uint32_t buf_used = 0;
-		for (mblk_t *m = s->snd_buf; m; m = m->b_cont)
-			buf_used += (uint32_t)(m->b_wptr - m->b_rptr);
+		uint32_t buf_used = tcp_buffered(s);
 		uint32_t sent = s->snd_nxt - s->snd_buf_seq;
 		if (sent >= buf_used) break;	/* nothing new to send */
 		uint32_t unsent = buf_used - sent;
@@ -1017,6 +1056,9 @@ static void tcp_try_send_pending(struct tcp_tcb *s)
 			tcp_arm_rto(s, TCP_FLAG_ACK | TCP_FLAG_PSH);
 	}
 	s->in_send = 0;
+	if (s->fin_wanted && !tcp_unsent(s))
+		tcp_send_fin(s);
+	tcp_flow(s);
 }
 
 /* ---- Inbound segment processing --------------------------------- */
@@ -1696,16 +1738,15 @@ static int handle_conn_res(queue_t *q, struct tcp_tcb *s,
 static int handle_ordrel_req(queue_t *q, struct tcp_tcb *s)
 {
 	(void)q;
-	if (s->state == TCPS_ESTABLISHED) {
-		/* Graceful close, active side.  Send FIN, FIN_WAIT_1. */
-		s->state = TCPS_FIN_WAIT_1;
-		(void)tcp_send_segment(s, TCP_FLAG_ACK | TCP_FLAG_FIN, NULL);
-		return 0;
-	}
-	if (s->state == TCPS_CLOSE_WAIT) {
-		/* Peer already FIN'd us; respond with our FIN -> LAST_ACK. */
-		s->state = TCPS_LAST_ACK;
-		(void)tcp_send_segment(s, TCP_FLAG_ACK | TCP_FLAG_FIN, NULL);
+	if (s->state == TCPS_ESTABLISHED || s->state == TCPS_CLOSE_WAIT) {
+		/* Graceful close.  Active side: FIN_WAIT_1.  When the peer
+		 * has finished before us: LAST_ACK.  IRQs are masked because
+		 * an ACK can take the last bytes out of snd_buf meanwhile. */
+		unsigned long f;
+		__asm__ volatile ("mrs %0, daif\n msr daifset, #2" : "=r"(f) :: "memory");
+		if (tcp_unsent(s)) s->fin_wanted = 1;
+		else               tcp_send_fin(s);
+		__asm__ volatile ("msr daif, %0" :: "r"(f) : "memory");
 		return 0;
 	}
 	reply_discon_ind(OTHERQ(q), TCP_DISCON_REASON_PROTOERR);
@@ -1751,7 +1792,9 @@ static int handle_discon_req(queue_t *q, struct tcp_tcb *s)
 
 static int handle_data_req(queue_t *q, struct tcp_tcb *s, mblk_t *payload)
 {
-	if (s->state != TCPS_ESTABLISHED) {
+	/* CLOSE_WAIT: the peer has finished sending, not listening. */
+	if ((s->state != TCPS_ESTABLISHED && s->state != TCPS_CLOSE_WAIT)
+	    || s->fin_wanted) {
 		if (payload) freemsg(payload);
 		reply_discon_ind(OTHERQ(q), TCP_DISCON_REASON_PROTOERR);
 		return -1;
@@ -1770,9 +1813,7 @@ static int handle_data_req(queue_t *q, struct tcp_tcb *s, mblk_t *payload)
 
 	/* Count chain to enforce ceiling; walk under IRQ mask so the
 	 * count is consistent with what tcp_try_send_pending sees. */
-	unsigned old = 0;
-	for (mblk_t *m = s->snd_buf; m; m = m->b_cont)
-		old += (unsigned)(m->b_wptr - m->b_rptr);
+	unsigned old = tcp_buffered(s);
 
 	if (old + plen > TCP_SND_BUF_MAX) {
 		__asm__ volatile ("msr daif, %0" :: "r"(irq_flags) : "memory");
@@ -1965,6 +2006,10 @@ static void tcp_retransmit_main(void *arg)
 		for (int i = 0; i < TCP_MAX_TCBS; i++) {
 			struct tcp_tcb *s = tcp_tcb_table[i];
 			if (!s) continue;
+			unsigned long f;
+			__asm__ volatile ("mrs %0, daif\n msr daifset, #2" : "=r"(f) :: "memory");
+			tcp_flow(s);
+			__asm__ volatile ("msr daif, %0" :: "r"(f) : "memory");
 			/* T1i: 2*MSL clock for TIME_WAIT.  Drive it from
 			 * the same poll loop as RTO -- both fire off
 			 * tcp_tick_counter ticks.  Done with this slot
