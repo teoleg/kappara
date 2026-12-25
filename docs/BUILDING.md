@@ -75,7 +75,8 @@ A shallow clone cannot count commits and gives `0.0`; run
 | `make ami-run`  | Smoke-boot that image under QEMU + AAVMF -- requires `qemu-efi-aarch64` |
 | `make phone`    | Pack the kernel and the big model of `tellme` as a ready-made UTM virtual machine for iPhone, `build/kappara.utm.zip` (see `docs/PHONE.md`).  Not part of `make`: it downloads 3.4 GB once and needs python3 with numpy (`models/smollm2/README.md`) |
 | `make phone-run`, `make run-big` | Boot that bundle with the arguments UTM would use, or its kernel with networking forwarded; 1536 MB of memory |
-| `make smoke-big` | Ask the big model something there; about 3 minutes, not part of `make test` |
+| `make smoke-big` | Ask the big model something there, with `tellme` and over the network with `modeld` (`tools/test-modeld.py`); about 4 minutes, not part of `make test` |
+| `make build/serve-model` | The server of `modeld` for the PC, for benchmarks: `build/serve-model build/smollm2.model 8099` (`docs/BENCHMARK.md`) |
 | `make phonetest`, `make phonetest-run` | The same for the phone test, which measures speed and memory, `build/phonetest.utm.zip` |
 | `make stop`     | `pkill` any running QEMU                                      |
 | `make run-telnet` | Boot headless + drive a foreground `nc localhost 2323` |

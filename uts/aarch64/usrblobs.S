@@ -259,6 +259,14 @@ tellme_blob_start:
 	.incbin "build/cmd/tellme.elf"
 tellme_blob_end:
 
+	.section ".rodata.modeld_blob","a",%progbits
+	.balign 16
+	.global modeld_blob_start
+	.global modeld_blob_end
+modeld_blob_start:
+	.incbin "build/cmd/modeld.elf"
+modeld_blob_end:
+
 	.section ".rodata.minilm","a",%progbits
 	.balign 16
 	.global minilm_start

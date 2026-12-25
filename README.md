@@ -222,6 +222,8 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `cmd/`                         | `/usr/bin` programs: `ps`, `ping`, `ifconfig`, `netstat`, `test`, `nm`, `ldd`, `objdump`, ...; `tellme`, `teach` and `man` in `/bin` |
 | `cmd/meaning.h`, `cmd/maths.h` | The neural network of `tellme` and its arithmetic                |
 | `cmd/bigmodel.h`, `cmd/wording.h` | The big model, and what `tellme` lets it say (ADR-0005)      |
+| `cmd/modeld.c`, `cmd/completions.h` | The big model for other machines, over HTTP (`docs/BENCHMARK.md`) |
+| `cmd/tpi.h`                    | TCP for programs, shared by `ftpd` and `modeld`                  |
 | `uts/os/io/modeldev.c`         | `/dev/model`: the big model, mapped by programs                  |
 | `man/`                         | The manual pages, which `man` and `tellme` show (`docs/TELLME.md`) |
 | `lib/libc/`                    | Freestanding libc: crt0, printf, malloc, FILE*, string, io        |
@@ -233,6 +235,7 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `tools/collect-knowledge.py`   | Collects documents and source comments for `tellme`; the build runs it |
 | `tools/index-manual.c`         | Packs these and `man/` for `tellme`; the build runs it            |
 | `tools/convert-model.py`, `join-model.py`, `ask-model.c` | Make the big model's file, put it behind the kernel, try it on a PC |
+| `tools/serve-model.c`, `test-modeld.py`, `run-benchmark.py` | The server of `modeld` on a PC, the test for both, and the benchmarks |
 | `tools/convert-minilm.py`      | Turns the `tellme` model's weights into 1-byte numbers            |
 | `tools/make-utm.py`            | Packs the iPhone virtual machine for `make phone`                 |
 | `docs/`                        | Reference documentation                                            |
@@ -272,6 +275,7 @@ The last four are populated only under the UEFI boot path; on
 | `docs/ARCHITECTURE.md`   | Kernel internals: boot, MMU, scheduler, STREAMS, VFS, signals |
 | `docs/BUILDING.md`       | Toolchain, build flags, run modes, QEMU quirks            |
 | `docs/TELLME.md`         | `tellme`, `teach` and `man`: asking the system, and writing pages |
+| `docs/BENCHMARK.md`      | The big model in public AI benchmarks                     |
 | `docs/PHONE.md`          | Running on an iPhone in UTM SE (`make phone`)             |
 | `docs/FTPD.md`           | The FTP server: getting files onto a running kappara      |
 | `docs/DLPI.md`           | ARP, `/dev/eth0` and DHCP in user space                   |

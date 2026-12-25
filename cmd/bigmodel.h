@@ -345,10 +345,10 @@ SVE static void big_mix(int32_t *sum, const int8_t *values, const int8_t *hi,
 /* 0 when this CPU cannot run it: it needs SVE2 with 2048 bits, as QEMU has. */
 static int has_sve2;		/* and USDOT: set by the program from AT_HWCAP2 */
 
-SVE static int big_can_run(void)
-{
-	return has_sve2 && svcntb() == 256;
-}
+/* In a function of its own, because the compiler may do this before the test. */
+SVE static __attribute__((noinline)) int big_wide(void) { return svcntb() == 256; }
+
+static int big_can_run(void) { return has_sve2 && big_wide(); }
 
 #else	/* the same on another CPU */
 
@@ -674,19 +674,25 @@ static void big_read(const int *token, int n, int pos)
 	}
 }
 
-/* The most likely token after the last one that was read. */
-static int big_next(void)
+/* What comes after token t of those that big_read() has just read?  Fills big_logits and
+ * returns the most likely token.  For more than one t, go up from 0: it needs
+ * the place of the first. */
+static int big_after(int t)
 {
-	int last = big_n - 1, best = 0;
-	if (last) memcpy(big_tok[0].x, big_tok[last].x, sizeof(big_tok[0].x));
+	int n = big_n, best = 0;
+	if (t) memcpy(big_tok[0].x, big_tok[t].x, sizeof(big_tok[0].x));
 	big_n = 1;
 	big_norm_to(big_tok[0].in, big_tok[0].x, big_norm);
 	big_input(offsetof(struct big_token, in), (int)big->dim);
 	big_multiply(&big_embed, big_logits, 0, 0, 0, 0);
+	big_n = n;
 	for (int i = 1; i < (int)big->vocab; i++)
 		if (big_logits[i] > big_logits[best]) best = i;
 	return best;
 }
+
+/* The most likely token after the last one that was read. */
+static int big_next(void) { return big_after(big_n - 1); }
 
 /* ---- Text to tokens ------------------------------------------------ */
 

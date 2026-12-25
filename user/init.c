@@ -413,6 +413,7 @@ static void cmd_help(void)
 	"  tcpconnect <ip> <port> raw TCP client via /dev/tcp\r\n"
 	"  dhcpagent [if]         userland DHCP over /dev/eth0 (runs at boot)\r\n"
 	"  daemons: telnetd :23 -> shell on tty4, ftpd :21 -> /home\r\n"
+	"  modeld [port]          serve the big language model over HTTP\r\n"
 	"\r\n"
 	"introspection under /proc (cat any of them):\r\n"
 	"  ps meminfo slabinfo streams arp netif tcp cpuload mounts\r\n"

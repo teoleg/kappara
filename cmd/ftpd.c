@@ -50,6 +50,7 @@
 #include <unistd.h>
 
 #include "kappara/net/tcp.h"
+#include "tpi.h"
 
 /* FTP server-side ports.  Control = 21.  PASV picks one slot in
  * [PASV_BASE..PASV_BASE+PASV_N) and binds it; the Makefile
@@ -138,115 +139,6 @@ static long sys_unlink(const char *p)
 	register long x8 __asm__("x8") = 17;	/* SYS_unlink */
 	__asm__ volatile("svc #0" : "+r"(x0) : "r"(x8) : "memory", "cc");
 	return x0;
-}
-
-/* ---- TPI / STREAMS helpers ------------------------------------- */
-
-static int put_prim(int fd, const void *body, int blen)
-{
-	struct strbuf c = { .maxlen = 0, .len = blen, .buf = (void *)body };
-	return putmsg(fd, &c, NULL, 0);
-}
-
-static int put_prim_data(int fd, const void *body, int blen,
-                         const void *data, int dlen)
-{
-	struct strbuf c = { .maxlen = 0, .len = blen, .buf = (void *)body };
-	struct strbuf d = { .maxlen = 0, .len = dlen, .buf = (void *)data };
-	return putmsg(fd, &c, &d, 0);
-}
-
-/* Returns prim byte (0 if no ctl), fills ctl_buf + dat_buf with
- * lengths in clenp / dlenp.  Blocks until a message arrives. */
-static int recv_msg(int fd,
-                    void *ctl_buf, int ctl_cap, int *clenp,
-                    void *dat_buf, int dat_cap, int *dlenp)
-{
-	struct strbuf c = { .maxlen = ctl_cap, .len = 0, .buf = ctl_buf };
-	struct strbuf d = { .maxlen = dat_cap, .len = 0, .buf = dat_buf };
-	int flags = 0;
-	int r = getmsg(fd, &c, &d, &flags);
-	if (r < 0) return -1;
-	*clenp = c.len < 0 ? 0 : c.len;
-	*dlenp = d.len < 0 ? 0 : d.len;
-	return 0;
-}
-
-static int wait_prim(int fd, uint8_t want)
-{
-	for (;;) {
-		uint8_t ctl[16]; char dat[16];
-		int clen = 0, dlen = 0;
-		if (recv_msg(fd, ctl, sizeof(ctl), &clen,
-		             dat, sizeof(dat), &dlen) < 0)
-			return -1;
-		uint8_t prim = clen > 0 ? ctl[0] : 0;
-		if (prim == want)             return 0;
-		if (prim == T_TCP_DISCON_IND) return -1;
-	}
-}
-
-/* ---- TCP socket boilerplate ------------------------------------ */
-
-static int open_tcp(void)
-{
-	return open("/dev/tcp", 2);	/* O_RDWR; auto-pushes "tcp" module */
-}
-
-static int do_bind(int fd, uint16_t port)
-{
-	struct t_tcp_bind_req br = { .prim = T_TCP_BIND_REQ, .port = port };
-	if (put_prim(fd, &br, sizeof(br)) < 0)
-		return -1;
-	uint8_t ctl[16]; char dat[16];
-	int clen = 0, dlen = 0;
-	if (recv_msg(fd, ctl, sizeof(ctl), &clen,
-	             dat, sizeof(dat), &dlen) < 0)
-		return -1;
-	if (clen < (int)sizeof(struct t_tcp_bind_ack)
-	    || ctl[0] != T_TCP_BIND_ACK)
-		return -1;
-	struct t_tcp_bind_ack *a = (struct t_tcp_bind_ack *)ctl;
-	return (int)a->port;
-}
-
-static int do_listen(int fd)
-{
-	struct t_tcp_listen_req lr = { .prim = T_TCP_LISTEN_REQ };
-	return put_prim(fd, &lr, sizeof(lr));
-}
-
-/* Wait for an incoming connection on `listener_fd`, build a new
- * responder fd, and finalize the accept.  Returns the responder
- * fd or -1.  Mirrors telnetd's in-kernel accept dance, just via
- * EL0 TPI.  T_CONN_RES on the listener carries the responder's
- * fd; the kernel pops the pending SYN off the listener's backlog
- * and migrates it to the responder TCB. */
-static int do_accept(int listener_fd)
-{
-	if (wait_prim(listener_fd, T_TCP_CONN_IND) < 0) return -1;
-
-	int rfd = open_tcp();
-	if (rfd < 0) return -1;
-
-	struct t_tcp_conn_res cr = {
-		.prim          = T_TCP_CONN_RES,
-		.responding_fd = rfd,
-	};
-	if (put_prim(listener_fd, &cr, sizeof(cr)) < 0
-	    || wait_prim(rfd, T_TCP_CONN_CON) < 0) {
-		close(rfd);
-		return -1;
-	}
-	return rfd;
-}
-
-static void do_close(int fd)
-{
-	struct t_tcp_ordrel_req orq = { .prim = T_TCP_ORDREL_REQ };
-	put_prim(fd, &orq, sizeof(orq));
-	(void)wait_prim(fd, T_TCP_ORDREL_IND);
-	close(fd);
 }
 
 /* ---- Control-channel reply helper ------------------------------ */
@@ -491,16 +383,18 @@ static void cmd_retr(struct session *s, const char *arg)
 
 	char buf[BUF_SZ];
 	long n;
+	int sent = 0;
 	while ((n = read(ffd, buf, sizeof(buf))) > 0) {
 		struct t_tcp_data_req r = { .prim = T_TCP_DATA_REQ };
-		if (put_prim_data(dfd, &r, sizeof(r), buf, (int)n) < 0)
+		if ((sent = put_prim_data(dfd, &r, sizeof(r), buf, (int)n)) < 0)
 			break;
 	}
 
 	close(ffd);
 	do_close(dfd);
 	data_done(s);
-	reply(s->ctrl_fd, 226, "Transfer complete");
+	if (n < 0 || sent < 0) reply(s->ctrl_fd, 451, "Transfer failed");
+	else                   reply(s->ctrl_fd, 226, "Transfer complete");
 }
 
 /* ---- STOR ------------------------------------------------------ */
@@ -553,6 +447,7 @@ static void cmd_stor(struct session *s, const char *arg)
 		return;
 	}
 
+	int full = 0;
 	for (;;) {
 		uint8_t ctl[16]; char dat[BUF_SZ];
 		int clen = 0, dlen = 0;
@@ -561,7 +456,7 @@ static void cmd_stor(struct session *s, const char *arg)
 			break;
 		uint8_t prim = clen > 0 ? ctl[0] : 0;
 		if (prim == T_TCP_DATA_IND && dlen > 0)
-			(void)write(ffd, dat, (size_t)dlen);
+			full |= write(ffd, dat, (size_t)dlen) != dlen;
 		else if (prim == T_TCP_ORDREL_IND) break;
 		else if (prim == T_TCP_DISCON_IND) break;
 	}
@@ -569,7 +464,8 @@ static void cmd_stor(struct session *s, const char *arg)
 	close(ffd);
 	close(dfd);	/* peer half-closed; their ORDREL ack already drained */
 	data_done(s);
-	reply(s->ctrl_fd, 226, "Transfer complete");
+	if (full) reply(s->ctrl_fd, 452, "The file does not fit, only its beginning is there");
+	else      reply(s->ctrl_fd, 226, "Transfer complete");
 }
 
 /* ---- Per-session control loop --------------------------------- */

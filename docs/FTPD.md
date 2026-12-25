@@ -217,6 +217,15 @@ Carry-overs:
     through a garbage function pointer (canonical CLAUDE.md
     "slab returns recycled memory, not zero pages" trap).
     Explicit NULL-init in both build paths.
+- Files above about 30 KB can be fetched too (`/bin/tellme`, 92 KB, is part
+  of `make smoke-ftp`).  Before, `putmsg` failed for the 4 KB blocks
+  that ftpd reads, or TCP gave up when 64 KB were waiting, and ftpd said
+  "Transfer complete" to an empty file.  Now it says 451 when sending
+  failed, and 452 when an upload does not fit: a kfs file has at most
+  32 KB (ADR-0003).
+- A client that hangs up without QUIT no longer leaves ftpd waiting
+  forever: `do_close` (`cmd/tpi.h`, shared with `modeld`) waits at most
+  10 seconds for the other side.
 - `do_close` on the data channel during STOR does the polite
   ORDREL roundtrip; we could shortcut on the data fd since
   the file is already on disk, but leave it for now -- it's

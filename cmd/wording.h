@@ -22,9 +22,8 @@
 
 #include <stddef.h>
 
-#include "bigmodel.h"
+#include "devmodel.h"
 #include "rules.h"
-#include "../user/syscall.h"
 
 #define BIG_ROOM	640	/* tokens: the text, the question and the answer */
 #define BIG_CHARS	900	/* of the text; the rest is cut off */
@@ -34,38 +33,18 @@ enum { WORDED, NOT_KNOWN, NOT_WORDED };
 static int  big_state;		/* 0: not looked yet, 1: ready, -1: none */
 static long big_stats[4];	/* tokens and ms: read, written */
 
-static void big_thread(long unused)
-{
-	(void)unused;
-	close(big_pipe[1]);
-	big_worker();
-	_exit(0);
-}
-
 /* Is there a model, and can this CPU run it? */
 static int big_start(void)
 {
-	static char names[1024];
 	if (big_state) return big_state > 0;
 	big_state = -1;
-	long n = ls("/dev", names, sizeof(names) - 1);	/* the kernel logs a failed open */
-	names[n > 0 ? n : 0] = 0;
-	if (!strstr(names, "model") || !big_can_run()) return 0;
-
-	int fd = open("/dev/model", 0);
-	const struct big_file *f = mmap(0, 4096, PROT_READ, MAP_SHARED, fd, 0);
-	if (fd < 0 || f == MAP_FAILED) return 0;
-	f = mmap(0, f->size, PROT_READ, MAP_SHARED, fd, 0);
-	close(fd);
-	if (f == MAP_FAILED) return 0;
+	const struct big_file *f = big_from_kernel();
+	if (!f) return 0;
 	thinking();
 	long before = free_kb();
 	big_open(f, BIG_ROOM);
 	own_kb += before - free_kb();
-	int cpus = (int)number("/proc/cpuload", "cores online:");
-	if (pipe(big_pipe) < 0) return 0;
-	for (int i = 1; i < cpus && i <= BIG_WORKERS; i++)
-		if (sys_spawn(big_thread, 0) < 0) break;
+	if (!big_helpers((int)number("/proc/cpuload", "cores online:"))) return 0;
 	big_state = 1;
 	return 1;
 }

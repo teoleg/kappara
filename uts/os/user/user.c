@@ -1012,6 +1012,7 @@ extern char libdltest_blob_end[];
 
 /* tellme, its model and what it knows: too big for kfs files (32 KB). */
 extern char tellme_blob_start[],  tellme_blob_end[];
+extern char modeld_blob_start[],  modeld_blob_end[];
 extern char minilm_start[],       minilm_end[];
 extern char manual_start[],       manual_end[];
 
@@ -1037,6 +1038,11 @@ void exec_space_init(void)
 	vfs_mknod_regfile(bin, "tellme", &blob_fops, &tellme_priv);
 	vfs_mknod_regfile(bin, "teach",  &blob_fops, &tellme_priv);
 	vfs_mknod_regfile(bin, "man",    &blob_fops, &tellme_priv);
+
+	static struct blob_priv modeld_priv;
+	modeld_priv.data = (const unsigned char *)modeld_blob_start;
+	modeld_priv.size = (size_t)(modeld_blob_end - modeld_blob_start);
+	vfs_mknod_regfile(bin, "modeld", &blob_fops, &modeld_priv);
 
 	kprintf("exec: code=0x%lx stack_top=0x%lx, /bin/hello %lu bytes\n",
 		(unsigned long)EXEC_VA,

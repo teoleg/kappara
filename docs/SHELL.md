@@ -84,6 +84,7 @@ unrecognised command.  Source lives in `cmd/`.
 | `test <name>`           | Run one selftest (see subcommand list below).  `test all` runs every test, `test` with no args prints the list. |
 | `tcpconnect <host> <port>`| Userland TCP dial-out via SVR4 STREAMS / TPI.  See [FTPD.md](FTPD.md) step 1 for the motivation. |
 | `ftpd`                  | In-EL0 FTP server, spawned at boot by user-init-0.  Anonymous, passive-only, uploads land under `/home`. See [FTPD.md](FTPD.md). |
+| `modeld [port]`         | Let other machines use the big language model over HTTP, port 8080 by default; Ctrl-C ends it.  Only in the image with the big model.  For benchmarks, see [BENCHMARK.md](BENCHMARK.md). |
 | `ls [path]`             | List a directory.                                       |
 | `ll [path]`             | "ls -l": each row is `type size name`.                  |
 | `cat <path> [...]`      | Concatenate files to stdout.                            |

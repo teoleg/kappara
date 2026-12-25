@@ -271,7 +271,10 @@ BIG_MB     := 1536
 
 $(BUILD)/ask-model: tools/ask-model.c cmd/bigmodel.h cmd/rules.h cmd/maths.h
 	@mkdir -p $(BUILD)
-	@cc -O3 -march=native -fno-math-errno -Wall -Wextra -Wno-unused-function -pthread -o $@ $<
+	@cc -O3 -march=native -fno-math-errno -Wall -Wextra -Wno-unused-function -Wno-unused-variable -pthread -o $@ $<
+$(BUILD)/serve-model: tools/serve-model.c cmd/completions.h cmd/bigmodel.h cmd/maths.h
+	@mkdir -p $(BUILD)
+	@cc -O3 -march=native -fno-math-errno -Wall -Wextra -Wno-unused-function -Wno-unused-variable -pthread -o $@ $<
 $(MODEL): tools/convert-model.py tools/get-model.sh models/smollm2/importance $(BUILD)/ask-model
 	@tools/get-model.sh $(MODEL_FROM)
 	@tools/convert-model.py $(MODEL_FROM) models/smollm2/importance $@.new
@@ -381,7 +384,7 @@ run-ftp: $(KERNEL)
 # check the output looks sane.  All-or-nothing: any failure exits
 # nonzero so CI can flag regressions.  See docs/FTPD.md "Operating
 # recipe" for what this verifies.
-smoke-ftp: $(KERNEL) build/cmd/ifconfig.elf
+smoke-ftp: $(KERNEL) build/cmd/ifconfig.elf build/cmd/tellme.elf
 	@command -v ftp >/dev/null 2>&1 || { \
 		echo "smoke-ftp: need 'ftp' on PATH"; exit 1; }
 	@command -v nc >/dev/null 2>&1 || { \
@@ -409,6 +412,13 @@ smoke-ftp: $(KERNEL) build/cmd/ifconfig.elf
 	     || { echo "smoke-ftp: ftp client failed"; exit 1; }; \
 	 cmp build/cmd/ifconfig.elf $$DOWN \
 	     || { echo "smoke-ftp: roundtripped ELF differs from original"; exit 1; }; \
+	 printf 'user anonymous any\nbinary\nget /bin/tellme %s\nquit\n' $$DOWN \
+	     | HOME=/tmp ftp -pinv 127.0.0.1 2121 > /dev/null 2>&1; \
+	 cmp build/cmd/tellme.elf $$DOWN \
+	     || { echo "smoke-ftp: 90 KB did not arrive"; exit 1; }; \
+	 echo "==> the server is still there after clients that hang up without QUIT"; \
+	 for i in 1 2 3; do printf 'NOOP\r\n' | timeout 3 nc -N 127.0.0.1 2121 | grep -q '^200' \
+	     || { echo "smoke-ftp: ftpd does not answer client $$i"; exit 1; }; done; \
 	 echo "==> exec uploaded ELF over telnet"; \
 	 OUT=$$( ( sleep 1; printf 'exec /home/foo\r'; sleep 5 ) \
 	          | timeout 10 nc localhost 2323 2>&1 ); \
@@ -687,7 +697,15 @@ smoke-big: $(UTM_ZIP)
 	     grep -aqF -- "$$want" $$TMPDIR/out || { echo "smoke-big: no \"$$want\""; \
 	         tail -40 $$TMPDIR/out; exit 1; }; \
 	 done; \
-	 grep -aF 'tokens in' $$TMPDIR/out; echo "==> smoke-big PASS"
+	 grep -aF 'tokens in' $$TMPDIR/out; \
+	 echo "==> the model over the network: modeld"; \
+	 ( sleep 8; echo modeld; sleep 80 ) | timeout 90 $(QEMU) -M virt,gic-version=3 -cpu max -smp 4 \
+	     -nographic -m 1536 -global virtio-mmio.force-legacy=false \
+	     -netdev user,id=n0,hostfwd=tcp:127.0.0.1:8088-:8080 -device virtio-net-device,netdev=n0 \
+	     -kernel $(BIG_ELF) > $$TMPDIR/out 2>&1 & QPID=$$!; \
+	 sleep 16; timeout 70 python3 tools/test-modeld.py http://127.0.0.1:8088 \
+	     || { echo "smoke-big: modeld failed"; tail -20 $$TMPDIR/out; kill $$QPID; exit 1; }; \
+	 kill $$QPID; echo "==> smoke-big PASS"
 
 # Unified test runner.  Runs every smoke target in sequence + cmd/test
 # all under QEMU.  This is the canonical "is HEAD healthy?" check.
@@ -929,8 +947,8 @@ CMD_BUILD  := build/cmd
 CMD_NAMES  := ps ping ifconfig netstat test tcpconnect ftpd \
               ls ll cat cp mv rm head tail wc grep echo uptime \
               nm ldd objdump host mount more dhcpagent
-# tellme goes to /bin instead: the /usr/bin directory block is full.
-CMD_ELFS   := $(addprefix $(CMD_BUILD)/, $(addsuffix .elf, $(CMD_NAMES) tellme))
+# tellme and modeld go to /bin instead: the /usr/bin directory block is full.
+CMD_ELFS   := $(addprefix $(CMD_BUILD)/, $(addsuffix .elf, $(CMD_NAMES) tellme modeld))
 
 CMD_CFLAGS := -Wall -Wextra -Werror -std=gnu11 -mno-outline-atomics \
               -ffreestanding -nostdlib -nostartfiles \
@@ -940,13 +958,17 @@ CMD_CFLAGS := -Wall -Wextra -Werror -std=gnu11 -mno-outline-atomics \
               -I$(LIBC_DIR)/include \
               -Iinclude
 
-# Only the language model command uses floating point (ADR-0002).
-$(CMD_BUILD)/tellme.o: \
+# Only the programs with a language model use floating point (ADR-0002).
+$(CMD_BUILD)/tellme.o $(CMD_BUILD)/modeld.o: \
     CMD_CFLAGS := $(filter-out -mgeneral-regs-only,$(CMD_CFLAGS)) \
                   -O3 -fno-math-errno -Ibuild
 $(CMD_BUILD)/tellme.o: cmd/meaning.h cmd/manual.h cmd/maths.h cmd/look.h \
-                       cmd/bigmodel.h cmd/wording.h cmd/rules.h \
+                       cmd/bigmodel.h cmd/devmodel.h cmd/wording.h cmd/rules.h \
                        man/proc-words build/version.h
+# It does not need all of the headers it shares with tellme.
+$(CMD_BUILD)/modeld.o: CMD_CFLAGS += -Wno-unused-function
+$(CMD_BUILD)/modeld.o: cmd/completions.h cmd/bigmodel.h cmd/devmodel.h cmd/maths.h cmd/tpi.h
+$(CMD_BUILD)/ftpd.o: cmd/tpi.h
 
 # What tellme and man know: the manual pages, and what the documents and the
 # comments in the source explain.  Programs that run here collect it and work
