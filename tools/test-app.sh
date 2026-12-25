@@ -15,8 +15,9 @@ xcodebuild -version
 build() {
 	xcodebuild -project ios/kappara.xcodeproj -scheme kappara -configuration Release \
 	    -sdk "$1" -derivedDataPath build/app ARCHS="$2" CODE_SIGNING_ALLOWED=NO \
+	    -IDEBuildingContinueBuildingAfterErrors=YES \
 	    build > "$out/build-$1.log" 2>&1 && { echo "built for $1"; return; }
-	grep -E 'error|warning' "$out/build-$1.log" | head -40
+	grep -E '(error|warning): ' "$out/build-$1.log" | sort -u | head -40
 	tail -5 "$out/build-$1.log"
 	exit 1
 }
@@ -51,6 +52,9 @@ start() {
 	done
 	sleep 2
 	xcrun simctl io "$phone" screenshot "$out/$1.png" > /dev/null 2>&1
+	# Small, in the log too: whoever can read that sees the picture without a download.
+	sips -Z 1400 -s format jpeg -s formatOptions 60 "$out/$1.png" --out "$out/$1.jpg" > /dev/null
+	echo "picture $1 $(base64 < "$out/$1.jpg" | tr -d '\n')"
 	grep -aq "$2" "$out/$1.txt" ||
 	    { echo "test-app: $1: no '$2'"; tail -30 "$out/$1.txt"; exit 1; }
 }

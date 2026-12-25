@@ -36,7 +36,7 @@ static void device_tree(uint32_t *t)
 		2, 2, 9,
 		0x72656700,					/* the names: "reg" */
 	};
-	const unsigned n = sizeof words / 4;
+	enum { n = sizeof words / 4 };
 	uint32_t w[n];
 	memcpy(w, words, sizeof w);
 	w[1] = n * 4;			/* all */
