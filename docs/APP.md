@@ -149,7 +149,8 @@ before.
 - **`KeyRow.m`** is the row of keys above the keyboard: Esc, Ctrl, Tab, arrows, `|`, `/`, and one that hides
   the keyboard.  Ctrl holds for the next letter.
 - **`ModelDownload.m`** fetches the model, after a tap on the button that is shown while there is none.
-  iOS does the download, over Wi-Fi only, also when the app is not on the screen.  The file is
+  iOS does the download, over Wi-Fi only, also when the app is not on the screen; if it refuses that,
+  the app does it while it is open.  The file is
   kept only when its SHA-256 is right.
 - **`main.m`** is the rest.
 

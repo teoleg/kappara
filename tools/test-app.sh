@@ -14,18 +14,19 @@ grep -q "$(cat models/smollm2/sha256)" ios/app/ModelDownload.m ||
     { echo "test-app: the app wants another model than models/smollm2/sha256"; exit 1; }
 
 xcodebuild -version
-# build SDK ARCH: for the simulated iPhone as fast as this Mac can, for the real one unsigned
+# build SDK ARCH SIGNING: the simulated iPhone needs no certificate, but some signature for
+# downloads in the background
 build() {
 	xcodebuild -project ios/kappara.xcodeproj -scheme kappara -configuration Release \
-	    -sdk "$1" -derivedDataPath build/app ARCHS="$2" CODE_SIGNING_ALLOWED=NO \
+	    -sdk "$1" -derivedDataPath build/app ARCHS="$2" "$3" \
 	    -IDEBuildingContinueBuildingAfterErrors=YES \
 	    build > "$out/build-$1.log" 2>&1 && { echo "built for $1"; return; }
 	grep -E '(error|warning): ' "$out/build-$1.log" | sort -u | head -40
 	tail -5 "$out/build-$1.log"
 	exit 1
 }
-build iphoneos arm64
-build iphonesimulator "$(uname -m)"
+build iphoneos arm64 CODE_SIGNING_ALLOWED=NO
+build iphonesimulator "$(uname -m)" CODE_SIGN_IDENTITY=-
 app=build/app/Build/Products/Release-iphonesimulator/kappara.app
 echo "the app: $(du -sh "$app" | cut -f1)"
 

@@ -39,6 +39,7 @@ static BOOL is_the_model(const char *path)
 	NSURLSession             *_session;
 	NSURLSessionDownloadTask *_task;
 	NSData                   *_rest;	/* what iOS needs to go on where it stopped */
+	BOOL                      _background;
 }
 
 - (instancetype)initWithFile:(NSString *)path
@@ -47,11 +48,7 @@ static BOOL is_the_model(const char *path)
 	_file = path;
 	_new  = [path stringByAppendingString:@".new"];
 	_size = model_size;
-	NSURLSessionConfiguration *how = [NSURLSessionConfiguration
-		backgroundSessionConfigurationWithIdentifier:@"org.kappara.app.model"];
-	how.allowsCellularAccess = NO;
-	_session = [NSURLSession sessionWithConfiguration:how delegate:self
-	                                    delegateQueue:NSOperationQueue.mainQueue];
+	[self openSession:YES];
 	/* It may have been going on without us. */
 	[_session getTasksWithCompletionHandler:^(NSArray *data, NSArray *up, NSArray *down) {
 		(void)data; (void)up;
@@ -62,6 +59,19 @@ static BOOL is_the_model(const char *path)
 		});
 	}];
 	return self;
+}
+
+/* In the background it goes on without the app.  If iOS refuses that, the app has to stay open. */
+- (void)openSession:(BOOL)background
+{
+	NSURLSessionConfiguration *how = background
+		? [NSURLSessionConfiguration
+			backgroundSessionConfigurationWithIdentifier:@"org.kappara.app.model"]
+		: NSURLSessionConfiguration.defaultSessionConfiguration;
+	how.allowsCellularAccess = NO;
+	_background = background;
+	_session = [NSURLSession sessionWithConfiguration:how delegate:self
+	                                    delegateQueue:NSOperationQueue.mainQueue];
 }
 
 - (void)become:(ModelState)state
@@ -152,7 +162,13 @@ static BOOL is_the_model(const char *path)
 	if (!error || task != _task) return;	/* done, or stopped by us */
 	_task = nil;
 	_rest = error.userInfo[NSURLSessionDownloadTaskResumeData];
+	fprintf(stderr, "\nmodel: %s %ld, %s\n", error.domain.UTF8String, (long)error.code,
+	        _background ? "in the background" : "with the app open");
 	[self fail:error.localizedDescription];
+	if (_background && !_have) {
+		[self openSession:NO];
+		[self start];
+	}
 }
 
 @end
