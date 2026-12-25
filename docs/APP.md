@@ -5,8 +5,9 @@ are in [ADR-0007](adr/0007-own-emulator-and-ai-device.md).
 
 ## Why
 
-kappara runs on the iPhone inside UTM SE (`PHONE.md`).  An answer of `tellme` is slow there, because
-the emulator goes through the model's arithmetic one instruction at a time; the memory is nearly
+kappara runs on the iPhone inside UTM SE (`PHONE.md`).  An answer of `tellme` is slow there: on the
+owner's iPhone 24 seconds for a short one, 15.8 to read 36 tokens and 8.2 to write 13.  The
+emulator goes through the model's arithmetic one instruction at a time; the memory is nearly
 too small; and each new version is a new virtual machine with an empty `/home`.  An app of our own
 can fix all three.
 
