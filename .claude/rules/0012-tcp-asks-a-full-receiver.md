@@ -1,0 +1,1 @@
+../../docs/adr/0012-tcp-asks-a-full-receiver.md

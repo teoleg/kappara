@@ -1,8 +1,9 @@
 ---
 id: ADR-0012
 title: TCP asks a full receiver whether there is room again
-status: proposed
+status: accepted
 date: 2026-12-26
+built: no
 paths:
   - "uts/os/net/tcp.c"
 ---
