@@ -63,6 +63,24 @@ written another way:
 All 6 sentences were true, and 5 of them answered the question.  The check stopped no false sentence
 in this run, and the one false answer passed it.
 
+### A false answer that both checks let through
+<!-- tellme: history -->
+
+It was not one of the 50.  With version 0.15 on the phone the owner asked `tellme how to develop app
+for kapara` and read: "You can develop an app for kappara by creating a language model file that
+resides beside kappara, which the phone's chip computes directly."  That is false.
+
+The manual had no page about writing a program.  The search found the pages about the iPhone app,
+which are full of the words "app" and "kappara", and the model made a sentence from their words.
+Neither check stopped it.  A page about the app still has a closeness of 0.75 to this question, above
+the 0.63 at which `tellme` takes the search as sure and does not ask the model first.  And the check of
+each sentence looks for numbers, names, options and quoted words that are in no note; the false
+sentence has none.
+
+`man develop` and [`DEVELOP.md`](DEVELOP.md) are there now, and the same question gets its answer from
+them, with a closeness of 0.91.  What stays: when no page answers a question, a page that shares its
+words can be close enough, and then the model writes.
+
 ### The search
 
 Whether the notes hold the answer was judged by readers, with the source code beside them, on an

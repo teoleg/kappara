@@ -81,7 +81,7 @@ A shallow clone cannot count commits and gives `0.0`; run
 | `make smoke-emu-model` | The big model as a device in that emulator (ADR-0007): a question, two more typed ahead, one that is stopped, and `test all` after it.  Then two programs at the same moment (ADR-0015): two questions from two terminals, which the model must both answer in about the time of the two in a row, and `test all` on the other terminal while the model computes.  Needs the model, `build/gemma4.model` |
 | `make check-loops`, `make model-check` | Does this machine compute the model exactly like others, and how fast?  The second needs the model, and also checks that it is the published one (`models/gemma4/sha256`) |
 | `make emu-speed` | The same small programs in both, with times |
-| `make sdk`      | Headers, `libc.so` and the `kappara-cc` wrapper, for building programs outside this tree (`docs/INDIE.md`); `make sdk-tarball` packs them |
+| `make sdk`      | Headers, `libc.so` and the `kappara-cc` wrapper, for building programs outside this tree ([`DEVELOP.md`](DEVELOP.md)); `make sdk-tarball` packs them for another computer |
 | `make ami`      | Build a GPT+ESP raw disk image at `build/kappara-ami.img` (AWS.md stage G) -- requires `parted`, `dosfstools`, `mtools` |
 | `make ami-run`  | Smoke-boot that image under QEMU + AAVMF -- requires `qemu-efi-aarch64` |
 | `make phone`    | Pack the kernel as a ready-made UTM virtual machine for iPhone, `build/kappara.utm.zip` (see `docs/PHONE.md`).  It has no language model (ADR-0014) |

@@ -1,0 +1,55 @@
+develop, sdk - write a program (an app) of your own for kappara
+
+To develop an app for kappara, write a program in C. Compile it on another computer with
+the command kappara-cc. Send the file from there to kappara over FTP, where it arrives in
+/home, and start it in kappara with exec. kappara has no compiler of its own and no app
+store.
+
+A program reaches the system through kappara's C library, /lib/libc.so, a small shared
+library of 109 functions. It gives a program files, the terminal, memory, other programs,
+signals, the clock, the devices in /dev and the state of the kernel in /proc. It has
+printf, fopen, malloc, fork, execve, sigaction, mmap, dlopen and more.
+
+The compiler command comes with kappara's source. On a Linux computer that has the
+compiler aarch64-linux-gnu-gcc, make sdk puts the C library, its headers and kappara-cc
+into build/sdk. Then build/sdk/bin/kappara-cc hello.c -o hello makes the program hello.
+
+The other computer sends the program to kappara with curl -T hello ftp://ADDRESS:2121/
+and the file arrives in kappara's directory /home. On the phone the switch "Let other
+computers in" must be on. In kappara, exec /home/hello 42 starts the program and gives it
+the word 42.
+
+A program can have a shared library of its own. kappara-cc -shared makes the library,
+and the program loads it with dlopen and finds a function in it with dlsym. The commands
+nm, ldd and objdump look into a program file.
+
+A new file is made with creat. fopen with "w" on a name that is not there fails. execve
+starts another program beside the one that calls and gives back its number, and wait
+waits for it.
+
+What a program for kappara cannot have: threads from the library, sockets, floating
+point in printf, C++, and a file larger than 256 KB. The network is reached as in SVR4:
+the program opens /dev/tcp and sends messages with putmsg and getmsg.
+
+kappara is not Linux, and a program made for Linux runs only if it is static-pie for
+64-bit ARM and does no more than read, write and use memory. Windows, Mac and iPhone
+apps do not run.
+
+How it works
+
+A program for kappara is an ELF file for 64-bit ARM that can be loaded at any address.
+When it starts, the kernel puts the program, the C library and the dynamic linker into a
+memory of the program's own, and the linker connects the program to the library. A
+mistake in a program ends that program with SIGSEGV; kappara goes on.
+
+Why it is made this way
+
+One C library that all programs share keeps a program small: hello is 8 KB. The idea is
+from SunOS and SVR4, as the ELF format of the files is from SVR4. kappara has no compiler
+yet, so a program is compiled where one is.
+
+In the source
+
+The compiler command is tools/kappara-cc.in, the C library is in lib/libc with its headers
+in lib/libc/include, and the examples are in tools/sdk-test. docs/DEVELOP.md is the whole
+chapter, with every step.

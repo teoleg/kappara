@@ -1,7 +1,8 @@
 library - the C library that programs share
 
 Programs share one C library, /lib/libc.so, with printf, malloc, files, strings and
-signals. It is kappara's own and small. ldd shows which libraries a program needs.
+signals. It is kappara's own and small. ldd shows which libraries a program needs, and
+man develop tells how to write a program that uses the library.
 
 How it works
 

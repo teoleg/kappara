@@ -23,6 +23,7 @@
   | Kernel internals (sched, vfs, streams, signals, mmu, boot) | `docs/ARCHITECTURE.md` |
   | Build/run/QEMU flags                   | `docs/BUILDING.md`                       |
   | The iPhone app and its emulator, `ios/` | `docs/APP.md`                           |
+  | What a program can use: `lib/libc`, `tools/kappara-cc.in` | `docs/DEVELOP.md`, `man/develop.txt` |
   | Top-level layout, big-picture status   | `README.md`                              |
 
   This is non-optional: a commit that changes a public-facing

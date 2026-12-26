@@ -51,7 +51,7 @@ It works in two steps, and only the second one writes:
 | | 1. Find the texts | 2. Answer |
 |---|---|---|
 | Who | a search index, made with the small neural network [all-MiniLM-L6-v2](models/minilm/README.md) | the language model, [Gemma 4 E2B](models/gemma4/README.md) |
-| What it does | compares the meaning of the question with that of about 3700 passages | writes the answer itself, from the passages that were found, when they hold the answer |
+| What it does | compares the meaning of the question with that of about 3600 passages | writes the answer itself, from the passages that were found, when they hold the answer |
 | Can it write? | no, it only turns a text into 384 numbers | yes; each sentence is checked against the passages before it is shown |
 | Size | 22 MB, in every kernel | 3 GB at 4 bits per weight, 1.2 GB of it in memory; in the iPhone app |
 | Code | `cmd/meaning.h`, `cmd/maths.h` | `cmd/bigmodel.h`, `cmd/wording.h`, `/dev/model` |
@@ -161,6 +161,11 @@ in-tree dynamic linker (`lib/ld-kappara/`) — `cmd/*` programs run from
 the in-RAM kfs as PIE ELFs, dlopen works against `lib/libdltest`, and
 Linux-ABI static-pie binaries built with raw aarch64 syscalls run
 unmodified on top of the syscall shim.
+
+**You can write programs for it.**  A program is C, linked against that one small shared
+library, which is its way to the files, the devices, `/proc` and the network.  `make sdk` gives
+the compiler command `kappara-cc`; the file goes into `/home` over FTP and runs with `exec`.
+[`docs/DEVELOP.md`](docs/DEVELOP.md) has every step, with examples that the tests run.
 
 User programs can use floating point, NEON and SVE.  A thread gets FP state at
 its first FP instruction, so everything else switches as cheaply as
@@ -339,12 +344,13 @@ The last four are populated only under the UEFI boot path; on
 | `docs/BENCHMARK.md`      | How good and how fast the big model is                    |
 | `docs/PHONE.md`          | Running on an iPhone in UTM SE (`make phone`)             |
 | `docs/APP.md`            | kappara as an iPhone app of its own: the plan, and the emulator |
+| `docs/DEVELOP.md`        | Writing a program for kappara: the SDK, the C library, copying it in, running it |
 | `docs/FTPD.md`           | The FTP server: getting files onto a running kappara      |
 | `docs/DLPI.md`           | ARP, `/dev/eth0` and DHCP in user space                   |
 | `docs/FTRACE.md`         | Per-CPU function tracer (`make TRACE=1`)                  |
 | `docs/AWS.md`            | Staged path from QEMU virt to AWS EC2 Graviton via UEFI   |
 | `docs/DYNAMIC.md`        | Dynamic linking roadmap (libc PIC → ld-kappara → dlopen)  |
-| `docs/INDIE.md`          | "Run independently-built Linux-ABI binaries" roadmap      |
+| `docs/INDIE.md`          | Running a simple program made for Linux: what works, and the old roadmap |
 
 ## License
 
