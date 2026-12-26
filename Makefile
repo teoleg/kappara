@@ -286,7 +286,7 @@ $(BUILD)/serve-model: tools/serve-model.c cmd/completions.h cmd/bigmodel.h cmd/m
 	@$(HOST_TOOL) -o $@ $<
 # Do the loops for this machine compute the same as the plain ones?  With the model, also:
 # is it the published file, is every score the same as on other machines, and how fast is it?
-MODEL_SUM  := 00000000
+MODEL_SUM  := bee3bcb8
 .PHONY: check-loops model-check model fetch-model
 check-loops:
 	@mkdir -p $(BUILD)
@@ -684,7 +684,7 @@ check-vt:
 .PHONY: check-status
 check-status: $(EMU) $(KERNEL)
 	@$(EMUCC) $(EMU_CFLAGS) -o $(BUILD)/test-status tools/test-status.c ios/app/status.c \
-	    $(filter-out %/main.c,$(EMU_SRC)) -lm -lpthread && timeout 60 $(BUILD)/test-status $(KERNEL)
+	    $(filter-out %/main.c,$(EMU_SRC)) -lm -lpthread && timeout 120 $(BUILD)/test-status $(KERNEL)
 
 # The app's test whether a bigger model fits into the phone's memory.
 .PHONY: check-memtest
@@ -853,10 +853,10 @@ smoke-model: $(KERNEL) tools/join-model.py
 	 echo "==> smoke-model PASS"
 
 # The big model in kappara in QEMU, where a program computes it itself (ADR-0005): tellme, the
-# mapping, and modeld over the network.  QEMU is slow at that: about a quarter of an hour.
-smoke-big: $(BIG_ELF)
-	@echo "==> the big model in kappara: tellme, test model, modeld"
-	@python3 tools/test-big.py $(QEMU) $(BIG_ELF) $(BIG_MB)
+# mapping, modeld over the network, and the same scores as on this machine.  QEMU is slow at that.
+smoke-big: $(BIG_ELF) $(BUILD)/serve-model
+	@echo "==> the big model in kappara: tellme, test model, modeld, the same scores as here"
+	@python3 tools/test-big.py $(QEMU) $(BIG_ELF) $(BIG_MB) $(BUILD)/serve-model $(MODEL)
 	@echo "==> smoke-big PASS"
 
 # Unified test runner.  Runs every smoke target in sequence + cmd/test

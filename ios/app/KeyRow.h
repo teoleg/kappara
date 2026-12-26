@@ -1,8 +1,9 @@
 /*
  * ios/app/KeyRow.h -- the keys under the terminal
  *
- * Above, two folders to go to, the dashboard, and the size of the letters.  Below, the keys that an
- * iPhone's keyboard does not have, and the one that shows and hides that keyboard.
+ * Above, two folders to go to, the word tellme, the size of the letters, a wheel for the dashboard,
+ * and Enter, which so stays when the keyboard is hidden.  Below, the keys that an iPhone's keyboard
+ * does not have, and the one that shows and hides that keyboard.
  */
 #import <UIKit/UIKit.h>
 

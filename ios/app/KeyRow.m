@@ -9,11 +9,13 @@ static const struct {
 	CGFloat     letters;			/* their size */
 	CGFloat     wide;			/* against the first key of the row */
 } keys[] = {
-	{ "/proc",     NULL, "Go to slash proc and list it", "@proc",      16, 1 },
-	{ "/dev",      NULL, "Go to slash dev and list it",  "@dev",       16, 1 },
-	{ "Dashboard", NULL, "Dashboard",                    "@dashboard", 16, 1.7 },
-	{ "A\u2212",   NULL, "Smaller letters",              "@smaller",   16, 1 },
-	{ "A+",        NULL, "Bigger letters",               "@bigger",    19, 1 },
+	{ "/proc",   NULL, "Go to slash proc and list it", "@proc",    16, 1 },
+	{ "/dev",    NULL, "Go to slash dev and list it",  "@dev",     16, 1 },
+	{ "tellme",  NULL, "Ask tellme a question",        "@tellme",  16, 1.35 },
+	{ "A\u2212", NULL, "Smaller letters",              "@smaller", 16, 1 },
+	{ "A+",      NULL, "Bigger letters",               "@bigger",  19, 1 },
+	{ "\u2699",  "gearshape", "Dashboard",             "@dashboard", 20, 1 },
+	{ "\u23ce",  "return",    "Enter",                 "@enter",   20, 1 },
 
 	{ "esc",  NULL,       "Escape",  "\033",   14, 1 },
 	{ "ctrl", NULL,       "Control", "@ctrl",  14, 1 },
@@ -26,7 +28,7 @@ static const struct {
 	{ "/",    NULL,       "Slash",   "/",      18, 1 },
 	{ "kbd",  "keyboard", "Show or hide the keyboard", "@keyboard", 14, 1 },
 };
-enum { UPPER = 5, N_KEYS = sizeof keys / sizeof keys[0] };
+enum { UPPER = 7, N_KEYS = sizeof keys / sizeof keys[0] };
 
 @implementation KeyRow {
 	void (^_pressed)(NSString *);
@@ -55,10 +57,11 @@ static UIColor *key_colour(void) { return [UIColor colorWithWhite:1 alpha:0.16];
 		key.layer.cornerRadius = 7;
 		key.accessibilityLabel = @(keys[i].says);
 		key.tag = i;
-		/* A letter comes at once.  Anything else can still be left before the finger goes up. */
+		/* A letter comes at once, and Ctrl is held from then on.  Anything else can still be left
+		 * before the finger goes up; Enter too, which runs what was typed. */
+		const BOOL at_once = keys[i].does[0] != '@' || !strcmp(keys[i].does, "@ctrl");
 		[key addTarget:self action:@selector(press:)
-		      forControlEvents:keys[i].does[0] == '@' && i != UPPER + 1 ? UIControlEventTouchUpInside
-		                                                                : UIControlEventTouchDown];
+		      forControlEvents:at_once ? UIControlEventTouchDown : UIControlEventTouchUpInside];
 		[row addArrangedSubview:key];
 		if (!first) first = key;
 		else [key.widthAnchor constraintEqualToAnchor:first.widthAnchor multiplier:keys[i].wide].active = YES;
@@ -80,7 +83,7 @@ static UIColor *key_colour(void) { return [UIColor colorWithWhite:1 alpha:0.16];
 	_rows.translatesAutoresizingMaskIntoConstraints = NO;
 	[self addSubview:_rows];
 	/* Only for the two rows side by side.  Not required, so that it cannot be in the way for a moment. */
-	_beside = [two.widthAnchor constraintEqualToAnchor:one.widthAnchor multiplier:1.6];
+	_beside = [two.widthAnchor constraintEqualToAnchor:one.widthAnchor multiplier:1.35];
 	_beside.priority = UILayoutPriorityRequired - 1;
 	[NSLayoutConstraint activateConstraints:@[
 		[_rows.topAnchor constraintEqualToAnchor:self.topAnchor constant:6],

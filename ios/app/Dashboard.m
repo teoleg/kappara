@@ -1,9 +1,13 @@
 /*
- * ios/app/Dashboard.m -- how kappara is: model, processor, memory, network, services, threads, power
+ * ios/app/Dashboard.m -- how kappara is: model and its answers, processor, this iPhone's chip, memory,
+ * network, services, threads, power
  */
 #import "Dashboard.h"
 #import "Charts.h"
 #import "MemoryTest.h"
+
+#include <sys/sysctl.h>
+#include <sys/utsname.h>
 
 /* One line, smaller letters if it must be.  A label with several lines wants another width after each
  * change of its width, and two of them beside each other may never agree. */
@@ -96,6 +100,12 @@ void keep_awake(Machine *machine)
 	UILabel       *_modelState, *_reads, *_writes, *_modelText;
 	UIView        *_speeds;
 	UIButton      *_fetch;
+	UILabel       *_questions, *_byModel, *_byManual, *_hits, *_misses, *_answerText;
+	UIStackView   *_answerRows;
+	long           _counted;		/* questions, when that was last written for a test */
+	UIStackView   *_chip;
+	UILabel       *_chipText;
+	NSString      *_chipLoops;		/* what that text says the model is computed with */
 	UILabel       *_roomText;
 	UIStackView   *_roomRows;
 	UIButton      *_roomTest;
@@ -123,6 +133,7 @@ void keep_awake(Machine *machine)
 	if (!self) return nil;
 	_machine = machine;
 	_model   = model;
+	_counted = -1;
 	MemoryTest.shared.ended = ^{ keep_awake(machine); };	/* the phone may sleep again */
 	return self;
 }
@@ -185,10 +196,33 @@ static UIView *tile(NSString *what, UILabel *value)
 	_modelText.adjustsFontSizeToFitWidth = NO;
 	_modelText.numberOfLines = 0;		/* it has the whole width of the card */
 	_fetch = [self button:@"" does:@selector(fetchPressed) colour:text_colour()];
-	return card(@[line(title(@"Language model"), _modelState), _speeds, _modelText, _fetch]);
+
+	/* What became of the questions to tellme: how often the model answered, and how often the
+	 * manual's text was shown.  kappara counts that (/proc/tellme). */
+	_questions = label(15, UIFontWeightRegular, quiet_colour());
+	_byModel   = label(26, UIFontWeightSemibold, text_colour());
+	_byManual  = label(26, UIFontWeightSemibold, text_colour());
+	_hits      = label(26, UIFontWeightSemibold, text_colour());
+	_misses    = label(26, UIFontWeightSemibold, text_colour());
+	UIStackView *shares = across(@[tile(@"Answered by the model", _byModel),
+	                               tile(@"Straight from the manual", _byManual)]);
+	UIStackView *ratio  = across(@[tile(@"Model asked: hit", _hits),
+	                               tile(@"Model asked: miss", _misses)]);
+	shares.distribution = ratio.distribution = UIStackViewDistributionFillEqually;
+	_answerRows = down(8, @[]);
+	_answerText = label(13, UIFontWeightRegular, quiet_colour());
+	_answerText.adjustsFontSizeToFitWidth = NO;
+	_answerText.numberOfLines = 0;		/* it has the whole width of the card */
+	UIView *rule = [UIView new];
+	rule.backgroundColor = line_colour();
+	[rule.heightAnchor constraintEqualToConstant:1].active = YES;
+	return card(@[line(title(@"Language model"), _modelState), _speeds, _modelText, _fetch, rule,
+	              line(title(@"Answers of tellme"), _questions), shares, ratio, _answerRows,
+	              _answerText]);
 }
 
-/* Before a bigger model is built: does it fit? */
+/* How big a model fits into this phone's memory.  It answered that before Gemma 4 was chosen
+ * (ADR-0014), and can answer it again before a bigger one. */
 - (UIView *)roomCard
 {
 	_roomText = label(13, UIFontWeightRegular, quiet_colour());
@@ -196,7 +230,18 @@ static UIView *tile(NSString *what, UILabel *value)
 	_roomText.numberOfLines = 0;		/* it has the whole width of the card */
 	_roomRows = down(8, @[]);
 	_roomTest = [self button:@"" does:@selector(roomPressed) colour:text_colour()];
-	return card(@[title(@"Room for a bigger model"), _roomText, _roomRows, _roomTest]);
+	return card(@[title(@"Memory test"), _roomText, _roomRows, _roomTest]);
+}
+
+/* The chip of this iPhone, and what of it is used.  kappara's programs run in the emulator and
+ * see its processor; only the model is computed by the chip itself (ADR-0007). */
+- (UIView *)chipCard
+{
+	_chip = down(8, @[]);
+	_chipText = label(13, UIFontWeightRegular, quiet_colour());
+	_chipText.adjustsFontSizeToFitWidth = NO;
+	_chipText.numberOfLines = 0;		/* it has the whole width of the card */
+	return card(@[title(@"This iPhone's chip"), _chip, _chipText]);
 }
 
 - (UIView *)processorCard
@@ -297,9 +342,9 @@ static UIView *tile(NSString *what, UILabel *value)
 	UIStackView *buttons = across(@[_restart, _power]);
 	buttons.distribution = UIStackViewDistributionFillEqually;
 
-	UIStackView *all = down(12, @[self.head, self.modelCard, self.roomCard,
-	                              self.processorCard, self.spaceCard, self.networkCard, self.guestsCard,
-	                              self.servicesCard, self.threadsCard, self.slabCard, buttons]);
+	UIStackView *all = down(12, @[self.head, self.modelCard, self.processorCard, self.chipCard,
+	                              self.spaceCard, self.networkCard, self.guestsCard, self.servicesCard,
+	                              self.threadsCard, self.slabCard, self.roomCard, buttons]);
 	[all setCustomSpacing:18 afterView:all.arrangedSubviews[0]];
 	UIScrollView *scroll = [UIScrollView new];
 	scroll.alwaysBounceVertical = YES;
@@ -327,6 +372,7 @@ static UIView *tile(NSString *what, UILabel *value)
 	]];
 	[self showNothing];
 	[self showModel];
+	[self showChip];
 	[self showRoom];
 	[self showGuests:NO];
 }
@@ -362,6 +408,7 @@ static UIView *tile(NSString *what, UILabel *value)
 - (void)look
 {
 	[self showModel];
+	[self showChip];
 	[self showRoom];
 	name_button(_power, _machine.isOn ? @"Switch off" : @"Switch on");
 	_restart.enabled = _machine.isOn;
@@ -395,6 +442,7 @@ static UIView *tile(NSString *what, UILabel *value)
 	[self showNetwork:s during:_haveBefore && took > 0.2 ? took : 0];
 	[self showServices:s];
 	[self showThreads:s during:_haveBefore && took > 0.2 ? took : 0];
+	[self showAnswers:s.answers];
 	_before     = s;
 	_beforeAt   = now;
 	_haveBefore = YES;
@@ -415,7 +463,10 @@ static UIView *tile(NSString *what, UILabel *value)
 	}
 	for (UIView *v in _rows.arrangedSubviews) v.hidden = YES;
 	_in.text = _out.text = _allIn.text = _allOut.text = _netState.text = _slabSum.text = @"–";
-	for (UIStackView *rows in @[_memory, _slabs, _network, _services, _peers]) fill(rows, @[]);
+	_questions.text = _byModel.text = _byManual.text = _hits.text = _misses.text = @"–";
+	_answerText.text = @"kappara counts these while it is on.";
+	for (UIStackView *rows in @[_memory, _slabs, _network, _services, _peers, _answerRows])
+		fill(rows, @[]);
 	[_chart clear];
 	_haveBefore = NO;
 }
@@ -606,6 +657,86 @@ static void show_speed(UILabel *l, double speed)
 	}
 }
 
+static NSString *percent(long n, long of)
+{
+	return of > 0 ? [NSString stringWithFormat:@"%.0f%%", 100.0 * n / of] : @"–";
+}
+
+/* What became of the questions to tellme.  kappara counts them since it started, as its network
+ * card counts bytes; nothing is stored here. */
+- (void)showAnswers:(struct status_answers)a
+{
+	_questions.text = a.questions == 1 ? @"1 question"
+	                : [NSString stringWithFormat:@"%ld questions", a.questions];
+	_byModel.text  = percent(a.model, a.questions);
+	_byManual.text = percent(a.manual, a.questions);
+	_hits.text     = percent(a.whole + a.cut, a.asked);
+	_misses.text   = percent(a.declined + a.no_idea + a.stopped, a.asked);
+	NSMutableArray *rows = [NSMutableArray array];
+	void (^row)(NSString *, long) = ^(NSString *what, long n) {
+		if (n) [rows addObject:@[what, [NSString stringWithFormat:@"%ld", n]]];
+	};
+	row(@"Model asked", a.asked);
+	row(@"Hit: its whole answer", a.whole);
+	row(@"Hit: its answer, cut after a sentence", a.cut);
+	row(@"Miss: it said the notes lack the answer", a.declined);
+	row(@"Miss: it said it does not know", a.no_idea);
+	row(@"Miss: its sentence did not pass the check", a.stopped);
+	row(@"Manual, the model was not asked", a.not_asked);
+	row(@"Taught answer", a.taught);
+	row(@"Value from /proc", a.live);
+	row(@"Not known to tellme", a.unknown);
+	row(@"tellme -m, the model alone", a.alone);
+	fill(_answerRows, rows);
+	_answerRows.hidden = !rows.count;
+	_answerText.text = !a.questions && !a.alone
+		? @"No question since kappara started.  Ask tellme something."
+		: @"Since kappara started.  A hit: the model was asked and its answer was shown.  A miss: "
+		   "it was asked, and the manual's text was shown instead.";
+	if (a.questions == _counted) return;
+	_counted = a.questions;				/* for tools/test-app.sh */
+	fprintf(stderr, "\nanswers: %ld questions, %ld by the model, %ld from the manual, %ld of %ld hits\n",
+	        a.questions, a.model, a.manual, a.whole + a.cut, a.asked);
+}
+
+/* What iOS says about the chip; -1: it has no such name, as for a feature that no iPhone has. */
+static long chip(const char *name)
+{
+	int64_t v = 0;
+	size_t n = sizeof v;
+	return sysctlbyname(name, &v, &n, NULL, 0) ? -1 : (long)v;
+}
+
+static NSString *has(const char *name) { return chip(name) > 0 ? @"yes" : @"no"; }
+
+- (void)showChip
+{
+	NSString *loops = _machine.modelLoops ?: @"no model here";
+	if ([loops isEqualToString:_chipLoops]) return;		/* the rest never changes */
+	_chipLoops = loops;
+	const long fast = chip("hw.perflevel0.physicalcpu"), slow = chip("hw.perflevel1.physicalcpu");
+	struct utsname u;
+	uname(&u);
+	fill(_chip, @[
+		@[@"Device", @(u.machine)],
+		@[@"Cores", fast > 0 && slow > 0
+			? [NSString stringWithFormat:@"%ld: %ld fast, %ld slow", fast + slow, fast, slow]
+			: [NSString stringWithFormat:@"%lu", (unsigned long)NSProcessInfo.processInfo.processorCount]],
+		@[@"NEON (vectors of 128 bits)", chip("hw.optional.AdvSIMD") > 0 ? @"yes" : has("hw.optional.neon")],
+		@[@"Dot product of bytes (SDOT)", has("hw.optional.arm.FEAT_DotProd")],
+		@[@"Matrix of bytes (I8MM)", has("hw.optional.arm.FEAT_I8MM")],
+		@[@"SVE (longer vectors)", has("hw.optional.arm.FEAT_SVE")],
+		@[@"SME (matrices)", has("hw.optional.arm.FEAT_SME")],
+	]);
+	_chipText.text = [NSString stringWithFormat:@"%@  All other programs of kappara run in the "
+		"emulator, which shows them a processor of its own: %@.",
+		_machine.modelLoops
+			? [NSString stringWithFormat:@"In use: this chip itself computes the language model, "
+			   "with %@.", _machine.modelLoops]
+			: @"There is no language model here yet.  This chip itself would compute it.",
+		_machine.processor];
+}
+
 - (void)fetchPressed
 {
 	if (_model.state == ModelHere) [_machine restart];
@@ -619,9 +750,9 @@ static void show_speed(UILabel *l, double speed)
 	MemoryTest *test = MemoryTest.shared;
 	_roomText.text = test.works
 		? @"Please keep the app open until it is done."
-		: test.result ?: @"A model is quick only if all of it fits into the phone's memory.  This tries "
-		  "it with files of 0.9 to 1.5 GB, which it deletes, and counts how often a second the phone can "
-		  "read them.  A model is read once for each token.";
+		: test.result ?: @"How big a model fits into this phone's memory?  A model is quick only if all "
+		  "of it fits.  This tries it with files of 0.9 to 1.5 GB, which it deletes, and counts how "
+		  "often a second the phone can read them.  A model is read once for each token.";
 	_roomText.textColor = test.result && !test.works ? text_colour() : quiet_colour();
 	fill(_roomRows, test.rows);
 	_roomRows.hidden = !test.rows.count;

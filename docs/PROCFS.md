@@ -78,7 +78,7 @@ then the major of the real driver, and each open gets a stream of its own.
 
 ## /proc — kernel state
 
-All read-only, except `/proc/ftrace`.  Each `cat /proc/X` produces a fresh
+All read-only, except `/proc/ftrace` and `/proc/tellme`.  Each `cat /proc/X` produces a fresh
 snapshot.  The examples leave out the `# ` preamble.
 
 ### /proc/ps
@@ -517,6 +517,54 @@ is present (AWS.md stage F.1).  The iPhone bundle has `vioblk0` for `/home`
 device + path arguments) isn't wired yet -- the kernel's
 `kfs_mount` is only called from `exec_space_init` at boot.
 
+### /proc/tellme
+
+What became of the questions that `tellme` was asked since kappara started: how often the
+language model wrote the answer, and how often the text of the manual was shown.  Major 32.
+
+```
+kappara:/# cat - /proc/tellme
+
+questions:                      12
+by the model:                    7
+from the manual:                 4
+taught:                          0
+from /proc:                      1
+not known:                       0
+
+model asked:                     9
+hit, whole answer:               6
+hit, then cut:                   1
+miss, notes lack it:             1
+miss, does not know:             0
+miss, sentence stopped:          1
+model not asked:                 2
+model alone:                     0
+```
+
+- `questions` is the sum of the five rows under it.
+- `by the model` is the two kinds of hit.  A **hit** is a question where the model was asked and
+  its answer was shown, whole or cut after a sentence that did not pass the check.
+- `from the manual` is the three kinds of miss and `model not asked`.  A **miss** is a question
+  where the model was asked and the text was shown instead: it said that its notes do not answer
+  the question, or that it does not know, or its first sentence had a name or a number that is in
+  no note ([`TELLME.md`](TELLME.md)).
+- `model not asked`: there is no model, as after a plain `make`, or the notes were too long.
+- `model alone` counts `tellme -m`, which is not among the questions.
+
+Only `tellme` knows what became of a question, so it tells the kernel: after each answer it
+opens this file and writes one word (`count_as` in `cmd/tellme.c`), as the shell writes `off`
+to `/proc/ftrace`.  The words are `model`, `cut`, `declined`, `unknown`, `stopped`, `text`,
+`taught`, `live`, `none` and `alone`; anything else is dropped.  `tellme -n`, which only shows
+the notes, writes nothing.  The kernel only counts (`proc_tellme_wq_putp` in
+`uts/os/fs/procfs.c`), in plain counters: only the first CPU runs kernel code.  Nothing is
+stored, so a restart begins at 0, like the network card's totals.
+
+The dashboard of the iPhone app reads this file through the monitor (`status_tellme` in
+`ios/app/status.c`) and shows the shares in its model card ([`APP.md`](APP.md)).  It finds the
+rows by the words before the colons, so those are not to be changed lightly; `make
+check-status` asks two questions and checks the counts.
+
 ## How to add a new /proc entry
 
 Three steps:
@@ -545,3 +593,10 @@ Three steps:
 
 `pb_flush_to_q` automatically appends an `M_HANGUP` message so `cat`
 exits after the snapshot is drained.
+
+`cdevsw[]` has room for `CDEV_MAX` majors, 40 since `/proc/tellme` took number 32.
+
+An entry that also takes writes has a put procedure of its own on the write side instead of
+`PROC_DRIVER`: see `proc_ftrace_wq_putp` and `proc_tellme_wq_putp`.  The program opens the file,
+which fills the read side and hangs up, and then writes; a write still goes down after the
+hang-up.

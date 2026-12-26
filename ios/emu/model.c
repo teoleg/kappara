@@ -187,6 +187,14 @@ struct model_speed model_speed(void)
 
 static void *helper(void *unused) { big_worker(); return unused; }
 
+static int threads;			/* that compute: the one that asks, and the helpers */
+
+const char *model_loops(int *on_threads)
+{
+	*on_threads = threads;
+	return big_loops();
+}
+
 /* The file with what the model has for each token: the model's own file when that is whole,
  * else a second one, NAME.2.  Returns 0 or -1. */
 static int open_records(const char *path, int fd, const struct big_file *f, uint64_t bytes)
@@ -240,10 +248,12 @@ int model_open(const char *path)
 	if (pipe(big_pipe) < 0) return -1;
 	/* Never more threads than CPUs (ADR-0014): one too many halved the speed on an M1. */
 	const long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+	threads = 1;
 	for (int i = 0; i < BIG_WORKERS && i + 1 < cpus; i++) {
 		pthread_t t;
 		if (start_thread(&t, helper, NULL)) break;
 		pthread_detach(t);
+		threads++;
 	}
 	machine.rom      = p;
 	machine.rom_size = f->records;	/* programs in kappara need the tables at its start */

@@ -31,10 +31,11 @@ real chip.
   "read these tokens" and "how likely is each next token", and the card answers.  Choosing the
   words, the manual, and the check of every sentence stay in `tellme`.
 - **Screen.**  On top a line that says what the model does.  Then the terminal.  Under it two rows of
-  keys: `/proc`, `/dev`, Dashboard and the size of the letters, and Esc, Ctrl, Tab, arrows, `|`, `/`.
-- **Dashboard.**  A screen beside the terminal: the model and its speed, load, memory, threads, space
-  in `/home`, network, and buttons to restart, switch off and fetch the model.  kappara's numbers come
-  from `/proc`.
+  keys: `/proc`, `/dev`, `tellme`, the size of the letters, a wheel for the dashboard and Enter, and
+  Esc, Ctrl, Tab, arrows, `|`, `/`.
+- **Dashboard.**  A screen beside the terminal: the model, its speed and how many questions it
+  answered itself, load, the chip of the iPhone, memory, threads, space in `/home`, network, and
+  buttons to restart, switch off and fetch the model.  kappara's numbers come from `/proc`.
 - **`/home`.**  A disk file in the app's folder.  It stays when the app is updated, and the Files
   app shows it.
 - **Network.**  Connections out through the app's sockets, and in when a switch is on.
@@ -170,7 +171,8 @@ garbage.  `make smoke-emu` then tests it with kappara.
 ## The model as a device
 
 `ios/emu/model.c`; `build/emu -model FILE` switches it on.  A program writes a request to `/dev/model`
-and reads the answer (`ARCHITECTURE.md`).  The host computes it with `cmd/bigmodel.h` on threads of its
+and reads the answer ([`ARCHITECTURE.md`](ARCHITECTURE.md#the-language-model-in-the-system) has the
+whole way from `tellme` to the chip, with drawings and code).  The host computes it with `cmd/bigmodel.h` on threads of its
 own, never more of them than the machine has CPUs.  The file is mapped, so its 1.2 GB are not
 kappara's memory, and kappara runs with 256 MB.
 
@@ -235,33 +237,52 @@ before.
 - **`Machine.m`** starts the emulator with 4 CPUs and 256 MB, connects its serial port, and passes on
   the size of the window.
 - **`KeyRow.m`** is the keys under the terminal, in two rows, or side by side when the phone is held
-  sideways.  Above: `/proc` and `/dev`, Dashboard, and `A-` and `A+` for the size of the letters.
-  Below: Esc, Ctrl, Tab, arrows, `|`, `/`, and one that hides the keyboard and shows it again.  Ctrl
-  holds for the next letter.  The keys stay when the keyboard is hidden, so the screen is for reading
-  then, and the arrows still work.
+  sideways.  Above: `/proc` and `/dev`, `tellme`, `A-` and `A+` for the size of the letters, a wheel
+  that opens the dashboard, and Enter.  Below: Esc, Ctrl, Tab, arrows, `|`, `/`, and one that hides
+  the keyboard and shows it again.  Ctrl holds for the next letter.  The keys stay when the keyboard
+  is hidden, so the screen is for reading then, and the arrows and Enter still work.  A letter key
+  acts when the finger touches it; the others, Enter too, when it goes up on the key, so that a
+  finger can still leave.
 - **`ModelDownload.m`** fetches the model's two files, after a tap on the button that is shown while
   there is none.  iOS does the download, over Wi-Fi only, also when the app is not on the screen; if it
   refuses that, the app does it while it is open.  A file is kept only when its SHA-256 is right, and
   what came of a download that stopped is used when it goes on.  The model of the versions before
   0.15, 0.9 GB, is deleted.
-- **`Dashboard.m`** is the screen behind the key Dashboard, and behind the line on top: the model and how many tokens
-  a second it read and wrote last, the load of each core with a line for the last minute, memory,
+- **`Dashboard.m`** is the screen behind the key with the wheel, and behind the line on top: the model and how many tokens
+  a second it read and wrote last, the answers of `tellme`, the load of each core with a line for the last minute,
+  the chip of this iPhone, memory,
   `/home`, the network with its traffic of now and in total, the switch that lets other computers in, the services that wait for
-  callers and who is connected, the threads that `ps` shows, the kernel's objects (slab), and buttons
+  callers and who is connected, the threads that `ps` shows, the kernel's objects (slab), the memory test, and buttons
   to restart, switch off or on, and fetch the model.  It asks kappara once a second for `ps`,
-  `cpuload`, `meminfo`, `mounts`, `netif`, `tcp` and `slabinfo`, and not at all while nobody looks.  `status.c` reads the
+  `cpuload`, `meminfo`, `mounts`, `netif`, `tcp`, `slabinfo` and `tellme`, and not at all while nobody looks.  `status.c` reads the
   answers; `make check-status` tests it on a PC with a real kappara.  `Charts.m` draws.
   The totals of the traffic are kappara's own counters, four numbers for the network card
   (`/proc/netif`).  The app stores none, so they begin at 0 when kappara starts.
-- **`MemoryTest.m`** is the card "Room for a bigger model" in the dashboard.  For each token a model reads all of
+  - **The answers of `tellme`**, in the model's card, are kappara's counters too
+    ([`/proc/tellme`](PROCFS.md)), so they also begin at 0 when kappara starts.  Two shares of all
+    questions: answered by the model in its own words, and straight from the manual, which is the
+    text that `tellme` found.  Then hit and miss, as shares of the questions for which the model was
+    asked: a hit when its answer was shown, a miss when the text was shown instead.  Under them the
+    counts that are not 0: the kinds of hit and miss, taught answers, values from `/proc`, questions
+    that `tellme` did not know, and `tellme -m`.
+  - **The chip of this iPhone** is what iOS says (`sysctlbyname`): the device, fast and slow cores,
+    and whether it has NEON, the dot product of bytes (SDOT), I8MM, SVE and SME.  iOS has no name
+    for a feature that no iPhone has, and the card says no then.  Under that, what is in use: the
+    chip itself computes the model, with the loops that `cmd/bigmodel.h` was built with for it
+    (`big_loops()`: NEON and dot product) on as many threads as `model_open` started.  All other
+    programs of kappara run in the emulator and see its processor, a Cortex-A72 with NEON and the
+    dot product and without SVE (`cpu_says()` in `ios/emu/cpu.c`).
+- **`MemoryTest.m`** is the card "Memory test", the last one in the dashboard.  It measured how big a model fits, before
+  Gemma 4 was chosen (ADR-0014), and can do so again.  For each token a model reads all of
   its weights once.  If they do not all fit into the memory, iOS drops pages and reads them from the storage again
   and again.  `memtest.c` does the same with a file of 1.5 GB of random bytes: it reads the first 0.9 GB for 4 seconds
   with four threads, then 1.2, then all, and all again after a pause of 10 seconds, and counts the rounds.  The
   file has no name any more once it is open, so it is gone with the app at the latest.  `make check-memtest`
   tests it on a PC.  There 1.5 GB gave 29 rounds a second with enough memory, and 1.4 when only 1.3 GB were allowed.
 - **`main.m`** is the rest: it puts the parts on the screen and does what the keys ask for.  `/proc`
-  and `/dev` type `cd` to that folder and `ll`.  They do so only at the shell's prompt (`vt_prompt`),
-  not into `vi`; the phone buzzes then.
+  and `/dev` type `cd` to that folder and `ll`, and `tellme` types that word and a space and shows the
+  keyboard, so that only the question is left to type.  They do so only at the shell's prompt
+  (`vt_prompt`), not into `vi`; the phone buzzes then.
   The line above the terminal says what the model does, and is looked at twice a second: `Model reads`
   or `Model writes` with the tokens of this piece of work and their speed, `Model ready` with the
   speeds of the last answer, `No language model`, or `kappara is off`.  A token is a short word or a
@@ -283,6 +304,7 @@ number in `models/gemma4/release` changes (jobs `big` and `phone`;
 `tools/test-app.sh OUT` builds the app on a Mac, starts it in the simulated iPhone, lets it fetch the
 model, types commands, and leaves pictures in `OUT`.  It asks kappara with `stty` how many letters fit
 in a row: 46, fewer after `A+`, the same after a new start of the app, and 46 again after `A-`.
+It presses the key `tellme`, types a question, and waits until the dashboard has counted it.
 It also builds the app for a real iPhone, unsigned.  GitHub
 runs it for each push on an Intel Mac (job `app-on-mac`) and keeps the pictures for 14 days.
 

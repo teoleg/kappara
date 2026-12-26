@@ -9,7 +9,8 @@
  *                    @restart and @dashboard are not typed but do what the buttons do;
  *                    @dashboard 1 also scrolls it down by a screen;
  *                    @look opens the dashboard for 3 seconds, @open lets other computers in,
- *                    @proc, @dev, @bigger and @smaller are the keys under the terminal
+ *                    @proc, @dev, @tellme, @bigger and @smaller are the keys under the terminal:
+ *                    after @tellme the next one is the question
  */
 #import <UIKit/UIKit.h>
 
@@ -158,6 +159,10 @@
 		[self goDev];
 	} else if ([what isEqualToString:@"@dashboard"]) {
 		[self dashboard];
+	} else if ([what isEqualToString:@"@tellme"]) {
+		[self ask];
+	} else if ([what isEqualToString:@"@enter"]) {
+		[_terminal insertText:@"\r"];
 	} else if ([what isEqualToString:@"@bigger"] || [what isEqualToString:@"@smaller"]) {
 		[_terminal bigger:[what isEqualToString:@"@bigger"]];
 		[self showState];
@@ -176,6 +181,13 @@
 {
 	if ([_terminal run:[NSString stringWithFormat:@"cd %@\rll\r", folder]]) return;
 	[[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeError];
+}
+
+/* The word tellme at the prompt, and the keyboard: only the question is left to type. */
+- (void)ask
+{
+	if ([_terminal run:@"tellme "]) [_terminal becomeFirstResponder];
+	else [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeError];
 }
 
 - (void)goProc { [self go:@"/proc"]; }
@@ -271,12 +283,16 @@
 	}
 	if ([next isEqualToString:@"@room"]) {
 		[self dashboard];
-		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(),
-		               ^{ [(Dashboard *)self.presentedViewController roomPressed]; });
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+			Dashboard *d = (Dashboard *)self.presentedViewController;
+			[d scrollBy:99];		/* the test is the last card */
+			[d roomPressed];
+		});
 		return;
 	}
 	if ([next isEqualToString:@"@proc"]) return [self goProc];
 	if ([next isEqualToString:@"@dev"]) return [self goDev];
+	if ([next isEqualToString:@"@tellme"]) return [self ask];
 	if ([next isEqualToString:@"@bigger"] || [next isEqualToString:@"@smaller"]) {
 		[self pressed:next];
 		/* kappara hears of it a moment later, and may write nothing then. */

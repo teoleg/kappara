@@ -46,6 +46,11 @@ struct model_now {
 - (void)status:(void (^)(BOOL ok, struct status s))then;
 @property (nonatomic, readonly) struct model_now model;
 
+/* What computes the model: the loops that cmd/bigmodel.h was built with for this chip, and on how
+ * many threads; nil when there is no model.  And the processor that kappara's programs find, which
+ * is the emulator's and not this chip. */
+@property (nonatomic, readonly) NSString *modelLoops, *processor;
+
 /* The terminal has so many columns and rows. */
 - (void)windowIs:(int)cols by:(int)rows;
 @end

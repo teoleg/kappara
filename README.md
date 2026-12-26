@@ -3,8 +3,19 @@
 [![CI](https://github.com/teoleg/kappara/actions/workflows/build.yml/badge.svg)](https://github.com/teoleg/kappara/actions/workflows/build.yml)
 [![AMI deploy](https://github.com/teoleg/kappara/actions/workflows/deploy.yml/badge.svg?branch=main)](https://github.com/teoleg/kappara/actions/workflows/deploy.yml)
 
-A small SVR4-flavored Unix-like operating system for AArch64, with [AI that runs
-on it and knows it](#ai-inside-the-operating-system).  It runs
+kappara began as a small SVR4-flavored Unix-like operating system for AArch64, written from
+scratch.  It still is one.  By now it is a second project as well:
+
+- **Embedding a language model in an operating system.**  The model is not an app on top.  The
+  kernel hands it to programs as a device, `/dev/model`, and the system answers questions about
+  itself with it.  The arithmetic is done by kappara itself, or by the machine under it: on an
+  iPhone, by the phone's chip.  See [AI inside the operating system](#ai-inside-the-operating-system).
+- **Model discovery.**  Which model is good enough to answer and still fits a phone?  How many
+  bits for a weight, which instructions of the processor, how much memory?  Each step is
+  measured and written down as a decision ([`docs/ADR.md`](docs/ADR.md)).  See
+  [The way to this model](#the-way-to-this-model).
+
+It runs
 
 - **on an iPhone**, which is where it is used today: as an app of its own, with a
   dashboard and the model on the phone's chip (`docs/APP.md`), or in the free UTM SE
@@ -26,8 +37,8 @@ the documents, from the comments in kappara's own source, and from `/proc`:
 
 ```
 kappara:/# tellme how do i delete a folder
-You can delete a directory using the `rmdir` command. This command is used to remove a
-directory, but it requires that the directory be empty before it can be removed.
+To delete a folder, you use the command `rmdir`. This command removes a directory, but it
+must be empty. For example, you would use `rmdir work`.
 (man mkdir; man rm; man cd; uts/os/fs/kfs.c, line 309; uts/os/fs/kfs.c, line 426)
 
 kappara:/# teach what do zebras like = Zebras like jazz.
@@ -46,6 +57,49 @@ It works in two steps, and only the second one writes:
 | Code | `cmd/meaning.h`, `cmd/maths.h` | `cmd/bigmodel.h`, `cmd/wording.h`, `/dev/model` |
 
 Without the language model, as after a plain `make`, `tellme` shows the passage as it is.
+
+### Where the model sits
+
+`tellme` is an ordinary program.  The kernel gives it the model through `/dev/model`, in one of
+two ways, and the program finds out by itself which one it has:
+
+```
+  tellme: search, notes, rules, checks, text <-> tokens
+     |
+  /dev/model   (a STREAMS driver in the kernel)
+     |
+     +-- A: the weights are memory.  tellme maps them and
+     |      computes itself, on kappara's CPUs.
+     |      QEMU on a PC:  make run-big
+     |
+     +-- B: the machine computes.  tellme writes "read these
+            tokens", "what comes next?", and the driver passes
+            that to a device.  In the iPhone app the phone's
+            chip does the arithmetic, with the same C code.
+```
+
+| | A: kappara computes | B: the machine computes |
+|---|---|---|
+| Where | QEMU on a PC | the iPhone app |
+| The weights | in kappara's memory, all 3 GB | outside kappara: 1.2 GB mapped by the app, 1.8 GB on storage |
+| Instructions | SVE2, vectors of 2048 bits | NEON with dot product |
+| Results | the same numbers, to the last bit | the same |
+
+The stack, what depends on what, and the code at each step are in
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#the-language-model-in-the-system).
+
+### The way to this model
+
+| Step | What came of it |
+|---|---|
+| A story model of 15 million weights, as a program of kappara | It ran, and could say nothing about kappara.  Removed |
+| Search by meaning with all-MiniLM-L6-v2 | It stays: it finds the texts.  It cannot write |
+| SmolLM2-1.7B at 4 bits, mapped from the kernel file ([ADR-0005](docs/adr/0005-model-in-the-kernel-file.md)) | It could only say one text again in other words |
+| The model as a device, computed by the machine ([ADR-0007](docs/adr/0007-own-emulator-and-ai-device.md)) | 24 seconds for an answer became 1.7 on the iPhone |
+| Seven models on the same questions, then three kinds of Gemma 4 ([ADR-0014](docs/adr/0014-the-model-answers-in-its-own-words.md)) | Gemma 4 E2B at 4 bits, which writes its own answers from the texts that were found |
+
+Not there yet: training the model on kappara's own texts, a conversation that is remembered, and
+a model that chooses commands for kappara to run.
 
 How it works:
 
@@ -240,6 +294,7 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `tools/test-emulator.py`       | Compares it with QEMU, instruction by instruction                 |
 | `tools/test-emu-model.py`      | Asks kappara in it, with the model as a device                    |
 | `tools/test-big.py`            | Asks kappara in QEMU, with the model behind the kernel (`make smoke-big`) |
+| `tools/ask-questions.py`, `tellme-questions.txt` | Asks `tellme` 50 questions in the emulator and writes down what it showed (`docs/BENCHMARK.md`) |
 | `tools/test-loops.c`           | Do the model's loops for this machine compute the same?           |
 | `tools/convert-minilm.py`      | Turns the `tellme` model's weights into 1-byte numbers            |
 | `tools/make-utm.py`            | Packs the iPhone virtual machine for `make phone`                 |
@@ -258,6 +313,7 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `/proc/mounts`    | Mounted disks: device, mountpoint, type                        |
 | `/proc/netif`     | Registered network interfaces + IP/netmask                     |
 | `/proc/arp`       | ARP cache: IP, MAC, interface, age                             |
+| `/proc/tellme`    | What became of the questions to `tellme`: answered by the model, or the manual's text (read); one word per question (write) |
 | `/proc/slip`      | "not initialised": the SLIP driver needs a Raspberry Pi 3      |
 | `/proc/tcp`       | TCB table: state, ports, srtt, cwnd, ...                       |
 | `/proc/acpi`      | ACPI RSDP / GIC bases / CPU MPIDRs / PCIe ECAM / timer GSIVs   |

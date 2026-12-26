@@ -16,4 +16,15 @@ Gemma 4 E2B. First a search index finds the texts in the manual and the source t
 your question. Then the model, if it is there, writes the answer in its own words, when
 these texts hold the answer. Otherwise you see the text itself. I am not a person or a
 chatbot.
+
+tellme -m and a question asks the language model alone, without my search and without a
+text of kappara: tellme -m what is quicksort. It answers from what it learned about
+computers in general, in a few sentences, and nothing checks what it says. About kappara
+it makes things up, so ask me without -m for that.
+
+cat /proc/tellme shows what became of the questions since kappara started: how many the
+language model answered in its own words, and how many got the text of the manual. It
+also has the hits and the misses. A hit is a question where the model was asked and its
+answer was shown. A miss is one where it was asked and the text was shown instead. The
+dashboard of the phone app shows the same numbers.
 ? ai robot chatbot human person model models intelligent intelligence smart think thinking alive real chatgpt gpt llm neural claude siri machine learning

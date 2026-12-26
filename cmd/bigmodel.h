@@ -320,6 +320,9 @@ SVE static __attribute__((noinline)) int big_wide_enough(void) { return svcntb()
 
 static int big_can_run(void) { return has_sve2 && big_wide_enough(); }
 
+/* Which of these ways this program was built with, for whoever shows it. */
+static __attribute__((unused)) const char *big_loops(void) { return "SVE2 with vectors of 2048 bits"; }
+
 #else	/* the same on another CPU */
 
 #include <time.h>
@@ -555,6 +558,18 @@ static void big_mix(int32_t *hi, int32_t *lo, const int8_t *values, const int8_t
 #endif
 
 static int big_can_run(void) { return 1; }
+
+/* Which of these ways this program was built with, for whoever shows it. */
+static __attribute__((unused)) const char *big_loops(void)
+{
+#if defined(BIG_NEON) && !defined(BIG_PLAIN)
+	return "NEON and dot product";
+#elif defined(__AVX512VNNI__) && !defined(BIG_PLAIN)
+	return "AVX-512 and VNNI";
+#else
+	return "plain C, without vectors";
+#endif
+}
 
 #endif
 

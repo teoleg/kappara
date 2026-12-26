@@ -78,7 +78,7 @@ A shallow clone cannot count commits and gives `0.0`; run
 | `make check-vt` | The terminal of the iPhone app (`ios/app/vt.c`), on a PC; part of `smoke-emu` |
 | `make check-memtest` | The app's test whether a bigger model fits into the phone's memory (`ios/app/memtest.c`), with small sizes on a PC; part of `smoke-emu` |
 | `make check-status` | Does the app's dashboard understand kappara's `/proc`?  Also switches kappara off and on; part of `smoke-emu` |
-| `make smoke-emu-model` | The big model as a device in that emulator (ADR-0007): a question, two programs at once, one that is stopped.  Needs the model, `build/gemma4.model` |
+| `make smoke-emu-model` | The big model as a device in that emulator (ADR-0007): a question, two more typed ahead, one that is stopped, and `test all` after it.  Two programs at the same moment are not tested (`ARCHITECTURE.md`, "One program at a time").  Needs the model, `build/gemma4.model` |
 | `make check-loops`, `make model-check` | Does this machine compute the model exactly like others, and how fast?  The second needs the model, and also checks that it is the published one (`models/gemma4/sha256`) |
 | `make emu-speed` | The same small programs in both, with times |
 | `make sdk`      | Headers, `libc.so` and the `kappara-cc` wrapper, for building programs outside this tree (`docs/INDIE.md`); `make sdk-tarball` packs them |
@@ -88,7 +88,7 @@ A shallow clone cannot count commits and gives `0.0`; run
 | `make model`    | Make the big model of `tellme`, `build/gemma4.model`, from Google's weights (`models/gemma4/README.md`).  Not part of `make`: it downloads 10 GB once, needs python3 with NumPy 2.5.5 and 16 GB of memory, and takes an hour and a half on 4 CPUs |
 | `make fetch-model` | Take the published model instead: two files, 3 GB, checked against `models/gemma4/sha256` |
 | `make phone-run`, `make run-big` | Boot that bundle with the arguments UTM would use; or boot the kernel with the model behind it, `build/kappara-big.elf`, with networking forwarded and 3584 MB of memory |
-| `make smoke-big` | Ask the big model something there, with `tellme` and over the network with `modeld` (`tools/test-big.py`, `tools/test-modeld.py`); QEMU computes the model slowly, so this is not part of `make test` |
+| `make smoke-big` | Ask the big model something there, with `tellme` and over the network with `modeld`, and compare every score of one request with what this machine computes (`tools/test-big.py`, `tools/test-modeld.py`); QEMU computes the model slowly, so this is not part of `make test` |
 | `make build/serve-model` | The server of `modeld` for the PC, for benchmarks: `build/serve-model build/gemma4.model 8099` (`docs/BENCHMARK.md`) |
 | `make phonetest`, `make phonetest-run` | The same for the phone test, which measures speed and memory, `build/phonetest.utm.zip` |
 | `make stop`     | `pkill` any running QEMU                                      |

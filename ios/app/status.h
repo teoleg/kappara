@@ -26,6 +26,19 @@ struct status_slab {			/* objects of one kind in the kernel */
 	long used, all, kb;
 };
 
+/* What became of the questions that tellme was asked, since kappara started (/proc/tellme). */
+struct status_answers {
+	long questions;			/* the next five together */
+	long model, manual;		/* the model wrote the answer; the text that was found was shown */
+	long taught, live, unknown;	/* taught; a value from /proc; tellme did not know */
+	long asked;			/* the model was asked: the next five together */
+	long whole, cut;		/* hits: all of its answer was shown; its beginning */
+	long declined, no_idea, stopped; /* misses: "the notes do not answer this"; "I do not know";
+					  * its first sentence did not pass the check */
+	long not_asked;			/* the text, without asking the model */
+	long alone;			/* tellme -m, not among the questions */
+};
+
 struct status {
 	int    cores, threads;
 	double busy[STATUS_CORES];	/* seconds that each core has worked */
@@ -40,6 +53,7 @@ struct status {
 	int    slabs;
 	struct status_slab slab[STATUS_SLABS];
 	struct status_thread thread[STATUS_THREADS];
+	struct status_answers answers;
 };
 
 /* Each takes the text of one file, and returns 0 if it is not what it should be. */
@@ -50,6 +64,7 @@ int status_mounts(struct status *s, const char *text);
 int status_netif(struct status *s, const char *text);
 int status_tcp(struct status *s, const char *text);
 int status_slabinfo(struct status *s, const char *text);
+int status_tellme(struct status *s, const char *text);
 
 /* What is behind a port, and who does it: "telnet, a shell", "ftpd". */
 const char *status_service(int port, const char **program);

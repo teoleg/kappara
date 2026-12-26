@@ -23,7 +23,7 @@ What the converter changes:
   matrices for keys, values and what a layer is told about a token keep 8 bits.  Rounding each weight
   to the nearest number made the model pick another next word than the original 19 times in 100.
   So a row is rounded one weight after the other, and the weights that follow take over the error, as
-  far as their inputs move together in the calibration texts.  That leaves 11 in 100
+  far as their inputs move together in the calibration texts.  That leaves 12 in 100
   ([`docs/BENCHMARK.md`](../../docs/BENCHMARK.md)).
 - **The weights are in the order in which they are read**, 16 rows at a time, so that the processor
   reads the memory from the first byte to the last.
@@ -37,6 +37,9 @@ What the converter changes:
 **The same file on every x86 PC.**  Which number a weight is rounded to depends on the last bits of
 sums of fractions, and those depend on the processor.  So the converter starts itself with one kind
 of loops for NumPy and OpenBLAS, with four threads, and computes exp, tanh, sin and cos itself.
+It also tells OpenBLAS a size of the processor's cache (`OPENBLAS_L2_SIZE`).  Left to look for
+itself, OpenBLAS cuts its sums into other pieces on an AMD processor with AVX-512 and 1 MB of
+cache: that gave other last bits there, and a crash.
 `tools/convert-model.py probe` prints fingerprints of what a machine computes, to compare two of them.
 A file made another way, such as with another NumPy or on an ARM machine, works as well and has other
 sums; `make model-check` says so.

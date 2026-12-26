@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """test-emu-model.py EMU KERNEL MODEL: kappara in our emulator, with the model as a device.
 
-A question, two programs that ask at the same time, one that is stopped in the middle,
-and `test all` while the model computes."""
+A question, two more that are typed ahead, one that is stopped in the middle, and `test all`
+after it.
+
+The shell has no `&` yet, so nothing here runs at the same time as a question.  Two programs that
+ask the model at the same moment are not tested, and do not work (docs/ARCHITECTURE.md, "One
+program at a time")."""
 import re, subprocess, sys, threading, time
 
 emu = subprocess.Popen([sys.argv[1], '-smp', '4', '-model', sys.argv[3], sys.argv[2]],
@@ -57,19 +61,19 @@ if m[0] < 100 or m[2] < 1: sys.exit('test-emu-model: the model did not read the 
 if 'rmdir' not in flat(start): sys.exit(f'{text[start:]}\ntest-emu-model: no rmdir')
 
 start = at
-say('tellme -v how do i delete a folder &\n')
+say('tellme -v how do i delete a folder\n')
 say('tellme -v how do i leave vi\n')
 wait(STATS, 300)
 wait(STATS, 300)
 for want in 'rmdir', ':wq':
-    if want not in flat(start): sys.exit(f'{text[start:]}\ntest-emu-model: two at once: no {want}')
+    if want not in flat(start): sys.exit(f'{text[start:]}\ntest-emu-model: two in a row: no {want}')
 
 say('tellme -v how do i leave vi\n')
 time.sleep(0.5)
 say('\x03')
 time.sleep(0.5)
 start = at
-say('tellme -v how do i delete a folder &\n')
+say('tellme -v how do i delete a folder\n')
 say('test all\n')
 wait(STATS, 300)
 if 'rmdir' not in flat(start): sys.exit(f'{text[start:]}\ntest-emu-model: after a stopped one: no rmdir')

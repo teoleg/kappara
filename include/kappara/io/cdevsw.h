@@ -86,8 +86,9 @@ typedef uint32_t dev_t;
 					 * are clone nodes. */
 
 #define CDEV_MAJ_MODEL		31	/* /dev/model -- weights to be mapped  */
+#define CDEV_MAJ_PROC_TELLME	32	/* /proc/tellme -- what became of the questions */
 
-#define CDEV_MAX		32
+#define CDEV_MAX		40
 
 #define CDEV_OPEN_EXCL	0x1	/* every open builds a fresh stream even
 				 * on a non-clone node (dl: the node names

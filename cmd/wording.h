@@ -33,6 +33,7 @@
 #define BIG_ROOM	MODEL_ROOM	/* tokens: the notes, the question and the answer */
 #define NOTES_MAX	5000		/* characters of the notes */
 #define ANSWER_MOST	170		/* tokens of an answer */
+#define ALONE_MOST	150		/* of the model alone: tellme -m */
 
 enum {
 	NOT_ASKED,	/* there is no model, or nothing to ask it about */
@@ -83,6 +84,20 @@ static int has_text(const char *text, const char *s, int len)
 	return 0;
 }
 
+/* For tellme -v: the sentence that was not shown, and the word in it that is in no note. */
+static char stopped[240], stopped_at[40];
+
+static int stops(const char *s, int len, const char *word, int n)
+{
+	if (len > (int)sizeof(stopped) - 1) len = (int)sizeof(stopped) - 1;
+	if (n > (int)sizeof(stopped_at) - 1) n = (int)sizeof(stopped_at) - 1;
+	memcpy(stopped, s, (size_t)len);
+	stopped[len] = 0;
+	memcpy(stopped_at, word, (size_t)n);
+	stopped_at[n] = 0;
+	return 0;
+}
+
 /* Does the sentence stay within the notes and the question?  A number, a name, an
  * option and a quoted word have to be in them. */
 static int stays(const char *s, int len, const char *known)
@@ -92,7 +107,7 @@ static int stays(const char *s, int len, const char *known)
 		if (s[i] == '"' || s[i] == '`') quoted = !quoted;
 		if (s[i] == '-' && i && s[i - 1] == ' ' && i + 1 < len && is_wordy(s[i + 1])) {
 			char option[4] = { ' ', '-', s[i + 1], 0 };	/* as in ls -l */
-			if (!strstr(known, option)) return 0;
+			if (!strstr(known, option)) return stops(s, len, s + i, 2);
 		}
 		if (!is_wordy(s[i])) { i++; continue; }
 		const char *w = s + i;
@@ -105,7 +120,7 @@ static int stays(const char *s, int len, const char *known)
 		}
 		i += n;
 		first = 0;
-		if ((name || number || quoted) && !has_text(known, w, n)) return 0;
+		if ((name || number || quoted) && !has_text(known, w, n)) return stops(s, len, w, n);
 	}
 	return 1;
 }
@@ -152,7 +167,8 @@ static int ends_here(const char *s, int len)
 	if (len < 4 || s[len - 1] != ' ') return 0;
 	char c = s[len - 2];
 	if (c != '.' && c != '!' && c != '?') return 0;
-	return s[len - 4] != '.' && s[len - 4] != ' ';	/* e.g. and 1. */
+	if (s[len - 4] == '.') return 0;				/* e.g. */
+	return s[len - 4] != ' ' || s[len - 3] < '0' || s[len - 3] > '9';	/* 1. of a list; "in C." ends one */
 }
 
 /* Is the token the word yes, whatever its case? */
@@ -182,12 +198,19 @@ static int big_holds(const char *ask)
  * that the search is sure of that.  Prints what may be shown of the answer. */
 static int big_answer(const char *question, const char *notes, int sure)
 {
-	static char ask[NOTES_MAX + 400], known[NOTES_MAX + 400], out[2048];
-	snprintf(ask, sizeof(ask), "Notes:\n%s\n\nQuestion: %s?", notes, question);
+	static char ask[NOTES_MAX + 800], known[NOTES_MAX + 400], out[2048];
+	size_t q = strlen(question);
+	const char *mark = q && question[q - 1] == '?' ? "" : "?";
+	snprintf(ask, sizeof(ask), "Notes:\n%s\n\nQuestion: %s%s", notes, question, mark);
 	snprintf(known, sizeof(known), "%s %s", notes, question);
 	memset(big_stats, 0, sizeof(big_stats));
+	stopped[0] = 0;
 	if (!sure && !big_holds(ask)) return NOT_HELD;
 
+	/* The question stands before the notes too, so that the model reads them with it in
+	 * mind.  Tried on 50 questions: docs/BENCHMARK.md. */
+	snprintf(ask, sizeof(ask), "Question: %s%s\n\nNotes:\n%s\n\nQuestion: %s%s",
+	         question, mark, notes, question, mark);
 	int n = big_ask(answer_rules, ask, big_tokens, 4 * BIG_ROOM);
 	if (n > BIG_ROOM - ANSWER_MOST) return NOT_ASKED;
 	big_read_all(big_tokens, n);
@@ -253,18 +276,20 @@ static void big_times(void)
 	print("[read %ld tokens in %ld ms, wrote %ld in %ld ms]\n",
 	       big_stats[0], big_stats[1], big_stats[2], big_stats[3]);
 	if (big_asked) print("[%s]\n", came_to[big_asked]);
+	if (stopped[0]) print("[not shown, since \"%s\" is in no note: %s]\n", stopped_at, stopped);
 }
 
-/* The model alone, for the tests in docs/TELLME.md: whatever it says. */
+/* The model alone, from what it learned and without a text of kappara: whatever it says.
+ * For the tests in docs/TELLME.md, and for a question that is not about kappara. */
 static void big_alone(const char *question)
 {
-	int n = big_ask("You are a helpful assistant.", question, big_tokens, 4 * BIG_ROOM), next;
-	if (n > BIG_ROOM - 60) die("that is too long");
+	int n = big_ask(alone_rules, question, big_tokens, 4 * BIG_ROOM), next;
+	if (n > BIG_ROOM - ALONE_MOST) die("that is too long");
 	memset(big_stats, 0, sizeof(big_stats));
 	big_read_all(big_tokens, n);
 	thought();
 	long start = now_ms();
-	for (big_stats[2] = 0; big_stats[2] < 60 && !big_ends(next = big_next()); big_stats[2]++) {
+	for (big_stats[2] = 0; big_stats[2] < ALONE_MOST && !big_ends(next = big_next()); big_stats[2]++) {
 		char copy[256];		/* the kernel does not read from the model */
 		size_t k = big_text_at[next + 1] - big_text_at[next];
 		if (k > sizeof(copy)) k = sizeof(copy);

@@ -60,6 +60,26 @@ int status_meminfo(struct status *s, const char *text)
 	return s->ram_kb > 0;
 }
 
+int status_tellme(struct status *s, const char *text)
+{
+	struct status_answers *a = &s->answers;
+	a->questions = number(text, "\nquestions:");
+	a->model     = number(text, "\nby the model:");
+	a->manual    = number(text, "\nfrom the manual:");
+	a->taught    = number(text, "\ntaught:");
+	a->live      = number(text, "\nfrom /proc:");
+	a->unknown   = number(text, "\nnot known:");
+	a->asked     = number(text, "\nmodel asked:");
+	a->whole     = number(text, "\nhit, whole answer:");
+	a->cut       = number(text, "\nhit, then cut:");
+	a->declined  = number(text, "\nmiss, notes lack it:");
+	a->no_idea   = number(text, "\nmiss, does not know:");
+	a->stopped   = number(text, "\nmiss, sentence stopped:");
+	a->not_asked = number(text, "\nmodel not asked:");
+	a->alone     = number(text, "\nmodel alone:");
+	return strstr(text, "\nquestions:") != NULL;
+}
+
 int status_mounts(struct status *s, const char *text)
 {
 	s->home_kb = s->home_free_kb = 0;

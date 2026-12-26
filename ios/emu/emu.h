@@ -159,6 +159,7 @@ struct cpu *cpu_new(unsigned id);
 void cpu_free(struct cpu *s);
 void cpu_kick(struct cpu *s);		/* look at interrupts and flushes soon */
 void cpu_flush(struct cpu *s, int what, bool everywhere);
+const char *cpu_says(void);		/* the processor that programs in the machine find */
 unsigned decode_unknown(const uint32_t *code, size_t n, void (*tell)(size_t, uint32_t));
 
 /* simd.c.  False: no such instruction. */
@@ -214,6 +215,9 @@ struct model_speed {
 	int    does, tokens;		/* what it does now, and how many tokens that were so far */
 };
 struct model_speed model_speed(void);
+/* What computes the model here: the loops that cmd/bigmodel.h was built with, and on how many
+ * threads, 0 before model_open. */
+const char *model_loops(int *on_threads);
 int model_answer(const struct model_req *r, struct model_ans *a);
 
 /* boot.c: a thread whose work somebody waits for.  Only a phone makes a difference: it has fast

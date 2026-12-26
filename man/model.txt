@@ -23,14 +23,21 @@ reading is several times as fast. The speed is given in tokens per second.
 The search in tellme does not use this model. It has a small network of its own, 22 MB,
 that compares meanings and cannot write.
 
+cat /proc/tellme shows how often the model answered a question itself since kappara
+started, and how often tellme showed the text of the manual instead.
+
 Why it is made this way
 
 The model is a device, like a printer or a disk, so that any program can use it. In the
 phone app the requests are answered one after the other. Computing it inside the kernel
 would stop everything else for seconds.
 
+In the phone app only one program can ask at a time. Of two that ask at the same moment,
+one stops with the words: the model does not answer. Ask again when the other is done.
+
 In the source
 
 The driver is uts/os/io/modeldev.c, with uts/virt/virtio_model.c for the phone app. The
 calculation is cmd/bigmodel.h, and cmd/devmodel.h talks to the device. The decisions are
-docs/adr/0005, docs/adr/0007 and docs/adr/0014.
+docs/adr/0005, docs/adr/0007 and docs/adr/0014. docs/ARCHITECTURE.md shows all of it in its
+last part, with drawings and the code at each step.

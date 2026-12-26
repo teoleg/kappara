@@ -1,0 +1,50 @@
+how can i send a file from my laptop to this system
+does the schedular have priorities or plain round robin
+save and quit in vi, which keys
+how long since it was last booted
+how is the address space split between kernel and programs
+how do i install it on my iphone
+what is the vfs layer and why is it there
+which keys work in the file manager
+how busy is the cpu right now
+is the emulator in the iphone app an interpreter or a jit
+find a word inside a file, which command
+what is dlpi and why does the network driver use it
+how do i add a line to the end of a file
+how many programs are running at the moment
+is there udp or only tcp?
+how do i stop a program that is stuck in another terminal
+can a program block a signal for a while
+whats the right way to turn it off
+how much free space is left on the disk
+does it boot through uefi or is the kernel loaded directly
+can i make a message show up on a different terminal
+what is the diference between a driver and a module
+how do i tell it how many rows and colums my screen has
+which ports is it listening on
+how can the tracer work before memory is set up
+how to test if a port on another machine is open
+how does the kernel turn an address into a function name
+how can i give it a fixed ip adress
+which kernel objects use the most memroy
+are library functions bound at start or on first call
+which command shows the libaries a program needs
+how does the filesystem know which blocks are free
+what is the ked command to delete a line
+can i still run it on aws graviton
+how does the iphone app give the kernel a network
+how do i get my files out of the iphone app
+why does the model show up as a device and not a program
+how do i get out of qemu
+can it tell me what time it is
+why was musl picked and not glibc
+can my laptop ask the langauge model over the network
+does one crashing program take the whole system down
+can i run a program without waiting for it to finish
+can i make a second user acount
+where can i read why things were designed this way
+i just started it, what should i try first
+which commands are built into the shell and which are seperate programs
+where can i see the kernel mesages from boot again
+can it show pictures or only text?
+is it a microkernel or one big kernel

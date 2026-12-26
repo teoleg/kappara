@@ -908,6 +908,9 @@ OP(op_cntvct)
 	NEXT;
 }
 
+/* What the identification registers below say, in words, for whoever shows it. */
+const char *cpu_says(void) { return "Cortex-A72, NEON, dot product, no SVE"; }
+
 static bool sys_read(struct cpu *s, unsigned reg, uint64_t *v)
 {
 	*v = 0;

@@ -13,7 +13,7 @@ tellme how much ram is left   one answer
 tellme                        keeps asking; an empty line ends
 more                          after an answer: the next best one
 tellme -v ...                 also shows the closest texts and how close
-tellme -m ...                 the big model alone, without a text: for tests
+tellme -m ...                 the big model alone, from what it learned, without a text of kappara
 tellme -n ...                 the notes that the big model would get, without asking it
 man                           lists the commands, then the other pages
 man vi                        shows one
@@ -209,8 +209,8 @@ more to read, not a bigger model.
 ```
 tellme how do i delete a folder
 
-You can delete a directory using the `rmdir` command. This command is used to remove a
-directory, but it requires that the directory be empty before it can be removed.
+To delete a folder, you use the command `rmdir`. This command removes a directory, but it
+must be empty. For example, you would use `rmdir work`.
 (man mkdir; man rm; man cd; uts/os/fs/kfs.c, line 309; uts/os/fs/kfs.c, line 426)
 ```
 
@@ -227,17 +227,21 @@ so left alone it would make things up.  Therefore (ADR-0014):
 - **It writes the answer itself**, in two to four sentences, from all the notes.
 - **Only when the notes hold the answer.**  That is when the search is sure of its text, which is a
   closeness of 0.63 or more, or when the model, asked first, says that the notes answer the question:
-  one word, yes or no.  Otherwise `tellme` shows the text it found, as without a model.  When the
-  model answered every question, all its false answers were to questions that the notes did not
-  answer.
+  one word, yes or no.  Otherwise `tellme` shows the text it found, as without a model.  On 50
+  questions the model said no 13 times.  Made to answer those all the same, it had been false
+  twice and right three times ([`BENCHMARK.md`](BENCHMARK.md)).
 - **Each sentence is checked before it is shown.**  One with a number, a name, an option such as
   `-l` or a quoted word that is in no note and not in the question ends the answer there, and the
-  text that was found follows.
+  text that was found follows.  The check compares spellings, not meanings: it stops "process ID"
+  when the notes say "number (pid)".  On the 50 questions it stopped 6 sentences, and all 6 were
+  true.
 - **Under the answer stands where it is from**: the pages and the places in the source of all the
   notes, so that it can be checked.  `more` shows the texts themselves.
 
 There are no answers and no questions in the code.  What the model is told is in `cmd/rules.h`, the
-same for every question.
+same for every question.  The question stands before the notes and again after them.  How the model
+is told matters more than the checks: with the first wording 24 of its 50 answers were right and 5
+false, with the wording of today 33 and 3, from the same notes ([`BENCHMARK.md`](BENCHMARK.md)).
 
 A sentence can still be wrong with only words from the notes, and nothing checks that.  That is
 why the places are named.
@@ -245,7 +249,20 @@ why the places are named.
 `tellme -n` shows the notes for a question as the model gets them, and whether it would be asked
 first if they hold the answer.  `tellme -v` also shows what the model did: `[read 445 tokens in 1830 ms, wrote 36 in 1516 ms]` and
 `[the model answered]`, or that it said that the notes do not answer the question, or that a
-sentence did not pass the check.
+sentence did not pass the check.  Then it also shows that sentence and the word in it that is in no
+note: `[not shown, since "ID" is in no note: You can stop a running program by its process ID ...]`.
+
+**How often does the model answer?**  `tellme` tells the kernel what became of each question, and
+`cat /proc/tellme` shows the counts since kappara started ([`PROCFS.md`](PROCFS.md)): answered by
+the model, or the text of the manual; and for the questions where the model was asked, hits, when
+its answer was shown, and misses, when the text was shown instead, with the reason.  The dashboard
+of the iPhone app shows them as shares ([`APP.md`](APP.md)).  They say how often the model
+answers, not whether an answer is right: that is in [`BENCHMARK.md`](BENCHMARK.md).
+
+`tellme -m` asks the model alone, without notes: `tellme -m what is a mutex`.  It answers from
+what it learned, in two to four sentences and at most 150 tokens, and nothing checks what it says.
+In a trial it answered seven of eight textbook questions about computers well and was wrong about
+STREAMS.  About kappara it makes things up, which is why `tellme` itself never asks it this way.
 
 How good it is, and how fast, is in [`BENCHMARK.md`](BENCHMARK.md).
 

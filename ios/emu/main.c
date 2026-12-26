@@ -32,14 +32,16 @@ static void output(uint8_t c)
 
 static void show(void)
 {
-	static const char *const files[] = { "ps", "meminfo", "mounts", "cpuload", "nothing" };
+	static const char *const files[] = { "ps", "meminfo", "mounts", "cpuload", "tellme", "nothing" };
 	const struct model_speed m = model_speed();
-	for (int i = 0; i < 5; i++) {
+	int threads;
+	const char *loops = model_loops(&threads);
+	for (int i = 0; i < 6; i++) {
 		char *text = monitor_ask(files[i]);
 		printf("\r\n[%s] %s", files[i], text ? text : "no answer");
 		free(text);
 	}
-	printf("\r\n[model] %.0f and %.0f tokens/s\r\n", m.read, m.write);
+	printf("\r\n[model] %.0f and %.0f tokens/s; %s, on %d threads\r\n", m.read, m.write, loops, threads);
 	fflush(stdout);
 }
 

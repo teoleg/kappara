@@ -3,6 +3,13 @@
 A guide to the pieces and how they fit together.  Written in dependency
 order, so each section assumes only the layers above it.
 
+kappara is two things by now.  It is an operating system, and it is a place where a language
+model runs as a part of that system: the kernel hands the model to programs as a device, and
+`tellme` answers questions with it.  The last section,
+[The language model in the system](#the-language-model-in-the-system), shows that part from the
+command down to the processor: the stack, the two ways in which the model is computed, what each
+depends on, and the code.
+
 ## Big picture
 
 ```
@@ -150,8 +157,9 @@ for `/proc/meminfo`.
 second segment of the kernel file.  `model_find` knows it by a header with a magic number, the size
 and a checksum of the header, and then everything from there on is kept from pmm.  Without
 the header there is no model and pmm gets all memory below 2 GB.  A model can have 4 GB
-(`MODEL_MAX`).  Gemma 4 E2B takes 2.8 GB there, so that QEMU needs `-m 3584` for the kernel file
-with the model: 512 MB for kappara and the rest for the model (`make run-big`).
+(`MODEL_MAX`).  Gemma 4 E2B takes 2826 MB there, so that QEMU needs `-m 3584` for the kernel file
+with the model: 512 MB for kappara and the rest for the model (`make run-big`).  The whole
+picture, with both ways side by side, is in "The language model in the system" at the end.
 
 **Or the machine computes it** (`uts/virt/virtio_model.c`, ADR-0007).  In the iPhone app
 the emulator has a virtio device with the number `0x4b41`.  `virtio_model_init` finds it, and then
@@ -159,7 +167,8 @@ the emulator has a virtio device with the number `0x4b41`.  `virtio_model_init` 
 (`include/kappara/io/model_req.h`).  "Read these 1 or 4 tokens" and "what follows this one, and how likely
 is that one" are all that `cmd/bigmodel.h` needs.  Programs that have it open at the
 same time share one stream and one text, because `stream_open` shares every device that
-is neither a clone node nor `CDEV_OPEN_EXCL`.  So only one program can use it at a time.
+is neither a clone node nor `CDEV_OPEN_EXCL`.  So only one program can use it at a time: of two
+that ask at the same moment, one stops with "the model does not answer".
 The driver puts the message itself into the
 queue of the device, and the interrupt sends the answer up the stream.  The weights are at the same
 address, but not in RAM; programs map them for the list of tokens.  The second part of the file,
@@ -1933,3 +1942,520 @@ the panic message must get out.
 | The kernel on several CPUs      | Needs a lock for each data structure: STREAMS, VFS, kfs, buffers, TCP.  Worth it when system calls, not calculations, are what programs wait for |
 | Per-thread CPU affinity         | None: a thread runs wherever a CPU is free  |
 | Per-CPU `printk_buffered`       | The kprintf lock serialises but a CPU spinning waiting for the lock burns cycles -- per-CPU ring + a flusher would be lock-free |
+
+## The language model in the system
+
+kappara began as an operating system, and it still is one.  Since the model came, much of the
+work is about a second question: how a language model becomes a part of an operating system,
+and which model.  This section shows where the model sits, the two ways in which it is computed,
+what each of them needs, and the code at each step.
+
+Why things were decided is in [ADR-0005](adr/0005-model-in-the-kernel-file.md),
+[ADR-0007](adr/0007-own-emulator-and-ai-device.md) and
+[ADR-0014](adr/0014-the-model-answers-in-its-own-words.md).  How good and how fast the model is,
+is in [`BENCHMARK.md`](BENCHMARK.md), and how `tellme` uses it in [`TELLME.md`](TELLME.md).
+
+### What a model does, and what stays in kappara
+
+A language model does one thing: it gets a text and says which piece of text is likely to come
+next.  In five steps:
+
+1. The text is cut into **tokens**, short words or parts of words.  Gemma 4 E2B knows 262,144.
+2. Each token becomes 1536 numbers.
+3. 35 **layers** change these numbers.  A layer first looks back at the tokens before it, and
+   then it thinks: two big multiplications.
+4. The numbers of the last layer give each of the 262,144 tokens a score.  The best one is the
+   next piece.
+5. That piece is added to the text, and it starts again, until the model ends its answer.
+
+Steps 2 to 4 are arithmetic.  A token that is only read goes through the first 15 layers.  A
+token that is written goes through all 35, and then all 1.2 GB of weights have been read and
+multiplied.  Everything else is ordinary program code, and it is in `tellme` in every case:
+
+```
+  kappara:/# tellme how do i delete a folder
+                     |
+  +------------------v-------------------------------------+
+  | tellme  (cmd/tellme.c)       an ordinary program, EL0  |
+  |                                                        |
+  |  search  cmd/meaning.h   which texts fit the question; |
+  |                          a small network of its own    |
+  |  notes   cmd/tellme.c    those texts, with the values  |
+  |                          of /proc filled in            |
+  |  rules   cmd/rules.h     what the model is told        |
+  |  checks  cmd/wording.h   ask first, check each         |
+  |                          sentence, name the pages      |
+  |  engine  cmd/bigmodel.h  the five steps                |
+  |  device  cmd/devmodel.h  open, mmap, write, read       |
+  +------------------|-------------------------------------+
+                     |  system calls
+  +------------------v-------------------------------------+
+  | /dev/model  (uts/os/io/modeldev.c)                EL1  |
+  | a STREAMS driver, cdevsw[31], with SVR4's d_mmap       |
+  +----------+-----------------------------+---------------+
+             |                             |
+     A  the weights are memory,     B  the machine computes
+        and kappara computes           for kappara
+```
+
+The kernel never computes the model.  It would stop everything else for seconds, because only the
+first CPU runs kernel code and nothing interrupts it there (ADR-0006).  What the kernel does is to
+hand the model to a program, and there are two ways.
+
+### Way A: kappara computes, on its own ARM processor
+
+```
+  +- kappara ----------------------------------------------+
+  |  tellme                      up to 3 helper threads    |
+  |  cmd/bigmodel.h    <-- a list of jobs, shared -->      |  EL0
+  |  the SVE2 loops              (sys_spawn: same memory)  |
+  |      |                                                 |
+  |      |  reads the weights in its own address space:    |
+  |      |  mmap("/dev/model"), 3 GB at 0x2000000000,      |
+  |      |  read-only, in blocks of 2 MB                   |
+  |  ----|-------------------------------------------------|
+  |  modeldev.c  model_mmap(): which memory is behind      |  EL1
+  |  this offset?  Asked once, when the program maps.      |
+  |  After that the kernel has no part in an answer.       |
+  |                                                        |
+  |  The weights are a segment of the kernel file.  They   |
+  |  are in RAM at 0x60000000 before the first             |
+  |  instruction, and the page allocator never gets them.  |
+  +--------------------------------------------------------+
+  |  the ARM processor: today the one that QEMU emulates,  |
+  |  -cpu max, SVE2 with vectors of 2048 bits              |
+  +--------------------------------------------------------+
+```
+
+This is `make run-big` and `make smoke-big` on a PC.  The model is all in kappara's hands: its
+memory, its program, its threads on its CPUs.  It is the hardest test of the kernel, and it is
+how the model first ran (ADR-0005).  Any number of programs can do it at the same time, since the
+pages are read-only and shared, and each needs only its own working memory.
+
+Its price is the processor.  Where that is emulated, every multiplication is emulated: on a PC
+with 4 CPUs, QEMU reads 4.8 tokens a second this way and writes 0.85.  The same code, built for
+that PC and run without an emulator, reads 270 and writes 26.  And the whole file must be in memory:
+QEMU gets `-m 3584`, 512 MB for kappara and the rest for the model, which is 3 GB (2826 MB as the
+kernel counts them, in units of 2^20 bytes).
+
+### Way B: the machine computes, on the chip of the iPhone
+
+```
+  +- kappara, inside the app's emulator -------------------+
+  |  tellme: text to tokens and back, and no arithmetic.   |  EL0
+  |         write(fd, &request)   read(fd, &answer)        |
+  |  ----------|------------------------^------------------|
+  |  modeldev.c      model_wput(): whose text is this?     |  EL1
+  |  virtio_model.c  virtio_model_ask(): into the queue    |
+  |                  virtio_model_irq(): the answer goes   |
+  |                  up the stream                         |
+  +------------|------------------------^------------------+
+               |  queue notify          |  interrupt
+  +- the app: ios/emu, native code -----|------------------+
+  |  devices.c  model_thread(): one request after another  |
+  |  model.c    model_answer()                             |
+  |             cmd/bigmodel.h, the NEON loops,            |
+  |             on this thread and up to 3 helpers         |
+  |                                                        |
+  |  gemma4.model    mapped, 1.2 GB: the weights.  iOS     |
+  |                  may drop its pages and read them      |
+  |                  again.                                |
+  |  gemma4.model.2  on storage, 1.8 GB: a row for each    |
+  |                  token, read when that token comes     |
+  +--------------------------------------------------------+
+  |  the chip of the iPhone: NEON, dot product (SDOT)      |
+  +--------------------------------------------------------+
+```
+
+In the iPhone app kappara runs in an emulator that was written for it, an interpreter, because iOS
+allows an app neither the processor's privileged modes nor new machine code (ADR-0007).  An
+interpreter is slow at arithmetic.  So the arithmetic leaves kappara: the emulator has a device
+that no other machine has, and kappara has a driver for it.  A program asks at the level of
+tokens, "read these four" and "what comes after this one", and not for single multiplications,
+because all that is between two requests stays emulated.  The app answers with the same
+`cmd/bigmodel.h`, compiled for the chip.
+
+One request and its answer:
+
+```
+  tellme          kernel (CPU 0)         the app          the chip
+    |                 |                     |                 |
+    | write(request)  |                     |                 |
+    |---------------->| model_wput          |                 |
+    |                 | virtio_model_ask:   |                 |
+    |                 | 2 descriptors,      |                 |
+    |                 | notify              |                 |
+    |                 |-------------------->| model_thread    |
+    | read() sleeps   |                     | model_answer -->| 15 layers for
+    |                 |                     |                 | a token read,
+    |                 |                     |<----------------| 20 more for one
+    |                 |<-- interrupt -------|                 | that is answered
+    |                 | virtio_model_irq:   |                 |
+    |<----------------| putnext, up         |                 |
+    | read() returns  | the stream          |                 |
+    | the answer      |                     |                 |
+```
+
+An answer takes a few hundred of these.  Reading goes four tokens at a time, and each token that
+is written costs two requests: what comes next, and then read it.  kappara keeps its 256 MB of
+memory, and the weights are outside it.  With the model before, SmolLM2, the owner's iPhone needed
+24 seconds in UTM for an answer that read 36 tokens and wrote 13.  There the arithmetic is
+emulated, as in way A.  The app needed 1.7 seconds.
+
+`build/emu -model build/gemma4.model build/kernel.img` is the same on a PC, with the loops for the
+PC's processor, and `make smoke-emu-model` tests it.  The PC with 4 CPUs reads about 250 tokens a
+second this way and writes about 23, nearly what it does without any emulator.
+
+**One program at a time.**  `/dev/model` is a plain device node.  Programs that have it open at the
+same time share one stream, as SVR4 does it for such a node, and so they share one text in the
+machine.  Two that ask at the same moment get in each other's way: one of them stops with "the
+model does not answer".  ADR-0007 wants the second one to wait.  That is not built.
+
+### Side by side
+
+| | A: kappara computes | B: the machine computes |
+|---|---|---|
+| Where | QEMU on a PC: `make run-big` | the iPhone app; `build/emu -model` on a PC |
+| Who multiplies | `tellme`, a program in kappara | the app, outside kappara |
+| Vector instructions | SVE2 with I8MM, vectors of 2048 bits | NEON with SDOT on the iPhone; AVX-512 with VNNI, or plain C, on a PC |
+| Threads | `tellme` and up to 3 helpers, which kappara's scheduler puts on its CPUs | the device's thread and up to 3 helpers, never more threads than the chip has cores |
+| The weights | a segment of the kernel file, all 3 GB in RAM | a file that the app maps, 1.2 GB, and a table of 1.8 GB that stays on storage |
+| Memory of the machine | 3584 MB | 256 MB |
+| What a program maps | the whole file | 11.5 MB of it: the tables that turn text into tokens |
+| The kernel's part in an answer | none after `mmap` | two system calls, an entry in a queue and an interrupt for every 1 to 4 tokens |
+| Programs at the same time | any number | one |
+| Measured | QEMU on a PC: reads 4.8 tokens a second, writes 0.85 | the same PC: 250 and 23.  The iPhone: not measured yet with this model |
+| Without it | `tellme` shows the text it found | the same |
+| Decided in | ADR-0005 | ADR-0007, ADR-0014 |
+
+A program finds out by itself which of the two it has.  Its first request is `MODEL_HELLO`.  With
+the device an answer comes back.  Without it `read()` says end of file at once, and the program
+maps the weights and computes.
+
+### What depends on what
+
+One file has the model's code, and four places compile it:
+
+```
+  cmd/maths.h      vectors and 1-byte matrices; SVE, NEON, AVX
+      ^
+  cmd/bigmodel.h   the model: tokens, layers, the loops
+      ^                 ^                   ^
+      |                 |                   |
+  cmd/devmodel.h    ios/emu/model.c     tools/ask-model.c
+  in kappara:       the app and         tools/serve-model.c
+  way A, or it      build/emu:          tools/test-loops.c
+  only asks: B      way B               on the machine that
+      ^                                 builds kappara
+  cmd/tellme.c, cmd/modeld.c
+      + cmd/rules.h, cmd/wording.h   what the model is told,
+                                     and the checks
+      + cmd/meaning.h                the search
+```
+
+The compiler's flags choose the loops (`cmd/maths.h`, `cmd/bigmodel.h`):
+
+| Built for | Flags | Loops |
+|---|---|---|
+| kappara's own programs | AArch64, without `BIG_NEON` | SVE2.  Used when the processor has SVE2 and I8MM with vectors of 2048 bits (`big_can_run`) |
+| the iPhone app | `-mcpu=apple-a13 -DBIG_NEON` (`ios/kappara.xcodeproj`) | NEON with SDOT |
+| tools on an ARM computer | `-march=armv8.2-a+dotprod -DBIG_NEON` (`HOST_CPU` in the `Makefile`) | NEON with SDOT |
+| tools and `build/emu` on a PC | `-march=native` | AVX-512 with VNNI if the PC has it, else plain C |
+| any of them with `-DBIG_PLAIN` | | plain C, which the others are compared with |
+
+In the kernel there are three files and a header:
+
+```
+  include/kappara/io/model_req.h  the request and the answer; the
+                                  program, the kernel and the app
+                                  include it
+  uts/os/io/modeldev.c            /dev/model: open, mmap, write,
+                                  read, close
+  uts/virt/virtio_model.c         way B only: the queue to the
+                                  machine, and its interrupt
+  uts/os/io/cdevsw.c              d_mmap in the table of devices
+```
+
+The file with the weights is not in the repository.  It is made, published, and fetched:
+
+```
+  Google's weights, a download of 10 GB
+           |
+           |  tools/convert-model.py: 4 bits for each weight, in
+           |  the order in which one loop reads them
+           |  (NumPy, 16 GB of memory, 1.5 to 2.5 hours)
+           v
+  build/gemma4.model, 3 GB
+    = the weights, 1.2 GB  +  a row for each token, 1.8 GB
+       |                  |                    |
+       | tools/           | tools/             | tools/ask-model.c
+       | join-model.py    | model-parts.sh:    | make model-check:
+       v                  v two files, each    v the same scores
+  build/                under 2 GB           as everywhere?
+  kappara-big.elf       the release "phone"
+  kernel + model        on GitHub
+       |                  |
+       v                  v
+  way A:                way B: the app fetches both, checks
+  QEMU -kernel          their SHA-256, maps the first and
+                        reads rows from the second
+```
+
+What each way needs when it runs:
+
+| | A: kappara computes | B: the machine computes |
+|---|---|---|
+| Processor | SVE2 and I8MM with vectors of 2048 bits: QEMU's `-cpu max` | any that `ios/emu` is compiled for |
+| Memory | 3584 MB for the machine | 256 MB for kappara, and 1.2 GB that iOS may take back |
+| Storage | the kernel file with the model, 3 GB | 3 GB in the app's folder |
+| Network | none | none after the download |
+| Kernel | `/dev/model` with `d_mmap` | `/dev/model` and the virtio device `0x4b41` |
+
+And the targets of the `Makefile` ([`BUILDING.md`](BUILDING.md) has all of them):
+
+| Target | What it does |
+|---|---|
+| `make` | The kernel without a model.  `tellme` shows the texts it finds |
+| `make model`, `make fetch-model` | Make `build/gemma4.model` from Google's weights, or take the published one |
+| `make run-big`, `make smoke-big` | Way A in QEMU: boot the kernel file with the model, or ask it a question there |
+| `make smoke-emu-model` | Way B in `build/emu` on this PC |
+| `make check-loops`, `make model-check` | Do this machine's loops compute what the plain ones do?  Does the whole model give the known checksum? |
+
+### The code at each step
+
+**The request and the answer** (`include/kappara/io/model_req.h`).  This is all that goes between
+kappara and the machine in way B:
+
+```c
+enum {
+	MODEL_HELLO,	/* is anybody there? */
+	MODEL_READ,	/* token[0..n) come at position `at`, and nothing after them */
+	MODEL_NEXT,	/* what follows the token at position `at`?  And how likely is n? */
+	MODEL_CLOSE,	/* from the kernel: forget this text.  No program reads the answer */
+};
+
+struct model_req {
+	uint32_t op;
+	uint32_t text;		/* whose; the kernel fills this in */
+	int32_t  at, n;
+	int32_t  token[MODEL_TOKENS];
+};
+
+struct model_ans {
+	int32_t error;		/* 0: it worked */
+	int32_t best;		/* the most likely token */
+	float   score, wanted;	/* how likely this and token n are, as logarithms */
+};
+```
+
+**The program asks which way it is** (`big_from_kernel` in `cmd/devmodel.h`).  An answer to the
+hello means way B, and then it maps only the tables.  No answer means way A, if this processor can
+run the loops, and then it maps the whole file:
+
+```c
+	struct model_req hello = { .op = MODEL_HELLO };
+	struct model_ans a;
+	big_fd = open("/dev/model", 2);
+	if (big_fd < 0) return 0;
+	if (write(big_fd, &hello, sizeof(hello)) == (long)sizeof(hello)
+	 && read(big_fd, &a, sizeof(a)) == (long)sizeof(a))
+		big_remote = big_ask_machine;
+	else if (!big_can_run())
+		return 0;
+
+	const struct big_file *f = mmap(0, 4096, PROT_READ, MAP_SHARED, big_fd, 0);
+	if (f == MAP_FAILED) return 0;
+	f = mmap(0, big_remote ? big_tables(f) : f->size, PROT_READ, MAP_SHARED, big_fd, 0);
+```
+
+**The engine computes, or it asks** (`cmd/bigmodel.h`).  The rest of `tellme` calls `big_read` and
+`big_next` and does not know which way it goes.  The first half is way B, the second way A:
+`big_begin` is step 2, and `big_think` is one layer of step 3.
+
+```c
+static void big_read(const int *token, int n, int pos)
+{
+	if (big_remote) {
+		struct model_req r = { .op = MODEL_READ, .at = pos, .n = n };
+		struct model_ans a;
+		memcpy(r.token, token, (size_t)n * sizeof(*token));
+		big_remote(&r, &a);
+		big_n   = n;
+		big_pos = pos;
+		return;
+	}
+	if (pos + n > big_room) die("that is too long");
+	big_wake();
+	big_n   = n;
+	big_pos = pos;
+	big_nt  = n;
+	for (int t = 0; t < n; t++) {
+		big_t[t] = &big_tok[t];
+		big_begin(big_t[t], token[t], pos + t);
+	}
+	for (int l = 0; l < (int)big->own; l++) big_think(l);
+}
+```
+
+**The kernel in way A** is one function (`uts/os/io/modeldev.c`).  `mmap` calls it for each 2 MB
+and maps what it returns:
+
+```c
+static int64_t model_mmap(dev_t dev, uint64_t off)
+{
+	(void)dev;
+	return off < model_size ? (int64_t)(MODEL_BASE + off) : -1;
+}
+```
+
+**The kernel in way B** passes a message down, as a STREAMS driver does.  It adds only whose text
+the request is about, so that a program cannot name another one's:
+
+```c
+	r->text = (uint32_t)(uintptr_t)RD(q)->q_ptr;
+	if (virtio_model_ask(RD(q), mp) < 0) {
+		freemsg(mp);
+		model_hangup(RD(q));
+	}
+	return 0;
+```
+
+`virtio_model_ask` (`uts/virt/virtio_model.c`) gives the machine two pieces of memory, the request
+to read and room for the answer, and rings:
+
+```c
+	vm.desc[2 * i] = (struct vring_desc){ (uint64_t)(uintptr_t)req->b_rptr,
+		sizeof(struct model_req), VDESC_NEXT, (uint16_t)(2 * i + 1) };
+	vm.desc[2 * i + 1] = (struct vring_desc){ (uint64_t)(uintptr_t)ans->b_wptr,
+		sizeof(struct model_ans), VDESC_WRITE, 0 };
+	vm.avail->ring[vm.avail->idx % VQ_NUM] = (uint16_t)(2 * i);
+	...
+	wr(VMMIO_QNOTIFY, 0);
+```
+
+The interrupt later sends the answer up the stream, where `read()` waits for it:
+
+```c
+		ans->b_wptr += sizeof(struct model_ans);
+		if (q) putnext(q, ans);
+		else   freemsg(ans);	/* the program has closed the file */
+```
+
+**The machine in way B** (`model_thread` in `ios/emu/devices.c`) takes the request out of
+kappara's memory, computes without holding the machine's lock, so that kappara runs on meanwhile,
+writes the answer back, and `done` raises the interrupt:
+
+```c
+		memcpy(&r, p, sizeof r);
+		if (!get_desc(q, e.next, &e) || e.len < sizeof a || !(e.flags & DESC_WRITE)
+		 || !(p = dma(e.addr, sizeof a))) continue;
+		unlock();
+		a.error = 0;
+		int error = model_answer(&r, &a);
+		lock();
+		a.error = error;
+		memcpy(p, &a, sizeof a);
+		done(d, q, (unsigned)first, sizeof a);
+```
+
+For "read these tokens", `ios/emu/model.c` makes sure that the model has read all before them,
+keeps the new ones, and calls the same `big_read` (in `read_some`):
+
+```c
+		read_up_to(t, r->at);
+		memcpy(t->token + r->at, r->token, 4 * (size_t)r->n);
+		read_some(r->at, r->n);
+		t->n = known = r->at + r->n;
+		return 0;
+```
+
+**The innermost loop, three times** (`cmd/bigmodel.h`).  Nearly all the time goes into it: weights
+of 4 bits, two in a byte, times inputs of 1 byte, added up for 16 rows at a time.  In plain C,
+which says what is computed:
+
+```c
+					for (int i = 0; i < 16; i++) {
+						const uint8_t *b = w + 4 * i;
+						int one = 0;
+						for (int j = 0; j < 4; j++)
+							one += (b[j] & 15) * x[j] + (b[j] >> 4) * x[4 + j]
+							     + (b[64 + j] & 15) * x[8 + j] + (b[64 + j] >> 4) * x[12 + j];
+						s[t][i] += (uint32_t)one;
+					}
+```
+
+With NEON on the iPhone, in way B.  One `vdotq_laneq_s32` does four rows at once, for four of the 16 columns:
+
+```c
+				int8x16_t l0 = vreinterpretq_s8_u8(vandq_u8(a[i], half));
+				int8x16_t h0 = vreinterpretq_s8_u8(vshrq_n_u8(a[i], 4));
+				int8x16_t l1 = vreinterpretq_s8_u8(vandq_u8(b[i], half));
+				int8x16_t h1 = vreinterpretq_s8_u8(vshrq_n_u8(b[i], 4));
+				for (int t = 0; t < n; t++) {
+					s[t][i] = vdotq_laneq_s32(s[t][i], l0, y[t], 0);
+					s[t][i] = vdotq_laneq_s32(s[t][i], h0, y[t], 1);
+					s[t][i] = vdotq_laneq_s32(s[t][i], l1, y[t], 2);
+					s[t][i] = vdotq_laneq_s32(s[t][i], h1, y[t], 3);
+				}
+```
+
+With SVE2 in kappara's own programs, in way A.  A vector is 256 bytes of weights, 32 columns of
+the 16 rows:
+
+```c
+				svuint8_t b = svld1_u8(some, w);
+				svuint8_t lo = svand_n_u8_x(all, b, 15), hi = svlsr_n_u8_x(all, b, 4);
+#define TOKEN(s, t)	{ svint8_t x = svld1_s8(some, big_wide[t] + at);		\
+			  s = svusdot_lane_s32(s, lo, x, 0); s = svusdot_lane_s32(s, hi, x, 1); }
+```
+
+All of them cut a byte of weights into its two halves and add up products of bytes.
+
+### The same numbers everywhere
+
+The loops add whole numbers, so every way of writing them gives the same sums.  The rest is
+floating point, and there the compiler is told to round after the multiplication and again after
+the addition, everywhere (`-ffp-contract=off`, `SAME_MATHS` in the `Makefile`).  So the model
+computes the same scores to the last bit in QEMU, in the app, on a PC and on an ARM server.  The
+tests hold it to that:
+
+- `make check-loops` compares this machine's loops with the plain ones.
+- `make model-check` reads a text and compares a checksum of all scores with `MODEL_SUM`.
+- `make smoke-big` sends one request to `modeld` in kappara in QEMU, which is way A, and to
+  `build/serve-model` on the PC, and compares each score.
+- `make smoke-emu-model` asks a question in way B on a PC.
+
+Without that, an answer that is wrong on the phone could not be looked at on a PC.
+
+### Where there is no model, and what is not built
+
+- **A kernel from plain `make`**, and so every test that does not ask for the model.  There is no
+  `/dev/model`, and `tellme` shows the text it found.
+- **The bundle for UTM on the iPhone.**  There the model would be way A, all of it in the memory
+  of a virtual machine, about 3.4 GB.  The most that machine was seen to get from iOS is 2816 MB
+  (ADR-0014, point 8).
+- **A real ARM computer.**  Two things are missing.  kappara's own programs have only the SVE2
+  loops, and those want vectors of 2048 bits, which QEMU has and no chip.  They are that wide
+  because QEMU needs about as long for a vector of 2048 bits as for one of 128.  The NEON loops are
+  the ones for a real chip; the app and the tools use them, and kappara's own programs are not
+  built with them.  And the weights get into memory as a segment of an ELF kernel file, which QEMU
+  loads and UEFI does not.
+- **Two programs at the same moment in way B**, as said above.
+- **Training.**  The weights are Google's, changed only by the rounding to 4 bits.  Nothing trains
+  them on kappara's own texts yet.  ADR-0014 names that, a conversation that is remembered, and a
+  model that chooses commands, as later steps with a decision each.
+
+### Model discovery so far
+<!-- tellme: history -->
+
+Which model, and how it is run, was not known at the start.  Each step was measured and then
+decided:
+
+| Step | What was tried | What came of it |
+|---|---|---|
+| A story model | 15 million weights, in a program of kappara | It ran and wrote small stories.  It could say nothing about kappara, and was removed |
+| Search by meaning | all-MiniLM-L6-v2, 22 million weights: a text becomes 384 numbers | It stays: it finds the texts for `tellme`.  It cannot write |
+| A model that words what was found | SmolLM2-1.7B at 4 bits, 0.9 GB, mapped from the kernel file | ADR-0005, way A.  It may only say one text again in other words |
+| The machine computes | an emulator of our own, and the model as a device | ADR-0007, way B: 24 seconds became 1.7 on the iPhone |
+| Does a bigger one fit? | a memory test on the phone, in the app | "There is room for a model of 1.5 GB" |
+| A model that answers itself | seven models on the same 14 questions, then three kinds of Gemma 4 on 50 others | ADR-0014: Gemma 4 E2B at 4 bits, with the notes that the search found |

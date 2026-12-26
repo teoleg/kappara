@@ -1196,6 +1196,103 @@ static struct streamtab ftrace_streamtab = {
 	.st_wrinit = &ftrace_winit,
 };
 
+/* ---- /proc/tellme --------------------------------------------------- */
+
+/*
+ * What became of the questions that tellme was asked, since the start.  Only tellme knows
+ * that, so it writes one word here for each question, as the shell writes "off" to
+ * /proc/ftrace.  The kernel only counts.  The dashboard of the iPhone app reads this file
+ * (ios/app/status.c), so the names before the colons are not to be changed lightly.
+ *
+ * Plain counters: only the first CPU runs kernel code (uts/os/proc/sched.c).
+ */
+enum { TOLD_MODEL, TOLD_CUT, TOLD_DECLINED, TOLD_UNKNOWN, TOLD_STOPPED, TOLD_TEXT, TOLD_TAUGHT,
+       TOLD_LIVE, TOLD_NONE, TOLD_ALONE, TOLD_KINDS };
+static const char *const told_word[TOLD_KINDS] = { "model", "cut", "declined", "unknown",
+	"stopped", "text", "taught", "live", "none", "alone" };
+static unsigned long told[TOLD_KINDS];
+
+static struct procbuf tellme_pb;
+
+static void told_row(const char *name, unsigned long n)
+{
+	pb_pad_str(&tellme_pb, name, 26);
+	pb_pad_dec(&tellme_pb, n, 8);
+	pb_putc(&tellme_pb, '\n');
+}
+
+static int proc_tellme_qopen(queue_t *q)
+{
+	const unsigned long hits   = told[TOLD_MODEL] + told[TOLD_CUT];
+	const unsigned long misses = told[TOLD_DECLINED] + told[TOLD_UNKNOWN] + told[TOLD_STOPPED];
+	const unsigned long manual = misses + told[TOLD_TEXT];
+
+	pb_reset(&tellme_pb);
+	pb_about(&tellme_pb,
+	    "tellme -- what became of the questions that tellme was asked\n"
+	    "since kappara started.  'by the model' means that the language\n"
+	    "model wrote the answer in its own words.  'from the manual'\n"
+	    "means that tellme showed the text it found, as it stands in\n"
+	    "the manual or the source.  A hit is a question where the model\n"
+	    "was asked and its answer was shown.  A miss is a question where\n"
+	    "the model was asked and the text was shown instead: the model\n"
+	    "said that its notes do not answer the question, or that it does\n"
+	    "not know, or its first sentence had a name or a number that is\n"
+	    "in no note.  'cut' means that the answer began and a later\n"
+	    "sentence was stopped in that way.  'model alone' counts\n"
+	    "tellme -m, which is not among the questions above it.");
+
+	told_row("questions:", hits + manual + told[TOLD_TAUGHT] + told[TOLD_LIVE] + told[TOLD_NONE]);
+	told_row("by the model:", hits);
+	told_row("from the manual:", manual);
+	told_row("taught:", told[TOLD_TAUGHT]);
+	told_row("from /proc:", told[TOLD_LIVE]);
+	told_row("not known:", told[TOLD_NONE]);
+	pb_putc(&tellme_pb, '\n');
+	told_row("model asked:", hits + misses);
+	told_row("hit, whole answer:", told[TOLD_MODEL]);
+	told_row("hit, then cut:", told[TOLD_CUT]);
+	told_row("miss, notes lack it:", told[TOLD_DECLINED]);
+	told_row("miss, does not know:", told[TOLD_UNKNOWN]);
+	told_row("miss, sentence stopped:", told[TOLD_STOPPED]);
+	told_row("model not asked:", told[TOLD_TEXT]);
+	told_row("model alone:", told[TOLD_ALONE]);
+
+	pb_flush_to_q(&tellme_pb, q);
+	return 0;
+}
+
+/* One word for one question.  Anything else is dropped without an error, as in /proc/ftrace. */
+static int proc_tellme_wq_putp(queue_t *q, mblk_t *mp)
+{
+	(void)q;
+	if (mp && mp->b_datap && mp->b_datap->db_type == M_DATA) {
+		const char *buf = (const char *)mp->b_rptr;
+		size_t      n   = (size_t)(mp->b_wptr - mp->b_rptr);
+		for (int i = 0; i < TOLD_KINDS; i++)
+			if (ftrace_match(buf, n, told_word[i])) {
+				told[i]++;
+				break;
+			}
+	}
+	freemsg(mp);
+	return 0;
+}
+
+static struct qinit tellme_rinit = {
+	.qi_putp  = proc_rq_putp,
+	.qi_qopen = proc_tellme_qopen,
+	.qi_minfo = &proc_minfo,
+};
+static struct qinit tellme_winit = {
+	.qi_putp  = proc_tellme_wq_putp,
+	.qi_minfo = &proc_minfo,
+};
+static struct streamtab tellme_streamtab = {
+	.st_rdinit = &tellme_rinit,
+	.st_wrinit = &tellme_winit,
+};
+
 void proc_init(void)
 {
 	cdev_register(CDEV_MAJ_PROC_PS,     "proc-ps",     &ps_streamtab);
@@ -1213,6 +1310,7 @@ void proc_init(void)
 	cdev_register(CDEV_MAJ_PROC_NVME,   "proc-nvme",   &procnvme_streamtab);
 	cdev_register(CDEV_MAJ_PROC_MOUNTS, "proc-mounts", &procmounts_streamtab);
 	cdev_register(CDEV_MAJ_PROC_ARP,    "proc-arp",    &procarp_streamtab);
+	cdev_register(CDEV_MAJ_PROC_TELLME, "proc-tellme", &tellme_streamtab);
 
 	struct dentry *proc = vfs_mkdir(vfs_root(), "proc");
 	vfs_mknod_chrdev(proc, "ps",        MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_PS));
@@ -1230,4 +1328,5 @@ void proc_init(void)
 	vfs_mknod_chrdev(proc, "nvme",      MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_NVME));
 	vfs_mknod_chrdev(proc, "mounts",    MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_MOUNTS));
 	vfs_mknod_chrdev(proc, "arp",       MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_ARP));
+	vfs_mknod_chrdev(proc, "tellme",    MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_TELLME));
 }

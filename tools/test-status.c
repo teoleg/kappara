@@ -27,7 +27,7 @@ static int ask_all(struct status *s)
 	return ask(s, "ps", status_ps) && ask(s, "cpuload", status_cpuload)
 	    && ask(s, "meminfo", status_meminfo) && ask(s, "mounts", status_mounts)
 	    && ask(s, "netif", status_netif) && ask(s, "tcp", status_tcp)
-	    && ask(s, "slabinfo", status_slabinfo);
+	    && ask(s, "slabinfo", status_slabinfo) && ask(s, "tellme", status_tellme);
 }
 
 static void *run(void *unused) { machine_run(); return unused; }
@@ -86,6 +86,20 @@ int main(int argc, char **argv)
 		printf("check-status: %d threads, %ld KB free, %.2f s of work in 1 s\n",
 		       later.threads, later.ram_free_kb, busy);
 		CHECK(busy > 0.02 && busy < 4 * 1.2);
+		/* tellme says what became of a question, and /proc/tellme counts it.  Without a
+		 * language model here, one is the manual's text and one is not known. */
+		CHECK(!later.answers.questions && !later.answers.asked);
+		if (!time) {
+			static const char ask2[] = "tellme how do i delete a folder\rtellme why is the sky blue\r";
+			serial_input((const uint8_t *)ask2, sizeof ask2 - 1);
+			for (int i = 0; i < 300 && !(ask_all(&later) && later.answers.questions == 2); i++)
+				usleep(100000);
+			const struct status_answers a = later.answers;
+			printf("check-status: %ld questions, %ld from the manual, %ld not known\n",
+			       a.questions, a.manual, a.unknown);
+			CHECK(a.questions == 2 && a.manual == 1 && a.unknown == 1 && a.not_asked == 1);
+			CHECK(!a.model && !a.asked && !a.taught && !a.live && !a.alone);
+		}
 		serial_input((const uint8_t *)"tcpconnect 127.0.0.1 23\r", 24);
 		for (int i = 0; i < 30 && !(ask_all(&later) && later.peers); i++) usleep(100000);
 		CHECK(later.peers == 2 && !strcmp(later.peer[0].state, "ESTABLISHED"));

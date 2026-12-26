@@ -16,8 +16,8 @@ static const struct part {
 	const char *name, *sha256;
 	int64_t     size;
 } parts[PARTS] = {
-	{ "gemma4.model.2", "0000000000000000000000000000000000000000000000000000000000000000", 0 },
-	{ "gemma4.model",   "0000000000000000000000000000000000000000000000000000000000000000", 0 },
+	{ "gemma4.model.2", "bbc4d1a1e6c16653d95c1905bc85c9661b49dea3c80660395f2b58b062df7189", 1779433472 },
+	{ "gemma4.model",   "a49ea942a80d6a5d75e5f10fbc04462d94a94978f578649e0c162a734020c66b", 1183944704 },
 };
 
 static BOOL has_sum(const char *path, const char *sha256)

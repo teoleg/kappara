@@ -35,10 +35,14 @@ echo "the app: $(du -sh "$app" | cut -f1)"
 plutil -lint "$app/PrivacyInfo.xcprivacy" || echo "test-app: NOTE: the app has no PrivacyInfo.xcprivacy"
 
 phone=$(xcrun simctl list devices available -j | python3 -c '
-import json, sys
-every = [(k, d) for k, l in json.load(sys.stdin)["devices"].items() if ".iOS-" in k for d in l]
-new = max((tuple(map(int, k.split(".iOS-")[1].split("-"))), k) for k, d in every)[1]
-names = [d for k, d in every if k == new and d["name"].startswith("iPhone")]
+import json, re, sys
+# The newest iOS that has an iPhone.  A key ends in the version, "iOS-27-0"; Xcode 27 also has
+# keys with a word after ".iOS-", so only the two numbers are taken, and other keys are left out.
+every = [(tuple(map(int, m.groups())), k, d) for k, l in json.load(sys.stdin)["devices"].items()
+         for m in [re.search(r"\.iOS-(\d+)-(\d+)", k)] if m
+         for d in l if d["name"].startswith("iPhone")]
+new = max((v, k) for v, k, d in every)
+names = [d for v, k, d in every if (v, k) == new]
 print(next((d for d in names if d["name"].endswith(" Pro")), names[0])["udid"])')
 xcrun simctl boot "$phone" || true
 xcrun simctl bootstatus "$phone" > /dev/null
@@ -53,6 +57,14 @@ if [ -n "$model" ]; then
 	tools/model-parts.sh split "$model" "$files"
 fi
 
+# picture NAME: what the phone shows now.  Small, in the log too: whoever can read that sees the
+# picture without a download.
+picture() {
+	xcrun simctl io "$phone" screenshot "$out/$1.png" > /dev/null 2>&1
+	sips -Z 1400 -s format jpeg -s formatOptions 60 "$out/$1.png" --out "$out/$1.jpg" > /dev/null
+	echo "picture $1 $(base64 < "$out/$1.jpg" | tr -d '\n')"
+}
+
 # start NAME SECONDS WHAT COMMANDS [ARGUMENTS]: until kappara has written WHAT, then a picture
 start() {
 	xcrun simctl launch --console --terminate-running-process "$phone" $id \
@@ -65,10 +77,7 @@ start() {
 	grep -aq "$3" "$out/$1.txt" || sample kappara 2 2>/dev/null |
 	    grep -A60 'com.apple.main-thread' | cut -c1-200 | head -60 || true
 	sleep 2
-	xcrun simctl io "$phone" screenshot "$out/$1.png" > /dev/null 2>&1
-	# Small, in the log too: whoever can read that sees the picture without a download.
-	sips -Z 1400 -s format jpeg -s formatOptions 60 "$out/$1.png" --out "$out/$1.jpg" > /dev/null
-	echo "picture $1 $(base64 < "$out/$1.jpg" | tr -d '\n')"
+	picture "$1"
 	grep -aq "$3" "$out/$1.txt" ||
 	    { echo "test-app: $1: no '$3'"; tail -30 "$out/$1.txt"; exit 1; }
 	! grep -a '^app: ' "$out/$1.txt" || { echo "test-app: $1: see above"; exit 1; }
@@ -94,6 +103,20 @@ echo "letters in a row: $usual, bigger $big, after a new start $kept, smaller ag
 start dashboard 120 '^dashboard: 4 cores' "@restart;tellme how do i delete a folder;spawn;@dashboard"
 [ "$(grep -ac 'pages free' "$out/dashboard.txt")" = 2 ] ||
     { echo "test-app: no restart"; tail -30 "$out/dashboard.txt"; exit 1; }
+# tellme tells kappara what became of a question (/proc/tellme), and the dashboard, still open,
+# shows it: one question since the restart, answered by the model or with the manual's text.
+for _ in $(seq 600); do
+	grep -aq '^answers: 1 questions' "$out/dashboard.txt" && break
+	sleep 1
+done
+picture answers
+grep -a '^answers: ' "$out/dashboard.txt" | tail -1
+grep -aq '^answers: 1 questions, [01] by the model, [01] from the manual' "$out/dashboard.txt" ||
+    { echo "test-app: the dashboard did not count the question"; tail -30 "$out/dashboard.txt"; exit 1; }
+# The key tellme types the word, so only the question follows.  Nothing in kappara is about the
+# sky, so this one is not known, and the model is not asked.
+start key 90 '^answers: 1 questions, 0 by the model, 0 from the manual' "uptime;@tellme;why is the sky blue;@dashboard"
+grep -aq 'I do not know that' "$out/key.txt" || { echo "test-app: the key tellme"; tail -30 "$out/key.txt"; exit 1; }
 # Opening the dashboard again and again: its layout depends on the numbers, and once it never ended.
 looks=$(printf '@look;%.0s' $(seq 12))
 start looks 120 '^last' "@restart;${looks}uptime;touch /home/last;ls /home"

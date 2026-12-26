@@ -193,6 +193,7 @@ static BOOL ask(struct status *s, const char *file, int (*parse)(struct status *
 		       && ask(&s, "meminfo", status_meminfo) && ask(&s, "mounts", status_mounts)
 		       && ask(&s, "netif", status_netif) && ask(&s, "tcp", status_tcp)
 		       && ask(&s, "slabinfo", status_slabinfo);
+		if (ok) ask(&s, "tellme", status_tellme);	/* without it the rest is still good */
 		dispatch_async(dispatch_get_main_queue(), ^{ then(ok, s); });
 	});
 }
@@ -205,6 +206,17 @@ static BOOL ask(struct status *s, const char *file, int (*parse)(struct status *
 		.tokens = m.tokens, .reads = m.read, .writes = m.write,
 	};
 }
+
+- (NSString *)modelLoops
+{
+	int threads;
+	const char *loops = model_loops(&threads);
+	if (!threads) return nil;
+	return [NSString stringWithFormat:threads == 1 ? @"%s, on %d thread" : @"%s, on %d threads",
+	                                  loops, threads];
+}
+
+- (NSString *)processor { return @(cpu_says()); }
 
 - (void)windowIs:(int)cols by:(int)rows { window_size((unsigned)cols, (unsigned)rows); }
 

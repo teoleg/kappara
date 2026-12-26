@@ -4,7 +4,7 @@
  *   tellme how much memory is free     one answer
  *   tellme                             keep asking, an empty line ends
  *   tellme -v ...                      also show the closest paragraphs
- *   tellme -m ...                      ask the big model alone, for tests
+ *   tellme -m ...                      ask the big model alone, without kappara's texts
  *   tellme -n ...                      show the notes that the big model would get
  *   teach                              asks for a question and its answer
  *   teach who am i = You are Ann.      the same on one line
@@ -20,8 +20,10 @@
  * (cmd/meaning.h); that of each text was worked out when kappara was built.
  * The words that both have count a little too.
  *
- * On the phone there is a second model, which answers the question from the text
- * that was found (cmd/wording.h).  Without it tellme shows the text itself.
+ * In the iPhone app there is a second, big model (cmd/bigmodel.h).  It writes the
+ * answer itself from the texts that were found, when they hold the answer: see
+ * ask_model() and cmd/wording.h.  Without it, or when they do not, tellme shows
+ * the text itself.
  *
  * Some questions are about using a thing, which wants the manual, and some about
  * how it is made, which wants the source.  The model can tell those apart: see
@@ -778,6 +780,17 @@ static int in_manual(const char *s)
 	return w >= 0 && (word[w].flags & WORD_PAGES);
 }
 
+/* Say what became of a question: /proc/tellme counts it, and the dashboard of the iPhone
+ * app shows how often the model answered and how often the manual's text was shown
+ * (docs/PROCFS.md).  The words are those of uts/os/fs/procfs.c. */
+static void count_as(const char *what)
+{
+	int fd = open("/proc/tellme", 1);
+	if (fd < 0) return;
+	if (write(fd, what, strlen(what)) < 0) { }
+	close(fd);
+}
+
 #include "wording.h"
 
 /* ---- The commands -------------------------------------------------- */
@@ -1221,6 +1234,10 @@ static void answer(const char *text, int verbose)
 		       "Type man for a list of what I can explain.\n");
 	}
 	paper_close();
+	count_as(t >= 0 ? "taught" : file >= 0 ? "live" : done == ANSWERED ? "model"
+	         : done == CUT ? "cut" : first < 0 && page < SURE / 2 ? "none"
+	         : done == NOT_HELD ? "declined" : done == NOT_KNOWN ? "unknown"
+	         : done == NOT_WORDED ? "stopped" : "text");
 	paper.as_is = 1;
 	for (int i = 0; verbose && i < 2 * 3; i++) {
 		struct match m = i < 3 ? page_best[i] : other_best[i - 3];
@@ -1394,8 +1411,13 @@ int main(int argc, char **argv, char **envp)
 	has_sve2 = has_sve && (cap2 & HWCAP2_SVE2) && (cap2 & HWCAP2_SVEI8MM);
 	if (alone) {
 		if (!big_start()) die("this version has no big model");
-		if (len) big_alone(text);
-		else while (read_line("? ", text, sizeof(text))) big_alone(text);
+		if (len) {
+			big_alone(text);
+			count_as("alone");
+		} else while (read_line("? ", text, sizeof(text)) && text[0]) {
+			big_alone(text);
+			count_as("alone");
+		}
 		return 0;
 	}
 	if (len) thinking();
