@@ -119,6 +119,10 @@ follow one another: kappara's own to the router, and the phone's to the other ma
 - **A packet can get lost between kappara and the router**, when a program sends more than the queue of 256
   packets holds.  The router keeps what comes after a gap, up to 32 pieces, and answers each packet at once.
   Until version 12 it kept one piece only, and a transfer with losses could stand still for half a minute.
+- **The router answers the question whether it has room again** (ADR-0013).  When it had no room and says
+  that it has some, this one packet can get lost.  The other side then asks from time to time: kappara with
+  a byte of data, Linux and BSD with a segment without data, one byte back.  Until version 13 the
+  router did not answer the second kind, and such a transfer stood still.
 - iOS asks once whether kappara may look for machines in the local network.
 
 ### Other computers come in
@@ -152,7 +156,8 @@ numbers differ.  kappara sees the other computer's real address.
 connection of its own.  `build/emu -open` does the same on a PC, for that PC only.
 
 `make smoke-net` lets Linux take kappara's place at the cable: another TCP than ours, with much data,
-slow readers, lost packets, pieces in the wrong order and garbage.  `make smoke-emu` then tests it with kappara.
+slow readers, lost packets, pieces in the wrong order, the router's word about room lost on purpose, and
+garbage.  `make smoke-emu` then tests it with kappara.
 
 ## The model as a device
 

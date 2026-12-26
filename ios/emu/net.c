@@ -837,8 +837,11 @@ static void tcp(uint32_t from, uint32_t to, const uint8_t *q, size_t size)
 	if (!room && t->tries > 6) t->tries = 6;	/* full, but alive */
 	if (!sent && !got) t->again = 0;		/* our SYN has arrived */
 
-	/* What it sent. */
-	if (n || flags & FIN) t->confirm = true;
+	/* What it sent.  A segment without data, one byte back, asks whether there is room again: our
+	 * word about that may have been lost.  Linux and BSD ask so; kappara asks with a byte of data
+	 * (ADR-0013).  Only this one empty segment gets an answer, so two sides cannot answer each
+	 * other for ever. */
+	if (n || flags & FIN || seq + 1 == in_next(t)) t->confirm = true;
 	const uint32_t skip = in_next(t) - seq, gap = seq - in_next(t);
 	if (!t->in_end && skip <= n) {
 		const uint32_t fits = in_room(t);

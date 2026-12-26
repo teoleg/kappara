@@ -78,9 +78,23 @@ static bool for_odd(const uint8_t *p)
 	return true;
 }
 
+/* The router had no room and said so.  Its word that it has room again gets lost, once.  Linux
+ * then asks, with a segment without data one byte back, and has to get an answer. */
+static bool no_word;
+
+static bool word_lost(const uint8_t *p)
+{
+	static uint32_t before = 1;
+	if (get(p + 12, 2) != 0x0800 || p[23] != IPPROTO_TCP) return false;
+	const uint32_t room = p[34 + 13] & (TH_SYN | TH_RST) ? 1 : get(p + 34 + 14, 2);
+	const bool again = !before && room;
+	before = room;
+	return again && __atomic_exchange_n(&no_word, false, __ATOMIC_RELAXED);
+}
+
 bool net_receive(const uint8_t *frame, size_t n)
 {
-	return for_odd(frame) || lost() || write(card, frame, n) == (ssize_t)n;
+	return for_odd(frame) || word_lost(frame) || lost() || write(card, frame, n) == (ssize_t)n;
 }
 
 static uint8_t mac[6];
@@ -508,6 +522,11 @@ static void *clients(void *unused)
 	printf("  %.0f MB/s\n", BIG / 1e6 / (seconds() - at));
 	CHECK("kappara reads only after 2 seconds", take(2));
 	CHECK("the server reads only after 2 seconds", give(SLOW, BIG));
+	__atomic_store_n(&no_word, true, __ATOMIC_RELAXED);
+	at = seconds();
+	CHECK("and the router's word that it has room again is lost", give(SLOW, BIG));
+	printf("  %.1f s%s\n", seconds() - at,
+	       __atomic_exchange_n(&no_word, false, __ATOMIC_RELAXED) ? ", but it always had room" : "");
 	CHECK("both directions at once", echo(BIG / 4));
 	CHECK("500 connections, 20 at a time", many());
 	CHECK("garbage", garbage());

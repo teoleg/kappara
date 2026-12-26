@@ -26,6 +26,7 @@ memory of the last one.  A decision that is only in a chat is lost.
 | [0010](adr/0010-tcp-answers-every-segment.md) | TCP answers every segment that carries data, and notices a refusal | accepted |
 | [0011](adr/0011-no-command-loses-part-of-a-file.md) | No command loses part of a file without saying so | accepted |
 | [0012](adr/0012-tcp-asks-a-full-receiver.md) | TCP asks a full receiver whether there is room again | accepted |
+| [0013](adr/0013-router-answers-about-room.md) | The app's router answers when it is asked whether it has room again | accepted |
 
 `tools/check-pages.py` ends the build when a file is missing in this table or has another status, so the
 table cannot get old.
