@@ -286,7 +286,9 @@ before.
 - **`main.m`** is the rest: it puts the parts on the screen and does what the keys ask for.  `/proc`
   and `/dev` type `cd` to that folder and `ll`, and `tellme` types that word and a space and shows the
   keyboard, so that only the question is left to type.  They do so only at the shell's prompt
-  (`vt_prompt`), not into `vi`; the phone buzzes then.
+  (`vt_prompt`), not into `vi`; the phone buzzes then.  The prompt is found after a change of
+  the letter size too: `lay_out` in `vt.c` keeps the blanks that stand before the cursor, and so
+  the space at the end of the prompt (`make check-vt`).
   The line above the terminal says what the model does, and is looked at twice a second: `Model reads`
   or `Model writes` with the tokens of this piece of work and their speed, `Model ready` with the
   speeds of the last answer, `No language model`, or `kappara is off`.  A token is a short word or a

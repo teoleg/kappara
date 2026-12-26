@@ -125,6 +125,26 @@ int main(int argc, char **argv)
 		free(p);
 	}
 
+	/* Bigger letters make the window narrower.  The keys of the app that type a command look for
+	 * the prompt after that too: the space at its end must not get lost. */
+	const char *alone = "x\r\nkappara:/proc# ", *word = "x\r\nkappara:/# tellme ";
+	struct vt *p = vt_new(30, 6);
+	vt_write(p, (const uint8_t *)alone, strlen(alone));
+	vt_resize(p, 24, 5);
+	check("a prompt alone is one in a narrower window", p->x == 15 && p->y == 1 && vt_prompt(p) == 0);
+	vt_resize(p, 40, 6);
+	check("and in a wider one", p->x == 15 && p->y == 1 && vt_prompt(p) == 0);
+	vt_resize(p, 10, 6);
+	check("and over two rows", p->x == 5 && p->y == 2 && vt_prompt(p) == 0);
+	free(p);
+	p = vt_new(30, 6);
+	vt_write(p, (const uint8_t *)word, strlen(word));
+	vt_resize(p, 24, 6);
+	check("a typed word and the space after it stay", p->x == 18 && p->y == 1 && vt_prompt(p) == 7);
+	vt_resize(p, 12, 6);
+	check("over two rows as well", p->x == 6 && p->y == 2 && vt_prompt(p) == 7);
+	free(p);
+
 	see("turn the phone", "0123456789\r\nb\r\nc\r\nd", 0, "0123456789", 1, 3);
 	t->mark = 1;
 	vt_resize(t, 5, 2);

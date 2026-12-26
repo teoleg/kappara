@@ -295,6 +295,11 @@ static bool lay_out(struct vt *t, int cols, int rows)
 		#define AT(k) was[i + (k) / t->cols][(k) % t->cols]
 		int len = (end - i) * t->cols, make = 1;
 		while (len && blank(AT(len - 1))) len--;
+		/* What stands before the cursor stays, blanks too: the space after the shell's
+		 * prompt, and one that was typed last.  vt_prompt looks for that space. */
+		const bool here = cursor >= i && cursor < end;
+		const int at = here ? (cursor - i) * t->cols + t->x + t->wrap : 0;
+		if (len < at) len = at;
 		if (len > cols) {
 			/* A rule is only cut.  Its end would look odd alone in a row. */
 			int k = 0;
@@ -302,8 +307,7 @@ static bool lay_out(struct vt *t, int cols, int rows)
 			if (k == len) len = cols;
 			make = (len + cols - 1) / cols;
 		}
-		if (cursor >= i && cursor < end) {
-			const int at = (cursor - i) * t->cols + t->x + t->wrap;
+		if (here) {
 			wrap = t->wrap && at % cols == 0;
 			x = wrap ? cols - 1 : at % cols;
 			new_cursor = all + at / cols - wrap;
