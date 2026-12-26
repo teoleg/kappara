@@ -44,6 +44,7 @@
 #define TCPS		64
 #define FLOWS		64		/* UDP and ping */
 #define BUFFER		65536u		/* a power of two */
+#define PIECES		32		/* a full buffer has 45 packets, so at most 23 */
 #define MSS		(MTU - 40)
 
 static const uint8_t router_mac[6] = { 0x52, 0x55, 10, 0, 2, 2 };
@@ -431,12 +432,17 @@ static struct tcp {
 	bool     in_end;		/* its FIN has come: nothing follows */
 	bool     in_told;		/* and the socket knows */
 	uint32_t window;		/* what we last said that fits */
-	uint32_t ahead, ahead_n;	/* behind a gap: so many bytes from this number on are
-					 * already in their place in the pipe */
+	struct piece {			/* What came before something that is missing is already */
+		uint32_t from, n;	/* in its place in the pipe.  In order, with gaps between. */
+	} early[PIECES];
+	int      earlies;
+	bool     fin;			/* its FIN has come early too, */
+	uint32_t fin_at;		/* with this number */
 
 	/* To kappara: not confirmed yet.  in.from and out.from count like the numbers on the wire. */
 	struct pipe out;
 	uint32_t next;			/* what to send next, out.from <= next */
+	uint32_t top;			/* and how far that has ever been */
 	uint32_t room;			/* its window, from out.from on */
 	bool     out_end;		/* the socket has no more; a FIN follows the pipe */
 	bool     out_got;		/* and kappara has confirmed that */
@@ -522,7 +528,8 @@ static void tcp_send(struct tcp *t)
 		if (send_tcp(t, ACK | FIN, t->next, 0)) t->next++;
 		else full = true;
 	}
-	if (t->confirm && !send_tcp(t, ACK, t->next, 0)) full = true;
+	if ((int32_t)(t->next - t->top) > 0) t->top = t->next;
+	if (t->confirm && !send_tcp(t, ACK, t->top, 0)) full = true;
 	t->full = full;
 	if (full) { t->again = now_ms() + 2; return; }
 	const bool waits = !t->out_got && (t->out.n || t->next != t->out.from);
@@ -610,9 +617,10 @@ static void tcp_begin(struct tcp *t, int fd, uint32_t from, unsigned port, uint3
 	t->ip   = ip;
 	t->port = (uint16_t)port;
 	t->to   = (uint16_t)to;
-	t->in.n     = t->ahead_n = 0;
-	t->in_end   = t->in_told = t->out_end = t->out_got = t->confirm = false;
-	t->out.from = t->next = (uint32_t)now_ms() * 64 + 1;
+	t->in.n     = 0;
+	t->earlies  = 0;
+	t->in_end   = t->in_told = t->fin = t->out_end = t->out_got = t->confirm = false;
+	t->out.from = t->next = t->top = (uint32_t)now_ms() * 64 + 1;
 	t->out.n    = 0;
 	t->room     = 0;
 	t->same     = t->tries = 0;
@@ -727,6 +735,42 @@ static void tcp_keep(struct tcp *t, uint32_t seq, const uint8_t *data, uint32_t 
 	for (uint32_t i = 0; i < n; i++) t->in.b[(seq + i) % BUFFER] = data[i];
 }
 
+/* Something is missing before this.  All of it must be kept: the sender counts our answers, and
+ * takes each for a packet that has arrived.  When we threw some away, Linux no longer believed the
+ * answers and waited for its clock, which goes slower each time. */
+static void tcp_early(struct tcp *t, uint32_t seq, const uint8_t *data, uint32_t n)
+{
+	const uint32_t base = in_next(t);
+	struct piece *p = t->early;
+	uint32_t from = seq - base, end = from + n;
+	int first = 0, last;
+	while (first < t->earlies && p[first].from - base + p[first].n < from) first++;
+	for (last = first; last < t->earlies && p[last].from - base <= end; last++) {	/* they touch */
+		const uint32_t f = p[last].from - base, e = f + p[last].n;
+		if (f < from) from = f;
+		if (e > end)  end  = e;
+	}
+	if (first == last && t->earlies == PIECES) return;
+	memmove(&p[first + 1], &p[last], (size_t)(t->earlies - last) * sizeof *p);
+	t->earlies += 1 - (last - first);
+	p[first] = (struct piece){ base + from, end - from };
+	tcp_keep(t, seq, data, n);
+}
+
+/* What was missing has come: take what follows it. */
+static void tcp_closed_gap(struct tcp *t)
+{
+	int i = 0;
+	for (; i < t->earlies; i++) {
+		const uint32_t gap = t->early[i].from - in_next(t);
+		if (gap - 1 < BUFFER) break;
+		if (t->early[i].n > 0 - gap) t->in.n += t->early[i].n + gap;
+	}
+	t->earlies -= i;
+	memmove(t->early, t->early + i, (size_t)t->earlies * sizeof t->early[0]);
+	if (t->fin && t->fin_at == in_next(t)) t->in_end = true;
+}
+
 static void tcp(uint32_t from, uint32_t to, const uint8_t *q, size_t size)
 {
 	const size_t head = size < 20 ? 0 : (size_t)(q[12] >> 4) * 4;
@@ -793,9 +837,9 @@ static void tcp(uint32_t from, uint32_t to, const uint8_t *q, size_t size)
 	if (!room && t->tries > 6) t->tries = 6;	/* full, but alive */
 	if (!sent && !got) t->again = 0;		/* our SYN has arrived */
 
-	/* What it sent.  After a gap one piece is kept, which can grow; the rest it sends again. */
+	/* What it sent. */
 	if (n || flags & FIN) t->confirm = true;
-	const uint32_t skip = in_next(t) - seq;
+	const uint32_t skip = in_next(t) - seq, gap = seq - in_next(t);
 	if (!t->in_end && skip <= n) {
 		const uint32_t fits = in_room(t);
 		bool all = true;
@@ -804,21 +848,17 @@ static void tcp(uint32_t from, uint32_t to, const uint8_t *q, size_t size)
 		if (n > fits) { n = fits; all = false; }
 		tcp_keep(t, in_next(t), data, n);
 		t->in.n += n;
-		const uint32_t gap = t->ahead - in_next(t);
-		if (t->ahead_n && gap - 1 >= BUFFER) {		/* it is closed */
-			if (t->ahead_n > 0 - gap) t->in.n += t->ahead_n + gap;
-			t->ahead_n = 0;
-		}
 		if (flags & FIN && all) t->in_end = true;
-	} else if (!t->in_end && n && seq - in_next(t) + n <= in_room(t) && seq - in_next(t) < BUFFER) {
-		if (!t->ahead_n) {
-			t->ahead   = seq;
-			t->ahead_n = n;
-			tcp_keep(t, seq, data, n);
-		} else if (seq - t->ahead <= t->ahead_n) {
-			if (seq - t->ahead + n > t->ahead_n) t->ahead_n = seq - t->ahead + n;
-			tcp_keep(t, seq, data, n);
+		else tcp_closed_gap(t);
+	} else if (!t->in_end && (n || flags & FIN) && gap < BUFFER && gap + n <= in_room(t)) {
+		if (n) tcp_early(t, seq, data, n);
+		if (flags & FIN) {
+			t->fin    = true;
+			t->fin_at = seq + n;
 		}
+		/* At once and without data, for only such an answer counts.  After three the sender
+		 * sends what is missing. */
+		send_tcp(t, ACK, t->top, 0);
 	}
 	tcp_socket(t, 0);
 	if (t->used && tcp_over(t)) tcp_free(t);

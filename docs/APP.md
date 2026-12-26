@@ -116,6 +116,9 @@ follow one another: kappara's own to the router, and the phone's to the other ma
 - **Others get in only when the switch "Let other computers in" is on**, in the dashboard.  See below.
 - `ping` works for addresses with four numbers, not in a network that has only IPv6.
 - When the app is in the background, iOS stops it.  Connections may be broken when it comes back.
+- **A packet can get lost between kappara and the router**, when a program sends more than the queue of 256
+  packets holds.  The router keeps what comes after a gap, up to 32 pieces, and answers each packet at once.
+  Until version 12 it kept one piece only, and a transfer with losses could stand still for half a minute.
 - iOS asks once whether kappara may look for machines in the local network.
 
 ### Other computers come in
@@ -149,7 +152,7 @@ numbers differ.  kappara sees the other computer's real address.
 connection of its own.  `build/emu -open` does the same on a PC, for that PC only.
 
 `make smoke-net` lets Linux take kappara's place at the cable: another TCP than ours, with much data,
-slow readers, lost packets and garbage.  `make smoke-emu` then tests it with kappara.
+slow readers, lost packets, pieces in the wrong order and garbage.  `make smoke-emu` then tests it with kappara.
 
 ## The model as a device
 

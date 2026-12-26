@@ -50,16 +50,49 @@ static bool lost(void)
 	return y % 1000 < __atomic_load_n(&lose, __ATOMIC_RELAXED);
 }
 
+/* Linux knows nothing of the connection with this port: order() makes its packets. */
+#define ODD	999
+static struct {
+	uint32_t start, ack;
+	size_t   n;
+	char     data[64];
+} odd;
+static pthread_mutex_t odd_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static uint32_t get(const uint8_t *p, int n) { return n ? get(p, n - 1) << 8 | p[n - 1] : 0; }
+
+static bool for_odd(const uint8_t *p)
+{
+	const uint8_t *h = p + 34;
+	if (get(p + 12, 2) != 0x0800 || p[23] != IPPROTO_TCP || get(h + 2, 2) != ODD) return false;
+	const size_t head = (size_t)(h[12] >> 4) * 4, n = get(p + 16, 2) - 20 - head;
+	pthread_mutex_lock(&odd_lock);
+	const uint32_t at = get(h + 4, 4) - odd.start;
+	if (h[13] & TH_SYN) odd.start = get(h + 4, 4) + 1;
+	else if (n && at == odd.n && n <= sizeof odd.data - at) {
+		memcpy(odd.data + at, h + head, n);
+		odd.n += n;
+	}
+	odd.ack = get(h + 8, 4);
+	pthread_mutex_unlock(&odd_lock);
+	return true;
+}
+
 bool net_receive(const uint8_t *frame, size_t n)
 {
-	return lost() || write(card, frame, n) == (ssize_t)n;
+	return for_odd(frame) || lost() || write(card, frame, n) == (ssize_t)n;
 }
+
+static uint8_t mac[6];
 
 static void *from_card(void *unused)
 {
 	uint8_t p[2000];
 	ssize_t n;
-	while ((n = read(card, p, sizeof p)) > 0) if (!lost()) net_send(p, (size_t)n);
+	while ((n = read(card, p, sizeof p)) > 0) {
+		memcpy(mac, p + 6, 6);
+		if (!lost()) net_send(p, (size_t)n);
+	}
 	return unused;
 }
 
@@ -328,6 +361,75 @@ static int ask(const char *name, uint32_t *ip)
 	return r[3] & 15;
 }
 
+static void put(uint8_t *p, uint32_t v, int n) { while (n--) { p[n] = (uint8_t)v; v >>= 8; } }
+
+static void check(uint8_t *at, uint32_t s, const uint8_t *p, size_t n)
+{
+	for (size_t i = 0; i < n; i++) s += i & 1 ? p[i] : (uint32_t)p[i] << 8;
+	while (s >> 16) s = (s & 0xffff) + (s >> 16);
+	put(at, ~s, 2);
+}
+
+static void odd_send(unsigned flags, uint32_t seq, const char *data, size_t n)
+{
+	uint8_t p[14 + 40 + 64] = { 0 }, *ip = p + 14, *h = ip + 20;
+	memcpy(p + 6, mac, 6);
+	put(p + 12, 0x0800, 2);
+	ip[0] = 0x45;
+	put(ip + 2, 40 + (uint32_t)n, 2);
+	ip[8] = 64;
+	ip[9] = IPPROTO_TCP;
+	put(ip + 12, 0x0a00020f, 4);
+	put(ip + 16, ROUTER, 4);
+	check(ip + 10, 0, ip, 20);
+	put(h, ODD, 2);
+	put(h + 2, ECHO, 2);
+	put(h + 4, seq, 4);
+	pthread_mutex_lock(&odd_lock);
+	if (flags & TH_ACK) put(h + 8, odd.start, 4);
+	odd.ack = 0;
+	pthread_mutex_unlock(&odd_lock);
+	h[12] = 5 << 4;
+	h[13] = (uint8_t)flags;
+	put(h + 14, 60000, 2);
+	memcpy(h + 20, data, n);
+	check(h + 16, IPPROTO_TCP + 20 + (uint32_t)n, ip + 12, 28 + n);
+	net_send(p, 54 + n);
+}
+
+/* Does the answer come that all before `ack` is there, and so many bytes in all? */
+static bool odd_hears(uint32_t ack, size_t n)
+{
+	bool there = false;
+	for (int i = 0; i < 2000 && !there; i++, usleep(1000)) {
+		pthread_mutex_lock(&odd_lock);
+		there = odd.ack == ack && odd.n == n;
+		pthread_mutex_unlock(&odd_lock);
+	}
+	return there;
+}
+
+/* Pieces of four bytes in a wrong order, two of them twice, and the end with the last one.  Each must
+ * get an answer at once, and all must be kept: then the one that is missing closes the gap. */
+static bool order(void)
+{
+	static const char text[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+	const uint32_t first = 101;
+	odd_send(TH_SYN, first - 1, "", 0);
+	bool ok = odd_hears(first, 0);
+	for (const char *c = "826432671"; *c; c++) {	/* not 0 and 5 */
+		const uint32_t at = 4 * (uint32_t)(*c - '0');
+		odd_send(TH_ACK | (*c == '8' ? TH_FIN : 0), first + at, text + at, 4);
+		ok = ok && odd_hears(first, 0);
+	}
+	odd_send(TH_ACK, first, text, 4);
+	ok = ok && odd_hears(first + 20, 20);
+	odd_send(TH_ACK, first + 20, text + 20, 4);
+	ok = ok && odd_hears(first + 36 + 1, 36) && !memcmp(odd.data, text, 36);
+	odd_send(TH_RST, first + 36 + 1, "", 0);
+	return ok;
+}
+
 /* Garbage, which must do nothing but be ignored. */
 static bool garbage(void)
 {
@@ -374,7 +476,11 @@ static void *clients(void *unused)
 	struct ifreq r = { .ifr_name = "kappara0" };
 	pthread_t t;
 	if (unshare(CLONE_NEWNET)) { perror("test-net: a new network needs root"); exit(1); }
-	int s = socket(AF_INET, SOCK_DGRAM, 0);
+	/* Linux remembers how bad the way to an address was.  Each connection is to begin anew. */
+	int s = open("/proc/sys/net/ipv4/tcp_no_metrics_save", O_WRONLY);
+	if (s >= 0 && write(s, "1", 1) < 0) { }
+	close(s);
+	s = socket(AF_INET, SOCK_DGRAM, 0);
 	card = open("/dev/net/tun", O_RDWR);
 	r.ifr_flags = IFF_TAP | IFF_NO_PI;
 	if (card < 0 || ioctl(card, TUNSETIFF, &r) < 0) { perror("test-net: tun"); exit(1); }
@@ -393,6 +499,7 @@ static void *clients(void *unused)
 	CHECK("a name that does not exist", ask("nobody.invalid", &ip) > 0);
 	CHECK("a port where nobody is", refused());
 	CHECK("a connection that breaks", broken());
+	CHECK("pieces in the wrong order", order());
 	at = seconds();
 	CHECK("24 MB to kappara", take(0));
 	printf("  %.0f MB/s\n", BIG / 1e6 / (seconds() - at));
