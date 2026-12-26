@@ -2,6 +2,15 @@
 
 ## House rules
 
+- **Ask the owner before changing anything in the repository** (the
+  owner, 2026-12-26).  Say in the chat what would change, in which
+  files and why, and wait for a yes.  A request from the owner is the
+  yes for what it names, and for nothing more: "show me" is not "do
+  it", and finding a fault is not permission to fix it.  An ADR's full
+  text is shown in the chat before its file is written.  Reading,
+  building, testing and measuring need no yes.  A trial of a change is
+  made on a copy outside the repository, and the report says so.
+
 - This is a **SVR4-flavored Unix-like kernel**, not Linux-flavored.
   When given a choice between the two design lineages, prefer SVR4 /
   Solaris idioms (vnodes, cdevsw[major], STREAMS modules with
