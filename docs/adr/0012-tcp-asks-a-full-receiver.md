@@ -3,7 +3,6 @@ id: ADR-0012
 title: TCP asks a full receiver whether there is room again
 status: accepted
 date: 2026-12-26
-built: no
 paths:
   - "uts/os/net/tcp.c"
 ---
@@ -22,6 +21,9 @@ wait for each other for ever.  Therefore a sender has to ask from time to time (
   other for ever.  They ask the same way whether an idle connection is still alive.
 
 It takes a slow program and a loss at the same moment, so it is rare.
+
+*Found while building it: kappara did not go on even when the segment did arrive, unless the program sent
+something more.  So no loss was needed.  That is fixed with this decision.*
 
 ## Decision
 

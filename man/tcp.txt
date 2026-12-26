@@ -33,7 +33,8 @@ After waiting in vain it begins again with one segment.
 
 Flow control protects a slow receiver. Each side tells how much room it has (the
 window); kappara offers up to 64 KB. A program that sends faster than the network takes
-it has to wait.
+it has to wait. When the other side has no room at all, TCP asks with one byte whether there is
+room again, after 1 second, then after 2, 4 and up to 60.
 
 Closing a TCP connection takes a FIN and a confirmation in each direction. The side that
 closed first remembers the connection for one more second (TIME_WAIT), in case its last
@@ -48,9 +49,6 @@ are missing.
 Keeping early data would save the other side from sending it twice, and needs more code
 and memory. On a network that loses one packet in twenty, a file of 90 KB still arrives
 whole within seconds.
-
-One weak point: when the other side had no room and the message that it has room again
-gets lost, the connection stands still.
 
 TCP is a STREAMS module of its own, apart from IP. Solaris joined the two for speed.
 Here they are apart so that each can be read and replaced alone.

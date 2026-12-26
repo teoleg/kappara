@@ -192,6 +192,10 @@ struct tcp_tcb {
 	 * segment is missing too: it goes out at once, without a timer. */
 	uint8_t    recovering;
 	uint32_t   recover;
+	/* There is data to send, nothing on the way, and the peer has no room.  The
+	 * timer asks with one byte whether there is room again (ADR-0012).  snd_nxt does
+	 * not count that byte until the peer confirms it. */
+	uint8_t    probing;
 };
 
 #define TCP_RTO_MIN	100	/* 1.0 s in 10ms ticks (RFC 6298) */
@@ -437,11 +441,13 @@ static void tcp_arm_rto(struct tcp_tcb *s, uint8_t flags)
 	s->send_tick        = tcp_tick_counter;
 	s->pending_flags    = flags;
 	s->retransmit_count = 0;
+	s->probing          = 0;
 }
 
 static void tcp_cancel_rto(struct tcp_tcb *s)
 {
 	s->rto_expires = 0;
+	s->probing     = 0;
 }
 
 /* T1i: transition into TIME_WAIT.  Arms the 2*MSL deadline; the
@@ -1091,7 +1097,13 @@ static void tcp_try_send_pending(struct tcp_tcb *s)
 		uint32_t wnd_room  = s->snd_wnd > inflight
 		                     ? ((uint32_t)s->snd_wnd - inflight) : 0;
 		uint32_t room = cwnd_room < wnd_room ? cwnd_room : wnd_room;
-		if (room == 0) break;
+		if (room == 0) {
+			if (inflight == 0 && s->rto_expires == 0) {
+				tcp_arm_rto(s, TCP_FLAG_ACK | TCP_FLAG_PSH);
+				s->probing = 1;
+			}
+			break;
+		}
 
 		uint32_t chunk = unsent < room ? unsent : room;
 		if (chunk > s->mss) chunk = s->mss;
@@ -1393,6 +1405,16 @@ static void tcp_input_segment(queue_t *q, struct tcp_tcb *s,
 		 * Compare via int32 subtraction so wraparound is handled
 		 * the canonical RFC 793 way. */
 		if (flags & TCP_FLAG_ACK) {
+			if (s->probing) {
+				s->retransmit_count = 0;	/* it is still there */
+				if (seg_ack == s->snd_nxt + 1) s->snd_nxt++;
+				if (s->snd_wnd) {
+					tcp_cancel_rto(s);
+					tcp_reset_rto(s);
+				}
+			} else if (s->snd_wnd == 0 && s->retransmit_count > 1) {
+				s->retransmit_count = 1;	/* full, but still there */
+			}
 			if ((int32_t)(seg_ack - s->snd_una) > 0) {
 				uint32_t acked = seg_ack - s->snd_una;
 				s->snd_una = seg_ack;
@@ -1516,6 +1538,9 @@ static void tcp_input_segment(queue_t *q, struct tcp_tcb *s,
 					s->cwnd += s->mss;
 					tcp_try_send_pending(s);
 				}
+			} else if (s->snd_wnd > old_wnd) {
+				/* Nothing new is confirmed, but there is room again. */
+				tcp_try_send_pending(s);
 			}
 			/* State-machine effects of the ACK depend on the
 			 * current state. */
@@ -1556,9 +1581,16 @@ static void tcp_input_segment(queue_t *q, struct tcp_tcb *s,
 		 * RFC 5681 sec 3.2).  Late: our ACK got lost.  Early: one is
 		 * missing, and the third such answer makes the peer send it at
 		 * once.  An empty segment gets no answer here, or two sides could
-		 * go on answering each other for ever (ADR-0010). */
+		 * go on answering each other for ever (ADR-0010).  Except one that
+		 * is exactly one byte late: so Linux and BSD ask whether there is
+		 * room, or whether we are still there.  Our answer is not such a
+		 * segment (ADR-0012). */
 		unsigned fin = flags & TCP_FLAG_FIN ? 1 : 0;
-		if (data_len + fin == 0) break;
+		if (data_len + fin == 0) {
+			if (seg_seq == s->rcv_nxt - 1)
+				(void)tcp_send_segment(s, TCP_FLAG_ACK, NULL);
+			break;
+		}
 		uint32_t have = s->rcv_nxt - seg_seq;	/* of it, we have */
 		if (have >= data_len + fin) {		/* early: a huge number */
 			(void)tcp_send_segment(s, TCP_FLAG_ACK, NULL);
@@ -2124,6 +2156,17 @@ static void tcp_timer(struct tcp_tcb *s, uint32_t now)
 		s->rto_expires = 0;
 		if (s->upper_rq)
 			reply_discon_ind(s->upper_rq, TCP_DISCON_REASON_TIMEOUT);
+		return;
+	}
+
+	/* No room at the peer.  That is no loss, so nothing else changes. */
+	if (s->probing) {
+		s->retransmit_count++;
+		s->rto_ticks <<= 1;
+		if (s->rto_ticks > TCP_RTO_MAX) s->rto_ticks = TCP_RTO_MAX;
+		s->rto_expires = now + s->rto_ticks;
+		s->send_tick   = now;
+		if (s->snd_buf) (void)tcp_send_from_buf(s, 0, 1);
 		return;
 	}
 

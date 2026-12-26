@@ -128,12 +128,13 @@ class Peer:
     def __init__(self, wire, port, at=US):
         self.wire, self.port, self.at = wire, port, at
         self.seq, self.ack, self.theirs = 1000, 0, None
+        self.window = 60000
 
     def send(self, flags, data=b"", seq=None, ack=None):
         seq = self.seq if seq is None else seq
         ack = self.ack if ack is None else ack
         head = struct.pack("!HHIIBBHHH", self.port, self.theirs, seq & 0xffffffff, ack & 0xffffffff,
-                           5 << 4, flags, 60000, 0, 0)
+                           5 << 4, flags, self.window, 0, 0)
         pseudo = self.at + self.wire.ip + struct.pack("!HH", 6, len(head) + len(data))
         head = head[:16] + struct.pack("!H", summed(pseudo + head + data)) + head[18:]
         ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(head) + len(data), 1, 0, 64, 6, 0,
@@ -250,7 +251,31 @@ def served(wire):
     got = p.quiet(0.5)
     check("a segment that is partly new is taken from its first new byte",
           (got[0][2] - 1001, b"".join(s[3] for s in got).count(b"/\r")), (9, 1))
+    check("the question whether it is still there is answered", answers(p, ACK, seq=p.seq - 1), (ACK, 9, 0))
+    full(p, "when there is room again, everything comes", lambda first: p.send(ACK))
+    full(p, "and also when only the question shows that there is room", None)
     p.send(RST | ACK)
+
+
+def full(p, what, tell):
+    """We have no room, and say so when kappara has something for us (ADR-0012)."""
+    p.window = 0
+    p.send(ACK | PSH, b"pwd\n")
+    p.seq += 4
+    asked = [s for s in iter(lambda: p.get(2.6), None) if s[3]][:2]
+    check("without room it asks with one byte, and again", [(s[1], len(s[3])) for s in asked],
+          [(p.ack, 1)] * 2)
+    p.window = 60000
+    start = time.time()
+    if tell:
+        tell(asked)
+    else:						# we take the byte of the next question
+        check("it asks a third time", (p.get(6) or [0] * 4)[1], p.ack)
+        p.ack += 1
+        p.send(ACK)
+        asked = asked[:1]
+    got = b"".join(s[3] for s in p.quiet(0.5))
+    check(what, (b"kappara:/# " in got, time.time() - start < 8), (True, True))
 
 
 def dialled(wire, con):

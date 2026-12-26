@@ -31,7 +31,7 @@ Inside the phone nothing gets lost, so it has not shown.  On a real network it d
 1. **A segment that takes room in the sequence (data, SYN or FIN) and is not the next one is answered with
    a confirmation of what we have** (RFC 793, RFC 5681).  One that is partly new is taken from the first new
    byte.  A segment without data is never answered this way, or two sides could answer each other
-   for ever.
+   for ever.  (ADR-0012 makes one exception.)
 2. **Segments that come too early are still dropped.**  With point 1 the other side hears of it three times
    and sends the missing one at once.
 3. **A RST that confirms our SYN ends the attempt**, and the program is told that it was refused.

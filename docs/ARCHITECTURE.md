@@ -1247,6 +1247,13 @@ connection gets an ACK as well, or in SYN_RECEIVED the SYN+ACK again.  A segment
 answer, or two sides could answer each other for ever.  The ACK that ends the handshake may get lost: the
 data after it carries one too, and is taken at once.
 
+**A receiver without room** (ADR-0012, RFC 1122 sec. 4.2.2.17).  With data waiting, nothing on the way and
+window 0, `tcp_try_send_pending` starts the timer and sets `probing`.  Each time it ends, one byte goes out,
+after 1, 2, 4 and up to 60 seconds.  `snd_nxt` does not count this byte until it is confirmed.  Every answer
+sets the number of tries back, so a peer that is full but alive never loses the connection.  When the
+window opens, sending goes on at once.  In the other direction, an empty segment one byte before the next one
+gets an ACK, because Linux and BSD ask that way, also whether an idle connection is still alive.
+
 `make smoke-loss` tests this with `tools/test-loss.py`, which stands between kappara and the network.
 It plays another computer with single segments, and then copies files while it drops 5 % of the
 packets and swaps 10 %.  In 24 such rounds with 5 % lost every file arrived, in 4.5 seconds on

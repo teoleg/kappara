@@ -10,7 +10,7 @@ the kernel, and the phone app has its own emulator and computes the model as a d
 
 Others in force are about safety: a wrong
 address in a system call gives an error and never stops the kernel, a signal also
-reaches a program that only computes, TCP answers every segment that carries data, no
+reaches a program that only computes, TCP answers every segment that carries data and asks a full receiver again, no
 command loses part of a file without saying so, and the disk format has files of any size and never
 erases a disk that it does not know.
 
