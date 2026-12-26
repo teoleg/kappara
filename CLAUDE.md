@@ -11,6 +11,15 @@
   complex AND the gain doesn't justify it; if you do, note it
   explicitly in the commit body.
 
+- **Linux was not the model; the whole history of Unix is** (the
+  owner, 2026-12-26).  kappara takes from Research Unix, BSD, SVR4,
+  SunOS and Solaris what the owner judges the best answer.  The docs
+  must say so where a reader meets the project first: `README.md`,
+  "Where the ideas come from" in `docs/ARCHITECTURE.md`,
+  `man/kappara.txt`, `man/compare.txt`.  When a text says where an
+  idea comes from, name the Unix system that had it first.  Linux is
+  one of the systems to compare with, never the source.
+
 - **Always update the docs when changing code.**  Specifically:
 
   | When you change…                       | Update…                                  |

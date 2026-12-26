@@ -21,8 +21,9 @@ state from /proc.
 
 Why it is made this way
 
-/proc is text, as in Linux, so that people and simple programs can read it. In SVR4 and
-Solaris it was binary data for debuggers. Each file is a STREAMS device, so /proc needed
+/proc is text, so that people and simple programs can read it. The idea of /proc comes
+from the eighth edition of Unix at Bell Labs. In SVR4 and Solaris it was binary data for
+debuggers; Plan 9 and Linux made it text. Each file is a STREAMS device, so /proc needed
 no file system of its own.
 
 In the source

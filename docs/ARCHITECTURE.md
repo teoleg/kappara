@@ -47,14 +47,47 @@ depends on, and the code.
 
 ## Where the ideas come from
 
-SVR4's way first, and another one only when SVR4's is more complicated and brings too little.
-`man compare` has the same in more words, for `tellme`.
+**Linux was not the model for kappara.  The whole history of Unix is.**  Unix was built and
+rebuilt for more than twenty years before Linux began, by Bell Labs, Berkeley, AT&T and Sun, and
+each of them answered some question better than the others.  kappara takes from each the answer
+that its author judges the best for a small system.
+
+```
+ when      system                      what kappara took from it
+ --------  --------------------------  ---------------------------------------------------
+ 1971-79   Research Unix, to V7        files as bytes, inodes, fork and exec, pipes,
+           (Bell Labs)                 the device switch, the buffer cache of the disk
+ 1983      4.2BSD and after            reliable signals, the cache of file names
+           (Berkeley)
+ 1984-85   Research Unix, 8th Edition  STREAMS, and /proc: the state of the system as files
+           (Bell Labs)
+ 1985      SunOS                       vnodes: one layer above every kind of file system
+           (Sun)
+ 1987-89   System V Release 3 and 4    STREAMS for the network and the terminals, TPI and
+           (AT&T, with Sun)            DLPI, clone devices, scheduling classes, ELF, one
+                                       shared C library with a dynamic linker
+ 1988      POSIX                       sigaction
+ 1992-     Solaris 2                   the slab allocator, the network set up by a program
+           (Sun)                       (dhcpagent)
+ the first Unix systems with           one CPU runs the kernel, the others run programs
+ two processors
+```
+
+Where these Unix systems differ, SVR4's way comes first in kappara, and another one only when
+SVR4's is more complicated and brings too little.
+
+Linux is in the table below as one of the others to compare with.  kappara understands 13 of
+Linux's system calls, so that a simple program made for Linux can be tried
+([`INDIE.md`](INDIE.md)); FreeBSD and Solaris run Linux programs in the same way.  Running Linux
+programs is a courtesy to programs that exist.  kappara's ideas do not come from Linux.
+
+`man compare` tells where kappara's ideas come from in more words, for `tellme`.
 
 | Part | kappara | From | Others |
 |---|---|---|---|
 | Network, terminals | STREAMS modules that pass messages; TPI and DLPI | SVR4 | Linux, BSD: sockets and direct calls.  Solaris 10 joined TCP and IP |
 | Setting up the network | `dhcpagent` over the raw card, then plumbing | Solaris | Linux: a program too, with packet sockets |
-| Devices | `cdevsw[major]`, clone devices | SVR4 | Linux: `file_operations` for each device |
+| Devices | `cdevsw[major]`, clone devices | the first Unix for the switch; SVR4 for STREAMS drivers in it and clone devices | Linux: `file_operations` for each device |
 | Scheduler | 64 priorities, two classes, one queue | SVR4 | Solaris: a queue per CPU.  Linux: a fair share of the time |
 | CPUs in the kernel | the first only (ADR-0006) | the first Unix systems with two CPUs | Linux, Solaris: all, with many locks |
 | Files | inodes that live like vnodes, and a cache of names | SVR4, BSD | Linux: inodes and dentries |
@@ -62,8 +95,9 @@ SVR4's way first, and another one only when SVR4's is more complicated and bring
 | Small pieces of memory | slab, eight sizes | Solaris | Linux: slab too |
 | `fork`, memory | copies all; no swap | Unix before copy-on-write | nearly all: copy-on-write, swap |
 | Signals | reliable, `sigaction` | BSD, POSIX | the same |
-| `/proc` | text, each file a STREAMS device | the text from Linux | Linux: a file system with a directory per process |
-| Programs | ELF, and some system calls of Linux (`INDIE.md`) | SVR4, Linux | FreeBSD: Linux emulation too |
+| `/proc` | text, each file a STREAMS device | Unix 8th Edition; text as in Plan 9 | SVR4, Solaris: binary data.  Linux: text too, in a file system with a directory per process |
+| Programs | ELF, one shared C library, a dynamic linker ([`DEVELOP.md`](DEVELOP.md)) | SVR4 | Solaris, BSD, Linux: the same |
+| Programs of another system | 13 system calls of Linux ([`INDIE.md`](INDIE.md)) | FreeBSD, Solaris | they run Linux programs so too |
 
 ## Boot
 

@@ -1,9 +1,14 @@
 compare - kappara and other operating systems
 
-kappara takes (borrows) ideas from the best Unix systems. From SVR4 come STREAMS, the
-device switch and the scheduling classes, from older Unix the disk cache, from Solaris
-the slab allocator and the way the network is set up, from BSD the signals, and from
-Linux /proc as readable text.
+kappara takes (borrows) ideas from the best Unix systems, from the whole history of
+Unix and not from Linux. From SVR4 come STREAMS, clone devices and the scheduling classes,
+from the first Unix the disk cache and the device switch, from Solaris the slab allocator
+and the way the network is set up, from BSD the signals, and from SunOS the vnodes.
+
+kappara is not Linux, and Linux was not its inspiration. The author looked at how Unix
+grew over twenty years at Bell Labs, Berkeley, AT&T and Sun, and took from each system
+the part that it did best, in the author's opinion. Linux is one of the systems to
+compare with.
 
 kappara is different from Linux in its design: it follows SVR4 and Solaris. The network
 and the terminals are STREAMS modules that pass messages, where Linux has direct
@@ -77,8 +82,9 @@ crash it takes back lost space, but it cannot undo a change that was half done, 
 
 /proc is made in another way than in Linux. In Linux it is a file system with a
 directory for each process. In kappara each file in /proc is a small STREAMS device that
-writes its text when it is opened. ps, meminfo and mounts are readable text as in Linux,
-not binary data as in SVR4 and Solaris.
+writes its text when it is opened. The idea of /proc is from the eighth edition of Unix.
+ps, meminfo and mounts are readable text, as in Plan 9 and Linux, not binary data as in
+SVR4 and Solaris.
 
 Device drivers are found by their major number in a table, as in SVR4, BSD and Linux. In
 kappara the table, the character device switch (cdevsw), gives a STREAMS driver; in

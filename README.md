@@ -4,7 +4,18 @@
 [![AMI deploy](https://github.com/teoleg/kappara/actions/workflows/deploy.yml/badge.svg?branch=main)](https://github.com/teoleg/kappara/actions/workflows/deploy.yml)
 
 kappara began as a small SVR4-flavored Unix-like operating system for AArch64, written from
-scratch.  It still is one.  By now it is a second project as well:
+scratch.  It still is one.
+
+**Linux was not its model.  The whole history of Unix is**: Research Unix from Bell Labs, BSD,
+System V Release 4, SunOS and Solaris.  Each of them answered some question better than the
+others, and kappara takes from each the answer that its author judges the best: STREAMS and the
+scheduling classes of SVR4, the buffer cache of the first Unix, the signals of BSD, the vnodes of
+SunOS, the slab allocator of Solaris.
+
+The whole list of what kappara took from which Unix system is in
+[Where the ideas come from](docs/ARCHITECTURE.md#where-the-ideas-come-from).
+
+By now it is a second project as well:
 
 - **Embedding a language model in an operating system.**  The model is not an app on top.  The
   kernel hands it to programs as a device, `/dev/model`, and the system answers questions about
