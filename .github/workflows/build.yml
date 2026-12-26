@@ -48,14 +48,14 @@ jobs:
           sudo apt-get install -y --no-install-recommends $pkgs
 
       - name: Build
-        run: make -j$(nproc)
+        run: tools/ci-run.sh make -j$(nproc)
 
       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-telnet + smoke-loss + smoke-tellme + smoke-disk + smoke-files + smoke-model + smoke-emu + cmd/test 22/22
       - name: Test
-        run: make test
+        run: tools/ci-run.sh make test
 
       - name: Pack the phone test
-        run: make phonetest
+        run: tools/ci-run.sh make phonetest
 
       - uses: actions/upload-artifact@v4
         with:
@@ -99,16 +99,16 @@ jobs:
           sudo apt-get install -y --no-install-recommends $pkgs
 
       - name: Build
-        run: make -j$(nproc)
+        run: tools/ci-run.sh make -j$(nproc)
 
       - name: Test
-        run: make smoke-emu
+        run: tools/ci-run.sh make smoke-emu
 
       - name: Speed
-        run: make emu-speed
+        run: tools/ci-run.sh make emu-speed
 
       - name: Get the model
-        run: make fetch-model
+        run: tools/ci-run.sh make fetch-model
 
       - name: The model, computed by this chip
         run: |
@@ -266,7 +266,7 @@ jobs:
 
       # In kappara first: that takes long, and says more than the comparison of the sums.
       - name: Test
-        run: make smoke-big model-check
+        run: tools/ci-run.sh make smoke-big model-check
 
       - name: Note what was made
         run: |

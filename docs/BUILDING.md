@@ -95,6 +95,14 @@ A shallow clone cannot count commits and gives `0.0`; run
 | `make run-telnet` | Boot headless + drive a foreground `nc localhost 2323` |
 | `make run-ftp`  | Boot headless + an interactive `ftp 127.0.0.1 2121` session |
 
+### When a job at GitHub fails
+
+The one-line steps of `.github/workflows/build.yml` run through `tools/ci-run.sh`.  When such a
+step fails, the script writes the lines that name what failed and the last 22 lines of the step's
+output as a note on the job (GitHub calls it an annotation).  The note is on the page of the run,
+and `gh api repos/OWNER/REPO/check-runs/JOB/annotations` prints it.  So the reason of a failure
+can be read where the job's log cannot be fetched.
+
 ### Exercising the UEFI / AWS path
 
 The same `build/kernel.img` is a PE32+ EFI Application (AWS.md
