@@ -1,0 +1,53 @@
+# Temporary: why does tools/convert-model.py compute other numbers on GitHub's machines, and end there?
+name: Probe
+on:
+  push:
+    branches: [claude/custom-os-build-kUWVJ]
+    paths: ['.github/workflows/probe.yml']
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.13', '3.14']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Machine
+        run: |
+          lscpu | grep -i 'model name\|^CPU(s)\|L1d\|L2\|L3\|Thread\|Core'
+          grep -m1 flags /proc/cpuinfo
+          python --version
+
+      - name: NumPy
+        run: |
+          python -m venv v
+          v/bin/pip install --quiet numpy==2.5.5 threadpoolctl
+          sha256sum v/lib/python*/site-packages/numpy.libs/*
+          v/bin/python -c "import numpy; numpy.show_runtime()"
+          OPENBLAS_CORETYPE=Haswell OPENBLAS_NUM_THREADS=4 OPENBLAS_VERBOSE=2 v/bin/python -c "import numpy; numpy.show_runtime()"
+          v/bin/python -c "from numpy._core import _multiarray_umath as m; print(m.__cpu_baseline__); print(m.__cpu_dispatch__); print([f for f in m.__cpu_dispatch__ if m.__cpu_features__.get(f)])"
+
+      - name: As the converter does
+        run: v/bin/python -X faulthandler tools/convert-model.py probe || echo "exit $?"
+
+      - name: Nothing forced
+        run: KAPPARA_SAME=1 v/bin/python -X faulthandler tools/convert-model.py probe || echo "exit $?"
+
+      - name: Only the loops of OpenBLAS forced
+        run: KAPPARA_SAME=1 OPENBLAS_CORETYPE=Haswell OPENBLAS_NUM_THREADS=4 OPENBLAS_VERBOSE=2 v/bin/python -X faulthandler tools/convert-model.py probe || echo "exit $?"
+
+      - name: The same with one thread
+        run: KAPPARA_SAME=1 OPENBLAS_CORETYPE=Haswell OPENBLAS_NUM_THREADS=1 v/bin/python -X faulthandler tools/convert-model.py probe || echo "exit $?"
+
+      - name: Only the loops of NumPy plain
+        run: |
+          plain=$(v/bin/python -c "from numpy._core import _multiarray_umath as m; print(' '.join(f for f in m.__cpu_dispatch__ if m.__cpu_features__.get(f)))")
+          echo "$plain"
+          KAPPARA_SAME=1 NPY_DISABLE_CPU_FEATURES="$plain" v/bin/python -X faulthandler tools/convert-model.py probe || echo "exit $?"
