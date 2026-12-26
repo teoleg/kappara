@@ -3,6 +3,7 @@
  */
 #import "Dashboard.h"
 #import "Charts.h"
+#import "MemoryTest.h"
 
 /* One line, smaller letters if it must be.  A label with several lines wants another width after each
  * change of its width, and two of them beside each other may never agree. */
@@ -81,7 +82,7 @@ static void fill(UIStackView *rows, NSArray<NSArray<NSString *> *> *texts)
 
 void keep_awake(Machine *machine)
 {
-	UIApplication.sharedApplication.idleTimerDisabled = machine.guests != nil;
+	UIApplication.sharedApplication.idleTimerDisabled = machine.guests || MemoryTest.shared.works;
 }
 
 @implementation Dashboard {
@@ -95,6 +96,9 @@ void keep_awake(Machine *machine)
 	UILabel       *_modelState, *_reads, *_writes, *_modelText;
 	UIView        *_speeds;
 	UIButton      *_fetch;
+	UILabel       *_roomText;
+	UIStackView   *_roomRows;
+	UIButton      *_roomTest;
 	UILabel       *_load, *_ram, *_home;
 	LoadView      *_chart;
 	NSArray<MeterView *> *_cores;
@@ -119,6 +123,7 @@ void keep_awake(Machine *machine)
 	if (!self) return nil;
 	_machine = machine;
 	_model   = model;
+	MemoryTest.shared.ended = ^{ keep_awake(machine); };	/* the phone may sleep again */
 	return self;
 }
 
@@ -181,6 +186,17 @@ static UIView *tile(NSString *what, UILabel *value)
 	_modelText.numberOfLines = 0;		/* it has the whole width of the card */
 	_fetch = [self button:@"" does:@selector(fetchPressed) colour:text_colour()];
 	return card(@[line(title(@"Language model"), _modelState), _speeds, _modelText, _fetch]);
+}
+
+/* Before a bigger model is built: does it fit? */
+- (UIView *)roomCard
+{
+	_roomText = label(13, UIFontWeightRegular, quiet_colour());
+	_roomText.adjustsFontSizeToFitWidth = NO;
+	_roomText.numberOfLines = 0;		/* it has the whole width of the card */
+	_roomRows = down(8, @[]);
+	_roomTest = [self button:@"" does:@selector(roomPressed) colour:text_colour()];
+	return card(@[title(@"Room for a bigger model"), _roomText, _roomRows, _roomTest]);
 }
 
 - (UIView *)processorCard
@@ -281,8 +297,8 @@ static UIView *tile(NSString *what, UILabel *value)
 	UIStackView *buttons = across(@[_restart, _power]);
 	buttons.distribution = UIStackViewDistributionFillEqually;
 
-	UIStackView *all = down(12, @[self.head, self.modelCard, self.processorCard,
-	                              self.spaceCard, self.networkCard, self.guestsCard,
+	UIStackView *all = down(12, @[self.head, self.modelCard, self.roomCard,
+	                              self.processorCard, self.spaceCard, self.networkCard, self.guestsCard,
 	                              self.servicesCard, self.threadsCard, self.slabCard, buttons]);
 	[all setCustomSpacing:18 afterView:all.arrangedSubviews[0]];
 	UIScrollView *scroll = [UIScrollView new];
@@ -311,6 +327,7 @@ static UIView *tile(NSString *what, UILabel *value)
 	]];
 	[self showNothing];
 	[self showModel];
+	[self showRoom];
 	[self showGuests:NO];
 }
 
@@ -345,6 +362,7 @@ static UIView *tile(NSString *what, UILabel *value)
 - (void)look
 {
 	[self showModel];
+	[self showRoom];
 	name_button(_power, _machine.isOn ? @"Switch off" : @"Switch on");
 	_restart.enabled = _machine.isOn;
 	const long on = (long)_machine.onFor;
@@ -594,6 +612,28 @@ static void show_speed(UILabel *l, double speed)
 	else if (_model.state == ModelComing) [_model stop];
 	else if (_model.state != ModelChecking) [_model start];
 	[self showModel];
+}
+
+- (void)showRoom
+{
+	MemoryTest *test = MemoryTest.shared;
+	_roomText.text = test.works
+		? @"Please keep the app open until it is done."
+		: test.result ?: @"A model is quick only if all of it fits into the phone's memory.  This tries "
+		  "it with files of 0.9 to 1.5 GB, which it deletes, and counts how often a second the phone can "
+		  "read them.  A model is read once for each token.";
+	_roomText.textColor = test.result && !test.works ? text_colour() : quiet_colour();
+	fill(_roomRows, test.rows);
+	_roomRows.hidden = !test.rows.count;
+	name_button(_roomTest, test.works ? [NSString stringWithFormat:@"Testing, %d%%", test.percent]
+	                     : test.result ? @"Test again" : @"Test it: about a minute");
+	keep_awake(_machine);
+}
+
+- (void)roomPressed
+{
+	[MemoryTest.shared start];
+	[self showRoom];
 }
 
 /* ---- power ----------------------------------------------------------- */

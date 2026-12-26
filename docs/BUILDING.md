@@ -76,6 +76,7 @@ A shallow clone cannot count commits and gives `0.0`; run
 | `make smoke-emu` | Compares that emulator with QEMU, instruction by instruction (`tools/test-emulator.py`), then runs `test all` in it, with 1 and 4 CPUs, and tries disk and network |
 | `make smoke-net` | The network of that emulator (`ios/emu/net.c`) against Linux's TCP; part of `smoke-emu`.  Needs root or `sudo` without a password |
 | `make check-vt` | The terminal of the iPhone app (`ios/app/vt.c`), on a PC; part of `smoke-emu` |
+| `make check-memtest` | The app's test whether a bigger model fits into the phone's memory (`ios/app/memtest.c`), with small sizes on a PC; part of `smoke-emu` |
 | `make check-status` | Does the app's dashboard understand kappara's `/proc`?  Also switches kappara off and on; part of `smoke-emu` |
 | `make smoke-emu-model` | The big model as a device in that emulator (ADR-0007): a question, two programs at once, one that is stopped.  Needs the model, `build/smollm2.model` |
 | `make check-loops`, `make model-check` | Does this machine compute the model exactly like others, and how fast?  The second needs the model |

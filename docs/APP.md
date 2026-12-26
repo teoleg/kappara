@@ -227,6 +227,12 @@ before.
   answers; `make check-status` tests it on a PC with a real kappara.  `Charts.m` draws.
   The totals of the traffic are kappara's own counters, four numbers for the network card
   (`/proc/netif`).  The app stores none, so they begin at 0 when kappara starts.
+- **`MemoryTest.m`** is the card "Room for a bigger model" in the dashboard.  For each token a model reads all of
+  its weights once.  If they do not all fit into the memory, iOS drops pages and reads them from the storage again
+  and again.  `memtest.c` does the same with a file of 1.5 GB of random bytes: it reads the first 0.9 GB for 4 seconds
+  with four threads, then 1.2, then all, and all again after a pause of 10 seconds, and counts the rounds.  The
+  file has no name any more once it is open, so it is gone with the app at the latest.  `make check-memtest`
+  tests it on a PC.  There 1.5 GB gave 29 rounds a second with enough memory, and 1.4 when only 1.3 GB were allowed.
 - **`main.m`** is the rest, also the buttons `/proc` and `/dev` above the terminal.  They type `cd` to that
   folder and `ll`.  They do so only at the shell's prompt (`vt_prompt`), not into `vi`; the phone
   buzzes then.

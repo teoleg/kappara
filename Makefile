@@ -685,6 +685,13 @@ check-status: $(EMU) $(KERNEL)
 	@$(EMUCC) $(EMU_CFLAGS) -o $(BUILD)/test-status tools/test-status.c ios/app/status.c \
 	    $(filter-out %/main.c,$(EMU_SRC)) -lm -lpthread && timeout 60 $(BUILD)/test-status $(KERNEL)
 
+# The app's test whether a bigger model fits into the phone's memory.
+.PHONY: check-memtest
+check-memtest:
+	@mkdir -p $(BUILD)
+	@cc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -o $(BUILD)/test-memtest tools/test-memtest.c \
+	    ios/app/memtest.c -lpthread && D=$$(mktemp -d) && trap "rm -rf $$D" EXIT && timeout 60 $(BUILD)/test-memtest $$D
+
 # The network of the emulator, against Linux's TCP.  Root, to make a network card.
 .PHONY: smoke-net
 smoke-net:
@@ -693,7 +700,7 @@ smoke-net:
 	@$$([ $$(id -u) = 0 ] || echo sudo -n) timeout 100 $(BUILD)/test-net
 
 # Single instructions against QEMU; then kappara itself, with one and four CPUs.
-smoke-emu: $(EMU) $(KERNEL) check-vt check-status smoke-net
+smoke-emu: $(EMU) $(KERNEL) check-vt check-status check-memtest smoke-net
 	@echo "==> the iPhone app's emulator: instructions as in QEMU, test all, tellme, a disk, the network"; \
 	 D=$$(mktemp -d); trap "rm -rf $$D" EXIT; truncate -s 64M $$D/home; \
 	 python3 tools/test-emulator.py $(EMU) --count 150 > $$D/instructions 2>&1 & ISA=$$!; \

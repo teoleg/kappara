@@ -102,6 +102,10 @@ grep -aq '# up [0-9]' "$out/nc.txt" && grep -aq telnetd "$out/nc.txt" && [ "$(cu
     { echo "test-app: guests"; cat "$out/nc.txt"; tail -30 "$out/guests.txt"; exit 1; }
 grep -aq ' cpuload' "$out/guests.txt" && grep -aq ' ksyms' "$out/guests.txt" ||
     { echo "test-app: /proc, /dev"; tail -60 "$out/guests.txt"; exit 1; }
+# Does a bigger model fit into the memory?  The numbers are this Mac's; here it only has to end.
+start room 200 '^room: ' "uptime;@room"
+grep -a '^memory: \|^room: ' "$out/room.txt"
+[ "$(grep -ac '^memory: ' "$out/room.txt")" = 4 ] || { echo "test-app: room"; exit 1; }
 start slab 60 '^dashboard: 4 cores' "uptime;@dashboard 9"
 start vi 30 'motd *1:1' "cat /home/kept;cat /home/guest;vi /etc/motd"
 grep -aq '^from this Mac' "$out/vi.txt" || { echo "test-app: no /home/guest"; exit 1; }

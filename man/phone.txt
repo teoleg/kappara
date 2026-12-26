@@ -14,4 +14,8 @@ dashboard of the app. In UTM that does not work.
 
 The button Dashboard above the terminal shows the load, the memory, the network,
 the services, the threads and the speed of the model, and can restart kappara.
+
+The card "Room for a bigger model" in the dashboard of the app tests in about a minute
+whether a language model of 1.5 GB would fit into the memory of the phone.
+
 The buttons /proc and /dev go to these folders and list them.

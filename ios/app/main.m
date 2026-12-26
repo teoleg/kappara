@@ -210,6 +210,12 @@ static UIButton *bar_button(NSString *title, id target, SEL does)
 		               ^{ [(Dashboard *)self.presentedViewController scrollBy:down]; });
 		return;
 	}
+	if ([next isEqualToString:@"@room"]) {
+		[self dashboard];
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(),
+		               ^{ [(Dashboard *)self.presentedViewController roomPressed]; });
+		return;
+	}
 	if ([next isEqualToString:@"@proc"]) return [self goProc];
 	if ([next isEqualToString:@"@dev"]) return [self goDev];
 	if ([next isEqualToString:@"@open"]) {
