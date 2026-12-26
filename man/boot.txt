@@ -1,19 +1,34 @@
 boot - what happens when the system starts
 
-QEMU loads one file, the kernel, and jumps to its first instruction. Everything
-else is inside that file: the programs, this manual and the language models of
-tellme.
-There is no boot loader and no other disk is needed.
+The machine, in the phone app or QEMU, loads one file, the kernel, and jumps to its
+first instruction. The programs, this manual and the search of tellme are inside that
+file. The language model is a file of its own in the phone app, and part of the kernel
+file in UTM. There is no boot loader, and no disk is needed.
 
 How it works
 
-First the kernel sets up what it stands on: the serial line for messages, the
-page tables, the list of free memory and the interrupt controller. Then come the
-cache for disk blocks, the file system, the STREAMS modules and /proc, then the
-disks, and /home is mounted.
+First the kernel sets up what it stands on: the serial line for messages, the page
+tables, the list of free memory and the interrupt controller. Then come the cache for
+disk blocks, the file system, the STREAMS modules and /proc, then the disks, and /home
+is mounted.
 
-After that the scheduler and the timer start, and the kernel tests some of its
-own parts; these are the lines with selftest PASS. It finds the network card,
-starts the telnet server, and starts a shell on each of five terminals. The
-first shell starts the programs for the network address (dhcpagent) and for file
-transfer (ftpd), and shows the prompt.
+Next the scheduler and the timer start, and the kernel tests some of its own parts;
+these are the lines with selftest PASS. It finds the network card, starts the telnet
+server, and starts a shell on each of eight terminals. The first shell starts the
+programs for the network address (dhcpagent) and for file transfer (ftpd), and shows the
+prompt. Last, the other CPU cores are switched on.
+
+Why it is made this way
+
+Everything but the language model is in one file, so that kappara starts wherever
+something can load a kernel, and a program can never be older or newer than its kernel.
+The file is big for that reason.
+
+The parts start in a fixed order, because each needs the ones before it: memory before
+the file system, the file system before the programs.
+
+In the source
+
+The first instructions are in uts/virt/boot.S. kmain in uts/os/main.c then starts one
+part after the other, and user_init in uts/os/user/user.c prepares the shell. The shell
+itself is user/init.c.

@@ -61,6 +61,7 @@ These were decided up front to avoid backtracking:
   lookup once we have a user/group concept at all.
 
 ## What needs to be in place before ftpd can work
+<!-- tellme: history -->
 
 These are prerequisites, in dependency order:
 
@@ -316,6 +317,7 @@ service if you punch holes for ports 2121 + 30000..30007.  Edit
 want loopback-only.
 
 ## Open questions to revisit later
+<!-- tellme: history -->
 
 - Should ftpd be supervised?  If it crashes, init has no
   respawn loop today.  This is the first non-shell EL0 service;

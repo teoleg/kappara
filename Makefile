@@ -349,7 +349,7 @@ phonetest-run: $(PHONETEST_ZIP)
 # Use this when you want to drive the shell over telnet -- the kernel
 # splash + boot trace go to /tmp/kappara-virt.log instead of stdout,
 # and stdin/stdout belong to the telnet session on tty4.
-.PHONY: run-telnet run-ftp smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-tellme smoke-disk smoke-model test
+.PHONY: run-telnet run-ftp smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-tellme smoke-disk smoke-model test
 run-telnet: $(KERNEL)
 	@command -v nc >/dev/null 2>&1 || { \
 		echo "run-telnet: need 'nc' on PATH (apt install netcat-openbsd)"; \
@@ -694,6 +694,18 @@ smoke-emu-model: $(EMU) $(KERNEL)
 	@test -f $(MODEL) || { echo "make $(MODEL) first"; exit 1; }
 	@python3 tools/test-emu-model.py $(EMU) $(KERNEL) $(MODEL)
 
+# The shell from another computer, as nc and as a telnet client see it.
+smoke-telnet: $(KERNEL)
+	@echo "==> telnetd: nc sees each line once, a telnet client sees its keys"; \
+	 LOG=$$(mktemp); \
+	 $(QEMU) -M virt,gic-version=3 -cpu cortex-a72 -nographic -m 256 \
+	     -global virtio-mmio.force-legacy=false \
+	     -netdev user,id=n0,hostfwd=tcp:127.0.0.1:2323-:23,hostfwd=tcp:127.0.0.1:2121-:21 \
+	     -device virtio-net-device,netdev=n0 -kernel $(KERNEL) < /dev/null > $$LOG 2>&1 & QPID=$$!; \
+	 trap "kill $$QPID 2>/dev/null; rm -f $$LOG" EXIT; \
+	 python3 tools/test-telnet.py 127.0.0.1 2323 2121 || { tail -20 $$LOG; exit 1; }; \
+	 echo "==> smoke-telnet PASS"
+
 # tellme, teach and man.  The questions are not listed anywhere in kappara; the
 # answers come from man/, the documents, the source, /proc, and what teach was
 # told.  Also a program that reads lines, which the terminal has to show as they are typed,
@@ -730,7 +742,7 @@ ls | more
 halt
 endef
 define TELLME_EXPECT
-This is the state of the system now. It has been running for
+The state of the system now: it has been running for
 The network is not ready, because it has no IP address yet.
 ifconfig shows the status of the network
 (reading schules as schedules)
@@ -739,7 +751,7 @@ I am tellme, the built-in help of kappara.
 MB of memory (RAM) free
 There is no swap. Memory is handed out
 TCP makes sure that no data gets lost.
- threads are running now, with the shells
+ threads now, with the shells
 I do not know that. I only know about this system.
 MTU is the biggest chunk of data
 This is congestion control.
@@ -814,7 +826,7 @@ smoke-big: $(UTM_ZIP)
 
 # Unified test runner.  Runs every smoke target in sequence + cmd/test
 # all under QEMU.  This is the canonical "is HEAD healthy?" check.
-test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-tellme smoke-disk smoke-model smoke-emu
+test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-tellme smoke-disk smoke-model smoke-emu
 	@TMPDIR=$$(mktemp -d); \
 	 trap "rm -rf $$TMPDIR" EXIT; \
 	 printf '#!/bin/sh\nsleep 5\necho "test all"\nsleep 14\n' \
@@ -877,7 +889,7 @@ $(USER_BIN): $(USER_BUILD)/init.elf
 # Linked at 0x20000000 (EXEC_VA) via prog_linker.ld, kept as a full ELF
 # (not stripped to binary) so the kernel ELF loader can parse program
 # headers and map PT_LOAD segments.  Stripped to remove debug sections
-# so the 64 KB elf_read_buf in sys_execve_impl is more than sufficient.
+# so the 256 KB elf_read_buf in sys_execve_impl is more than sufficient.
 
 HELLO_ELF := $(USER_BUILD)/hello.elf
 
@@ -892,8 +904,8 @@ $(USER_BUILD):
 
 # ---- ld-kappara.so: stage 5 user-space dynamic linker (DYNAMIC.md) ----
 # Loaded by the kernel at LD_VA = 0x30000000 alongside any ET_DYN
-# application.  Trap frame enters here; pass-through for now (parses
-# auxv for AT_ENTRY, jumps).  See lib/ld-kappara/ld_start.S.
+# application.  Trap frame enters here; it links the program with its
+# libraries and jumps to AT_ENTRY.  See lib/ld-kappara/ld_start.S.
 LDK_BUILD   := build/ld-kappara
 LDK_ELF     := $(LDK_BUILD)/ld-kappara.so
 LDK_OBJS    := $(LDK_BUILD)/ld_start.o $(LDK_BUILD)/ld_main.o
@@ -967,18 +979,18 @@ $(LIBC_A): $(LIBC_OBJS) $(LIBC_SETJMP)
 
 # DYNAMIC.md stage 6: libc.so shared object.  Same .o files (already
 # -fPIC from stage 2), linked with -shared and a proper soname so cmd
-# binaries can DT_NEEDED it.  Loaded by the kernel at LIBC_VA = 0x40000000
-# for every ET_DYN exec; kernel applies its R_AARCH64_RELATIVE relocs
+# binaries can DT_NEEDED it.  Loaded by the kernel at LIBC_VA = 0x38000000
+# for every ET_DYN exec; ld-kappara.so applies its R_AARCH64_RELATIVE relocs
 # and resolves cmd binaries' GLOB_DAT / JUMP_SLOT entries against its
-# dynsym (move to ld.so + dlopen in stage 7).
+# dynsym.
 $(LIBC_SO): $(LIBC_OBJS) $(LIBC_SETJMP)
 	$(USER_LD) -shared -nostdlib -soname libc.so \
 	           -Bsymbolic \
 	           -z max-page-size=4096 -s \
 	           -o $@ $(LIBC_OBJS) $(LIBC_SETJMP)
 
-# DYNAMIC.md stage 7: tiny self-contained shared object for testing
-# dlopen / dlsym end-to-end.  No DT_NEEDED, just two exported functions
+# DYNAMIC.md stage 7: tiny shared object for testing
+# dlopen / dlsym end-to-end.  It needs libc.so, and has two exported functions
 # and one RELATIVE-relocated string pointer.
 DLTEST_BUILD := build/dltest
 DLTEST_SO    := $(DLTEST_BUILD)/libdltest.so
@@ -1095,7 +1107,8 @@ build/knowledge.txt: tools/collect-knowledge.py $(EXPLAINED)
 	@cmp -s $@.new $@ && rm $@.new && touch $@ || mv $@.new $@
 
 build/manual: $(MAN_PAGES) $(MINILM) build/index-manual build/knowledge.txt man \
-              man/tech-words man/proc-words
+              man/tech-words man/proc-words tools/check-pages.py
+	@python3 tools/check-pages.py
 	@build/index-manual $(MINILM) build/knowledge.txt $@ build/meanings \
 	                   $(MAN_PAGES) man/tech-words man/proc-words
 

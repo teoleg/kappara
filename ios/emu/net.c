@@ -643,6 +643,17 @@ static void let_in(int fd, uint32_t ip, unsigned port)
 	for (int i = 0; i < TCPS && !t; i++) if (!tcps[i].used) t = &tcps[i];
 	if (!t) { close(fd); return; }
 	no_waiting(fd);
+	/* A laptop that is closed or leaves the Wi-Fi says nothing.  Ask after 30 seconds of
+	 * silence, and give it up after 30 more, so that its terminal gets free. */
+	const int on = 1, idle = 30, every = 10, times = 3;
+	setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof on);
+#ifdef TCP_KEEPIDLE
+	setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof idle);
+#else
+	setsockopt(fd, IPPROTO_TCP, TCP_KEEPALIVE, &idle, sizeof idle);		/* Apple's name */
+#endif
+	setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &every, sizeof every);
+	setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &times, sizeof times);
 	/* kappara sees the real address, but not one that would be in its own network. */
 	tcp_begin(t, fd, KAPPARA, port, outside(ip) ? ip : ROUTER, 49152 + number++ % 16384);
 	t->guest = t->calling = true;

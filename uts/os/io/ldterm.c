@@ -6,8 +6,8 @@
  * "cooked mode" the SVR4 tty subsystem leaves to a module instead
  * of baking into the head or driver:
  *
- *   - Input signal generation (ISIG): map VINTR / VQUIT / VSUSP
- *     to SIGINT / SIGQUIT / SIGTSTP and consume the byte (don't
+ *   - Input signal generation (ISIG): map VINTR / VQUIT
+ *     to SIGINT / SIGQUIT and consume the byte (don't
  *     pass it upstream).
  *   - Canonical input (ICANON): buffer bytes into a per-instance
  *     line buffer until VEOL/NL/VEOF; deliver a whole line as one
@@ -25,9 +25,7 @@
  * at qi_qopen time, freed at qi_qclose.
  *
  * What's NOT here yet:
- *   - TCGETA / TCSETA ioctls (need M_IOCTL flow through the stream
- *     stack -- audit gap #5).  For now the default termios is the
- *     only setting.
+ *   - VSUSP / SIGTSTP.
  *   - VMIN / VTIME (non-canonical mode timeouts).
  *   - IXON / IXOFF flow control.
  *   - Job control SIGTTIN / SIGTTOU (no sessions yet -- phase 5).
@@ -99,7 +97,7 @@ static void ldterm_putdown_byte(queue_t *rq, uint8_t b)
 
 static void ldterm_echo(queue_t *rq, struct ldterm *ld, uint8_t b)
 {
-	if (!(ld->termios.c_lflag & ECHO))
+	if ((ld->termios.c_lflag & (ECHO | EXTPROC)) != ECHO)
 		return;
 	/* ECHOCTL would render control chars as "^X"; we keep it
 	 * simple -- the common case is just NL and printable bytes. */
@@ -116,7 +114,7 @@ static void ldterm_echo(queue_t *rq, struct ldterm *ld, uint8_t b)
 
 static void ldterm_echo_erase(queue_t *rq, struct ldterm *ld)
 {
-	if (!(ld->termios.c_lflag & ECHO))
+	if ((ld->termios.c_lflag & (ECHO | EXTPROC)) != ECHO)
 		return;
 	if (ld->termios.c_lflag & ECHOE) {
 		/* Visually erase: backspace, space (overwrites the
@@ -180,6 +178,14 @@ static int ldterm_rq_putp(queue_t *q, mblk_t *mp)
 		/* Pre-qopen mblks shouldn't happen, but if they do, just
 		 * pass them through to the head. */
 		putnext(q, mp);
+		return 0;
+	}
+
+	if (mp->b_datap->db_type == M_CTL && mp->b_wptr - mp->b_rptr == 2
+	    && mp->b_rptr[0] == TTY_CTL_EXTPROC) {
+		if (mp->b_rptr[1]) ld->termios.c_lflag |= EXTPROC;
+		else               ld->termios.c_lflag &= ~(uint32_t)EXTPROC;
+		freemsg(mp);
 		return 0;
 	}
 
@@ -335,8 +341,12 @@ static int ldterm_handle_ioctl(queue_t *q, struct ldterm *ld, mblk_t *mp)
 		if (mp->b_cont
 		    && (size_t)(mp->b_cont->b_wptr - mp->b_cont->b_rptr)
 		           >= sizeof(struct termios)) {
+			/* EXTPROC belongs to the driver, not to programs. */
+			uint32_t ext = ld->termios.c_lflag & EXTPROC;
 			kmemcpy(&ld->termios, mp->b_cont->b_rptr,
 			        sizeof(ld->termios));
+			ld->termios.c_lflag &= ~(uint32_t)EXTPROC;
+			ld->termios.c_lflag |= ext;
 			/* Leaving canonical mode: a line that was begun goes
 			 * up as it is, so that no key gets lost. */
 			if (!(ld->termios.c_lflag & ICANON) && ld->canon_len > 0

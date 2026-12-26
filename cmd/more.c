@@ -10,9 +10,9 @@
  *   SPACE / ENTER  -- next page
  *   q              -- quit
  *
- * Keys are read from /dev/tty0, NOT from the pipe -- otherwise
- * `cat foo | more` couldn't tell user input from input data.  That's
- * the same trick real more(1) does (it opens /dev/tty).
+ * Keys are read from the terminal of stderr, NOT from the pipe --
+ * otherwise `cat foo | more` couldn't tell user input from input data.
+ * Real more(1) does the same.
  *
  * Page size: fixed 20 lines.  Real more queries termios for the
  * window size; kappara has no SIGWINCH or stty -y plumbing yet.
@@ -25,25 +25,13 @@
 
 #define PAGE_LINES	20
 
-static int tty_fd = -1;
-
-/* Lazy-open the controlling tty for the prompt-reply read.  We
- * keep stdin (fd 0) untouched because it might be the pipe. */
-static int tty_open(void)
-{
-	if (tty_fd >= 0) return tty_fd;
-	tty_fd = (int)open("/dev/tty0", 0);
-	return tty_fd;
-}
-
 /* Show the prompt, read one byte from the tty.  Returns:
  *    0  = continue (space / enter / anything else)
  *   -1  = quit (q / Q / EOF on the tty) */
 static int prompt_continue(void)
 {
 	write(1, "--More--", 8);
-	int fd = tty_open();
-	if (fd < 0) return -1;
+	const int fd = 2;	/* stdin might be the pipe */
 	char c;
 	/* One key, without Enter and without showing it. */
 	struct termios was, key;
@@ -54,6 +42,10 @@ static int prompt_continue(void)
 		tcsetattr(fd, TCSANOW, &key);
 	}
 	long n = read(fd, &c, 1);
+	/* nc on another computer sends whole lines: this Enter is no second key. */
+	char rest = c;
+	while (n == 1 && set && was.c_lflag & EXTPROC && rest != '\n'
+	       && read(fd, &rest, 1) == 1) ;
 	if (set) tcsetattr(fd, TCSANOW, &was);
 	/* Erase the "--More--" prompt by overwriting with spaces + CR
 	 * so the next page starts at column 0 without the artifact. */
@@ -115,6 +107,5 @@ int main(int argc, char **argv)
 		if (r < 0) rc = 1;
 		if (r > 0) break;	/* user hit q */
 	}
-	if (tty_fd >= 0) close(tty_fd);
 	return rc;
 }

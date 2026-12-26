@@ -62,6 +62,9 @@
 #define NOFLSH		0x0080	/* don't flush on signal */
 #define TOSTOP		0x0100	/* SIGTTOU on background write */
 #define ECHOCTL		0x0200	/* echo control chars as ^X */
+#define EXTPROC		0x10000	/* the other side edits and shows the line, as in
+				 * BSD: nothing here may echo.  Only the driver
+				 * changes it, with TTY_CTL_EXTPROC. */
 
 /* c_cc indices -- which special-char slot in c_cc[NCCS] holds what.
  * SVR4 termio has 8 entries; the slot numbers match the historic
@@ -98,6 +101,11 @@ struct termios {
 #define TCSETA		0x5402
 #define TCSETAW		0x5403
 #define TCSETAF		0x5404
+
+/* What a driver tells ldterm in an M_CTL message: this byte, and 1 or 0 for
+ * the EXTPROC flag.  SVR4's ldterm learns the same way (MC_NO_CANON) that
+ * somebody else does the line editing. */
+#define TTY_CTL_EXTPROC	1
 #define TCFLSH		0x5405
 
 #endif

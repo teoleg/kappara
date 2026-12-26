@@ -32,11 +32,11 @@
  * first NTTY_VISIBLE (tty0..tty3) are local consoles routed through
  * the UART; the remaining ones are "remote ttys" -- their output
  * goes through tty_minor.output_hook instead of UART, and their
- * input is pushed via tty_remote_feed_byte().  Today tty4 is the
- * single telnet-console slot (telnetd takes over its hook on each
- * accept and bridges the bytes to/from a TCP session). */
+ * input is pushed via tty_remote_feed_byte().  tty4..tty7 belong to
+ * telnetd, one for each session: it takes over the hook and bridges
+ * the bytes to/from a TCP connection. */
 #define NTTY_VISIBLE	4
-#define NTTY		5
+#define NTTY		8
 
 struct stdata;	/* fwd; defined in kappara/io/stream_head.h */
 
@@ -65,6 +65,10 @@ void tty_set_output_hook(int minor,
  * if it arrived from a UART.  ldterm + the head pick it up the same
  * way they do for tty0..3. */
 void tty_remote_feed_byte(int minor, unsigned char c);
+
+/* Say whether the other side of a remote tty shows what is typed there itself
+ * (on = 1), so that nothing here echoes it a second time. */
+void tty_remote_extproc(int minor, int on);
 
 /* Register the tty driver + create /dev/tty0..tty<NTTY-1>.  Also
  * initialises tty_minors[i].vt for each.  Called once from

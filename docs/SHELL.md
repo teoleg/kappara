@@ -13,22 +13,23 @@ The `/proc`-reading commands (`cat`, `ps`, `netstat`, `ifconfig`,
 `# ` preamble -- `cat - /proc/tcp`, `ps -` -- for bare data.
 
 `ksh` is the userspace shell, running at EL0.  The kernel spawns one
-instance per `/dev/ttyN` (five), so there's a separate shell
+instance per `/dev/ttyN` (eight), so there's a separate shell
 PID waiting on each virtual console: `user-init-0` on tty0,
 `user-init-1` on tty1, etc.  Each shell opens its own `/dev/ttyN` as
 fds 0/1/2.  `uart_rx_main` routes UART bytes only to the active tty,
 so the background shells sit BLOCKED in `sys_read` until you
-`Ctrl-X N` (0 to 3) to switch the active console.  The fifth, on tty4, is the
-one you get over telnet.
+`Ctrl-X N` (0 to 3) to switch the active console.  Those on tty4 to tty7 are for other
+computers, over telnet or `nc`.
 
 Each shell prints a prompt with its current working directory:
 `kappara:/#`.  The opening banner names the version and the tty, e.g.
 `kappara 0.392 shell on tty0 -- type 'help' for commands`.
 
 Line editing supports backspace and **up/down arrow** for command
-history (last 8 lines).  Globals like `cwd`, `ked`/`vi` state, etc.
-are shared across all five shells; since only the active tty drives
-input, this matters in practice only if you `Ctrl-X` mid-edit.
+history (last 8 lines).  All shells run in one address space, but each has its own
+directory, history, `open` file and Ctrl-C target (`struct shell` in `user/init.c`,
+found by the stack).  The buffers of `ked`, `vi` and `kc` are shared, so use an editor
+in one shell at a time.
 
 ## File system
 
@@ -36,14 +37,14 @@ input, this matters in practice only if you `Ctrl-X` mid-edit.
 |----------------------------|-------------------------------------------------------------|
 | `ls [path]`                | List directory entries.  Standalone `/usr/bin/ls`.           |
 | `ll [path]`                | "ls -l": each row is `type size name`.  Standalone `/usr/bin/ll`. |
-| `cd [path]`                | Change directory.  `.`, `..`, mixed `..` are all canonicalized.  No arg = `/`.  The target is probed with `sys_ls` first -- non-existent paths and regular files are rejected without mutating cwd.  Builtin (cwd lives in the shell process). |
+| `cd [path]`                | Change directory.  `.`, `..`, mixed `..` are all canonicalized.  No arg = `/`.  `sys_chdir` checks the target -- non-existent paths and regular files are rejected without mutating cwd.  Builtin (cwd lives in the shell process). |
 | `pwd`                      | Print working directory.  Builtin.                          |
 | `cat <path> [...]`         | Dump file bytes to stdout.  Standalone `/usr/bin/cat`.       |
 | `cp <src> <dst>`           | Copy a regular file.  Standalone `/usr/bin/cp`.              |
 | `mv <src> <dst>`           | Move/rename via copy + unlink.  Standalone `/usr/bin/mv`.    |
-| `echo <path> <text>`       | Overwrite a file with `<text>` (creates if missing).        |
+| `echo <path> <text>`       | Overwrite an existing file with `<text>`; make it with `touch` first.        |
 | `vc <n> <text>`            | Write `<text>` to `/dev/tty<n>` (one-digit minor) without doing the cwd-relative open the `echo` command does.  Lets you put bytes into an inactive virtual console's cell buffer; switch to that tty via `Ctrl-X <n>` to see them.  See ARCHITECTURE.md "Virtual consoles" for the bigger picture. |
-| `append <path> <text>`     | Append `<text>` + newline to a file.                        |
+| `append <path> <text>`     | Append `<text>` + newline to an existing file.                        |
 | `touch <path>`             | Create an empty file under a kfs mount.                     |
 | `mkdir <path>`             | Create a directory under a kfs mount.                       |
 | `rm <path> [...]`          | Remove regular files (kfs blocks reclaimed via the bitmap).  Standalone `/usr/bin/rm`. |
@@ -60,7 +61,7 @@ input, this matters in practice only if you `Ctrl-X` mid-edit.
 | `pid`                      | Print the current thread id.                                |
 | `spawn [arg]`              | Spawn a long-running worker thread in init space (returns its tid). |
 | `kill <tid> [sig]`         | Send a signal (POSIX numbers).  Default is `SIGTERM=15`.    |
-| `exec <path> [args...]`    | Load an ELF64 executable into the exec address space (VA 0x20000000), spawn an exec thread, and `sys_wait` for it.  The exec'd program inherits the shell's fd table so stdout (fd 1) goes to the same tty.  Trailing words are passed through as `argv` to the child's `main(argc, argv)`; `argv[0]` is the resolved path. |
+| `exec <path> [args...]`    | Load an ELF64 executable into the exec address space (VA 0x20000000), spawn an exec thread, and `sys_wait` for it.  The exec'd program inherits the shell's fd table so stdout (fd 1) goes to the same tty.  Trailing words are passed through as `argv` to the child's `main(argc, argv)`; `argv[0]` is the name as it was typed. |
 | `halt`                     | Switch the machine off.  Everything in `/home` is already on the disk, if there is one. |
 | `ftrace [on\|off\|reset\|dump]` | Per-CPU function tracer.  No arg = `dump` (alias for `cat /proc/ftrace`).  Only meaningful when the kernel was built with `make TRACE=1`.  See `docs/FTRACE.md`. |
 | *(unknown)*                | If a command is not a builtin, the shell runs `/bin/<name>` if `/bin` lists it and `/usr/bin/<name>` otherwise, with the original `argv` (so the program's `argv[0]` is the bare command name, not the full path).  Type any `/usr/bin/` binary name without the `exec` prefix. |
@@ -84,7 +85,7 @@ unrecognised command.  Source lives in `cmd/`.
 | `test <name>`           | Run one selftest (see subcommand list below).  `test all` runs every test, `test` with no args prints the list. |
 | `tcpconnect <host> <port>`| Userland TCP dial-out via SVR4 STREAMS / TPI.  See [FTPD.md](FTPD.md) step 1 for the motivation. |
 | `ftpd`                  | In-EL0 FTP server, spawned at boot by user-init-0.  Anonymous, passive-only, uploads land under `/home`. See [FTPD.md](FTPD.md). |
-| `modeld [port]`         | Let other machines use the big language model over HTTP, port 8080 by default; Ctrl-C ends it.  Only in the image with the big model.  For benchmarks, see [BENCHMARK.md](BENCHMARK.md). |
+| `modeld [port]`         | Let other machines use the big language model over HTTP, port 8080 by default; Ctrl-C ends it.  In `/bin`.  Without the big model it only says so and ends.  For benchmarks, see [BENCHMARK.md](BENCHMARK.md). |
 | `ls [path]`             | List a directory.                                       |
 | `ll [path]`             | "ls -l": each row is `type size name`.                  |
 | `cat <path> [...]`      | Concatenate files to stdout.                            |
@@ -97,7 +98,7 @@ unrecognised command.  Source lives in `cmd/`.
 | `grep <pattern> <file> [...]` | Print lines containing the fixed-string pattern.  Case-sensitive; no regex. |
 | `echo <args...>`        | Print args separated by space, then a newline.  Reachable via `/usr/bin/echo` -- the bare `echo` resolves to the shell builtin (which writes to a file, different semantics). |
 | `uptime`                | Print monotonic seconds since boot.  Output shape: `up 42s` / `up 5m 03s` / `up 1h 23m 45s`.  Exercises the `SYS_clock_gettime` syscall + `<time.h>` end-to-end. |
-| `more <file> [...]`     | Show files a screen at a time.                          |
+| `more <file> [...]`     | Show files a screen at a time.  With `nc` press Enter after the key.                          |
 | `mount`                 | Show what is mounted (`/proc/mounts`).                  |
 | `nm <elf>`              | Dump dynamic symbols of an ELF, one per line: `value type name`.  T=text, D=data, U=undefined.  Covers `.dynsym` (stripped libraries hide `.symtab`). |
 | `ldd <elf>`             | List `DT_NEEDED` entries of an ELF -- typically just `libc.so`. |
@@ -125,7 +126,7 @@ struct is `__attribute__((packed))` so KFS_NAME_MAX doesn't have
 to be 4-byte aligned (otherwise the compiler adds padding and
 the per-entry size grows by up to 3 bytes).  Longest entry today
 is `tcpconnect` (10 chars + NUL = 11).  The ramdisk itself caps
-at `(RAMDISK_BLOCKS - 3) / KFS_BLOCKS_PER_FILE` slots (currently
+at `(RAMDISK0_BLOCKS - 3) / KFS_BLOCKS_PER_FILE` slots (currently
 31).  New selftests go into `cmd/test.c` as another entry in its
 registry, not a new ELF -- the registry shares one slab.
 
@@ -151,6 +152,8 @@ registry, not a new ELF -- the registry shares one slab.
 | `mmap`         | map a file and anonymous memory, check the contents, unmap. |
 | `fp`           | per-thread FP/SIMD state (ADR-0002): two processes hold different values in all 32 registers across yields and timer preemption; also fork inheritance, zeroed registers in a new thread, a signal handler that uses FP, and `longjmp`. |
 | `sve`          | the same for SVE state (ADR-0004): all z and p registers and FFR across switches, fork, first use in a new thread, and signal handlers.  Passes at once on a CPU without SVE. |
+| `cpus`         | several CPUs: threads that calculate while they move, a page freed while another CPU reads it, and how much faster all CPUs are than one. |
+| `model`        | `/dev/model`: two processes map it and read the same, a write ends the program, and the memory comes back. |
 
 To see what the kernel does with a crashing program, run `test segv`.
 
@@ -160,8 +163,8 @@ stacks are 64 KB apart in the program's own 2 MB stack area, below
 
 `/usr/bin` programs are linked against the freestanding `lib/libc` (see
 `docs/ARCHITECTURE.md`).  `crt0.S` parses the exec stack and calls
-`int main(int argc, char **argv, char **envp)`; `argv[0]` is the resolved path (or
-the command name for PATH-fallback dispatch).  The libc provides
+`int main(int argc, char **argv, char **envp)`; `argv[0]` is the name as it was typed.
+The libc provides
 `printf`/`puts`, `FILE*` (`fopen`/`fread`/`fwrite`/`fprintf`,
 `stdin`/`stdout`/`stderr` on fds 0/1/2), and `malloc`/`free` against
 a free-list allocator backed by `SYS_brk`.
@@ -174,7 +177,7 @@ These all act on a single "current" fd kept in the shell, set by `open`.
 |----------------------------|-------------------------------------------------------------|
 | `open <path>`              | `sys_open(path, 0)`; remembers the fd for the next commands.|
 | `close`                    | Close the remembered fd.                                    |
-| `read [n]`                 | Read up to `n` bytes from the fd (default 64).              |
+| `read [n]`                 | Read up to `n` bytes from the fd (default 128, at most 256).              |
 | `write <text...>`          | Write text to the fd (no trailing newline).                 |
 | `push <module>`            | `ioctl(I_PUSH, "module")` — push a module on the stream.    |
 | `pop`                      | `ioctl(I_POP)`.                                             |
@@ -251,8 +254,8 @@ entry: name, full path, and either a directory summary or, for
 regular files, a content preview.  The preview is sniffed first:
 
 - **Text** files (no NUL, no 0x7F, no control bytes outside
-  HT/LF/CR in the first 256 bytes) get rendered as plain text with
-  non-printables stripped, up to ~512 bytes.
+  HT/LF/CR in the first 256 bytes) get rendered as plain text with `?` for
+  non-printables, up to ~512 bytes.
 - **Binary** files get a compact hex dump:
   ```
     -- hex ----
@@ -273,15 +276,15 @@ function-key footer black-on-cyan.
 | Key                | Action                                        |
 |--------------------|-----------------------------------------------|
 | Arrow up / down    | Move cursor within active panel.              |
-| Arrow left / right | Same as up / down (vim-style not yet wired).  |
+| Arrow left / right | Nothing yet.  |
 | PgUp / PgDn        | Page through entries.                         |
 | Home / End         | Jump to first / last entry.                   |
-| `Tab`              | Switch active panel.                          |
+| `Tab`              | Switch to the second listing, which is not shown (Info is in its place). |
 | `Enter`            | Enter directory; on a regular file, view it.  |
 | `F1` or `1`        | Help overlay.                                 |
 | `F3` or `3`        | View file (pager: `q`/Esc to dismiss).        |
 | `F4` or `4`        | Edit selected file in `vi` (synchronous call; kc re-renders on `:wq`). |
-| `F5` or `5`        | Copy selected file to the other panel's dir.  |
+| `F5` or `5`        | Copy selected file.  Type the target.  |
 | `F6` or `6`        | Move / rename (copy + unlink, no rename syscall yet). |
 | `F7` or `7`        | Make directory (prompts for name).            |
 | `F8` or `8`        | Delete (file → `unlink`, dir → `rmdir`).      |
@@ -299,7 +302,7 @@ something exotic.
   8-char right-justified (or `MMMM,NNN` for chrdevs), so the parser
   splits each line at the *last* space before `\n` — everything to
   the right is the name, everything to the left is metadata.
-- All paint paths funnel through an 8 KB output buffer (`kc_obuf`)
+- All paint paths funnel through a 4 KB output buffer (`kc_obuf`)
   flushed in 1 KB chunks (the kernel's `kmalloc` caps at the
   size-2048 slab; bigger writes get rejected with
   `kmalloc(N): too large`).  Without the buffer, each `cputc`
@@ -319,14 +322,14 @@ the program it is waiting for, and sets a flag; `read_line`
 checks the flag on the next iteration, clears its partial input,
 and re-prompts.
 
-Caveats: vi / ked / kc share the SIGINT handler since they live in
-the same address space.  Don't press Ctrl-C inside an editor; use
-its own quit command.  See `docs/ARCHITECTURE.md` for the wider
+vi, ked and kc ignore Ctrl-C while they run; use their own quit command.  See
+`docs/ARCHITECTURE.md` for the wider
 signal model.
 
 ## How input is implemented
 
-- Every keystroke arrives in the PL011 RX FIFO.
+- Every keystroke at the console arrives in the PL011 RX FIFO; telnet feeds tty4 to tty7 through
+  `tty_remote_feed_byte`.
 - `uart_rx_main` (a kernel thread) empties the FIFO once per tick (100 Hz),
   allocates an `mblk_t`, and `putnext`s it into the active `/dev/ttyN`.
 - The shell is blocked in `sys_read(fd_console)` on the stream head's
@@ -337,7 +340,8 @@ While a program runs, the terminal does this work instead of the shell.  Before 
 starts one, the shell turns on `ICANON` and `ECHO` in `ldterm` (`tty_for_program()` in
 `user/init.c`).  The terminal then shows what is typed, Backspace and Ctrl-U work, Ctrl-D
 ends the input, and the program gets whole lines.  The shell turns both off again when the
-program ends.  `more` turns them off for its one key.
+program ends.  `more` turns them off for its one key, which it reads from the terminal
+of stderr.
 
 The whole input path is SVR4 STREAMS — `uart_rx_main` is just a tiny
 driver-shaped feeder, and a module pushed on the tty (such as `upper`)

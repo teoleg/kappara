@@ -267,4 +267,7 @@ int  tcp_selftest_run(void);
 struct stdata;
 int  tcp_kaccept(struct stdata *listener_sd, struct stdata *responder_sd);
 
+/* Bytes that a kernel-mode sender may give TCP now; -1: it cannot send. */
+int  tcp_kroom(struct stdata *sd);
+
 #endif

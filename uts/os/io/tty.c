@@ -6,7 +6,7 @@
  *
  * Stream stack shape (per /dev/ttyN):
  *
- *     stream_head  --  (ldterm, eventually)  --  tty driver
+ *     stream_head  --        ldterm          --  tty driver
  *                                                ^^^^^^^^^^^
  *     write path: head_wq.putp -> putnext -> drv_wq.putp = tty_drv_wq_putp
  *     read path:  driver pushes bytes via putnext on drv_rq;
@@ -33,6 +33,7 @@
 #include "kappara/io/stream_head.h"
 #include "kappara/io/streams.h"
 #include "kappara/core/string.h"
+#include "kappara/io/termios.h"
 #include "kappara/io/tty.h"
 #include "kappara/arch/uart.h"
 #include "kappara/io/vt.h"
@@ -196,9 +197,8 @@ static int tty_drv_wq_putp(queue_t *q, mblk_t *mp)
 }
 
 /* Read-side putp.  Driver-up traffic (bytes the kernel injected via
- * putnext on drv_rq) goes upstream to the head.  Phase 3 doesn't
- * use this -- nothing pushes UP into a /dev/tty<N> yet -- but the
- * shape stays in place so phase 6 can hook it. */
+ * putnext on drv_rq) goes upstream to the head.  uart_rx and
+ * telnetd do that. */
 static int tty_drv_rq_putp(queue_t *q, mblk_t *mp)
 {
 	putnext(q, mp);
@@ -376,6 +376,19 @@ void tty_remote_feed_byte(int minor, unsigned char c)
 	if (!mp) return;
 	mp->b_datap->db_type = M_DATA;
 	*mp->b_wptr++ = c;
+	putnext(rq, mp);
+}
+
+void tty_remote_extproc(int minor, int on)
+{
+	if (minor < 0 || minor >= NTTY) return;
+	queue_t *rq = tty_drv_rq(minor);
+	if (!rq || !rq->q_next) return;
+	mblk_t *mp = allocb(2, 0);
+	if (!mp) return;
+	mp->b_datap->db_type = M_CTL;
+	*mp->b_wptr++ = TTY_CTL_EXTPROC;
+	*mp->b_wptr++ = on != 0;
 	putnext(rq, mp);
 }
 

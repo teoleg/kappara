@@ -55,7 +55,7 @@ int main(int argc, char **argv)
 			monitors += !strcmp(s.thread[i].name, "monitor") && s.thread[i].kernel;
 		}
 		CHECK(s.cores == 4);
-		CHECK(shells == 5 && monitors == 1);
+		CHECK(shells == 8 && monitors == 1);
 		CHECK(s.ram_kb == 256 * 1024 && s.ram_free_kb > 0 && s.ram_free_kb < s.ram_kb);
 		CHECK(s.home_kb >= 256 && s.home_free_kb > 0 && s.home_free_kb < s.home_kb);
 		CHECK(s.pages_free * 4 == s.ram_free_kb && s.objects > 100 && s.objects_kb > 10);

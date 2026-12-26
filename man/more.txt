@@ -1,4 +1,4 @@
 more - read a long file page by page
 
-more shows a long file one screen at a time: more notes. The space bar goes
-on.
+more shows a long file one screen at a time: more notes. The space bar goes on and q
+ends it. With nc from another computer press Enter after the key.

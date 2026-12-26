@@ -233,9 +233,7 @@ static struct qinit sh_winit = {
  * out via uart_putc.  Bytes you `write` to /dev/console end up on the
  * serial port for real -- not echoed by ksh, not loopback'd.
  *
- * RX still goes via uart_getc_nonblock in ksh; threading the receive
- * path through STREAMS too needs a uart-rx kthread (or PL011 RX IRQ)
- * that allocb's mblks and putnext's them up.  Future commit.
+ * RX comes from the kernel thread uart_rx below, which putnext's mblks up.
  */
 
 static int console_wq_putp(queue_t *q, mblk_t *mp)
@@ -286,8 +284,8 @@ static struct streamtab console_streamtab = {
 };
 
 /*
- * uart_rx_main: PL011 RX -> /dev/console feeder
- * ---------------------------------------------
+ * uart_rx_main: PL011 RX -> the terminal in front, else /dev/console
+ * ------------------------------------------------------------------
  * Without this, RX bytes only reach the kernel via direct
  * uart_getc_nonblock calls (what ksh used to do).  This kthread
  * threads them through STREAMS instead so sys_read on /dev/console
@@ -359,9 +357,9 @@ void uart_rx_main(void *arg)
 				continue;
 			}
 			/* Not a digit -- silently drop both the held
-			 * Ctrl-A and the trailing byte.  The user typed
+			 * Ctrl-X and the trailing byte.  The user typed
 			 * a stale prefix; losing one byte beats injecting
-			 * a Ctrl-A into the data stream. */
+			 * a Ctrl-X into the data stream. */
 			continue;
 		}
 
@@ -2253,8 +2251,7 @@ void streams_head_init(void)
 	/* SVR4 cdevsw: each openable STREAMS driver claims a major
 	 * number.  Modules (upper, delay) are pushed onto an already-
 	 * open stream and don't need a major; we register them here
-	 * anyway so /dev/upper and /dev/delay are openable too -- handy
-	 * for testing the module logic in isolation. */
+	 * anyway, but there are no nodes for them in /dev. */
 	/* The clone driver's slot exists so vfs_mknod_chrdev accepts
 	 * clone nodes; its streamtab is never opened -- stream_open
 	 * resolves the target major before touching it.  null's table
@@ -2292,12 +2289,15 @@ void streams_head_init(void)
 	vfs_mknod_chrdev(dev, "tty1", MKDEV(CDEV_MAJ_TTY, 1));
 	vfs_mknod_chrdev(dev, "tty2", MKDEV(CDEV_MAJ_TTY, 2));
 	vfs_mknod_chrdev(dev, "tty3", MKDEV(CDEV_MAJ_TTY, 3));
-	/* tty4: the "remote console".  No keyboard switcher routes to
-	 * it (Ctrl-X N is clamped to NTTY_VISIBLE), and uart_rx_main
-	 * never feeds it; it's owned by telnetd, which installs an
+	/* tty4..tty7: the remote consoles.  No keyboard switcher routes
+	 * to them (Ctrl-X N is clamped to NTTY_VISIBLE), and uart_rx_main
+	 * never feeds them; they are owned by telnetd, which installs an
 	 * output_hook + tty_remote_feed_byte's bytes from the TCP
 	 * peer to drive a per-connection user-mode shell. */
 	vfs_mknod_chrdev(dev, "tty4", MKDEV(CDEV_MAJ_TTY, 4));
+	vfs_mknod_chrdev(dev, "tty5", MKDEV(CDEV_MAJ_TTY, 5));
+	vfs_mknod_chrdev(dev, "tty6", MKDEV(CDEV_MAJ_TTY, 6));
+	vfs_mknod_chrdev(dev, "tty7", MKDEV(CDEV_MAJ_TTY, 7));
 
 	/* Networking: register the icmp + udp STREAMS modules (so
 	 * I_PUSH "icmp" / "udp" and the corresponding /dev autopush

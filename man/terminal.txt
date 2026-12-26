@@ -1,0 +1,38 @@
+terminal - the console and its keys
+
+There are eight terminals, each with its own shell. Four are on this screen, and Ctrl-X
+with a number from 0 to 3 switches between them. The other four are for other computers
+that come in with telnet or nc.
+
+How it works
+
+A terminal is a stream with the driver at the bottom and the module ldterm above it.
+ldterm is the line discipline: it shows what you type and handles Backspace while a
+program runs. Ctrl-C becomes a signal already in the thread uart_rx, and for telnet in
+ldterm.
+
+The shell reads each key itself, because the arrow keys bring back earlier commands.
+While another program runs, ldterm collects a whole line and hands it over when you
+press Enter.
+
+Each terminal remembers its screen of 80 by 24 characters, also while another one is
+shown. Switching draws it again. Programs move the cursor and set colours with the codes
+of a VT100.
+
+A session from another computer gets one of the terminals 4 to 7, so four computers can
+be in at the same time, and a fifth is told that all are in use. A kernel thread for each,
+telnetd-4 to telnetd-7, passes the bytes between the TCP connection and the terminal. When
+nc has already shown a line on the other computer, it sets the flag EXTPROC in ldterm, and
+nothing here shows the line again. When the connection ends, it interrupts the program
+that still runs there.
+
+Why it is made this way
+
+The line discipline is a module and not a part of the driver, as in SVR4. So the serial
+line and telnet share it.
+
+In the source
+
+Terminals are in uts/os/io/tty.c, the line discipline in uts/os/io/ldterm.c, and the
+VT100 screen in uts/os/io/vt.c. Telnet is uts/virt/telnetd.c, the serial line
+uts/aarch64/uart.c.

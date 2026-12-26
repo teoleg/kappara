@@ -110,13 +110,15 @@ switched off until `kmain` asks for them; see [SMP](#smp).
 14. Self-tests for the tty, buffer cache, multiplexor, UDP and TCP, with
     `ip_init` in between, and the TCP retransmit thread.
 15. `ena_init` or `virtio_net_init` — `eth0`; then `telnetd_init`.
-16. Spawn `uart_rx` and one `user-init-N` kthread per `/dev/ttyN` (5
-    shells).  Each enters EL0 with x0 = N so its `_start` can open
+16. Spawn `uart_rx` and one `user-init-N` kthread per `/dev/ttyN` (8 shells).  Each
+    enters EL0 with x0 = N so its `_start` can open
     `/dev/ttyN` as fds 0/1/2.  `uart_rx_main` routes UART bytes only to the
     active tty, so the other shells sit `BLOCKED` in `sys_read`: tty1..tty3
-    until `Ctrl-X N` switches to them, tty4 until telnetd feeds it.  The
+    until `Ctrl-X N` switches to them, tty4..tty7 until telnetd feeds them.  The
     shell on tty0 starts `dhcpagent` and `ftpd`.
-17. Drop into the idle loop: `kthread_yield(); wfi;` forever.
+17. `smp_start_cpus` switches on the other CPUs.  Then `kmain` becomes the idle loop of
+    the first one, `sched_idle_loop`: take a thread if one is ready, otherwise sleep in
+    WFI.
 
 `kmain` still asks for a framebuffer and draws a splash if there is one;
 on `virt` the framebuffer functions are stubs that say there is none.
@@ -154,8 +156,10 @@ the header there is no model and pmm gets all memory below 2 GB.
 the emulator has a virtio device with the number `0x4b41`.  `virtio_model_init` finds it, and then
 `/dev/model` takes requests: `write()` a `struct model_req`, `read()` the `struct model_ans`
 (`include/kappara/io/model_req.h`).  "Read these 1 or 4 tokens" and "what follows this one, and how likely
-is that one" are all that `cmd/bigmodel.h` needs.  Each open file has a text of its own, numbered by
-`model_open`, so several programs can ask in turn.  The driver puts the message itself into the
+is that one" are all that `cmd/bigmodel.h` needs.  Programs that have it open at the
+same time share one stream and one text, because `stream_open` shares every device that
+is neither a clone node nor `CDEV_OPEN_EXCL`.  So only one program can use it at a time.
+The driver puts the message itself into the
 queue of the device, and the interrupt sends the answer up the stream.  The weights are at the same
 address, but not in RAM; programs map them for the list of tokens.  How a program finds
 out: the first request is `MODEL_HELLO`, and without the device `read()` returns 0.
@@ -191,7 +195,7 @@ Eight power-of-two `kmem_cache`s: 16, 32, 64, 128, 256, 512, 1024,
 page divided into N objects).  `kmalloc(n)` picks the smallest cache
 that fits and pops an object; `kfree(p)` pushes it back.
 
-The slab header lives at the very top of the page; a magic byte lets
+The slab header lives at the start of the page; a 32-bit magic number in it lets
 `kfree` validate the pointer.
 
 Unlike pages, slab objects are **not zeroed** on alloc.  Callers that need clean
@@ -230,7 +234,9 @@ don't trip an Address Size Fault at the L1 walk.
 ```
 VA              Size    Purpose
 0x10000000      2 MB    init binary (user_storage BSS + mmu_map_user_2mb),
-                        shared by all shells and the threads they spawn.
+                        shared by all shells and the threads they spawn.  Every program
+                        can read and write it too, because its page tables start as a
+                        copy of the kernel's.
                         Stack top = 0x10200000, 64 KB per thread
 0x20000000     16 MB    exec code + data   (EXEC_VA)
 0x21000000      2 MB    exec stack         (EXEC_STACK_VA)
@@ -248,8 +254,8 @@ VA              Size    Purpose
                         four slots of 512 KB per process)
 ```
 
-All of it is below 1 GB, because a process has a single L2 table for user
-pages.
+All of it except `/dev/model` is below 1 GB, in one L2 table.  The model gets L2 tables
+of its own (`mmu_vmap_map_ro_2mb`).
 
 ### ELF loader (sys_execve)
 
@@ -272,13 +278,13 @@ pages.
    applies no relocations; ld.so does that in user space
    (docs/DYNAMIC.md stage 8).
 6. Allocates the whole 2 MB stack.
-7. `dsb ish; ic iallu; dsb ish; isb` — D→I cache coherence.
+7. `dsb ish; ic ialluis; dsb ish; isb` — D→I cache coherence.
 8. Builds the exec stack with POSIX shape: argv strings packed from
    `EXEC_STACK_TOP` downward, then:
    ```
    [auxv AT_NULL    ]   16 bytes
-   [auxv AT_HWCAP=16]   16 bytes (CPU features user code may use)
-   [auxv AT_HWCAP2=26]  16 bytes (more of them: SVE2, SVE I8MM)
+   [auxv AT_HWCAP2=26]  16 bytes (CPU features user code may use: SVE2, SVE I8MM)
+   [auxv AT_HWCAP=16]   16 bytes (the other features)
    [auxv AT_ENTRY=9 ]   16 bytes (a_val = app's e_entry + load_base)
    [auxv LIBC_BASE  ]   16 bytes (0x101, AT_KAPPARA_LIBC_BASE)
    [auxv APP_BASE   ]   16 bytes (0x100, AT_KAPPARA_APP_BASE)
@@ -289,7 +295,7 @@ pages.
    [argv[0]         ]
    [argc            ]   <-- SP, 16-byte aligned
    ```
-   That is `104 + 8*argc` bytes from SP up to the strings; pad 8 when argc
+   That is `120 + 8*argc` bytes from SP up to the strings; pad 8 when argc
    is even to keep SP 16-byte aligned (AArch64 ABI at call boundaries).
    At most 32 arguments.
 9. Spawns a kthread named after the program with `kthread_inherit_fds` (so
@@ -309,7 +315,7 @@ Where the programs come from:
 | Path | Backing | Contents |
 |------|---------|----------|
 | `/usr/bin` | kfs on `ramdisk0`, filled at boot from `uts/aarch64/usrblobs.S` | the `cmd/*` programs |
-| `/bin` | blobs in the kernel image | `hello`, and `tellme`, `teach` and `man` (one program with three names) |
+| `/bin` | blobs in the kernel image | `hello`, `modeld`, and `tellme`, `teach` and `man` (one program with three names) |
 | `/usr/share/minilm` | blob | the search index of `tellme`, 22 MB |
 | `/usr/share/man` | blob | the manual pages, documents and source comments, packed (`docs/TELLME.md`) |
 | `/lib`, `/etc` | blobs | shared libraries; `motd` and `readme` |
@@ -378,8 +384,8 @@ STREAMS machinery is transparent at the syscall boundary.
 
 Each exec'd process owns its own vm_map (L0/L1/L2/L3 page
 tables) with EXEC_VA/EXEC_STACK_VA/EXEC_HEAP_VA mapped 4 KB at a
-time onto PMM-allocated pages.  User VA space lives entirely under
-1 GB (L1[0]); `mmu_vmap_create` inherits every boot L1 entry above
+time onto PMM-allocated pages.  User VA space except `/dev/model` lives under 1 GB
+(L1[0]); `mmu_vmap_create` inherits every boot L1 entry above
 it (L1[1] = RAM, L1[2+] = the 1 GB device blocks
 `mmu_map_device_1gb` wires for ACPI-discovered MMIO) plus every
 high-mem L0[1+] entry.  Both copies matter: AWS Nitro places the
@@ -388,9 +394,9 @@ at 0x8000000000 (L0[1]) -- missing either one means kernel code on
 a syscall path from an exec'd process data-aborts on the first
 MMIO doorbell write (seen as an L1 translation fault in
 `nvme_io_submit_and_wait` during the mmap test on Graviton).  There is no
-fixed slot pool; the number of
-concurrent processes is bounded only by PMM size (every exec
-consumes roughly 2 MB of stack + a few KB of code + L3/L2/L1/L0
+fixed slot pool; the number of concurrent processes is bounded by PMM size and the
+thread table, which has 256 entries and never uses a tid again (every exec consumes 2 MB
+of stack + the program + its own copy of `ld-kappara.so` and `libc.so` + L3/L2/L1/L0
 tables).  `sys_execve` allocates code pages while copying PT_LOAD
 bytes and the full 2 MB stack range upfront.  `sys_fork` walks the
 parent's L3 tables and allocates a fresh PMM page for each
@@ -406,7 +412,7 @@ shrinking unmaps + frees them.  malloc and friends just call
 `brk(0)` / `brk(addr)` as before; the libc layer is unchanged.
 
 The init window (USER_VA at 0x10000000) is still mapped once at
-boot as a single shared 2 MB block (all five shells share
+boot as a single shared 2 MB block (all eight shells share
 `user_storage`).  fork is only available to exec'd processes; init
 shells trying to fork get rejected.  A shell waits (`sys_wait`)
 for a program, or for all programs of a pipeline, before it accepts the
@@ -487,17 +493,17 @@ reached via the wake side instead of `dispq_push`.
 
 `kthread_exit` parks the dying thread on `to_reap`.  The next
 `switch_to_next` runs the reap loop **after** the context_switch — so
-we're on a different stack, safe to `pmm_free` the dying thread's
-stack and `kfree` its struct.
+we're on a different stack, safe to put the dying thread's stack on the list for the
+next thread (`kstack_free`) and `kfree` its struct.
 
 **SMP discipline (Phase 5b).**  `kthread_exit` acquires
 `to_reap_lock` and **does not release it** before calling
 `switch_to_next(0, &to_reap_lock)` — the lock is carried across the
 switch the same way sleepers carry `sq_lock`, via
 `cpu_pending_release_lock` released by the incoming thread.  This
-prevents a `to_reap` drain on another CPU (every `switch_to_next`
-resumer drains the global list) from `pmm_free`'ing the dying
-thread's stack page **while save phase is still writing to it**.
+prevents a `to_reap` drain on another CPU (only the first CPU drains the list, in
+`switch_to_next`) from giving away the dying thread's stack **while save phase is still
+writing to it**.
 The freed page would otherwise be reallocated immediately by slab
 or another stack alloc, corrupting either the freelist or the
 register save area.
@@ -537,7 +543,7 @@ bits.  They are a second step of the same kind
 - `sve_save` always needs IRQs masked: it reads FFR through p0.
 - Boot sets the widest vectors the CPU has (`ZCR_EL1`, and `ZCR_EL2` when
   entered at EL2).  `/proc/cpuload` shows the width.
-- Programs find SVE in `AT_HWCAP`.  `tellme` is the only one that uses it.
+- Programs find SVE in `AT_HWCAP`.  `tellme` and `modeld` use it, and `test sve` checks it.
 
 ### Signal interlock (phase 6)
 
@@ -620,8 +626,9 @@ the inode.
 which returns the physical address behind an offset or -1.  `mmap` on such a device maps that
 memory itself: nothing is copied, `fork` shares it, and `exit` frees only the page tables.  So
 far only `/dev/model` has it.  It is read-only in the page tables, in 2 MB blocks, at `MODEL_VA`,
-and `mmap` refuses `PROT_WRITE` and lengths past the end.  A system call does not
-take pointers into it: a program copies what it wants to `write`.
+and `mmap` refuses `PROT_WRITE` and lengths past the end.  System calls that check
+pointers (`user_ptr_ok`) refuse pointers into it: a program copies what it wants to
+`write`.
 
 ### Clone devices (clone(7))
 
@@ -655,8 +662,8 @@ many upper protocols (UDP, ICMP, TCP) joined above it.
 `ioctl(upper_fd, I_LINK, lower_fd)` joins the lower stream beneath
 the upper stream's driver.  Mechanically:
 
-1. Stream head allocates a muxid (1..MUX_MAX), records `upper` and
-   `lower` in `muxtab[]`.
+1. Stream head allocates a muxid (1..MUX_MAX).  `upper` and `lower` go into `muxtab[]`
+   once the driver has said yes.
 2. Builds an M_IOCTL{`I_LINK`} carrying a `struct linkblk { l_qtop,
    l_qbot, l_index }` -- `l_qbot` is the lower stream's head write
    queue, used by the mux driver later for "putnext into the lower
@@ -732,8 +739,9 @@ semantics.
 
 ### Reference counting (`f_refs`, `i_count`)
 
-Both counters are reached from multiple CPUs the moment two threads
-share an fd: parent and exec'd / spawned child each touch `f_refs`,
+Today only the first CPU runs the kernel, so nothing races here.  The counters are
+atomic for the day when several CPUs do: both are then reached from multiple CPUs the
+moment two threads share an fd: parent and exec'd / spawned child each touch `f_refs`,
 and either of them dropping the last reference races the inode
 `i_count` drop in `file_put`.  Concurrent `++` / `--` on a plain `int`
 on different CPUs loses updates — the canonical SMP refcount bug
@@ -783,7 +791,7 @@ Block devices flow through the canonical SVR4 path:
    bdevsw[major].d_strategy(minor, struct buf *bp)
         |
         v
-   ramdisk_strategy / nvme_strategy / bram_strategy
+   ramdisk_strategy / nvme_strategy / vioblk_strategy / bram_strategy
         |
    biodone(bp)  -- sync drivers call inline before returning;
                    async drivers call from a completion IRQ
@@ -869,7 +877,7 @@ at all."
 │          (id, seq) waiter, build ICMP header, putnext    │
 │          M_PROTO{IP_T_SEND_REQ}+M_DATA(payload) down     │
 │   rput:  M_PROTO{IP_T_BIND_ACK} → bound=1                │
-│          M_DATA: filter by icmp_id; type=8 auto-reply    │
+│          M_PROTO+M_DATA: filter by icmp_id; 8 auto-reply │
 │          via putnext(WR(q), ...); type=0 match waiter,   │
 │          putnext UP formatted icmp_ping_rep              │
 │   qclose: putnext UNBIND_REQ down, free state            │
@@ -905,7 +913,8 @@ datalink and plumbs the lease with SIOCSIF* ioctls on /dev/udp
 (answered by the IP multiplexor's wput).  `ip_route()` treats a
 netif with a plumbed gateway as the default route.  ARP lives in a
 shared kernel cache (`uts/os/net/arp.c`, `/proc/arp`): drivers call
-`arp_input` on RX and `arp_resolve` per TX packet (on-subnet dst
+`arp_input` on RX and `arp_resolve_hold` per TX packet, which keeps a packet until the
+answer comes (on-subnet dst
 directly, off-subnet via the gateway).  `I_SRDTMO` is a
 kappara-local stream-head read timeout standing in for poll(2).
 
@@ -1015,9 +1024,9 @@ M_PROTO{IP_T_BIND_REQ, proto=17, key=local_port} down to IP.  IP
 records the binding in `ip_uppers[]` (proto=17, key=port).  The
 `key` is the protocol-specific demux discriminator; IP itself does
 not look at the UDP header to extract the port -- it just keeps
-the binding indexed by (proto, key, upper_rq).  Two UDP modules
-trying to bind the same port collide on IP's duplicate-bind check
-and the second gets a NAK.
+the binding indexed by (proto, key, upper_rq).  Nothing stops two programs from binding
+the same port: IP refuses only the same queue binding the same (proto, key) twice, or a
+full table.  Both then receive every datagram.
 
 UDP's wput on `T_UNITDATA_REQ` validates the bind, copies the
 M_DATA payload into a fresh mblk with `IP_HDR_LEN + UDP_HDR_LEN`
@@ -1027,13 +1036,13 @@ M_PROTO{IP_T_SEND_REQ, proto=17, dst_ip}, and `putnext`s down to
 IP.  IP prepends the IP header in the further-reserved headroom
 and routes via netmask.
 
-UDP's rput receives demuxed M_DATA from IP (via cross-stream
+UDP's rput receives demuxed M_PROTO{IP_T_UNITDATA_IND}+M_DATA from IP (via cross-stream
 `put`), parses the UDP header, **filters by dst_port** matching
 `local_port`, strips the UDP header, and wraps the body in
 M_PROTO{T_UNITDATA_IND, src_ip, src_port} for `putnext` UP to the
 stream head.  The filter is here (not at IP demux) because IP
 multicasts to all proto=17 bindings regardless of key -- key is
-only consulted for the duplicate-bind check at bind time.  Real
+only kept so that the same queue does not bind twice.  Real
 SVR4 IP does the same; UDP filtering at the transport is correct
 encapsulation.
 
@@ -1077,9 +1086,9 @@ so the peer throttles when the user is slow draining the stream
 head's read queue.  `T_DATA_IND` is now delivered upward BEFORE the
 ACK goes out so the advertised window already reflects the
 just-queued bytes (otherwise the peer reads a stale, too-large
-window).  Inbound segments update `s->snd_wnd` from the wire; the
-write-side cap in `handle_data_req` is `min(TCP_SND_BUF_MAX,
-snd_wnd)`.  `/proc/tcp` shows both as `swnd=N rwnd=M`.
+window).  Inbound segments update `s->snd_wnd` from the wire; `handle_data_req` takes
+data up to `TCP_SND_BUF_MAX`; `snd_wnd` and `cwnd` limit in `tcp_try_send_pending` how
+much of it is on the way at once.  `/proc/tcp` shows both as `swnd=N rwnd=M`.
 
 A program that sends faster than the network takes it waits in
 `putmsg`, as in SVR4: `tcp_flow` sets `QFULL` on TCP's write queue when
@@ -1095,8 +1104,8 @@ the last of them.
 because `kmalloc` has nothing above 2 KB: one chain below an M_PROTO, a
 message for each block without one.
 
-T1i state machine completion -- the RFC 793 close graph is now
-fully wired:
+T1i state machine completion -- the RFC 793 close graph is there except for the way out
+of CLOSING:
 
 ```
    ESTABLISHED ---(user T_ORDREL_REQ; send FIN)--> FIN_WAIT_1
@@ -1120,13 +1129,15 @@ fully wired:
 
 CLOSING is the simultaneous-close midpoint -- our FIN crossed the
 peer's FIN in flight; we move there from FIN_WAIT_1 when a peer FIN
-arrives before the ACK for our own FIN.  When the trailing ACK
-finally lands, we transition to TIME_WAIT.
+arrives before the ACK for our own FIN.  The way from there to TIME_WAIT does not work
+yet: `tcp_input_segment` has no case for CLOSING, so the last ACK is ignored.  The FIN
+is repeated 5 times and the connection then ends with a timeout.
 
 TIME_WAIT is the 2*MSL sweep -- the active closer absorbs any
 retransmitted FIN from the peer (in case our final ACK was lost) and
-holds the 5-tuple out of reuse so stray late packets can't fool a
-new connection.  2*MSL is `TCP_TIME_WAIT_TICKS` (1 s, since
+holds the 5-tuple so stray late packets find it.  It lasts only while the program keeps
+the file open, because `close` frees the TCB at once, and `bind` does not look for
+connections in TIME_WAIT.  2*MSL is `TCP_TIME_WAIT_TICKS` (1 s, since
 everything is local; bump for non-loopback peers).  The retransmit
 kthread drives the clock: at each tick it checks every TCB with
 `state == TIME_WAIT` and flips to CLOSED on expiry.  TIME_WAIT also
@@ -1223,10 +1234,11 @@ T1l MSS option negotiation (RFC 793 + RFC 1122).  Before this MSS
 was hardcoded to 536, so segmentation ignored the actual link
 capacity (lo0 carries 1500-byte frames; SLIP carries 296).  Now
 every outbound SYN/SYN-ACK carries the standard 4-byte MSS option
-(`kind=2, len=4, mss_hi, mss_lo`); the advertised value is
-`netif_route(remote_ip)->mtu - IP_HDR_LEN - TCP_HDR_LEN_MIN`.
+(`kind=2, len=4, mss_hi, mss_lo`); the advertised value is `netif_route(remote_ip)->mtu
+- IP_HDR_LEN - TCP_HDR_LEN_MIN`.  For an address beyond the router `netif_route` finds
+nothing, and the value is 536.
 
-On the receive side `tcp_parse_mss` walks the TLV stream between
+On the receive side `tcp_parse_syn_options` walks the TLV stream between
 the fixed header and the data, looking for kind=2.  Unknown
 options are skipped via their length byte; END/NOP are handled
 inline.
@@ -1286,6 +1298,12 @@ bind -- IP multicasts every TCP segment to all bound uppers, the
 listener's tcp_input fan-out catches non-SYN segments destined for a
 child by 4-tuple match (`tcp_find_child`) and redirects.
 
+A peer without an answer sends its SYN again, and that is still one connection: the
+listener ignores a SYN from a peer that is in the ring or has a child already.  An RST
+takes a peer out of the ring, and ends a child in SYN_RECEIVED.  Without this, those who
+waited left connections behind that did not exist, and `telnetd` waited ten seconds for
+each of them.
+
 Backlog overflow drops the SYN silently; the peer's SYN_SENT will
 retransmit until either room frees up or the peer gives up.  Backlog
 depth surfaces in `/proc/tcp` as `backlog=N` for any LISTEN row whose
@@ -1297,8 +1315,7 @@ back into IP demux on the calling thread's stack, which re-enters
 `tcp_rq_putp` with the response before the calling function has
 returned.  If the state hasn't been updated by then, the recursive
 callback sees stale state and drops the response.  Same shape ICMP
-already had to work around in N2c (icmp_arm_waiter before
-icmp_send_echo).
+already had to work around in N2c (`icmp_wq_putp` sets `ping_armed` before it sends).
 
 (Major 15 was a leaf-driver `/dev/lo0` for raw-IP user injection.
 Removed in N2b; the role belongs to a future `/dev/ip` once we
@@ -1343,7 +1360,8 @@ Inbound filtering belongs at a different hook point (a future
 and is the regression test that proves: a third-party STREAMS
 module written long after the stack was built can slot in at
 runtime, observe and modify outbound traffic, expose its own
-control protocol via M_PROTO, and unwind cleanly via I_POP.  That
+control protocol via M_PROTO, and be taken out via I_POP (which does not call the
+module's `qi_qclose` yet, so its own memory is lost).  That
 property is what justifies the per-packet putnext cost.
 
 ### SLIP (not built)
@@ -1360,6 +1378,9 @@ and passes it in.
 
 ### Not yet
 
+- TCP as receiver: data that comes out of order is dropped without an ACK, and repeated
+  data is not
+  acknowledged again.  The other side has to wait for its timer.  ADR-0010 proposes the fix.
 - Inbound filter hook (would mirror outbound for the symmetric shape Solaris
   IPFilter has).
 - Interrupt-driven serial input: `uart_rx` looks at the PL011 once per tick.
@@ -1468,8 +1489,10 @@ its own `sigaction()` if it wants the same semantics.
 ### EL0 faults and SIGSEGV
 
 A synchronous fault from EL0 (NULL deref, unmapped access, etc.) never
-panics the kernel; it becomes a SIGSEGV for that thread.  (A fault from
-EL1 is a kernel bug and does panic.)  `trap_dispatch` checks
+panics the kernel; it becomes a SIGSEGV for that thread.  (A fault in the kernel does
+panic, and a program can cause one: `user_ptr_ok` checks only the address range, not
+whether the page is mapped, and `putmsg`, `getmsg` and Linux `writev` check nothing.
+ADR-0008 proposes the fix.)  `trap_dispatch` checks
 whether the thread installed a SIGSEGV handler and, if so, sets
 `SA_RESETHAND` on the action, marks SIGSEGV pending, and falls
 through into `check_signals(tf)`.  The handler runs exactly once
@@ -1500,8 +1523,8 @@ waiters under the same `sq_lock`, so the check-then-sleep window is
 closed: a waiter either sees the new state under its `sq_lock`
 acquire or it sleeps and is woken under the exiter's `sq_lock`.
 
-The status comes from a table of the last 64 exits, so it survives the
-thread; a tid that never existed gives 0.
+The status comes from a table with 64 places (`tid % 64`), so it survives the thread
+until thread tid+64 ends; a tid that never existed gives 0.
 
 This isn't a real `waitpid` -- no parent-child tracking, no `WNOHANG` flag.  It's a `pthread_join`-shaped building
 block to be used by the eventual proper `waitpid`.
@@ -1521,6 +1544,13 @@ shells with line editing do.  When `ICANON` goes off, a line that was begun is
 sent up as it is, so typing ahead loses nothing.  Programs use
 `tcgetattr` and `tcsetattr` from `<termios.h>`.
 
+One flag belongs to the driver: `EXTPROC`, as in BSD, says that the other side edits
+and shows the line itself.  `nc` on a laptop does: its terminal sends whole lines, with a
+bare LF, and has shown them.  `telnetd` tells `ldterm` with an `M_CTL` message
+(`tty_remote_extproc`), much as SVR4's ldterm learns it with `MC_NO_CANON`.  Then neither
+`ldterm` nor the shell echoes.  A telnet client answers our options and sends each key, so
+it gets the echo from here.
+
 `kthread_signal` does the work: it sets the pending bit and, if the
 target is `KT_BLOCKED`, surgically extracts it from the wait queue
 and marks it READY.  The blocked `stream_read` returns -1 (EINTR
@@ -1537,12 +1567,8 @@ Current limitations (worth flagging):
 
 - Sessions and process groups exist (`setsid`, `setpgid`, `tcsetpgrp`), but
   the shell doesn't use them: there is no job control (`Ctrl-Z`, `bg`/`fg`).
-- vi / ked / kc share the SIGINT handler with the shell (they live
-  in the same address space and same kthread).  Ctrl-C while editing
-  will print "^C" over the editor's display.  Workaround: don't
-  press Ctrl-C inside an editor; use the editor's own quit command.
-  Proper fix is to save/restore SIGINT disposition around each
-  editor invocation -- a small follow-up.
+- vi, ked and kc live in the shell's address space.  They ignore SIGINT while they run
+  and put the shell's handler back at the end, so Ctrl-C does nothing in an editor.
 
 ### Trap-exit IRQ masking (a sharp edge worth knowing)
 
@@ -1567,10 +1593,11 @@ kernel address.  The symptom is an `ec=0x20` instruction abort
 with `ELR == FAR == trap_tail+0xc`, killing the user thread with
 SIGSEGV after a stress run of edit-and-save loops.
 
-The SVC handler intentionally runs preemptible (`msr daifclr, #2`
+The SVC handler runs with IRQs on, though no other thread is switched in (`msr daifclr, #2`
 inside `trap_dispatch`), so the path back into the epilogue
-arrives with IRQs unmasked — the explicit mask in the epilogue is
-the only thing that closes the race.
+would arrive with IRQs unmasked.  `trap_dispatch` masks them before
+`sched_leave_kernel`, and the mask in the epilogue is a second safeguard.  In
+`aarch64_enter_userspace` it is the only one.
 
 ## kallsyms + backtrace
 
@@ -1598,7 +1625,7 @@ non-excluded C function entry/exit becomes one event:
 { ts = CNTPCT_EL0,  fn,  caller,  cpu_id|kind }
 ```
 
-`ftrace_init()` runs as the very first line of `kmain` so events
+`ftrace_init()` runs in `kmain` right after `uart_init` and `trap_init` so events
 are captured from before `mmu_init` / `pmm_init`.  The hooks only
 touch BSS (zeroed by `boot.S`) plus `CNTPCT_EL0` / `MPIDR_EL1`
 system registers — no MMU, no pmm, no locks.  Each CPU writes only
@@ -1674,9 +1701,9 @@ classes ship today:
   SYS peer at the same priority and starves TS-class user threads
   forever -- the dispatch queue always has a pri-60 entry available
   so the pri-30 user-init shells never get scheduled.  This was the
-  canonical "telnet-shell never responds" bug.  Pollers
-  (`tcp_rtx`, `uart_rx`) now sleep on
-  `sched_tick_wq` -- a broadcast wait queue woken once per
+  canonical "telnet-shell never responds" bug.  Pollers (`tcp_rtx`, `uart_rx`, telnetd;
+  not yet `ena_rx`) now sleep on `sched_tick_wq` -- a broadcast wait queue woken once
+  per
   `sched_tick` (100 Hz).  They run at most once per tick when
   there's work to do, leaving the rest of the tick for TS threads.
 
@@ -1689,8 +1716,8 @@ classes ship today:
   quantum -- I/O-bound threads stay at high priority, CPU-bound
   threads drift downward.
 
-`sys_execve` / `sys_spawn` flip the new thread to `SCLASS_TS`
-right after `kthread_create` and before the wake path picks it up,
+`sys_execve` and `sys_fork` make the new thread `SCLASS_TS` before it is queued,
+`sys_spawn` right after,
 so user processes pick up the aging behaviour automatically.
 `kthread_setclass(t, cid)` is the public entry point.
 
@@ -1721,7 +1748,9 @@ until WFI.
 - **Instructions.**  New code is made visible with `ic ialluis`.
 - **Ticks do not.**  Clocks, STREAMS service procedures, TCP timers and the
   threads that wait for a tick are work of the master; elsewhere the tick only
-  counts the time of the running program.  Devices interrupt the master.
+  counts the time of the running program.  The virtual network card, the model device
+  and the virtio console interrupt the master.  ENA is polled, virtio-blk and NVMe are
+  waited for in a loop, and the serial port is looked at once a tick.
 
 `cmd/test cpus` checks all of this from user mode: threads that calculate while
 they move between CPUs, two that take turns without the kernel, a page
@@ -1769,8 +1798,7 @@ enable).
 
 **Init sequence** (`gic_dist_init()` then per-CPU `gic_cpu_init()`):
 1. Set base addresses (ACPI or platform constant); map MMIO with
-   `mmu_map_device_1gb` if address falls outside the pre-wired periph
-   Device range (`PLAT_PERIPH_BASE..PLAT_PERIPH_END`).
+   `mmu_map_device_1gb` if the address is 0x80000000 or higher.
 2. Disable all SPI enables (GICD_ICENABLER) and assign Group 1 NS
    (GICD_IGROUPR); set priorities to 0xa0.
 3. Write `GICD_CTLR = ARE_NS | ENGRP1_NS`.
@@ -1813,11 +1841,11 @@ WFI, and the idle loop looks.
 
 ### UART kprintf lock
 
-`uts/os/core/printk.c` holds `kprintf_lock` (IRQ-save spinlock) for the
-duration of one `kprintf` call.  Without it, every CPU writes to
+`uts/os/core/printk.c` holds the UART lock (`uart_acquire`, IRQs off) for the duration
+of one `kprintf` call.  Without it, every CPU writes to
 `uart_putc` concurrently and bytes from different lines interleave.
-`kpanic` deliberately bypasses the lock and writes via `uart_puts`
-directly: another CPU may have crashed while holding the lock, and
+`kpanic` deliberately bypasses the lock and writes via `uart_puts_panic`: another CPU
+may have crashed while holding the lock, and
 the panic message must get out.
 
 ### What's still missing

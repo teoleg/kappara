@@ -7,7 +7,7 @@ description: Run the kappara QEMU + nc-over-telnet rig and report what happened.
 
 Companion to the `/test` skill, which drives the serial console; this
 one exercises the virtio-net + TCP + telnetd path end-to-end.  The
-shell lives on `/dev/tty4` reached via host port 2323
+shells live on `/dev/tty4` to `tty7`, reached via host port 2323
 (`hostfwd=tcp::2323-:23`).
 
 ## Inputs
@@ -69,11 +69,11 @@ Args are zero or more shell commands sent over the telnet session.
 - The kernel splash + boot trace go to `/tmp/qemu_telnet.log`,
   NOT stdout, because nc is using stdio.  Always include relevant
   tail of the log in the report when something goes wrong.
-- Single client at a time — the kernel telnetd is single-shot
-  between accepts.  Don't run two `test-telnet` invocations in
+- `make smoke-telnet` checks echo, several sessions and lost clients.
+- Four clients at a time, on tty4 to tty7.  Don't run two `test-telnet` invocations in
   parallel against the same image.
-- The kernel side sees telnet input as keystrokes; commands need
-  `\r` not `\n`.  ldterm converts `\r` → `\n` via ICRNL on the
+- The kernel side sees telnet input as keystrokes; commands
+  may end with `\r` or, as `nc` sends them, `\n`.  ldterm converts `\r` → `\n` via ICRNL on the
   way to the shell.
 - If you only want to inspect kernel boot/init traces and don't
   care about telnet, use `/test` instead — that path

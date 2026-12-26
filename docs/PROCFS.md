@@ -1,6 +1,7 @@
 # procfs and /dev — introspection
 
-Everything in `/proc` and `/dev` is a **STREAMS character device**.
+Everything in `/proc`, and everything in `/dev` except the disks, is a **STREAMS
+character device**.
 There is no "procfs" filesystem in the Linux sense — each entry is a
 chrdev whose driver's `qi_qopen` formats a snapshot into the read
 queue.  `cat /proc/ps` works because the qopen primes the queue with
@@ -9,7 +10,7 @@ text and the snapshot is followed by an `M_HANGUP` so the next
 
 The same pattern powers `/dev/klog`: opening it replays the boot log.
 
-Each `/proc` entry opens with a plain-language `# ` preamble
+Each `/proc` entry except `/proc/ftrace` opens with a plain-language `# ` preamble
 explaining, for a reader new to computer internals, what the file
 represents.  The commands that read `/proc` -- `cat`, `ps`,
 `netstat`, `ifconfig`, `mount` -- take a `-` flag that strips the
@@ -30,7 +31,7 @@ Other names people use for them go to `man/proc-words`.
 | `/dev/console` | 3     | UART TX + RX through the stream head          |
 | `/dev/klog`    | 4     | Kernel log buffer (replay on open)            |
 | `/dev/fbcon`   | 7     | Text on a framebuffer.  Nothing behind it on `virt`, which has none; reading it hangs |
-| `/dev/tty0`..`tty4` | 14 | Virtual consoles; `Ctrl-X 0`..`3` switches, tty4 belongs to telnet |
+| `/dev/tty0`..`tty7` | 14 | Virtual consoles; `Ctrl-X 0`..`3` switches, tty4 to tty7 belong to telnet |
 | `/dev/icmp`    | 16    | Ping requests (`cmd/ping`)                    |
 | `/dev/udp`     | 18    | UDP endpoint; also takes the `SIOCSIF*` ioctls |
 | `/dev/tcp`     | 19    | TCP endpoint                                  |
@@ -52,6 +53,9 @@ chr   30, 19 tcp
 chr   30, 18 udp
 chr   30, 16 icmp
 chr   14,  4 tty4
+chr   14,  5 tty5
+chr   14,  6 tty6
+chr   14,  7 tty7
 ...
 chr   14,  0 tty0
 chr    7,  0 fbcon
@@ -90,7 +94,7 @@ kappara:/# cat - /proc/ps
 ```
 
 Columns:
-- **TID** — thread id, monotonic
+- **TID** — thread id, never used twice; only those below 256 are listed
 - **STATE** — `READY`/`RUN`/`BLOCK`/`DEAD` (= KT_* enum)
 - **TIME** — seconds of CPU time so far, in user mode and in the kernel.  Not shown for idle threads
 - **PRI** — dispatch priority.  Higher = picked first.  Idle threads
@@ -120,9 +124,11 @@ slab_objs_free:       335
 slab_bytes_tot:     84256
 ```
 
-- `ram_total_KiB` — all memory of the machine, from the device tree
+- `ram_total_KiB` — all memory of the machine, from the device tree (started by UEFI it
+  always says 256 MB)
 - `model_KiB` — the big model, which all programs share; 0 without one
-- `pmm_free_*` — the page-frame freelist (kfree/pmm_free return here)
+- `pmm_free_*` — free pages (`pmm_free` returns them here; `kfree` gives an object back
+  to its cache, and the cache keeps the page)
 - `slab_*` — totals across all `kmalloc` size caches
 
 ### /proc/slabinfo
@@ -457,8 +463,9 @@ unknown types print as `?`.  Empty when booted via `-kernel`.
 
 `ACPIReclaim` is where the firmware-installed static tables live
 (RSDP / XSDT / MADT / ...); the kernel must NOT hand those pages
-to the PMM until acpi_init has finished walking them.  Today the
-PMM starts above `__kernel_end` so the question doesn't arise;
+to the PMM until acpi_init has finished walking them.  The PMM takes everything from
+`__kernel_end` to the end of memory, these pages included.  That works because `kmain`
+calls `acpi_init`, which copies what it needs, before `pmm_init`;
 when stage D consumes the EFI memory map directly it'll filter
 this type explicitly.
 

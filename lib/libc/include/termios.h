@@ -17,6 +17,7 @@
 #define ECHO	0x0008		/* show what is typed */
 #define ECHOE	0x0010
 #define ECHOK	0x0020
+#define EXTPROC	0x10000		/* the other side of the line shows and edits it (read only) */
 
 struct termios {
 	unsigned int c_iflag, c_oflag, c_cflag, c_lflag;

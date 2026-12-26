@@ -80,16 +80,42 @@ static long uparse_long(const char *s)
 
 /* -------- shell state -------- */
 
-static int  fd_console = -1;
-static int  fd_user    = -1;
-static char cwd[128]   = "/";
+static int  fd_console = -1;	/* the same number in every shell */
 
 #define LINE_MAX	128
 #define TOK_MAX		32	/* as many as execve takes */
 #define HIST_MAX	8	/* recent command lines kept for arrow-up */
 
-static char hist[HIST_MAX][LINE_MAX];
-static int  hist_count;	/* 0..HIST_MAX -- how many slots are filled */
+/* All shells run in one address space, so what belongs to one of them is here.
+ * A shell finds its own by its stack: the kernel puts them 64 KB apart, from the
+ * top of init's memory down (user_spawn in uts/os/user/user.c).  The editors'
+ * buffers are not here: vi, ked and kc are for one shell at a time. */
+#define SHELLS		32	/* the stacks that fit into 2 MB, workers too */
+#define STACKS_TOP	0x10200000UL
+#define STACK_EACH	0x10000UL
+
+static struct shell {
+	char cwd[128];
+	int  fd_user;
+	char hist[HIST_MAX][LINE_MAX];
+	int  hist_count;	/* 0..HIST_MAX -- how many slots are filled */
+	volatile int  sigint_pending;
+	volatile long sigint_child_tid;	/* see sigint_handler */
+} shells[SHELLS];
+
+static struct shell *me(void)
+{
+	unsigned long sp;
+	__asm__ volatile ("mov %0, sp" : "=r"(sp));
+	return &shells[(STACKS_TOP - sp) / STACK_EACH % SHELLS];
+}
+
+#define cwd			(me()->cwd)
+#define fd_user			(me()->fd_user)
+#define hist			(me()->hist)
+#define hist_count		(me()->hist_count)
+#define sigint_pending		(me()->sigint_pending)
+#define sigint_child_tid	(me()->sigint_child_tid)
 
 /* Combine cwd + arg into out so commands accept relative paths.
  * Absolute paths (start with '/') pass through. */
@@ -194,6 +220,15 @@ static int read_one(void)
 	return (unsigned char)c;
 }
 
+/* Whether what is typed has to be shown here.  Not with nc on another computer:
+ * its terminal has shown the line already, and telnetd sets EXTPROC. */
+static int must_echo(void)
+{
+	struct termios t;
+	return sys_ioctl(fd_console, TCGETA, (long)(unsigned long)&t) < 0
+	       || !(t.c_lflag & EXTPROC);
+}
+
 /* Push line onto the history ring (hist[0] = most recent).  No-op on
  * empty input or exact duplicate of the previous entry. */
 static void history_add(const char *line)
@@ -243,14 +278,11 @@ static void replace_line(char *buf, size_t *i_inout, const char *new_line)
  * partial input, and re-prompts -- so the shell feels like bash:
  * type "ec" Ctrl-C, line gone, fresh prompt.
  */
-static volatile int sigint_pending;
-
 /* tid of the child currently sitting in sys_wait below us; 0 when
  * the shell is just at its prompt.  Tracked so the SIGINT handler
  * can forward the interrupt -- ldterm signals the foreground tty
  * reader (the shell), but our running command (e.g. a hung `host`
  * waiting on a UDP reply) needs to die too. */
-static volatile long sigint_child_tid;
 
 __attribute__((used))
 static void sigint_handler(int sig)
@@ -295,6 +327,7 @@ static void read_line(char *buf, size_t cap)
 	int hist_pos = -1;	/* -1 = currently editing a fresh line */
 	int in_esc = 0;
 	int in_csi = 0;
+	int echo = 1;
 
 	for (;;) {
 		if (sigint_pending) {
@@ -305,6 +338,7 @@ static void read_line(char *buf, size_t cap)
 		}
 		int c = read_one();
 		if (c < 0) { sys_yield(); continue; }
+		if (i == 0) echo = must_echo();
 
 		if (in_csi) {
 			in_csi = 0;
@@ -332,16 +366,16 @@ static void read_line(char *buf, size_t cap)
 		if (c == 0x1B) { in_esc = 1; continue; }
 
 		if (c == '\r' || c == '\n') {
-			cwrite("\r\n");
+			if (echo) cwrite("\r\n");
 			break;
 		}
 		if (c == 0x08 || c == 0x7F) {
-			if (i > 0) { i--; cwrite("\b \b"); }
+			if (i > 0) { i--; if (echo) cwrite("\b \b"); }
 			continue;
 		}
 		if (i + 1 < cap) {
 			buf[i++] = (char)c;
-			cputc((char)c);
+			if (echo) cputc((char)c);
 		}
 	}
 	buf[i] = '\0';
@@ -382,7 +416,7 @@ static void cmd_help(void)
 	/* Split into multiple writes: a single cwrite of the whole text
 	 * exceeds allocb's 2 KB kmalloc cap and prints nothing. */
 	cwrite(
-	"shell builtins:\r\n"
+	"commands:\r\n"
 	"  help                   this text\r\n"
 	"  pid                    sys_getpid\r\n"
 	"  pwd / cd [path]        show / change current directory\r\n"
@@ -412,7 +446,7 @@ static void cmd_help(void)
 	"  netstat                socket / connection summary\r\n"
 	"  tcpconnect <ip> <port> raw TCP client via /dev/tcp\r\n"
 	"  dhcpagent [if]         userland DHCP over /dev/eth0 (runs at boot)\r\n"
-	"  daemons: telnetd :23 -> shell on tty4, ftpd :21 -> /home\r\n"
+	"  daemons: telnetd :23 -> shells on tty4..7, ftpd :21 -> /home\r\n"
 	"  modeld [port]          serve the big language model over HTTP\r\n"
 	"\r\n"
 	"introspection under /proc (cat any of them):\r\n"
@@ -437,7 +471,7 @@ static void cmd_pid(void)
 	cwrite("\r\n");
 }
 
-/* cmd_ls and cmd_ll moved to standalone /usr/bin/ls and (TODO)
+/* cmd_ls and cmd_ll moved to standalone /usr/bin/ls and
  * /usr/bin/ll.  The shell dispatcher's default branch executes
  * them via execve once they're not matched by a builtin name. */
 
@@ -729,17 +763,19 @@ static struct {
 static void simple_read_line(char *buf, size_t cap)
 {
 	size_t i = 0;
+	int echo = 1;
 	for (;;) {
 		int c = read_one();
 		if (c < 0) { sys_yield(); continue; }
-		if (c == '\r' || c == '\n') { cwrite("\r\n"); break; }
+		if (i == 0) echo = must_echo();
+		if (c == '\r' || c == '\n') { if (echo) cwrite("\r\n"); break; }
 		if (c == 0x08 || c == 0x7F) {
-			if (i > 0) { i--; cwrite("\b \b"); }
+			if (i > 0) { i--; if (echo) cwrite("\b \b"); }
 			continue;
 		}
 		if (i + 1 < cap) {
 			buf[i++] = (char)c;
-			cputc((char)c);
+			if (echo) cputc((char)c);
 		}
 	}
 	buf[i] = '\0';
@@ -1750,6 +1786,9 @@ static void dispatch(char *line)
 __attribute__((noreturn, section(".text._start")))
 void _start(long my_tty)
 {
+	cwd[0]  = '/';
+	fd_user = -1;
+
 	/* my_tty came from the kernel via aarch64_enter_userspace's
 	 * 3rd arg (lands in user x0).  Each shell binds to its own
 	 * /dev/tty<my_tty>; only the active tty's bytes are routed by
@@ -1808,9 +1847,9 @@ void _start(long my_tty)
 	sys_open(tty_path, 0);		/* fd 2 = stderr */
 
 	/*
-	 * Catch Ctrl-C.  The console driver intercepts byte 0x03,
-	 * SIGINTs whichever thread is currently parked on its read
-	 * wait queue (that's us, blocked in sys_read).  Without a
+	 * Catch Ctrl-C.  The kernel thread uart_rx intercepts byte
+	 * 0x03 and SIGINTs the foreground process group of the terminal
+	 * (that's us at the prompt).  Without a
 	 * handler installed here, SIGINT's default action is to
 	 * terminate -- which would kill the shell on the first ^C.
 	 */
