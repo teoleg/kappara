@@ -667,11 +667,12 @@ static void value(const char *name, int len, char *out, size_t size)
 		}
 		if (!n) snprintf(out, size, "none");
 	} else if (IS("drivers")) {
-		/* The registry comes first in the file, one name per line. */
+		/* The registry comes first in the file, one name per line.  The heading
+		 * of the next list ends it. */
 		int n = 0;
 		for (const char *l = read_proc("/proc/streams"); (l = next_line(l)); ) {
-			if (!strncmp(l, "open streams", 12)) break;
 			if (*l == ' ') n++;
+			else if (n) break;
 		}
 		snprintf(out, size, "%d", n);
 	} else if (IS("cores")) {

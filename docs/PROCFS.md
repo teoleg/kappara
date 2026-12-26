@@ -181,9 +181,19 @@ the totals climb.
 
 ### /proc/streams
 
-Two sections.  First the static registry (anything `streams_register`'d
-at boot); second the **live** stdata list, one row per open stream,
-showing refcount + the module name walk from the stream head down.
+Four sections.  First the static registry (anything `streams_register`'d
+at boot): the names that `push` knows.  Then the two tables by number,
+`cdevsw` and `bdevsw`, three drivers to a line.  Last the **live** stdata
+list, one row per open stream, showing refcount + the module name walk
+from the stream head down.
+
+The tables by number say what the first number of a file in `/dev` or
+`/proc` means, which `ll` shows.  Number 30 is the clone driver: a clone
+node has the real driver as its second number, so `chr 30, 19 tcp` is
+the driver 19, `tcp`, opened anew each time.  The two tables come
+from Research Unix and the clone driver from the STREAMS of System V
+Release 3; Digital UNIX printed such a table with `strsetup -c`, and
+Solaris keeps it in `/etc/name_to_major`.
 
 ```
 kappara:/# cat /proc/streams
@@ -196,6 +206,17 @@ registered modules/drivers:
   ldterm
   ...
   loop
+
+drivers by number:
+   1 loop          2 null          3 console
+   4 klog          5 upper         6 delay
+   ...
+  17 proc-netif   18 udp          19 tcp
+   ...
+  30 clone        31 model        32 proc-tellme
+
+disk drivers by number:
+   1 ram           3 ramdisk
 
 open streams:
   console    refs= 1  stack: strhead -> console

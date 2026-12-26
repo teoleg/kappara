@@ -323,7 +323,7 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `/proc/ps`        | Threads: tid, state, priority, sched class, name               |
 | `/proc/meminfo`   | pmm free pages + slab totals                                   |
 | `/proc/slabinfo`  | Per-size-cache: name, obj_size, free / total                   |
-| `/proc/streams`   | Registered STREAMS modules and drivers                         |
+| `/proc/streams`   | STREAMS modules by name, drivers by number, open streams       |
 | `/proc/ftrace`    | Ring dump (read); `on`/`off`/`reset` (write)                   |
 | `/proc/cpuload`   | Per CPU: busy or idle, queue length, current thread            |
 | `/proc/mounts`    | Mounted disks: device, mountpoint, type                        |

@@ -1,7 +1,8 @@
 drivers - drivers and STREAMS modules
 
 $drivers stream drivers and modules are known by name, and cat /proc/streams lists them.
-Others, such as those behind the files in /proc, are not in that list.
+After them it lists all drivers by their number, among them clone, the language model and
+those behind the files in /proc, and then the disk drivers.
 
 There are drivers for the serial line, the timer, the interrupt controller (GIC), the
 virtual network card, the virtual disk, the language model of the phone app, and the
@@ -12,7 +13,8 @@ How it works
 
 A driver registers itself with a number, the major number, in a table (cdevsw). A file
 in /dev has the same number. When each open makes a new stream, as with /dev/tcp, it has
-the number of the driver clone, and the real one as its second number. When a program
+the number of the driver clone, which is 30, and the real one as its second number: ll /dev
+shows 30, 19 for /dev/tcp, and cat /proc/streams says that 19 is tcp. When a program
 opens it, the kernel looks up the driver in the table and builds a stream with the
 driver at its lower end. For disks there is a second table (bdevsw), and the buffer
 cache asks the driver for blocks.

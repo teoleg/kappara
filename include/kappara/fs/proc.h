@@ -14,7 +14,7 @@
  *   /proc/meminfo    pmm + total slab bytes (vmstat-ish summary)
  *   /proc/slabinfo   one line per size-cache: name, obj_size,
  *                    free / total objects
- *   /proc/streams    one line per registered STREAMS module/driver
+ *   /proc/streams    the registered STREAMS modules, the drivers by number, the open streams
  *   /proc/cpuload    per-CPU load + idle ratio (smp-aware)
  *   /proc/ftrace     ftrace ring dump (read) + on/off/reset (write)
  *   /proc/netif      registered interfaces + IP/netmask

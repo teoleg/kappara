@@ -49,6 +49,7 @@
 #include "kappara/io/stream_head.h"
 #include "kappara/io/streams.h"
 #include "kappara/core/string.h"
+#include "kappara/fs/bdevsw.h"
 #include "kappara/fs/blkdev.h"
 #include "kappara/fs/vfs.h"
 
@@ -317,6 +318,37 @@ static void stream_one_registered(const char *name, struct streamtab *st,
 	pb_putc(&stream_pb, '\n');
 }
 
+/* The tables by number, cdevsw and bdevsw of Research Unix, three drivers to a line.  They say what the first number of a file in /dev means, which
+ * `ll` shows.  Digital UNIX printed such a table with `strsetup -c`; Solaris keeps it in
+ * /etc/name_to_major.  Only the first CPU runs this, so the place in the line can be
+ * static. */
+static int stream_col, stream_pad;
+
+static void stream_numbers_end(void)
+{
+	if (stream_col) pb_putc(&stream_pb, '\n');
+	stream_col = 0;
+}
+
+static void stream_one_number(unsigned major, const char *name)
+{
+	if (!stream_col) pb_str(&stream_pb, "  ");
+	else while (stream_pad-- > 0) pb_putc(&stream_pb, ' ');
+	pb_pad_dec(&stream_pb, major, 2);
+	pb_putc(&stream_pb, ' ');
+	pb_str(&stream_pb, name);
+	stream_pad = 13 - (int)kstrlen(name);
+	if (stream_pad < 1) stream_pad = 1;
+	if (++stream_col == 3) stream_numbers_end();
+}
+
+static int stream_one_disk(unsigned major, struct bdev_entry *e, void *arg)
+{
+	(void)arg;
+	stream_one_number(major, e->name);
+	return 0;
+}
+
 /* A lower stream I_LINKed under a multiplexor has its driver-side
  * read queue rewired away from its own head and into the mux's
  * driver rq.  Resolve which open stream owns that queue so the
@@ -396,11 +428,25 @@ static int proc_stream_qopen(queue_t *q)
 	    "Every keystroke, network packet, or file byte travels through\n"
 	    "a 'stream': a stack of small processing stages plugged\n"
 	    "together like pipe segments (this is the classic Unix STREAMS\n"
-	    "design).  The first list is the stages available to plug in;\n"
-	    "the second is every stream currently open, shown top (nearest\n"
-	    "the program) to bottom (nearest the device).");
+	    "design).  The first list is the stages available to plug in.\n"
+	    "Then come the drivers by number: a file in /dev or /proc has\n"
+	    "the number of its driver, as ll shows.  Number 30 is the\n"
+	    "driver clone: such a file has the real driver as its second\n"
+	    "number, and every open gets a stream of its own.  The last\n"
+	    "list is every stream currently open, shown top (nearest the\n"
+	    "program) to bottom (nearest the device).");
+	_Static_assert(CDEV_MAJ_CLONE == 30, "the text above says 30");
 	pb_str(&stream_pb, "registered modules/drivers:\n");
 	streams_for_each(stream_one_registered, NULL);
+	pb_str(&stream_pb, "\ndrivers by number:\n");
+	for (unsigned major = 0; major < CDEV_MAX; major++) {
+		struct cdev_entry *e = cdev_lookup(major);
+		if (e) stream_one_number(major, e->name);
+	}
+	stream_numbers_end();
+	pb_str(&stream_pb, "\ndisk drivers by number:\n");
+	bdev_for_each(stream_one_disk, NULL);
+	stream_numbers_end();
 	pb_str(&stream_pb, "\nopen streams:\n");
 	streams_for_each_open(stream_one_open, NULL);
 	pb_flush_to_q(&stream_pb, q);
