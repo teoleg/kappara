@@ -37,7 +37,7 @@ s.sendall(b'GET /v1/models HTTP/1.1\r\n\r\n')
 s.shutdown(socket.SHUT_WR)
 got = b''
 while b := s.recv(4096): got += b
-check('no answer on a half closed connection', b'smollm2' in got)
+check('no answer on a half closed connection', b'gemma-4' in got)
 for what, body, raw, want in [
         ('no prompt', {}, None, 400), ('a token that does not exist', dict(prompt=[99999999]), None, 400),
         ('1100 tokens', dict(prompt=[5] * 1100), None, 400), ('half of a request', None, b'{"prompt": "abc', 400),

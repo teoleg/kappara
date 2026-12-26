@@ -27,7 +27,7 @@
 
 #define ROOM		1024		/* tokens of a prompt and what follows it */
 #define REQUEST_MAX	65536		/* bytes */
-#define MODEL_NAME	"smollm2-1.7b-instruct-4bit"
+#define MODEL_NAME	"gemma-4-e2b-it-4bit"
 
 static int net_get(char *buf, int size);	/* bytes, or 0 at the end */
 static int net_put(const char *s, int len);	/* 0, or -1 when the other side is gone */
@@ -289,19 +289,25 @@ static void read_to(const int *token, int n)
 /* ---- A request ----------------------------------------------------- */
 
 static char request[REQUEST_MAX + 1], prompt_text[REQUEST_MAX + 1];
-static int  prompt[REQUEST_MAX + 1];
+static int  prompt[REQUEST_MAX + 2];
+static int  lead;			/* 1: the first token is ours, not the client's */
 
-/* The prompt at p as tokens.  Returns how many, or -1. */
+/* The prompt at p as tokens.  Returns how many, or -1.  The model learned that every text
+ * starts with <bos>, and without it writes the prompt again and again.  So that token goes
+ * in front when the client did not send it, and the client does not get to see it. */
 static int read_prompt(const char *p)
 {
-	int n = 0;
+	int n = 1;
+	prompt[0] = TOK_BOS;
+	lead = 1;
 	if (*p == '"') {
 		if (js_text(p, prompt_text, sizeof(prompt_text)) < 0) return -1;
-		return big_encode(prompt_text, prompt, 0, REQUEST_MAX);
+		return big_encode(prompt_text, prompt, 1, REQUEST_MAX);
 	}
 	for (p = js_first(p); p; p = js_next(p)) {
 		long t = *p >= '0' && *p <= '9' ? atol(p) : -1;
 		if (t < 0 || t >= (long)big->vocab) return -1;
+		if (n == 1 && t == TOK_BOS) lead = n = 0;
 		prompt[n++] = (int)t;
 	}
 	return n;
@@ -334,7 +340,7 @@ static void complete(int index, int n, int most, const char *stop, int scores, i
 		int t = best[total - 1];
 		int bytes = (int)(big_text_at[t + 1] - big_text_at[t]);
 		/* A benchmark that wants scores counts on the tokens it asked for. */
-		if (!scores && (t == TOK_END || t == 0)) { cut = len; break; }
+		if (!scores && big_ends(t)) { cut = len; break; }
 		if (len + bytes >= (int)sizeof(wrote)) break;
 		prompt[total++] = t;
 		memcpy(wrote + len, big_text + big_text_at[t], (size_t)bytes);
@@ -348,7 +354,7 @@ static void complete(int index, int n, int most, const char *stop, int scores, i
 	put_number(index);
 	put_plain(",\"text\":\"");
 	if (echo)
-		for (int i = 0; i < n; i++)
+		for (int i = lead; i < n; i++)
 			put_text(big_text + big_text_at[prompt[i]],
 			         (int)(big_text_at[prompt[i] + 1] - big_text_at[prompt[i]]));
 	put_text(wrote, cut >= 0 ? cut : len);
@@ -356,7 +362,7 @@ static void complete(int index, int n, int most, const char *stop, int scores, i
 	if (!scores) {
 		put_plain("null");
 	} else {
-		int from = echo ? 0 : n;
+		int from = echo ? lead : n;
 		put_plain("{\"tokens\":[");
 		for (int i = from; i < total; i++) {
 			if (i > from) put_byte(',');
@@ -397,14 +403,14 @@ static void completions(const char *body)
 	int several = first && (*first == '"' || *first == '[');
 	for (const char *q = several ? first : p; q; q = several ? js_next(q) : 0) {
 		int n = read_prompt(q);
-		if (n < 1 || n > ROOM) {
+		if (n <= lead || n > ROOM) {
 			put_error("400 Bad Request", n > ROOM
 			          ? "the prompt has more than 1024 tokens"
 			          : "I cannot read this prompt");
 			return;
 		}
 		prompts++;
-		tokens += n;
+		tokens += n - lead;
 	}
 	if (!prompts) {
 		put_error("400 Bad Request", "the prompt is empty");

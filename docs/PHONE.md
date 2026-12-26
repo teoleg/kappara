@@ -4,11 +4,15 @@ kappara runs on the phone itself, inside
 [UTM SE](https://apps.apple.com/app/id1564628856), a free App Store app
 that is QEMU for iOS.  No server, no Mac and no jailbreak are involved.
 
+**This version has no language model**: `tellme` finds the texts and shows them as they are.
+The model that writes the answers needs 3 GB of memory in a virtual machine, more than iOS
+gives UTM, so it is in kappara's own app ([`APP.md`](APP.md), ADR-0014), which is also many times
+as fast.
+
 ## Install
 
 `make phone` packs the kernel into `build/kappara.utm.zip`, a complete
-virtual machine with the model that words the answers of `tellme`.  It is a download of about 0.9 GB,
-takes as much space, and uses about 1.1 GB of memory, so the phone should have 6 GB.  Either way of getting it into UTM works:
+virtual machine.  It is a download of 22 MB and uses 256 MB of memory.  Either way of getting it into UTM works:
 
 - **From the link (easiest).**  With UTM SE installed, paste this into
   Safari's address bar and confirm the download in UTM:
@@ -17,8 +21,9 @@ takes as much space, and uses about 1.1 GB of memory, so the phone should have 6
   utm://downloadVM?url=https://github.com/teoleg/kappara/releases/download/phone/kappara.utm.zip
   ```
 
-  CI replaces that file when the number in `models/smollm2/release` changes and the
-  tests pass (the `phone` job in `.github/workflows/build.yml`), not after every push, because of its size.
+  CI replaces that file when the number in `models/gemma4/release` changes and the
+  tests pass (the `phone` job in `.github/workflows/build.yml`), not after every push: the same job
+  makes the model for the app, which takes hours.
 - **From a file.**  Save the zip to the Files app and tap it to unzip; UTM
   cannot open the zip itself.  Then, in UTM, tap `+`, choose "Open..." at the
   bottom under "Existing", and pick the `.utm`.  If that fails, use Files
@@ -75,7 +80,7 @@ to add a page, from the phone.
   (`--enable-tcg-interpreter`) on a PC, the prompt still comes up in about
   a second and `test all` passes 22/22.  Heavy math suffers most.
   What costs time is the number of instructions, not the work each one does,
-  so the model behind `tellme` packs up to 256 multiply-adds into one (SVE).  That is why
+  so the search of `tellme` packs up to 256 multiply-adds into one (SVE).  That is why
   the VM's CPU is `max`, the one with the widest vectors; `cat - /proc/cpuload` shows
   2048 bits.  The VM has 4 CPUs, which run at the same time.  In that same QEMU on a PC an answer takes 1.5 to 3 seconds.
 - **Networking is outbound only.**  The VM gets an address by DHCP and

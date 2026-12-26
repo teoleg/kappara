@@ -4,7 +4,7 @@
  * There is one.  Its files are in the app's folder, which the Files app shows:
  *
  *   home.img         the disk with /home; made here, kappara formats it
- *   smollm2.model    the big model, if it is there
+ *   gemma4.model     the language model, if it is there, and gemma4.model.2, its table
  */
 #import <Foundation/Foundation.h>
 

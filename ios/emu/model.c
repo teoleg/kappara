@@ -5,7 +5,11 @@
  * a request means is in include/kappara/io/model_req.h.
  *
  * Every open /dev/model has a text of its own, but what the model keeps while it reads takes
- * 100 MB, so there is only one of that.  When another text has a turn, that one is read again.
+ * 20 MB, so there is only one of that.  When another text has a turn, that one is read again.
+ *
+ * Only the weights are mapped, 1.2 GB.  What the file has for each of its 262144 tokens,
+ * 1.8 GB more, stays on storage, and a token's part is read when the token comes (ADR-0014).
+ * That may be a second file, since the app gets the model in two parts.
  */
 
 #include <errno.h>
@@ -38,12 +42,25 @@ static int          after_next;		/* the program has just asked what comes next *
 static int          busy;		/* computing right now */
 static double       ended;		/* when it was last */
 static int          last, n_last;	/* those that were read together at the end */
-static float        kept[BIG_BATCH][BIG_DIM_MAX];	/* what big_after() needs of them */
+
+static int          records_fd = -1;	/* what the file has for each token: where, */
+static uint64_t     records_at;		/* and from which byte on */
+static uint8_t     *record;		/* the one that was read last */
+static int          unread;		/* storage did not give one */
+
+static const uint8_t *record_from_storage(int token)
+{
+	const size_t n = big->record;
+	if (pread(records_fd, record, n, (off_t)(records_at + (uint64_t)token * n)) != (ssize_t)n) {
+		memset(record, 0, n);
+		unread = 1;
+	}
+	return record;
+}
 
 static void read_some(int at, int n)
 {
 	big_read(now->token + at, n, at);
-	for (int t = 0; t < n; t++) memcpy(kept[t], big_tok[t].x, big->dim * sizeof(float));
 	last   = at;
 	n_last = n;
 }
@@ -76,29 +93,7 @@ static struct text *text_of(uint32_t id)
 
 static int number_in(int v, int n) { return v >= 0 && v < n; }
 
-/* Take over what the file has read ahead. */
-static int take_ahead(struct text *t, int number)
-{
-	if (!big->ahead || number < 0) return EINVAL;
-	const char *p = (const char *)big + (size_t)big->ahead * 4096;
-	for (int k; (k = *(const int *)p) != 0; number--) {
-		const char *tokens = p + 4;
-		p += (4 * ((size_t)k + 1) + 255) & ~(size_t)255;
-		if (!number) {
-			if (k > MODEL_ROOM) return EINVAL;
-			big_ahead_copy((char *)(uintptr_t)p, k, 0);
-			memcpy(t->token, tokens, 4 * (size_t)k);
-			now    = t;
-			t->n   = known = k;
-			n_last = 0;
-			return 0;
-		}
-		p += big_ahead_bytes(k);
-	}
-	return EINVAL;
-}
-
-static int answer(const struct model_req *r, struct model_ans *a)
+static int answer_one(const struct model_req *r, struct model_ans *a)
 {
 	struct text *t = text_of(r->text);
 	memset(a, 0, sizeof *a);
@@ -120,20 +115,25 @@ static int answer(const struct model_req *r, struct model_ans *a)
 		if (!number_in(r->at, t->n) || !number_in(r->n, (int)big->vocab)) return EINVAL;
 		read_up_to(t, r->at + 1);
 		if (!number_in(r->at - last, n_last)) read_some(r->at, 1);
-		int i = r->at - last;
-		big_n = n_last;
-		memcpy(big_tok[i].x, kept[i], big->dim * sizeof(float));
-		a->best = big_rate(i, r->n, &a->score, &a->wanted);
+		a->best = big_rate(r->at - last, r->n, &a->score, &a->wanted);
 		return 0;
 	}
-	case MODEL_AHEAD:
-		return take_ahead(t, r->n);
 	case MODEL_CLOSE:
 		if (now == t) now = NULL;
 		t->id = 0;
 		return 0;
 	}
 	return EINVAL;
+}
+
+/* What was computed from a token that storage did not give is of no use. */
+static int answer(const struct model_req *r, struct model_ans *a)
+{
+	int error = answer_one(r, a);
+	if (!unread) return error;
+	unread = 0;
+	now    = NULL;
+	return EIO;
 }
 
 static double seconds(void)
@@ -162,7 +162,7 @@ int model_answer(const struct model_req *r, struct model_ans *a)
 	__atomic_store_n(&busy, 0, __ATOMIC_RELEASE);
 	const double took = ended - start;
 	if (!error && r->op == MODEL_READ) speed.tokens += r->n;
-	if (now != before || r->op == MODEL_AHEAD) memset(&spent, 0, sizeof spent);
+	if (now != before) memset(&spent, 0, sizeof spent);
 	if (error || (r->op != MODEL_READ && r->op != MODEL_NEXT)) return error;
 	if (r->op == MODEL_NEXT || (after_next && r->n == 1)) {
 		spent.write_s += took;
@@ -187,37 +187,66 @@ struct model_speed model_speed(void)
 
 static void *helper(void *unused) { big_worker(); return unused; }
 
-/* Map the file and start the helpers.  Returns 0 or -1. */
+/* The file with what the model has for each token: the model's own file when that is whole,
+ * else a second one, NAME.2.  Returns 0 or -1. */
+static int open_records(const char *path, int fd, const struct big_file *f, uint64_t bytes)
+{
+	char second[1024];
+	struct stat st;
+	if (bytes >= f->size) {
+		records_fd = dup(fd);
+		records_at = f->records;
+		return records_fd < 0 ? -1 : 0;
+	}
+	if ((size_t)snprintf(second, sizeof second, "%s.2", path) >= sizeof second) return -1;
+	records_fd = open(second, O_RDONLY);
+	records_at = 0;
+	if (records_fd >= 0 && !fstat(records_fd, &st) && (uint64_t)st.st_size >= f->size - f->records)
+		return 0;
+	if (records_fd >= 0) close(records_fd);
+	return -1;
+}
+
+/* Map the weights and start the helpers.  Returns 0 or -1. */
 int model_open(const char *path)
 {
 	static const struct big_file *here;
+	struct big_file head;
 	struct stat st;
 	memset(texts, 0, sizeof texts);
 	now = NULL;
 	if (here) {
 		machine.rom      = (const uint8_t *)here;
-		machine.rom_size = here->size;
+		machine.rom_size = here->records;
 		return 0;
 	}
 	int fd = open(path, O_RDONLY);
-	if (fd < 0 || fstat(fd, &st) < 0 || st.st_size < 4096) return -1;
-	void *p = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_SHARED, fd, 0);
-	close(fd);
-	if (p == MAP_FAILED) return -1;
-	const struct big_file *f = p;
-	if (memcmp(f->magic, "KAPMODEL", 8) || f->size > (uint64_t)st.st_size) {
+	if (fd < 0) return -1;
+	if (fstat(fd, &st) < 0 || pread(fd, &head, sizeof head, 0) != (ssize_t)sizeof head
+	 || memcmp(head.magic, "KAPMODEL", 8) || head.records < 4096 || head.records > head.size
+	 || head.records > (uint64_t)st.st_size || !head.record
+	 || open_records(path, fd, &head, (uint64_t)st.st_size) < 0) {
+		close(fd);
 		errno = EINVAL;
 		return -1;
 	}
+	void *p = mmap(NULL, (size_t)head.records, PROT_READ, MAP_SHARED, fd, 0);
+	close(fd);
+	record = malloc(head.record);
+	if (p == MAP_FAILED || !record) return -1;
+	const struct big_file *f = p;
+	big_record = record_from_storage;
 	big_open(f, MODEL_ROOM);
 	if (pipe(big_pipe) < 0) return -1;
-	for (int i = 0; i < BIG_WORKERS; i++) {
+	/* Never more threads than CPUs (ADR-0014): one too many halved the speed on an M1. */
+	const long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+	for (int i = 0; i < BIG_WORKERS && i + 1 < cpus; i++) {
 		pthread_t t;
 		if (start_thread(&t, helper, NULL)) break;
 		pthread_detach(t);
 	}
 	machine.rom      = p;
-	machine.rom_size = f->size;
+	machine.rom_size = f->records;	/* programs in kappara need the tables at its start */
 	here = f;
 	return 0;
 }

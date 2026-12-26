@@ -5,6 +5,7 @@
  *   tellme                             keep asking, an empty line ends
  *   tellme -v ...                      also show the closest paragraphs
  *   tellme -m ...                      ask the big model alone, for tests
+ *   tellme -n ...                      show the notes that the big model would get
  *   teach                              asks for a question and its answer
  *   teach who am i = You are Ann.      the same on one line
  *   teach -l                           list what was taught here
@@ -53,6 +54,7 @@
 #define SURE_SOURCE	0.50f	/* there are far more texts to be close to by chance */
 #define MAKING		0.20f	/* clearly about how it is made: no need for /proc */
 #define SURE_TAUGHT	0.60f	/* two questions are closer than question and answer */
+#define SURE_NOTES	0.63f	/* the texts hold the answer: the big model need not be asked */
 #define USAGE		0.10f	/* less for how it works, when asked how to use it */
 #define SHARED		0.10f	/* what sharing all words adds */
 #define LEAD		0.10f	/* a sentence this much closer than the first leads */
@@ -956,27 +958,158 @@ static void show_place(int i, const char *before)
 	paper.pen = PEN_PLAIN;
 }
 
-/* Let the big model answer from text i, if that is a paragraph of the manual.  A comment
- * from the source assumes that the reader knows the code, and what the model made of
- * those was wrong more often than right.  Returns 0 when it did not, 1 when the text
- * should follow, 2 when the answer has all that is in the text. */
-static int worded(const char *question, int i)
+/* ---- The notes for the big model ----------------------------------- */
+
+#define NOTE_PAGE	1900	/* characters of the page around the best paragraph */
+#define NOTE_OTHER	500	/* of another paragraph */
+#define NOTE_SOURCE	450	/* of a text from the source */
+#define NOTE_SHORT	24	/* up to here it is a heading */
+#define NOTE_PARTS	128	/* paragraphs of a page */
+
+static char noted[NOTES_MAX + 1];
+static int  noted_len;
+static int  noting;		/* tellme -n: show the notes and do not ask the model */
+
+/* Add a text in one line, with the live values, up to `most` characters. */
+static void note_text(const char *text, int len, int most)
 {
-	static char text[BIG_CHARS + 1];
-	const struct entry *e = &entry[i];
-	int all = 0;
-	if (i >= mhead.from_pages || whole_page(i)
-	 || memchr(texts + e->text, '$', e->len)) return 0;
-	if (!big_start()) return 0;
-	fill(text, sizeof(text), texts + e->text, e->len);
-	switch (big_word_it(question, text, about_making > 0 && !asks_number, &all)) {
-	case WORDED:
-		return 1 + all;
-	case NOT_KNOWN:
-		thought();
-		print("I am not sure. This is the closest I found:\n");
+	static char line[4096];
+	int n = fill(line, sizeof(line), text, len);
+	if (n > most) {
+		n = most;
+		while (n && (line[n] & 0xC0) == 0x80) n--;	/* not in the middle of a letter */
 	}
-	return 0;
+	while (n && line[n - 1] == ' ') n--;
+	if (noted_len + n > NOTES_MAX) n = NOTES_MAX - noted_len;
+	memcpy(noted + noted_len, line, (size_t)n);
+	noted[noted_len += n] = 0;
+}
+
+/* Add these letters as they are. */
+static void note_plain(const char *s, int n)
+{
+	if (noted_len + n > NOTES_MAX) n = NOTES_MAX - noted_len;
+	memcpy(noted + noted_len, s, (size_t)n);
+	noted[noted_len += n] = 0;
+}
+
+/* Say where the next text is from.  Texts are a line apart. */
+static void note_place(int i)
+{
+	const char *place = texts + entry[i].place;
+	int page = i < mhead.from_pages;
+	if (noted_len) note_plain("\n\n", 2);
+	if (page) note_plain("Manual, page ", 13);
+	note_plain(place, page ? name_len(place) : line_len(place));
+	note_plain(": ", 2);
+}
+
+/* The paragraph of a page with those before and after it, as many as fit: the answer
+ * to "how" and "why" is often in the next one. */
+static void note_page(int i)
+{
+	static struct paragraph p[NOTE_PARTS];
+	const struct entry *e = &entry[i];
+	const char *title = texts + e->place;
+	int n = 0, best = 0;
+	if (line_len(title) > NOTE_SHORT) p[n++] = (struct paragraph){ title, 0, line_len(title) };
+	for (const char *s = title + line_len(title); n < NOTE_PARTS && (s = next_paragraph(s, &p[n])); ) {
+		if (p[n].len <= NOTE_SHORT) continue;
+		if (p[n].text == texts + e->text) best = n;
+		n++;
+	}
+	note_place(i);
+	if (!n) {
+		note_text(texts + e->text, e->len, NOTE_PAGE);
+		return;
+	}
+	int from = best, to = best, size = p[best].len;
+	for (int more = 1; more; ) {
+		int before = from - 1, after = to + 1;
+		more = 0;
+		if (before >= 0 && size + p[before].len <= NOTE_PAGE) { size += p[from = before].len; more = 1; }
+		if (after < n && size + p[after].len <= NOTE_PAGE) { size += p[to = after].len; more = 1; }
+	}
+	for (int k = from; k <= to; k++) {
+		if (k > from && noted_len < NOTES_MAX) noted[noted_len++] = ' ';
+		note_text(p[k].text, p[k].len, NOTE_PAGE);
+	}
+}
+
+/* What the model gets to read: the part of the page around the best paragraph, the best
+ * paragraphs of two other pages, and two texts from the source. */
+static void make_notes(void)
+{
+	noted_len = 0;
+	noted[0] = 0;
+	for (int k = 0; k < 3 && page_best[k].at >= 0; k++) {
+		if (!k) {
+			note_page(page_best[k].at);
+			continue;
+		}
+		note_place(page_best[k].at);
+		note_text(texts + entry[page_best[k].at].text, entry[page_best[k].at].len, NOTE_OTHER);
+	}
+	for (int k = 0; k < 2 && other_best[k].at >= 0; k++) {
+		note_place(other_best[k].at);
+		note_text(texts + entry[other_best[k].at].text, entry[other_best[k].at].len, NOTE_SOURCE);
+	}
+}
+
+/* Let the big model answer from the notes, when they hold the answer.  Returns what
+ * big_answer() does. */
+static int ask_model(const char *question)
+{
+	float close = page_best[0].close > other_best[0].close ? page_best[0].close
+	                                                       : other_best[0].close;
+	big_asked = NOT_ASKED;
+	if ((page_best[0].at < 0 && other_best[0].at < 0) || !big_start()) return NOT_ASKED;
+	make_notes();
+	return big_asked = big_answer(question, noted, close >= SURE_NOTES);
+}
+
+/* Name the places of the notes under an answer, so that it can be checked. */
+static void show_notes_places(void)
+{
+	paper.pen = PEN_GREY;
+	put_char('(');
+	for (int k = 0, any = 0; k < 5; k++) {
+		int i = k < 3 ? page_best[k].at : other_best[k - 3].at;
+		if (i < 0) continue;
+		const char *place = texts + entry[i].place;
+		if (any++) print("; ");
+		if (i < mhead.from_pages) {
+			print("man ");
+			put(place, name_len(place));
+		} else {
+			put(place, line_len(place));
+		}
+	}
+	print(")\n");
+	paper.pen = PEN_PLAIN;
+}
+
+/* tellme -n: what the big model would get to read for this question, and whether it would
+ * be asked first if that holds the answer.  The model itself is not asked. */
+static void show_notes(int any)
+{
+	float close = page_best[0].close > other_best[0].close ? page_best[0].close
+	                                                       : other_best[0].close;
+	int c = close > 0 ? (int)(close * 100) : 0;
+	thought();
+	if (!any) {
+		print("The model gets no notes for this question.\n");
+	} else {
+		make_notes();
+		put(noted, noted_len);
+		put_char('\n');
+		paper.pen = PEN_GREY;
+		print("(closeness %d.%02d: %s)\n", c / 100, c % 100, close >= SURE_NOTES
+		      ? "the search is sure, the model would answer at once"
+		      : "the model would be asked first whether these notes answer the question");
+		paper.pen = PEN_PLAIN;
+	}
+	paper_close();
 }
 
 static void answer(const char *text, int verbose)
@@ -1020,7 +1153,7 @@ static void answer(const char *text, int verbose)
 		file = look_find(text);
 		if (sure_page && (page >= CERTAIN || !look_new(in_manual))) file = -1;
 	}
-	int first = -1, second = -1, done = 0;
+	int first = -1, second = -1, done = NOT_ASKED;
 	if (sure_page || sure_other) {
 		/* When only one kind is close enough, that one.  When both kinds are
 		 * sure, the other follows, unless the question is clearly not
@@ -1030,11 +1163,18 @@ static void answer(const char *text, int verbose)
 		if (sure_page && sure_other && (page_first ? about_making > MAKING / 2
 		                                : about_making <= MAKING))
 			second = (page_first ? other_best : page_best)[0].at;
-		if (t < 0 && file < 0) done = worded(question, first);
 	}
+	/* The big model, for a question that has texts to show at all. */
+	int notes = t < 0 && file < 0 && (first >= 0 || page >= SURE / 2);
+	if (noting) {
+		show_notes(notes);
+		return;
+	}
+	if (notes) done = ask_model(question);
+	int answered = done == ANSWERED || done == CUT;
 	thought();
 
-	if (file < 0 && !done) {	/* /proc is searched as typed */
+	if (file < 0 && !answered) {	/* /proc is searched as typed */
 		paper.pen = PEN_GREY;
 		print("%s", repaired);
 		paper.pen = PEN_PLAIN;
@@ -1044,11 +1184,11 @@ static void answer(const char *text, int verbose)
 		say(taught[t].answer, (int)strlen(taught[t].answer));
 	} else if (file >= 0) {
 		look_show(file);
+	} else if (done == ANSWERED) {
+		show_notes_places();	/* "more" shows the texts */
 	} else if (first >= 0) {
-		if (done == 1) put_char('\n');
-		int whole = 1;
-		if (done == 2) show_place(first, "");
-		else whole = show(first, !done) || done;
+		if (answered) put_char('\n');
+		int whole = show(first, !answered) || answered;
 		was_shown(first);
 		/* After a whole page or an answer, only where the second is; "more" shows it. */
 		if (second >= 0 && whole) {
@@ -1061,7 +1201,8 @@ static void answer(const char *text, int verbose)
 	} else if (page >= SURE / 2) {
 		int i = 0;
 		if (page >= CLOSEST) {
-			print("I am not sure. This is the closest I found:\n");
+			if (answered) put_char('\n');
+			else print("I am not sure. This is the closest I found:\n");
 			show(page_best[0].at, 0);
 			was_shown(page_best[0].at);
 			print("\nOr is it on one of these pages?\n");
@@ -1092,7 +1233,7 @@ static void answer(const char *text, int verbose)
 		put(texts + entry[m.at].text, entry[m.at].len > 70 ? 70 : entry[m.at].len);
 		print("]\n");
 	}
-	if (verbose && big_stats[0]) big_times();
+	if (verbose && big_asked) big_times();
 	if (verbose) print("[%s it is made]\n", about_making > 0 ? "how" : "using it, not how");
 	paper.as_is = 0;
 }
@@ -1202,13 +1343,16 @@ int main(int argc, char **argv, char **envp)
 	if (i < argc && !reading && !teaching && same(argv[i], "-m")) {
 		alone = 1;
 		i++;
+	} else if (i < argc && !reading && !teaching && same(argv[i], "-n")) {
+		noting = 1;
+		i++;
 	} else if (i < argc && !reading && same(argv[i], teaching ? "-l" : "-v")) {
 		if (teaching) listing = 1; else verbose = 1;
 		i++;
 	} else if (i < argc && argv[i][0] == '-') {
 		print(teaching ? "usage: teach [-l | question = answer]\n"
 		       : reading ? "usage: man [page]\n"
-		                 : "usage: tellme [-v | -m] [question]\n");
+		                 : "usage: tellme [-v | -m | -n] [question]\n");
 		return 1;
 	}
 	size_t len = 0;

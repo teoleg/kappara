@@ -1,21 +1,21 @@
 #!/bin/sh
-# Download the original of the big model (models/smollm2/README.md) into DIRECTORY.
+# Download Google's Gemma 4 E2B, the original of the model (models/gemma4/README.md), into DIRECTORY.
 #
 #     get-model.sh DIRECTORY
 #
-# 3.4 GB, always the same revision, and checked.  What is there already stays.
+# 10 GB, always the same revision, and checked.  What is there already stays.
 set -e
 dir=$1
-from=https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B-Instruct/resolve/31b70e2e869a7173562077fd711b654946d38674
+from=https://huggingface.co/google/gemma-4-E2B-it/resolve/4adf15748de9e1a0097b6274cee9c15836c41c37
 [ -n "$dir" ] || { echo "usage: get-model.sh DIRECTORY"; exit 1; }
 mkdir -p "$dir"
 while read -r sum name; do
 	if ! echo "$sum  $dir/$name" | sha256sum -c --status 2>/dev/null; then
-		curl -fL --retry 5 --no-progress-meter -o "$dir/$name" "$from/$name"
+		curl -fL --retry 5 --no-progress-meter -C - -o "$dir/$name" "$from/$name"
 		echo "$sum  $dir/$name" | sha256sum -c
 	fi
 done <<END
-994f50b16abb4ae00880baefe03c10260b5bd608d2bf586f7056ca05a534feea config.json
-9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c tokenizer.json
-f55217be716b6a997b97b9d8d7eb6fad02e00858f5010ec24f64603c3a98a0e8 model.safetensors
+1b28f3d2c3100f6c594754b81107428bd7b822a7f48272ca681dae9d2ec38330 config.json
+ab26b2add729e6f645bd869f228f14190a06615538f3be6f7786f33d13d78ad2 tokenizer.json
+2db5482b20d746879bb3ef79b5203e9075a2e2b98f54ec7c2f281c1477ddc550 model.safetensors
 END

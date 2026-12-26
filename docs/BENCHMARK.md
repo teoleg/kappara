@@ -6,6 +6,9 @@ compared.  This page says how kappara takes them.
 
 ## Results
 
+**These are the scores of the model before, SmolLM2-1.7B.**  Since ADR-0014 the model is Gemma 4 E2B,
+and the benchmarks have not been taken again with it.
+
 December 2026, all questions of five benchmarks, without examples in the prompt.  "By length" divides the
 score of an answer by its length, so that short answers have no advantage; the usual score of each
 benchmark is in bold.
@@ -60,7 +63,9 @@ how likely the model finds that text.  The most likely answer counts as the mode
 | `tools/run-benchmark.py` | starts the harness |
 
 The server knows `POST /v1/completions`, with a prompt as text or as tokens, `echo`, `logprobs`,
-`max_tokens` and `stop`, and `GET /v1/models`.  A text can have 1024 tokens.  There is
+`max_tokens` and `stop`, and `GET /v1/models`.  A text can have 1024 tokens, with the token
+`<bos>` that every text starts with for this model: the server puts it in front when the prompt does
+not have it, and leaves it out of what it sends back.  There is
 no password: whoever reaches the port can use it, and nothing starts `modeld` by itself.
 
 In QEMU on a PC kappara reads about two tokens a second, so a whole benchmark would take it
@@ -83,9 +88,9 @@ times.  The scores stay the same: the largest difference was 0 in 20 questions.
 
 ```
 python3 -m venv v && v/bin/pip install 'lm-eval[api]==0.4.13' transformers
-make build/serve-model build/smollm2.model
-build/serve-model build/smollm2.model 8099 &
-v/bin/python3 tools/run-benchmark.py http://127.0.0.1:8099 HuggingFaceTB/SmolLM2-1.7B-Instruct arc_easy out
+make build/serve-model fetch-model
+build/serve-model build/gemma4.model 8099 &
+v/bin/python3 tools/run-benchmark.py http://127.0.0.1:8099 google/gemma-4-E2B-it arc_easy out
 ```
 
 For kappara boot `build/kappara-big.elf` as `make smoke-big` does, with port 8080

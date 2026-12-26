@@ -79,7 +79,7 @@ static NSString *in_folder(NSString *name)
 		.firstObject stringByAppendingPathComponent:name];
 }
 
-+ (NSString *)modelFile { return in_folder(@"smollm2.model"); }
++ (NSString *)modelFile { return in_folder(@"gemma4.model"); }
 
 - (NSString *)start
 {
@@ -88,7 +88,9 @@ static NSString *in_folder(NSString *name)
 	NSString *kernel = [NSBundle.mainBundle pathForResource:@"kernel" ofType:@"img"];
 	if (!kernel) return @"the kernel is not in the app";
 	if (!have_disk(disk.fileSystemRepresentation)) return @"there is no space for the disk";
-	_hasModel = [NSFileManager.defaultManager fileExistsAtPath:model];
+	/* Its table is in a second file next to it (ModelDownload.m). */
+	_hasModel = [NSFileManager.defaultManager fileExistsAtPath:model]
+	         && [NSFileManager.defaultManager fileExistsAtPath:[model stringByAppendingString:@".2"]];
 
 	the_machine   = self;
 	if (!wrote) wrote = [NSMutableData data];

@@ -133,8 +133,7 @@ no metadata table.
 
 Pages that were never used are not on the list.  `fresh[]` has the start and end of each
 range, and alloc takes the next page from there when the list is empty.  So free memory is not
-touched, and the host of a virtual machine does not have to provide it: with the language
-model that saves a phone about 400 MB.
+touched, and the host of a virtual machine does not have to provide it.
 
 `pmm_init(start, end)` is told two boundaries:
 - `start` = `__kernel_end` (linker symbol, page-aligned past BSS)
@@ -150,7 +149,9 @@ for `/proc/meminfo`.
 `/usr/share/minilm` are the search index of `tellme` and write nothing) is loaded by QEMU at `0x60000000`, as a
 second segment of the kernel file.  `model_find` knows it by a header with a magic number, the size
 and a checksum of the header, and then everything from there on is kept from pmm.  Without
-the header there is no model and pmm gets all memory below 2 GB.
+the header there is no model and pmm gets all memory below 2 GB.  A model can have 4 GB
+(`MODEL_MAX`).  Gemma 4 E2B takes 2.8 GB there, so that QEMU needs `-m 3584` for the kernel file
+with the model: 512 MB for kappara and the rest for the model (`make run-big`).
 
 **Or the machine computes it** (`uts/virt/virtio_model.c`, ADR-0007).  In the iPhone app
 the emulator has a virtio device with the number `0x4b41`.  `virtio_model_init` finds it, and then
@@ -161,7 +162,9 @@ same time share one stream and one text, because `stream_open` shares every devi
 is neither a clone node nor `CDEV_OPEN_EXCL`.  So only one program can use it at a time.
 The driver puts the message itself into the
 queue of the device, and the interrupt sends the answer up the stream.  The weights are at the same
-address, but not in RAM; programs map them for the list of tokens.  How a program finds
+address, but not in RAM; programs map them for the list of tokens.  The second part of the file,
+what each layer is told about each token, is not there at all: the emulator reads its rows from
+storage (ADR-0014).  How a program finds
 out: the first request is `MODEL_HELLO`, and without the device `read()` returns 0.
 
 **The monitor** (`uts/virt/virtio_console.c`).  The dashboard of the iPhone app shows what `/proc`
@@ -243,7 +246,7 @@ VA              Size    Purpose
 0x21200000      4 MB    exec heap          (EXEC_HEAP_VA)
                         Grows up, controlled by SYS_brk
 0x22000000    128 MB    anonymous mmap     (ANON_VA, INDIE.md stage 3)
-0x2000000000  up to 1 GB  /dev/model, read-only  (MODEL_VA, ADR-0005)
+0x2000000000  up to 4 GB  /dev/model, read-only  (MODEL_VA, ADR-0005)
                         `tellme` keeps its model here
 0x30000000      1 MB    ld-kappara.so      (LD_VA, ET_EXEC loader,
                         DYNAMIC.md stage 5 -- only mapped for ET_DYN apps)

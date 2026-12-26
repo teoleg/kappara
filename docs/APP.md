@@ -39,9 +39,10 @@ real chip.
   app shows it.
 - **Network.**  Connections out through the app's sockets, and in when a switch is on.
 
-The model is not inside the app.  The app fetches it once, 0.9 GB, checks it, and keeps it, so that an
-update is a small download.  It is mapped from the file, so iOS can drop its pages when
-memory is short, and kappara needs 256 MB and not 1536.
+The model is not inside the app.  The app fetches it once, 3 GB in two files, checks them, and keeps
+them, so that an update is a small download.  The first file, 1.2 GB, is mapped, so iOS can drop its
+pages when memory is short.  Of the second, 1.8 GB, only a few hundred rows are read for an answer
+(ADR-0014).  kappara itself needs 256 MB.
 
 Everything stays in this repository.  `make` and UTM go on working.
 
@@ -170,25 +171,24 @@ garbage.  `make smoke-emu` then tests it with kappara.
 
 `ios/emu/model.c`; `build/emu -model FILE` switches it on.  A program writes a request to `/dev/model`
 and reads the answer (`ARCHITECTURE.md`).  The host computes it with `cmd/bigmodel.h` on threads of its
-own.  The file is mapped, so its 0.9 GB are not kappara's memory, and kappara runs with 256 MB.
+own, never more of them than the machine has CPUs.  The file is mapped, so its 1.2 GB are not
+kappara's memory, and kappara runs with 256 MB.
 
-What the model keeps while it reads takes 100 MB, so there is one of that.  Each program has a text of
+The file ends with a table: what each of the 35 layers is told about each of the 262,144 tokens,
+1.8 GB.  An answer needs the rows of a few hundred tokens, so the table is not mapped: the emulator
+reads a row from storage when a token comes (`record_from_storage`).  The table is the end of `FILE`
+or a file of its own, `FILE.2`, which is how the app has it, because GitHub takes 2 GB for a file.
+
+What the model keeps while it reads takes 20 MB, so there is one of that.  Each program has a text of
 its own, and when another one has a turn, its text is read again.  `make smoke-emu-model` tests that.
 
-All scores after 133 tokens are the same to the last bit on a PC and on an ARM server, GitHub's
-`ubuntu-24.04-arm` with a Neoverse N2.  That one computes this fast, December 2026:
+The scores have to be the same to the last bit on every machine.  `make model-check` reads a text
+and compares a checksum of all scores with `MODEL_SUM` in the `Makefile`.  GitHub does that on an ARM
+server, `ubuntu-24.04-arm`, for every push, and on a PC when it makes the model.  How fast the model is
+there, and on the phone, is in [`BENCHMARK.md`](BENCHMARK.md).
 
-| | Reading | Writing |
-|---|---|---|
-| the model alone (`make model-check`) | 98 tokens/s | 45 tokens/s |
-| `tellme how do i delete a folder` in our emulator | 36 tokens in 0.4 s | 13 tokens in 0.3 s |
-| the same on the owner's iPhone in UTM SE | 36 tokens in 15.8 s | 13 tokens in 8.2 s |
-
-On an Apple M1, a virtual one with 3 CPUs at GitHub, the scores are the same too.  The model alone reads
-31 tokens/s there and writes 19, and `tellme` needs 0.9 s and 0.6 s in our emulator.
-
-**On the owner's iPhone** the app reads 35 tokens in 1.2 s and writes 13 in 0.5 s: 1.7 s where UTM SE
-needs 24.
+**Why the app.**  With the model before, SmolLM2, the owner's iPhone needed 24 seconds in UTM SE for
+an answer that read 36 tokens and wrote 13.  The app needed 1.7.
 
 ## What the owner does, for step 4
 <!-- tellme: history -->
@@ -239,10 +239,11 @@ before.
   Below: Esc, Ctrl, Tab, arrows, `|`, `/`, and one that hides the keyboard and shows it again.  Ctrl
   holds for the next letter.  The keys stay when the keyboard is hidden, so the screen is for reading
   then, and the arrows still work.
-- **`ModelDownload.m`** fetches the model, after a tap on the button that is shown while there is none.
-  iOS does the download, over Wi-Fi only, also when the app is not on the screen; if it refuses that,
-  the app does it while it is open.  The file is
-  kept only when its SHA-256 is right.
+- **`ModelDownload.m`** fetches the model's two files, after a tap on the button that is shown while
+  there is none.  iOS does the download, over Wi-Fi only, also when the app is not on the screen; if it
+  refuses that, the app does it while it is open.  A file is kept only when its SHA-256 is right, and
+  what came of a download that stopped is used when it goes on.  The model of the versions before
+  0.15, 0.9 GB, is deleted.
 - **`Dashboard.m`** is the screen behind the key Dashboard, and behind the line on top: the model and how many tokens
   a second it read and wrote last, the load of each core with a line for the last minute, memory,
   `/home`, the network with its traffic of now and in total, the switch that lets other computers in, the services that wait for
@@ -270,11 +271,14 @@ before.
   started, for the speeds, and the dates of its own files.  The app collects nothing.
 
 The app's folder, which the Files app shows, has `home.img`, the disk with `/home`, made at the
-first start, and `smollm2.model`.  kappara sees a new model after a restart, for which the app then has
-a button.  Without the model `tellme` only finds and does not answer in its own words.
+first start, and `gemma4.model` with `gemma4.model.2`.  kappara sees a new model after a restart, for
+which the app then has a button.  Without the model `tellme` only finds and does not answer in its own
+words.
 
-The model is a file of its own in the release `phone`.  GitHub takes it out of the UTM bundle when
-`models/smollm2/sha256` changes (jobs `model` and `publish-model`).  The app has the same number in it.
+The model is two files in the release `phone`.  GitHub makes them from Google's weights when the
+number in `models/gemma4/release` changes (jobs `big` and `phone`;
+[`models/gemma4`](../models/gemma4/README.md)).  The app has their SHA-256 in it, the same as in
+`models/gemma4/sha256`.
 
 `tools/test-app.sh OUT` builds the app on a Mac, starts it in the simulated iPhone, lets it fetch the
 model, types commands, and leaves pictures in `OUT`.  It asks kappara with `stty` how many letters fit

@@ -14,6 +14,7 @@ tellme                        keeps asking; an empty line ends
 more                          after an answer: the next best one
 tellme -v ...                 also shows the closest texts and how close
 tellme -m ...                 the big model alone, without a text: for tests
+tellme -n ...                 the notes that the big model would get, without asking it
 man                           lists the commands, then the other pages
 man vi                        shows one
 ```
@@ -35,8 +36,8 @@ A search index that already knows English finds the text closest in meaning to t
 question, and `tellme` shows it and where it is from.  It cannot write; in the documents it is
 also called the small model.
 
-On the phone [the language model](#the-big-model) then answers the question from that
-text.
+In the iPhone app [the language model](#the-big-model) then writes the answer itself, from
+the texts that were found.
 
 ```
 tellme how is the scheduler implemented
@@ -206,78 +207,75 @@ more to read, not a bigger model.
 ## The big model
 
 ```
-tellme how do i leave vi
+tellme how do i delete a folder
 
-To leave vi, press Esc and type :wq and Enter.
-
-To save and leave vi, press Esc and type :wq and Enter. To leave without saving, type :q! instead.
-(man vi)
+You can delete a directory using the `rmdir` command. This command is used to remove a
+directory, but it requires that the directory be empty before it can be removed.
+(man mkdir; man rm; man cd; uts/os/fs/kfs.c, line 309; uts/os/fs/kfs.c, line 426)
 ```
 
-[SmolLM2-1.7B](../models/smollm2/README.md) has 1.7 billion weights and comes with the version
-for the phone ([`PHONE.md`](PHONE.md)); a kernel from plain `make` does without.  It knows a lot about computers and next to nothing about kappara, so left
-alone it would make things up.  Therefore:
+[Gemma 4 E2B](../models/gemma4/README.md), which Google made, writes the answers in the iPhone app
+([`APP.md`](APP.md)).  A kernel from plain `make` and the bundle for UTM do without: there `tellme`
+shows the text it found.  The model knows a lot about computers and next to nothing about kappara,
+so left alone it would make things up.  Therefore (ADR-0014):
 
-- **It never answers without a paragraph of the manual.**  `tellme` searches as always, and the
-  model gets the paragraph that was found.  What was taught, what comes from `/proc`, "not
+- **kappara is the source of every fact.**  `tellme` searches as always and fills in the live
+  values.  The model gets what was found, as notes: the part of the page around the best paragraph,
+  up to 1900 characters, the best paragraphs of two other pages, and two texts from the source or
+  the documents.  It never answers without notes.  What was taught, what comes from `/proc`, "not
   sure" and "I do not know" stay as they are.
-- **The paragraph follows the answer**, unless that has nearly all of its words already.
+- **It writes the answer itself**, in two to four sentences, from all the notes.
+- **Only when the notes hold the answer.**  That is when the search is sure of its text, which is a
+  closeness of 0.63 or more, or when the model, asked first, says that the notes answer the question:
+  one word, yes or no.  Otherwise `tellme` shows the text it found, as without a model.  When the
+  model answered every question, all its false answers were to questions that the notes did not
+  answer.
 - **Each sentence is checked before it is shown.**  One with a number, a name, an option such as
-  `-l` or a quoted word that is not in the paragraph or the question ends the answer there.
-  When nothing is left, or most of the words are new, `tellme` shows only the paragraph.
-- **Whole pages, comments from the source and documents are shown as they are.**  From three texts
-  at a time it made up connections between them, and comments from the source, which assume
-  that the reader knows the code, it mostly got wrong.
-- **It can say that the text does not answer the question.**  Then `tellme` says it is not
-  sure, and shows it.
-- **Live numbers are shown as the page has them.**  Asked how much memory is left, it once took the
-  total.  A paragraph with `$free_mb` or another live value is short anyway.
+  `-l` or a quoted word that is in no note and not in the question ends the answer there, and the
+  text that was found follows.
+- **Under the answer stands where it is from**: the pages and the places in the source of all the
+  notes, so that it can be checked.  `more` shows the texts themselves.
 
-**Why it does not search as well.**  The big model is worse at finding the text.  With 216 questions about
-commands the small one has the right page first 168 times, and the big one, used the same way, 120
-times at best.  When the small one is not sure, the big one does not pick a better page out
-of its first three either, and takes minutes.  It is the small one that keeps `tellme` honest, for 22 MB.
+There are no answers and no questions in the code.  What the model is told is in `cmd/rules.h`, the
+same for every question.
 
-`more` after an answer shows the next text as it is.  There are no answers and no questions in the
-code.
+A sentence can still be wrong with only words from the notes, and nothing checks that.  That is
+why the places are named.
 
-A sentence can still be wrong with only words from the paragraph, and nothing checks that.  That is
-why the paragraph follows.
+`tellme -n` shows the notes for a question as the model gets them, and whether it would be asked
+first if they hold the answer.  `tellme -v` also shows what the model did: `[read 445 tokens in 1830 ms, wrote 36 in 1516 ms]` and
+`[the model answered]`, or that it said that the notes do not answer the question, or that a
+sentence did not pass the check.
 
-How good it is, with the build that was published first:
-
-- **80 simple questions about computers, without a text** (`tellme -m`): 79 right in kappara, and the same
-  79 on a PC.  The original weights get 78.
-- **21 real questions that find a page:** 12 were shown as they are.  Of the 9 that the model worded, 6 were
-  good and 3 were not: to "can it run linux programs" it said "Yes, Linux programs can run on Linux systems".
-  All three had the right paragraph below.
-- **Time:** 85 seconds for "how do i leave vi" on a PC, in the slow kind of QEMU that phones use, with 4
-  CPUs.  By the phone test an iPhone is over three times as fast.  The model reads about 50 tokens
-  and writes 15; in that QEMU a token takes 1.2 seconds to read and 1.7 to write.
+How good it is, and how fast, is in [`BENCHMARK.md`](BENCHMARK.md).
 
 How it is made:
 
-- **The file.**  4 bits per weight, in the order in which SVE2's `USDOT` reads them 256 at a time.
-  Each 32 weights share a scale.  The rounding looks for the scale with the smallest error, and an
-  error counts for more where the input is larger.  How large each is was measured on
-  these documents by `tools/calibrate-model.py`.  Plain rounding made the next word
-  of a test text 0.21 harder to guess (from 1.34 to 1.55 nats), this one 0.03.
-- **The rules are read in advance.**  Half of what the model has to read are its instructions
-  (`cmd/rules.h`), always the same, so the file has what the model remembers after them.
-- **Four CPUs.**  `tellme` starts three more threads, which take parts of each multiplication.
-- **Nothing is copied.**  `/dev/model` maps the file where QEMU put it (ADR-0005).
+- **The file.**  4 bits per weight, in the order in which they are read, with one scale for each
+  row of a matrix ([`models/gemma4`](../models/gemma4/README.md)).
+- **Reading is cheaper than writing.**  The last 20 layers look back at what layers 13 and 14 kept.
+  So a token that is only read, such as the notes, goes through the first 15 layers, and only what is
+  written goes through all 35.  That matters, because an answer reads about 650 tokens and writes
+  about 50.
+- **The table stays on storage.**  What each layer is told about each of the 262,144 tokens is
+  1.8 GB, more than half of the file.  The app reads the rows of the tokens in use, a few hundred,
+  and maps the rest of the file, 1.2 GB.
+- **Four CPUs.**  Three more threads take parts of each multiplication, and never more than the
+  machine has CPUs: with one too many an Apple M1 read 42 tokens a second instead of 90.
+- **Nothing is copied.**  `/dev/model` is the file where the machine put it (ADR-0005, ADR-0007).
 
 | | |
 |---|---|
 | `cmd/bigmodel.h` | runs the model |
 | `cmd/wording.h` | what it gets, and what may be shown |
 | `cmd/rules.h` | what it is told |
-| `tools/get-model.sh`, `convert-model.py`, `calibrate-model.py` | from the original to the file |
-| `tools/ask-model.c` | the same model on the build machine, and reads the rules in advance |
-| `tools/join-model.py` | puts kernel and model in one ELF file |
+| `tools/get-model.sh`, `convert-model.py` | from the original to the file |
+| `tools/model-parts.sh` | the file as the two parts that are published, and back |
+| `tools/ask-model.c` | the same model on the build machine |
+| `tools/join-model.py` | puts kernel and model in one ELF file, for QEMU |
 
-It needs SVE2 with 2048-bit vectors, which QEMU's CPU `max` has.  On another CPU `tellme` works as
-without it.
+In QEMU, where the program in kappara computes the model itself, it needs SVE2 with 2048-bit
+vectors, which QEMU's CPU `max` has.  On another CPU `tellme` works as without it.
 
 ## How it works
 

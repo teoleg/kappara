@@ -117,7 +117,7 @@ unrecognised command.  Source lives in `cmd/`.
 ### `man`, `tellme` and `teach`: the manual and questions
 
 `man` lists the commands and, apart from them, the pages about other subjects; `man vi`
-shows one.  `tellme [-v] [question]` finds the answer to a question by its meaning, in
+shows one.  `tellme [-v | -n] [question]` finds the answer to a question by its meaning, in
 the manual (`tellme how much memory is free`) and in the documents and source comments of
 kappara (`tellme how is the scheduler implemented`).  Asked how something works, such as
 `tellme how does the network work`, it shows the whole page about it.  Without a question it keeps asking,

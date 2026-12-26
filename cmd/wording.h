@@ -1,17 +1,22 @@
 /*
- * cmd/wording.h -- let the big model word what tellme found (ADR-0005)
+ * cmd/wording.h -- let the big model answer from what tellme found (ADR-0014)
  *
- * The model at /dev/model gets the question and the text that tellme found, and
- * answers from that.  One text: from several it made up connections between them.
- * The text follows the answer, unless that has all of it.  It knows a lot about computers and next to nothing about
- * kappara, so left alone it would make things up.  So it never answers without
- * a text, and nothing it writes is shown unchecked: each sentence waits until it
- * is complete, and one with a number, a name, an option or a quoted word that is not in
- * the text or the question ends the answer there.  When nothing is left, or most words
- * are new, or the model says that it does not know, tellme shows the text itself.
+ * The model at /dev/model gets the question and notes: the part of the page around the
+ * best paragraph, the other close paragraphs, and two texts from the source, with the
+ * live values filled in (notes() in tellme.c).  It writes the answer itself, in two to
+ * four sentences.
  *
- * A page with live numbers, such as the free memory, is not worded at all: it is as
- * short as an answer, and the model may take the wrong one of two numbers.
+ * It knows a lot about computers and next to nothing about kappara.  So:
+ *
+ *   - It never answers without notes.
+ *   - It answers only when the notes hold the answer: when the search is sure of its
+ *     text, or when the model, asked first, says that the notes answer the question.
+ *     All its false answers were to questions that the notes did not answer.
+ *   - Nothing it writes is shown unchecked.  Each sentence waits until it is complete,
+ *     and one with a number, a name, an option or a quoted word that is in no note and
+ *     not in the question ends the answer there.
+ *
+ * Otherwise tellme shows the text it found.
  *
  * There are no answers in here and no list of questions.
  *
@@ -25,13 +30,22 @@
 #include "devmodel.h"
 #include "rules.h"
 
-#define BIG_ROOM	640	/* tokens: the text, the question and the answer */
-#define BIG_CHARS	900	/* of the text; the rest is cut off */
+#define BIG_ROOM	MODEL_ROOM	/* tokens: the notes, the question and the answer */
+#define NOTES_MAX	5000		/* characters of the notes */
+#define ANSWER_MOST	170		/* tokens of an answer */
 
-enum { WORDED, NOT_KNOWN, NOT_WORDED };
+enum {
+	NOT_ASKED,	/* there is no model, or nothing to ask it about */
+	ANSWERED,	/* all of its answer was shown */
+	CUT,		/* the first part of it was */
+	NOT_HELD,	/* it says that the notes do not answer the question */
+	NOT_KNOWN,	/* it starts by saying that it does not know */
+	NOT_WORDED,	/* its first sentence did not pass the check */
+};
 
 static int  big_state;		/* 0: not looked yet, 1: ready, -1: none */
 static long big_stats[4];	/* tokens and ms: read, written */
+static int  big_asked;		/* what the last question came to, for tellme -v */
 
 /* Is there a model, and can this CPU run it? */
 static int big_start(void)
@@ -57,39 +71,21 @@ static int is_wordy(int c)
 	    || ((c | 32) >= 'a' && (c | 32) <= 'z');
 }
 
-/* Is s[0..len) a word of the text, whatever its case?  With `start`, only its
- * first len letters have to agree: "deletes" for "deleting". */
-static int has_text(const char *text, const char *s, int len, int start)
+/* Is s[0..len) a word of the text, whatever its case? */
+static int has_text(const char *text, const char *s, int len)
 {
 	for (const char *p = text; *p; p++) {
 		if (p > text && is_wordy(p[-1])) continue;
 		int i = 0;
 		while (i < len && p[i] && ((p[i] | 32) == (s[i] | 32))) i++;
-		if (i == len && (start || !is_wordy(p[i]))) return 1;
+		if (i == len && !is_wordy(p[i])) return 1;
 	}
 	return 0;
 }
 
-static int is_plain(const char *s, int len)	/* a word that says nothing by itself */
-{
-	static const char plain[] =
-		" a an the is are was were be been do does did i me my it its to of in on for"
-		" with and or not no yes how what which who where when why can could would"
-		" should this that these those there here if so have has had you your we"
-		" they them he she as at by from about into than then also any some all"
-		" more most only just use used using run running command system computer"
-		" will may might one two kappara tellme s t ";
-	char w[12] = " ";
-	if (len > 9) return 0;
-	for (int i = 0; i < len; i++) w[1 + i] = (char)(s[i] | 32);
-	w[1 + len] = ' ';
-	w[2 + len] = 0;
-	return strstr(plain, w) != 0;
-}
-
-/* Does the sentence stay within the text and the question?  Counts its words, and
- * those that are new, for all sentences together. */
-static int stays(const char *s, int len, const char *known, int *words, int *new)
+/* Does the sentence stay within the notes and the question?  A number, a name, an
+ * option and a quoted word have to be in them. */
+static int stays(const char *s, int len, const char *known)
 {
 	int quoted = 0, first = 1;
 	for (int i = 0; i < len; ) {
@@ -109,10 +105,7 @@ static int stays(const char *s, int len, const char *known, int *words, int *new
 		}
 		i += n;
 		first = 0;
-		if (is_plain(w, n)) continue;
-		if ((name || number || quoted) && !has_text(known, w, n, 0)) return 0;
-		++*words;
-		if (!has_text(known, w, n > 5 ? n - 3 : n > 4 ? n - 1 : n, n > 4)) ++*new;
+		if ((name || number || quoted) && !has_text(known, w, n)) return 0;
 	}
 	return 1;
 }
@@ -122,13 +115,17 @@ static int says_unknown(const char *s)
 	static const char *const ways[] = { "do not know", "don't know", "does not mention",
 		"does not provide", "does not say", "does not contain", "does not specify",
 		"does not answer", "not specified", "not mentioned", "not provided",
-		"no information" };
+		"no information", "do not mention", "do not provide", "do not say",
+		"do not contain", "do not specify", "do not answer" };
 	for (size_t i = 0; i < sizeof(ways) / sizeof(ways[0]); i++)
 		if (strstr(s, ways[i])) return 1;
 	return 0;
 }
 
 /* ---- Asking -------------------------------------------------------- */
+
+/* What the model is asked, as tokens.  With room to spare: a long text must not end tellme. */
+static int big_tokens[4 * BIG_ROOM];
 
 /* Read the tokens.  What was read before and is the same is still there. */
 static void big_read_all(const int *token, int n)
@@ -137,9 +134,7 @@ static void big_read_all(const int *token, int n)
 	int at = 0;
 	while (at < n_before && at < n - 1 && before[at] == token[at]) at++;
 	long start = now_ms();
-	int ahead = big_ahead(token, n);
-	if (ahead) at = ahead;		/* it also cleared some that came after */
-	big_stats[0] = n - at;
+	big_stats[0] += n - at;
 	while (at < n) {
 		int k = n - at >= BIG_BATCH ? BIG_BATCH : 1;
 		big_read(token + at, k, at);
@@ -148,7 +143,7 @@ static void big_read_all(const int *token, int n)
 	}
 	memcpy(before, token, (size_t)n * sizeof(*token));
 	n_before = n;
-	big_stats[1] = now_ms() - start;
+	big_stats[1] += now_ms() - start;
 }
 
 /* Does a sentence end before the last of these letters, a space? */
@@ -160,90 +155,116 @@ static int ends_here(const char *s, int len)
 	return s[len - 4] != '.' && s[len - 4] != ' ';	/* e.g. and 1. */
 }
 
-/* Does the answer have nearly all that the text says? */
-static int has_all(const char *answer, const char *text)
+/* Is the token the word yes, whatever its case? */
+static int is_yes(int token)
 {
-	int words = 0, missing = 0, n;
-	for (const char *p = text; *p; p += n ? n : 1) {
-		for (n = 0; is_wordy(p[n]); ) n++;
-		if (!n || is_plain(p, n)) continue;
-		words++;
-		missing += !has_text(answer, p, n > 5 ? n - 3 : n, n > 5);
-	}
-	return 5 * missing <= words;
+	const char *p = big_text + big_text_at[token];
+	int k = (int)(big_text_at[token + 1] - big_text_at[token]);
+	while (k && *p == ' ') { p++; k--; }
+	return k == 3 && (p[0] | 32) == 'y' && (p[1] | 32) == 'e' && (p[2] | 32) == 's';
 }
 
-/* Answer from the text.  Prints the answer, unless it is not WORDED. */
-static int big_word_it(const char *question, const char *text, int how, int *all)
+/* Ask the model first: do the notes answer the question?  One word, yes or no. */
+static int big_holds(const char *ask)
 {
-	static char ask[2048], known[2048], out[1024];
-	static int token[BIG_ROOM];
-	snprintf(ask, sizeof(ask), "Text: %s\n\nQuestion: %s?", text, question);
-	snprintf(known, sizeof(known), "%s %s", text, question);
+	static char with[NOTES_MAX + 600];
+	snprintf(with, sizeof(with), "%s\n\n%s", ask, holds_ask);
+	int n = big_ask(holds_rules, with, big_tokens, 4 * BIG_ROOM);
+	if (n >= BIG_ROOM) return 0;
+	big_read_all(big_tokens, n);
+	long start = now_ms();
+	int yes = is_yes(big_next());
+	big_stats[1] += now_ms() - start;
+	return yes;
+}
 
-	int n = big_ask(how ? how_rules : use_rules, ask, token, BIG_ROOM);
-	big_read_all(token, n);
+/* Let the model answer the question from the notes, if they hold the answer: sure says
+ * that the search is sure of that.  Prints what may be shown of the answer. */
+static int big_answer(const char *question, const char *notes, int sure)
+{
+	static char ask[NOTES_MAX + 400], known[NOTES_MAX + 400], out[2048];
+	snprintf(ask, sizeof(ask), "Notes:\n%s\n\nQuestion: %s?", notes, question);
+	snprintf(known, sizeof(known), "%s %s", notes, question);
+	memset(big_stats, 0, sizeof(big_stats));
+	if (!sure && !big_holds(ask)) return NOT_HELD;
 
-	int len = 0, done = 0, shown_any = 0, words = 0, new = 0, most = how ? 110 : 50;
+	int n = big_ask(answer_rules, ask, big_tokens, 4 * BIG_ROOM);
+	if (n > BIG_ROOM - ANSWER_MOST) return NOT_ASKED;
+	big_read_all(big_tokens, n);
+
+	int len = 0, done = 0, shown = 0, result = CUT;
 	long start = now_ms();
 	paper.pen = PEN_BOLD;
 	for (int i = 0; ; i++) {
-		int next = i < most && n < BIG_ROOM ? big_next() : -1;
-		if (next >= 0 && next != TOK_END) {
+		int next = i < ANSWER_MOST ? big_next() : -1;
+		if (next >= 0 && !big_ends(next)) {
 			const char *p = big_text + big_text_at[next];
 			int k = (int)(big_text_at[next + 1] - big_text_at[next]);
 			for (; k > 0 && len < (int)sizeof(out) - 2; k--, p++) {
 				char c = *p == '\n' ? ' ' : *p;
 				if (c == ' ' && (len == done || out[len - 1] == ' ')) continue;
+				if (c == '*' && len > done && out[len - 1] == '*') {	/* **bold** */
+					len--;
+					continue;
+				}
 				out[len++] = c;
 				if (!ends_here(out + done, len - done)) continue;
 				out[len] = 0;
-				if (says_unknown(out + done)
-				 || !stays(out + done, len - done, known, &words, &new)
-				 || 2 * new > words) goto end;
-				if (!shown_any++) thought();
+				if (!shown && says_unknown(out + done)) { result = NOT_KNOWN; goto end; }
+				if (!stays(out + done, len - done, known)) goto end;
+				if (!shown++) thought();
 				put(out + done, len - done);
 				paper_flush();
 				done = len;
 			}
-			if (!shown_any) thinking();
+			if (!shown) thinking();
 			big_read(&next, 1, n++);
 			big_stats[2] = i + 1;
 			continue;
 		}
-		/* The last sentence, unless it was cut off. */
+		/* The last sentence, unless the room ran out in the middle of it. */
 		out[len] = 0;
-		if (next == TOK_END && len > done && !says_unknown(out + done)
-		 && stays(out + done, len - done, known, &words, &new) && 2 * new <= words) {
-			if (!shown_any++) thought();
+		if (next < 0) break;
+		if (len == done) {
+			result = ANSWERED;
+		} else if (!shown && says_unknown(out + done)) {
+			result = NOT_KNOWN;
+		} else if (stays(out + done, len - done, known)) {
+			if (!shown++) thought();
 			put(out + done, len - done);
+			result = ANSWERED;
 		}
 		break;
 	}
 end:
 	big_stats[3] = now_ms() - start;
-	if (shown_any) put_char('\n');
+	if (shown) put_char('\n');
 	paper.pen = PEN_PLAIN;
-	*all = has_all(out, text);
-	return shown_any ? WORDED : says_unknown(out + done) ? NOT_KNOWN : NOT_WORDED;
+	return shown ? result : result == NOT_KNOWN ? NOT_KNOWN : NOT_WORDED;
 }
 
 static void big_times(void)
 {
+	static const char *const came_to[] = { "", "the model answered",
+		"the model answered, and a sentence did not pass the check",
+		"the model says that the notes do not answer this",
+		"the model says that it does not know",
+		"the model's first sentence did not pass the check" };
 	print("[read %ld tokens in %ld ms, wrote %ld in %ld ms]\n",
 	       big_stats[0], big_stats[1], big_stats[2], big_stats[3]);
+	if (big_asked) print("[%s]\n", came_to[big_asked]);
 }
 
 /* The model alone, for the tests in docs/TELLME.md: whatever it says. */
 static void big_alone(const char *question)
 {
-	static int token[BIG_ROOM];
-	int n = big_ask("You are a helpful AI assistant named SmolLM, trained by Hugging Face",
-	                question, token, BIG_ROOM), next;
-	big_read_all(token, n);
+	int n = big_ask("You are a helpful assistant.", question, big_tokens, 4 * BIG_ROOM), next;
+	if (n > BIG_ROOM - 60) die("that is too long");
+	memset(big_stats, 0, sizeof(big_stats));
+	big_read_all(big_tokens, n);
 	thought();
 	long start = now_ms();
-	for (big_stats[2] = 0; big_stats[2] < 60 && (next = big_next()) != TOK_END; big_stats[2]++) {
+	for (big_stats[2] = 0; big_stats[2] < 60 && !big_ends(next = big_next()); big_stats[2]++) {
 		char copy[256];		/* the kernel does not read from the model */
 		size_t k = big_text_at[next + 1] - big_text_at[next];
 		if (k > sizeof(copy)) k = sizeof(copy);
@@ -254,6 +275,7 @@ static void big_alone(const char *question)
 	}
 	big_stats[3] = now_ms() - start;
 	put_char('\n');
+	big_asked = 0;
 	big_times();
 }
 

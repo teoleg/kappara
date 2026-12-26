@@ -18,17 +18,17 @@ on it and knows it](#ai-inside-the-operating-system).  It runs
 
 ## AI inside the operating system
 
-kappara has **one language model**, SmolLM2 with 1.7 billion weights.  It runs on the
+kappara has **one language model**, Gemma 4 E2B, which Google made.  It runs on the
 device itself: no cloud, no API key, no network, no GPU and no AI library, on an iPhone too.
 
 **Ask the system about itself.**  `tellme` answers from the manual with live numbers, from
 the documents, from the comments in kappara's own source, and from `/proc`:
 
 ```
-kappara:/# tellme how do i leave vi
-To leave vi, press Esc and type :wq and Enter.
-...
-(man vi)
+kappara:/# tellme how do i delete a folder
+You can delete a directory using the `rmdir` command. This command is used to remove a
+directory, but it requires that the directory be empty before it can be removed.
+(man mkdir; man rm; man cd; uts/os/fs/kfs.c, line 309; uts/os/fs/kfs.c, line 426)
 
 kappara:/# teach what do zebras like = Zebras like jazz.
 kappara:/# tellme which music do zebras enjoy
@@ -37,26 +37,27 @@ Zebras like jazz.
 
 It works in two steps, and only the second one writes:
 
-| | 1. Find the text | 2. Answer |
+| | 1. Find the texts | 2. Answer |
 |---|---|---|
-| Who | a search index, made with the small neural network [all-MiniLM-L6-v2](models/minilm/README.md) | the language model, [SmolLM2-1.7B](models/smollm2/README.md) |
-| What it does | compares the meaning of the question with that of about 3100 passages | answers from the passage, in its own words |
-| Can it write? | no, it only turns a text into 384 numbers | yes; each sentence is checked against the passage before it is shown |
-| Size | 22 MB, in every kernel | 0.9 GB, 4 bits per weight, in the versions for the iPhone |
+| Who | a search index, made with the small neural network [all-MiniLM-L6-v2](models/minilm/README.md) | the language model, [Gemma 4 E2B](models/gemma4/README.md) |
+| What it does | compares the meaning of the question with that of about 3700 passages | writes the answer itself, from the passages that were found, when they hold the answer |
+| Can it write? | no, it only turns a text into 384 numbers | yes; each sentence is checked against the passages before it is shown |
+| Size | 22 MB, in every kernel | 3 GB at 4 bits per weight, 1.2 GB of it in memory; in the iPhone app |
 | Code | `cmd/meaning.h`, `cmd/maths.h` | `cmd/bigmodel.h`, `cmd/wording.h`, `/dev/model` |
 
 Without the language model, as after a plain `make`, `tellme` shows the passage as it is.
 
 How it works:
 
-- **It does not answer from memory.**  Without a passage that fits there is no answer, and the
-  passage and where it is from follow the answer.  The search can pick the wrong one, and says
-  so when nothing is close.
+- **It does not answer from memory.**  The model gets the passages that the search found, with
+  the live numbers filled in, and writes only when they hold the answer
+  ([ADR-0014](docs/adr/0014-the-model-answers-in-its-own-words.md)).  Where they are from stands
+  under the answer.  The search can pick the wrong ones, and says so when nothing is close.
 - **Nobody lists questions.**  Every build collects the documents and the source comments and
   works out what each passage means.  A better comment in the source is a better answer.
 - **It learns from you.**  `teach` adds an answer, which also serves other questions that
   mean the same.
-- **It is written from scratch in C**: about 500 lines for the search and 1100 for the language
+- **It is written from scratch in C**: about 500 lines for the search and 1300 for the language
   model.  The innermost loops use the vector instructions of the CPU: SVE, or NEON as on the
   iPhone's chip.
 - **It is an ordinary program.**  It runs in user mode, and the kernel gives it what it
@@ -216,10 +217,10 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `uts/os/main.c`                | `kmain` orchestration                                             |
 | `user/init.c`                  | Userspace shell (ksh) — runs at EL0                               |
 | `user/syscall.h`               | User-side syscall numbers + inline asm wrappers                   |
-| `models/`                      | Language model weights built into the kernel image, with their license |
+| `models/`                      | The search model's weights, built into the kernel image, and where the big model comes from |
 | `cmd/`                         | `/usr/bin` programs: `ps`, `ping`, `ifconfig`, `netstat`, `test`, `nm`, `ldd`, `objdump`, ...; `tellme`, `teach` and `man` in `/bin` |
 | `cmd/meaning.h`, `cmd/maths.h` | The neural network of `tellme` and its arithmetic                |
-| `cmd/bigmodel.h`, `cmd/wording.h` | The big model, and what `tellme` lets it say (ADR-0005)      |
+| `cmd/bigmodel.h`, `cmd/wording.h`, `cmd/rules.h` | The big model, what `tellme` lets it say, and what it is told (ADR-0014) |
 | `cmd/modeld.c`, `cmd/completions.h` | The big model for other machines, over HTTP (`docs/BENCHMARK.md`) |
 | `cmd/tpi.h`                    | TCP for programs, shared by `ftpd` and `modeld`                  |
 | `uts/os/io/modeldev.c`         | `/dev/model`: the big model, mapped by programs                  |
@@ -233,10 +234,12 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `tools/collect-knowledge.py`   | Collects documents and source comments for `tellme`; the build runs it |
 | `tools/index-manual.c`         | Packs these and `man/` for `tellme`; the build runs it            |
 | `tools/convert-model.py`, `join-model.py`, `ask-model.c` | Make the big model's file, put it behind the kernel, try it on a PC |
+| `tools/get-model.sh`, `model-parts.sh` | Download Google's weights; the file as the two parts that are published |
 | `tools/serve-model.c`, `test-modeld.py`, `run-benchmark.py` | The server of `modeld` on a PC, the test for both, and the benchmarks |
 | `ios/emu/`                     | Our own emulator, for the iPhone app (`docs/APP.md`)               |
 | `tools/test-emulator.py`       | Compares it with QEMU, instruction by instruction                 |
 | `tools/test-emu-model.py`      | Asks kappara in it, with the model as a device                    |
+| `tools/test-big.py`            | Asks kappara in QEMU, with the model behind the kernel (`make smoke-big`) |
 | `tools/test-loops.c`           | Do the model's loops for this machine compute the same?           |
 | `tools/convert-minilm.py`      | Turns the `tellme` model's weights into 1-byte numbers            |
 | `tools/make-utm.py`            | Packs the iPhone virtual machine for `make phone`                 |
@@ -277,7 +280,7 @@ The last four are populated only under the UEFI boot path; on
 | `docs/ARCHITECTURE.md`   | Kernel internals: boot, MMU, scheduler, STREAMS, VFS, signals |
 | `docs/BUILDING.md`       | Toolchain, build flags, run modes, QEMU quirks            |
 | `docs/TELLME.md`         | `tellme`, `teach` and `man`: asking the system, and writing pages |
-| `docs/BENCHMARK.md`      | The big model in public AI benchmarks                     |
+| `docs/BENCHMARK.md`      | How good and how fast the big model is                    |
 | `docs/PHONE.md`          | Running on an iPhone in UTM SE (`make phone`)             |
 | `docs/APP.md`            | kappara as an iPhone app of its own: the plan, and the emulator |
 | `docs/FTPD.md`           | The FTP server: getting files onto a running kappara      |

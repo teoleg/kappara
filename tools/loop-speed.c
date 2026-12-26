@@ -7,8 +7,9 @@
  * weights that are in the cache and with weights that come from memory, on 1 CPU, 2, and so on.
  * It decides nothing in kappara; the numbers are for docs/BENCHMARK.md.
  *
- * "now" is big_rows() of cmd/bigmodel.h.  In the others the weights of 16 rows (8 for SMMLA) stand
- * together in the order in which they are read.  Each is compared with the plain sum first.
+ * "now" is big_rows() of cmd/bigmodel.h, which is "4 bits" with all that the model needs around
+ * it.  In the others, too, the weights of 16 rows (8 for SMMLA) stand together in the order in
+ * which they are read.  Each is compared with the plain sum first.
  */
 #include <arm_neon.h>
 #include <fcntl.h>
@@ -126,16 +127,16 @@ static const int8_t *const tokens[4] = { input[0], input[1], input[2], input[3] 
 static volatile int32_t sink;
 
 /* Each goes over `bytes` of weights once and returns how many weights * tokens that was. */
-static double now_n(const uint8_t *w, size_t bytes, int n)
+static double now(const uint8_t *w, size_t bytes)
 {
+	static const struct big_mul m = { .rows4 = NOW_ROWS, .cols = COLS, .inputs = COLS,
+	                                  .runs = 1, .run = { { COLS / 16, 0 } } };
 	static __thread int32_t sum[BIG_BATCH][256];
-	const size_t one = COLS * 136;
+	const size_t one = COLS * NOW_ROWS / 2;
 	size_t parts = bytes / one;
-	(void)n;
-	for (size_t i = 0; i < parts; i++) { big_rows(sum, w + i * one, COLS); sink += sum[0][0]; }
-	return (double)parts * 256 * COLS * big_n;
+	for (size_t i = 0; i < parts; i++) { big_rows(sum, w + i * one, &m); sink += sum[0][0]; }
+	return (double)parts * NOW_ROWS * COLS * big_nt;
 }
-static double now(const uint8_t *w, size_t b) { return now_n(w, b, big_n); }
 
 #define OVER(name, call, one, macs)							\
 static double name(const uint8_t *w, size_t bytes)					\
@@ -279,11 +280,10 @@ int main(void)
 	for (int n = 4; n <= 8; n += 4) for (int c = 0; c < COLS; c += 8) for (int t = 0; t < n; t++)
 		memcpy((n == 4 ? paired4 : paired8) + c * n + t * 8, input[t] + c, 8);
 	check(w);
-	big_in = malloc(COLS / 64 * 76 * BIG_BATCH);
-	memset(big_in, 3, COLS / 64 * 76 * BIG_BATCH);
+	for (int t = 0; t < BIG_BATCH; t++) big_in[t] = input[t];
 	printf("billions of weights * tokens a second, 1 to %d CPUs: from the cache | from memory\n", cpus);
-	big_n = 1; one("now, 1 token",  now, w, big_bytes, cpus, 256.0 / 136);
-	big_n = 4; one("now, 4 tokens", now, w, big_bytes, cpus, 4 * 256.0 / 136);
+	big_nt = 1; one("now, 1 token",  now, w, big_bytes, cpus, 2);
+	big_nt = 4; one("now, 4 tokens", now, w, big_bytes, cpus, 8);
 	one("4 bits, 1 token",     sdot4_1, w, big_bytes, cpus, 2);
 	one("4 bits, 4 tokens",    sdot4_4, w, big_bytes, cpus, 8);
 	one("2 bits, 1 token",     sdot2_1, w, big_bytes, cpus, 4);

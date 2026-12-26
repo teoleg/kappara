@@ -72,27 +72,20 @@ jobs:
           build/loop-speed
 
       - name: Get the model
-        run: |
-          curl -fL --retry 5 --no-progress-meter -o build/phone.zip \
-            "https://github.com/$GITHUB_REPOSITORY/releases/download/phone/kappara.utm.zip"
-          python3 tools/join-model.py --out build/phone.zip build/smollm2.model
-          rm build/phone.zip
+        run: tools/model-parts.sh fetch build/gemma4.model
 
       - name: The model, with 1 thread, 2, 3 and 4
         run: |
-          for n in 0 1 2 3; do
-            sed "s/^#define BIG_WORKERS.*/#define BIG_WORKERS $n/" cmd/bigmodel.h > build/bigmodel.h
-            sed 's|"../cmd/bigmodel.h"|"../build/bigmodel.h"|' tools/ask-model.c > tools/ask-model-$n.c
-            sed -i '' 's|"maths.h"|"../cmd/maths.h"|' build/bigmodel.h
-            cc -O2 -mcpu=apple-a13 -DBIG_NEON -ffp-contract=off -fno-math-errno \
-                -o build/ask-model-$n tools/ask-model-$n.c
-            echo "threads: $((n + 1))"
-            build/ask-model-$n -c build/smollm2.model
+          cc -O2 -mcpu=apple-a13 -DBIG_NEON -ffp-contract=off -fno-math-errno \
+              -o build/ask-model tools/ask-model.c
+          for n in 1 2 3 4; do
+            echo "threads: $n"
+            CPUS=$n build/ask-model -c build/gemma4.model
           done
 
       - name: Where does the time go?
         run: |
-          build/ask-model-0 -c build/smollm2.model > /dev/null &
+          CPUS=1 build/ask-model -c build/gemma4.model > /dev/null &
           sleep 1
           sample $! 3 -file build/profile.txt > /dev/null
           sed -n '/Sort by top of stack/,/Binary Images/p' build/profile.txt | head -30

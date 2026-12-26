@@ -1,26 +1,36 @@
 /*
- * cmd/bigmodel.h -- run the language model at /dev/model (ADR-0005)
+ * cmd/bigmodel.h -- run the language model at /dev/model (ADR-0014)
  *
- * A Llama-style transformer with 4-bit weights.  tools/convert-model.py writes
- * the file, tools/ask-model.c runs this code on the machine that builds
- * kappara, and tellme uses it to word its answers.
+ * Gemma 4 E2B with 4-bit weights.  tools/convert-model.py writes the file, tools/ask-model.c
+ * runs this code on the machine that builds kappara, and tellme uses it to word its answers.
  *
- * Speed decides the design.  The phone has QEMU without a JIT: every instruction
- * costs about the same, a vector of 256 bytes twice as much as an addition.  So
- * everything big works on whole vectors of 2048 bits, and the order of the
- * weights is the order in which one loop reads them:
+ * A text becomes tokens, a token becomes 1536 numbers, 35 layers change them, and the last
+ * layer's numbers say which token comes next:
  *
- *   A block is 256 rows and 128 columns.  First come the scales, a byte for
- *   each 32 weights of a row: 4 vectors, in which lane r has the 4 bytes of row
- *   r.  Then the weights, 4 vectors for each 8 columns.  Lane r has 4 bytes, with
- *   columns 0-3 in the low halves and 4-7 in the high halves.  A stored 8 is 0.
+ *   A layer first looks back (attention): the token asks a question, a query, and every earlier
+ *   token has left a key and a value.  It takes the values of the tokens whose keys fit its
+ *   query.  Then it thinks: two big multiplications, with a soft switch between them.  And it
+ *   is told what the token itself is, since after many layers the numbers have moved far from it.
  *
- * The inputs are rounded to 1 byte, with a scale for each 64 of them.  A few
- * inputs are far larger than the rest, and one scale for all would lose the rest:
- * 68 instead of 76 of 80 questions right.
+ *   Only the first 15 layers leave keys and values.  The other 20 read those of layers 13 and
+ *   14.  So a token that is only read, not answered, needs the first 15 layers and no more:
+ *   big_read() runs those, and big_after() runs the rest for the token whose successor is wanted.
  *
- * Keys and values of earlier tokens are kept in 1 byte per number, 98 KB per
- * token, in the same kind of order.
+ * Speed decides the design.  Nearly all the time goes into multiplying weights by inputs, and
+ * the weights come from memory as fast as it gives them.  So they are 4 bits each and stand in
+ * the order in which one loop reads them:
+ *
+ *   A matrix is cut into panels of 16 rows.  For each 16 columns a panel has 128 bytes: 16 rows
+ *   of 4 bytes, with columns 0-3 in the low halves and 4-7 in the high halves, and the same for
+ *   columns 8-15.  A stored 8 is 0.  A row of 8 bits is two rows: 16 times its upper half - 8,
+ *   plus its lower half.
+ *
+ *   The inputs are rounded to 1 byte each.  Some are a hundred times larger than others, and
+ *   one step for all would lose the small ones.  So the columns are sorted into classes by the
+ *   usual size of their inputs, the largest first.  An input of class k is divided by 2^k before
+ *   it is rounded, and the sums are doubled between the classes to make up for it.
+ *
+ * Keys and values are kept in 1 byte per number, 9 KB per token, in the same kind of order.
  */
 #ifndef CMD_BIGMODEL_H
 #define CMD_BIGMODEL_H
@@ -29,65 +39,96 @@
 #include "../include/kappara/io/model_req.h"
 
 #define BIG_BATCH	4		/* tokens read at the same time */
-#define BIG_HEAD	64		/* numbers per attention head */
-#define BIG_DIM_MAX	2048
-#define BIG_FFN_MAX	8192
+#define BIG_DIM_MAX	1536
+#define BIG_FFN_MAX	12288
+#define BIG_HEAD_MAX	512		/* numbers per attention head */
+#define BIG_LAYERS_MAX	48
+#define BIG_PER_MAX	256		/* numbers a layer is told about a token */
+#define BIG_RUNS	12		/* classes of columns */
 #define BIG_WORKERS	3
+#define BIG_EPS		1e-6f
 
-#define TOK_START	1		/* <|im_start|> */
-#define TOK_END		2		/* <|im_end|> */
+#define TOK_BOS		2		/* <bos> */
+#define TOK_TURN	105		/* <|turn> */
+#define TOK_END		106		/* <turn|> */
 
 struct big_file {			/* the first page of the file */
 	char     magic[8];		/* "KAPMODEL" */
 	uint64_t size;
 	uint32_t shape_sum, zero, sum, zero2;
-	uint32_t dim, ffn, layers, heads, vocab, pairs, text;
-	float    log_theta;	/* how fast positions turn, see big_open() */
-	uint32_t ahead;		/* where big_ahead() looks, in 4096 bytes, or 0 */
+	uint32_t version;		/* 2 */
+	uint32_t dim, layers, own;	/* own: layers that keep keys and values */
+	uint32_t heads, head_near, head_far;	/* numbers per head, in the two kinds of layer */
+	uint32_t ffn_low, ffn_high;	/* width of the thinking, in layers with keys and without */
+	uint32_t per, window, vocab;
+	uint32_t turn_far;		/* pairs that turn in a far layer */
+	uint32_t pairs, text, chars, first_byte;	/* for the tokens, see big_open() */
+	uint32_t record;		/* bytes of what the file has for one token */
+	uint64_t far;			/* bit l: layer l looks back as far as the text goes */
+	uint64_t records;		/* where they start */
+	uint32_t told_bits, emb_bits;
+	float    cap;			/* scores stay below this */
+	uint32_t zero3;
 };
 
-struct big_matrix {
-	const float   *scale;		/* one per row */
-	const uint8_t *w;
-	int rows, cols;
+struct big_mul {			/* matrices with the same input, as one */
+	uint32_t rows4, rows8, inputs, cols, runs;
+	uint16_t run[BIG_RUNS][2];	/* 16s of columns in a class, doublings after it */
+	const uint16_t *at;		/* where each input is in the order of the columns */
+	const float    *by;		/* an input times this is rounded to a byte */
+	const float    *scale, *add;	/* for each row: its scale, and a constant */
+	const uint8_t  *w;
 };
 
 struct big_layer {
-	const float *norm1, *norm2;
-	struct big_matrix q, k, v, o, gate, up, down;
+	struct big_mul qkv, o, ffn, down, ig, proj;
+	const float *q_norm, *k_norm, *attn_norm, *ffw_norm, *post_norm;
+	float   scalar;
+	int     head, far, ffn_rows;
+	int     src;			/* the layer whose keys and values it reads */
+	int8_t *keys, *values;		/* of the tokens so far, if it keeps them */
+	float  *kscale, *vscale;
 };
 
 static const struct big_file *big;
 static struct big_layer      *big_layer;
-static struct big_matrix      big_embed;
-static const float           *big_norm;
-static const uint32_t        *big_text_at, *big_pair;	/* a, b, rank, joined */
-static const char            *big_text;
-static int                    big_byte[256];		/* the token of one byte */
-static float                  big_speed[BIG_HEAD / 2];	/* how fast each pair turns */
+static struct big_mul         big_scores;
+static const float           *big_theta[2];	/* how fast each pair turns: near, far */
+static const float           *big_told_book, *big_told_by, *big_emb_book, *big_sizes;
+static const uint8_t         *big_records;
+
+/* What the file has for one token.  A program that keeps the records elsewhere sets this. */
+static const uint8_t *big_record_in_file(int token)
+{
+	return big_records + (size_t)token * big->record;
+}
+static const uint8_t *(*big_record)(int token) = big_record_in_file;
 
 /* Working memory for one of the tokens that are read at the same time. */
 struct big_token {
-	float x[BIG_DIM_MAX], in[BIG_DIM_MAX], out[BIG_DIM_MAX];
-	float q[BIG_DIM_MAX], k[BIG_DIM_MAX], v[BIG_DIM_MAX];
-	float gate[BIG_FFN_MAX], up[BIG_FFN_MAX];
-	float sin[BIG_HEAD / 2], cos[BIG_HEAD / 2];
+	float x[BIG_DIM_MAX];
+	float in[BIG_FFN_MAX];		/* the input of a multiplication */
+	float out[2 * BIG_FFN_MAX];	/* and what it gives */
+	float told[BIG_LAYERS_MAX][BIG_PER_MAX];
+	float sin[2][BIG_HEAD_MAX / 2], cos[2][BIG_HEAD_MAX / 2];	/* near, far */
+	int   pos;
 };
-static struct big_token *big_tok;	/* BIG_BATCH of them */
-static int     big_n;			/* how many are in use */
+static struct big_token *big_tok;	/* BIG_BATCH of them, and one for big_after() */
+static int     big_n, big_pos;		/* how many were read last, and where the first is */
 static float  *big_logits;
 static int     big_room;		/* tokens that fit in the cache */
-static int8_t *big_keys, *big_values;
-static float  *big_kscale, *big_vscale;
 
-/* The input of a multiplication, in the order in which it is read: for each 32
- * columns -8 * the sum of the inputs, of all tokens, then 16 inputs of each token
- * and the other 16; and after each 64 columns their scales, where 2^31 is big_top. */
-static int8_t *big_in;
-static float   big_top[BIG_BATCH];
+/* The tokens that are computed now, and the input of their multiplication: bytes in the order
+ * of the columns, what a 1 in them stands for, and 8 * their sum, since a stored 8 is 0. */
+static struct big_token *big_t[BIG_BATCH];
+static int      big_nt;
+static int8_t  *big_in[BIG_BATCH];
+static float    big_unit[BIG_BATCH];
+static uint32_t big_less[BIG_BATCH];
+static float   *big_scaled;
 
 /* Set when the machine under kappara computes the model (ADR-0007).  Then big_read(),
- * big_next(), big_rate() and big_ahead() only ask it; it runs the same code. */
+ * big_next() and big_rate() only ask it; it runs the same code. */
 static void (*big_remote)(const struct model_req *req, struct model_ans *ans);
 
 /* ---- Several CPUs -------------------------------------------------- */
@@ -158,10 +199,20 @@ static void big_wake(void)
 
 /* ---- Vectors ------------------------------------------------------- */
 
+typedef uint32_t u4 __attribute__((vector_size(16), aligned(4), may_alias));
+typedef uint64_t big_u64 __attribute__((may_alias));
+
+/* Three loops take nearly all the time, and each kind of CPU has its own way to write them.
+ * They add whole numbers, so every way gives the same sums:
+ *
+ *   big_rows   sum[t][r]: 256 rows of weights times the inputs of each token
+ *   big_match  sum[p]: a query times the keys of 64 positions
+ *   big_mix    hi[c], lo[c]: the values of some positions, each times the two digits of its weight
+ */
+
 #ifdef HAS_SVE_CODE
 
 #define SVE __attribute__((target("arch=armv8.6-a+sve2+i8mm")))
-#define ALL svptrue_b32()
 
 static long big_ms(void)
 {
@@ -170,190 +221,104 @@ static long big_ms(void)
 	return (long)(t / (f / 1000));
 }
 
+/* QEMU takes about as long for a vector of 2048 bits as for one of 128, so here a vector is
+ * 256 bytes of weights: 32 columns of a panel.  Its lanes are the 16 rows four times over, for
+ * columns 0-7, 8-15, 16-23 and 24-31, and each 16 bytes of weights take their inputs from the
+ * 16 bytes at the same place.  big_wide has them there: every 8 inputs four times, each time
+ * with 8 bytes that are not used. */
+static int8_t *big_wide[BIG_BATCH];
 
-/* The two loops that take nearly all the time.  p0 is all; z25, or an AND, keeps
- * every other byte.  In each: load weights, split them into halves, multiply
- * by the inputs; after 32 columns multiply by the scale of the weights (their
- * sum fits in 16 bits), after 64 by the scale of the inputs. */
-#define A(s)		s "\n"
-#define EACH2(m)	m(0) m(1)
-#define EACH4(m)	m(0) m(1) m(2) m(3)
-
-/* One token, 256 rows: sums in z8-11, of 64 columns in z12-15, of 32 in z16-19. */
-#define DOT(v, at, x, lo, hi)						\
-	A("ld1d {z0.d}, p0/z, [%[w], #" #at ", mul vl]")		\
-	A("lsr z1.b, z0.b, #4") A("and z0.b, z0.b, #15")		\
-	A("usdot z1" #v ".s, z0.b, " x ".b[" #lo "]")			\
-	A("usdot z1" #v ".s, z1.b, " x ".b[" #hi "]")
-#define DOTS16(x)							\
-	DOT(6, 0, x, 0, 1) DOT(7, 1, x, 0, 1) DOT(8, 2, x, 0, 1) DOT(9, 3, x, 0, 1) \
-	DOT(6, 4, x, 2, 3) DOT(7, 5, x, 2, 3) DOT(8, 6, x, 2, 3) DOT(9, 7, x, 2, 3) \
-	A("add %[w], %[w], #2048")
-#define DOTS32								\
-	A("ld1rw {z16.s}, p0/z, [%[in]]") A("add %[in], %[in], #4")	\
-	A("mov z17.d, z16.d") A("mov z18.d, z16.d") A("mov z19.d, z16.d") \
-	A("ld1rqb {z2.b}, p0/z, [%[in]]")				\
-	A("ld1rqb {z3.b}, p0/z, [%[in], #16]") A("add %[in], %[in], #32") \
-	DOTS16("z2") DOTS16("z3")
-#define SCALE_A(k, b, s)						\
-	A("and z0.d, z2" #k ".d, z25.d") A("smullb z1" #b ".s, z1" #s ".h, z0.h")
-#define SCALE_B(k, b, s)						\
-	A("lsr z0.h, z2" #k ".h, #8") A("smlalb z1" #b ".s, z1" #s ".h, z0.h")
-#define ADD_UP(v, b, s)							\
-	A("smulh z0.s, z1" #b ".s, z24.s") A("add z" #v ".s, z" #v ".s, z0.s")
-#define COLUMNS64							\
-	DOTS32 SCALE_A(0, 2, 6) SCALE_A(1, 3, 7) SCALE_A(2, 4, 8) SCALE_A(3, 5, 9) \
-	DOTS32 SCALE_B(0, 2, 6) SCALE_B(1, 3, 7) SCALE_B(2, 4, 8) SCALE_B(3, 5, 9) \
-	A("ld1rw {z24.s}, p0/z, [%[in]]") A("add %[in], %[in], #4")	\
-	ADD_UP(8, 2, 6) ADD_UP(9, 3, 7) ADD_UP(10, 4, 8) ADD_UP(11, 5, 9)
-#define ZERO(v)		A("mov z" #v ".d, #0")
-#define SCALES(v)	A("ld1d {z2" #v ".d}, p0/z, [%[w], #" #v ", mul vl]")
-#define UPPER(v)	A("lsr z2" #v ".s, z2" #v ".s, #16")
-
-SVE static void big_rows1(int32_t *sum, const uint8_t *w, const int8_t *in, long cols)
+SVE static void big_widen(int cols)
 {
-	__asm__ volatile (
-		A("ptrue p0.b") A("mov z25.h, #255")
-		ZERO(8) ZERO(9) ZERO(10) ZERO(11)
-		A("1:") EACH4(SCALES) A("add %[w], %[w], #1024")
-		COLUMNS64 EACH4(UPPER) COLUMNS64
-		A("subs %[n], %[n], #128") A("b.ne 1b")
-		A("st1w {z8.s}, p0, [%[sum]]") A("st1w {z9.s}, p0, [%[sum], #1, mul vl]")
-		A("st1w {z10.s}, p0, [%[sum], #2, mul vl]")
-		A("st1w {z11.s}, p0, [%[sum], #3, mul vl]")
-		: [w]"+r"(w), [in]"+r"(in), [n]"+r"(cols) : [sum]"r"(sum)
-		: "memory", "cc", "p0", "z0", "z1", "z2", "z3", "z8", "z9", "z10", "z11",
-		  "z12", "z13", "z14", "z15", "z16", "z17", "z18", "z19", "z20", "z21",
-		  "z22", "z23", "z24", "z25");
-}
-
-/* Four tokens, 128 rows.  Loading and splitting the weights is done once for all.
- * Sums in z8-15, of 64 columns in z24-31, of 32 in z16-23: two for each token. */
-#define TIMES(t, v, lo, hi)						\
-	A("usdot z" #v ".s, z4.b, z" #t ".b[" #lo "]")			\
-	A("usdot z" #v ".s, z5.b, z" #t ".b[" #hi "]")
-#define HALVES(at)							\
-	A("ld1d {z4.d}, p0/z, [%[w], #" #at ", mul vl]")		\
-	A("lsr z5.b, z4.b, #4") A("and z4.b, z4.b, #15")
-#define X4DOT(at, lo, hi)						\
-	HALVES(at) TIMES(0, 16, lo, hi) TIMES(1, 18, lo, hi)		\
-		   TIMES(2, 20, lo, hi) TIMES(3, 22, lo, hi)
-#define X4DOT1(at, lo, hi)						\
-	HALVES(at) TIMES(0, 17, lo, hi) TIMES(1, 19, lo, hi)		\
-		   TIMES(2, 21, lo, hi) TIMES(3, 23, lo, hi)
-#define X4DOTS16							\
-	A("ld1rqb {z0.b}, p0/z, [%[in]]") A("ld1rqb {z1.b}, p0/z, [%[in], #16]") \
-	A("ld1rqb {z2.b}, p0/z, [%[in], #32]") A("ld1rqb {z3.b}, p0/z, [%[in], #48]") \
-	A("add %[in], %[in], #64")					\
-	X4DOT(0, 0, 1) X4DOT1(1, 0, 1) X4DOT(4, 2, 3) X4DOT1(5, 2, 3)	\
-	A("add %[w], %[w], #2048")
-#define X4DOTS32							\
-	A("ld1rw {z16.s}, p0/z, [%[in]]") A("ld1rw {z18.s}, p0/z, [%[in], #4]")	\
-	A("ld1rw {z20.s}, p0/z, [%[in], #8]") A("ld1rw {z22.s}, p0/z, [%[in], #12]") \
-	A("mov z17.d, z16.d") A("mov z19.d, z18.d")			\
-	A("mov z21.d, z20.d") A("mov z23.d, z22.d")			\
-	A("add %[in], %[in], #16") X4DOTS16 X4DOTS16
-#define X4SCALE(op, b0, b1, b2, b3, s0, s1, s2, s3)			\
-	A(op " z" #b0 ".s, z" #s0 ".h, z4.h") A(op " z" #b1 ".s, z" #s1 ".h, z4.h") \
-	A(op " z" #b2 ".s, z" #s2 ".h, z4.h") A(op " z" #b3 ".s, z" #s3 ".h, z4.h")
-#define X4ADD(b, v, at)							\
-	A("smulh z4.s, z" #b ".s, z5.s") A("add z" #v ".s, z" #v ".s, z4.s")
-#define X4COLUMNS64							\
-	X4DOTS32							\
-	A("mov z4.d, z6.d") A("and z4.h, z4.h, #255")			\
-	X4SCALE("smullb", 24, 26, 28, 30, 16, 18, 20, 22)		\
-	A("mov z4.d, z7.d") A("and z4.h, z4.h, #255")			\
-	X4SCALE("smullb", 25, 27, 29, 31, 17, 19, 21, 23)		\
-	X4DOTS32							\
-	A("lsr z4.h, z6.h, #8") X4SCALE("smlalb", 24, 26, 28, 30, 16, 18, 20, 22) \
-	A("lsr z4.h, z7.h, #8") X4SCALE("smlalb", 25, 27, 29, 31, 17, 19, 21, 23) \
-	A("ld1rw {z5.s}, p0/z, [%[in]]") X4ADD(24, 8, 0) X4ADD(25, 9, 0) \
-	A("ld1rw {z5.s}, p0/z, [%[in], #4]") X4ADD(26, 10, 0) X4ADD(27, 11, 0) \
-	A("ld1rw {z5.s}, p0/z, [%[in], #8]") X4ADD(28, 12, 0) X4ADD(29, 13, 0) \
-	A("ld1rw {z5.s}, p0/z, [%[in], #12]") X4ADD(30, 14, 0) X4ADD(31, 15, 0) \
-	A("add %[in], %[in], #16")
-#define STORE(v, at)	A("st1w {z" #v ".s}, p0, [%[sum], #" #at ", mul vl]")
-
-SVE static void big_rows4(int32_t (*sum)[256], const uint8_t *w, const int8_t *in,
-			  long cols)
-{
-	int32_t *second = sum[2];
-	__asm__ volatile (
-		A("ptrue p0.b")
-		ZERO(8) ZERO(9) ZERO(10) ZERO(11) ZERO(12) ZERO(13) ZERO(14) ZERO(15)
-		A("1:") A("ld1d {z6.d}, p0/z, [%[w]]")
-		A("ld1d {z7.d}, p0/z, [%[w], #1, mul vl]") A("add %[w], %[w], #1024")
-		X4COLUMNS64 A("lsr z6.s, z6.s, #16") A("lsr z7.s, z7.s, #16") X4COLUMNS64
-		A("subs %[n], %[n], #128") A("b.ne 1b")
-		STORE(8, 0) STORE(9, 1) STORE(10, 4) STORE(11, 5)
-		A("mov %[sum], %[second]")
-		STORE(12, 0) STORE(13, 1) STORE(14, 4) STORE(15, 5)
-		: [w]"+r"(w), [in]"+r"(in), [n]"+r"(cols), [sum]"+r"(sum)
-		: [second]"r"(second)
-		: "memory", "cc", "p0", "z0", "z1", "z2", "z3", "z4", "z5", "z6", "z7",
-		  "z8", "z9", "z10", "z11", "z12", "z13", "z14", "z15", "z16", "z17",
-		  "z18", "z19", "z20", "z21", "z22", "z23", "z24", "z25", "z26", "z27",
-		  "z28", "z29", "z30", "z31");
-}
-
-/* sum[token][row] for 256 rows from w on. */
-static void big_rows(int32_t (*sum)[256], const uint8_t *w, int cols)
-{
-	if (big_n == 1) {
-		big_rows1(sum[0], w, big_in, cols);
-		return;
+	for (int t = 0; t < big_nt; t++) {
+		const big_u64 *in = (const big_u64 *)big_in[t];
+		big_u64 *to = (big_u64 *)big_wide[t];
+		for (int c = 0; c < cols / 8; c++, to += 8)
+			to[0] = to[2] = to[4] = to[6] = in[c];
 	}
-	big_rows4(sum, w, big_in, cols);
-	big_rows4((void *)(sum[0] + 128), w + 512, big_in, cols);
 }
 
-/* out = sum * scale * by, for 256 rows */
-SVE static void big_floats(float *out, const int32_t *sum, const float *scale, float by)
+SVE static void big_rows(int32_t (*sum)[256], const uint8_t *w, const struct big_mul *m)
 {
-	svbool_t all = svptrue_b32();
-	for (int i = 0; i < 256; i += 64)
-		svst1(all, out + i, svmul_x(all, svcvt_f32_x(all, svld1(all, sum + i)),
-		                            svmul_x(all, svld1(all, scale + i), by)));
+	const svbool_t all = svptrue_b8(), half = svwhilelt_b8(0, 128), rows = svwhilelt_b32(0, 16);
+	const int n = big_nt;
+	int32_t lanes[64];
+
+	for (int p = 0; p < 256; p += 16) {
+		svint32_t s0 = svdup_s32(0), s1 = s0, s2 = s0, s3 = s0;
+		long at = 0;
+		for (int r = 0; r < (int)m->runs; r++) {
+			int g = m->run[r][0];
+			for (; g > 0; g -= 2, w += g >= 0 ? 256 : 128, at += g >= 0 ? 256 : 128) {
+				svbool_t some = g >= 2 ? all : half;
+				svuint8_t b = svld1_u8(some, w);
+				svuint8_t lo = svand_n_u8_x(all, b, 15), hi = svlsr_n_u8_x(all, b, 4);
+#define TOKEN(s, t)	{ svint8_t x = svld1_s8(some, big_wide[t] + at);		\
+			  s = svusdot_lane_s32(s, lo, x, 0); s = svusdot_lane_s32(s, hi, x, 1); }
+				TOKEN(s0, 0)
+				if (n > 1) { TOKEN(s1, 1) }
+				if (n > 2) { TOKEN(s2, 2) }
+				if (n > 3) { TOKEN(s3, 3) }
+#undef TOKEN
+			}
+			if (m->run[r][1]) {
+				svuint32_t by = svdup_u32(m->run[r][1]);
+				s0 = svlsl_s32_x(svptrue_b32(), s0, by);
+				s1 = svlsl_s32_x(svptrue_b32(), s1, by);
+				s2 = svlsl_s32_x(svptrue_b32(), s2, by);
+				s3 = svlsl_s32_x(svptrue_b32(), s3, by);
+			}
+		}
+#define FOLD(s, t)	svst1_s32(svptrue_b32(), lanes, s);				\
+			svst1_s32(rows, sum[t] + p, svadd_s32_x(rows,			\
+				svadd_s32_x(rows, svld1_s32(rows, lanes), svld1_s32(rows, lanes + 16)), \
+				svadd_s32_x(rows, svld1_s32(rows, lanes + 32), svld1_s32(rows, lanes + 48))));
+		FOLD(s0, 0)
+		if (n > 1) { FOLD(s1, 1) }
+		if (n > 2) { FOLD(s2, 2) }
+		if (n > 3) { FOLD(s3, 3) }
+#undef FOLD
+	}
 }
 
-/* sum[t] = query * key of token t, for 64 tokens */
-SVE static void big_match(int32_t *sum, const int8_t *keys, const int8_t *query)
+SVE static void big_match(int32_t *sum, const int8_t *keys, const int8_t *query, int hd)
 {
 	svbool_t all = svptrue_b8();
 	svint32_t s = svdup_s32(0);
-	for (int c = 0; c < BIG_HEAD; c += 16, keys += 1024) {
+	for (int c = 0; c < hd; c += 16, keys += 1024) {
 		svint8_t q = svld1rq(all, query + c);
-#define K(n) svreinterpret_s8(svld1_vnum_s64(all, (const int64_t *)keys, n))
-		s = svdot_lane(s, K(0), q, 0);
-		s = svdot_lane(s, K(1), q, 1);
-		s = svdot_lane(s, K(2), q, 2);
-		s = svdot_lane(s, K(3), q, 3);
-#undef K
+		s = svdot_lane(s, svld1_s8(all, keys),       q, 0);
+		s = svdot_lane(s, svld1_s8(all, keys + 256), q, 1);
+		s = svdot_lane(s, svld1_s8(all, keys + 512), q, 2);
+		s = svdot_lane(s, svld1_s8(all, keys + 768), q, 3);
 	}
-	svst1(all, sum, s);
+	svst1(svptrue_b32(), sum, s);
 }
 
-/* sum[c] = the values of n tokens, each times its weight hi * 128 + lo */
-SVE static void big_mix(int32_t *sum, const int8_t *values, const int8_t *hi,
-			const int8_t *lo, int n)
+SVE static void big_mix(int32_t *hi, int32_t *lo, const int8_t *values, const int8_t *by_hi,
+			const int8_t *by_lo, int n, int hd)
 {
 	svbool_t all = svptrue_b8();
-	svint32_t h = svdup_s32(0), l = h;
-	for (int t = 0; t < n; t += 4, values += 256) {
-		svint8_t v = svreinterpret_s8(svld1(all, (const int64_t *)values));
-		h = svdot(h, v, svreinterpret_s8(svdup_s32(*(const int32_t *)(hi + t))));
-		l = svdot(l, v, svreinterpret_s8(svdup_s32(*(const int32_t *)(lo + t))));
+	for (int c = 0; c < hd; c += 64) {
+		const int8_t *v = values + 4 * c;
+		svint32_t h = svdup_s32(0), l = h;
+		for (int p = 0; p < n; p += 4, v += 4 * hd) {
+			svint8_t x = svld1_s8(all, v);
+			h = svdot(h, x, svreinterpret_s8(svdup_s32(*(const int32_t *)(by_hi + p))));
+			l = svdot(l, x, svreinterpret_s8(svdup_s32(*(const int32_t *)(by_lo + p))));
+		}
+		svst1(svptrue_b32(), hi + c, h);
+		svst1(svptrue_b32(), lo + c, l);
 	}
-	svst1(all, sum, svadd_x(all, svlsl_x(all, h, 7), l));
 }
 
 /* 0 when this CPU cannot run it: it needs SVE2 with 2048 bits, as QEMU has. */
 static int has_sve2;		/* and USDOT: set by the program from AT_HWCAP2 */
 
 /* In a function of its own, because the compiler may do this before the test. */
-SVE static __attribute__((noinline)) int big_wide(void) { return svcntb() == 256; }
+SVE static __attribute__((noinline)) int big_wide_enough(void) { return svcntb() == 256; }
 
-static int big_can_run(void) { return has_sve2 && big_wide(); }
+static int big_can_run(void) { return has_sve2 && big_wide_enough(); }
 
 #else	/* the same on another CPU */
 
@@ -365,89 +330,65 @@ static long big_ms(void)
 	return t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
+static void big_widen(int cols) { (void)cols; }
+
 #if defined(BIG_NEON) && !defined(BIG_PLAIN)	/* a real ARM chip: vectors of 128 bits, and SDOT */
 
 #include <arm_neon.h>
 
 #define NEON static inline __attribute__((always_inline))
 
-/* 64 columns of n tokens and 4 * v rows, from this lane on. */
-NEON void big_neon64(int32_t (*sum)[256], int lane, const uint8_t *scales, int which,
-		     const uint8_t *w, const int8_t *in, const int n, const int v)
+/* One panel for n tokens: 4 vectors of sums each. */
+NEON const uint8_t *big_panel(int32_t (*sum)[256], int p, const uint8_t *w,
+			      const struct big_mul *m, const int n)
 {
 	const uint8x16_t half = vdupq_n_u8(15);
-	int32x4_t b[BIG_BATCH][4];
+	int32x4_t s[BIG_BATCH][4];
+	int col = 0;
 
-	scales += 4 * lane;
-	w += 4 * lane;
-	for (int g = 0; g < 2; g++, w += 4096, in += 36 * n) {
-		int32x4_t s[BIG_BATCH][4];
-		for (int t = 0; t < n; t++)
-			for (int i = 0; i < v; i++) s[t][i] = vld1q_dup_s32((const int32_t *)in + t);
-#define EIGHT(at, x, lo, hi)							\
-		for (int i = 0; i < v; i++) {					\
-			uint8x16_t both = vld1q_u8(w + 1024 * at + 16 * i);	\
-			int8x16_t  l = vreinterpretq_s8_u8(vandq_u8(both, half));	\
-			int8x16_t  h = vreinterpretq_s8_u8(vshrq_n_u8(both, 4));	\
-			for (int t = 0; t < n; t++) {				\
-				int8x16_t y = vld1q_s8(in + 4 * n + 16 * (n * x + t));	\
-				s[t][i] = vdotq_laneq_s32(s[t][i], l, y, lo);	\
-				s[t][i] = vdotq_laneq_s32(s[t][i], h, y, hi);	\
-			}							\
-		}
-		EIGHT(0, 0, 0, 1) EIGHT(1, 0, 2, 3) EIGHT(2, 1, 0, 1) EIGHT(3, 1, 2, 3)
-#undef EIGHT
-		for (int i = 0; i < v; i++) {
-			uint32x4_t k = vld1q_u32((const uint32_t *)scales + 4 * i);
-			k = vandq_u32(vshlq_u32(k, vdupq_n_s32(-8 * (which + g))), vdupq_n_u32(255));
-			for (int t = 0; t < n; t++) {
-				int32x4_t m = vmulq_s32(s[t][i], vreinterpretq_s32_u32(k));
-				b[t][i] = g ? vaddq_s32(b[t][i], m) : m;
+	for (int t = 0; t < n; t++) for (int i = 0; i < 4; i++) s[t][i] = vdupq_n_s32(0);
+	for (int r = 0; r < (int)m->runs; r++) {
+		for (int g = 0; g < m->run[r][0]; g++, w += 128, col += 16) {
+			uint8x16_t a[4], b[4];
+			int8x16_t  y[BIG_BATCH];
+			for (int t = 0; t < n; t++) y[t] = vld1q_s8(big_in[t] + col);
+			for (int i = 0; i < 4; i++) { a[i] = vld1q_u8(w + 16 * i); b[i] = vld1q_u8(w + 64 + 16 * i); }
+			for (int i = 0; i < 4; i++) {
+				int8x16_t l0 = vreinterpretq_s8_u8(vandq_u8(a[i], half));
+				int8x16_t h0 = vreinterpretq_s8_u8(vshrq_n_u8(a[i], 4));
+				int8x16_t l1 = vreinterpretq_s8_u8(vandq_u8(b[i], half));
+				int8x16_t h1 = vreinterpretq_s8_u8(vshrq_n_u8(b[i], 4));
+				for (int t = 0; t < n; t++) {
+					s[t][i] = vdotq_laneq_s32(s[t][i], l0, y[t], 0);
+					s[t][i] = vdotq_laneq_s32(s[t][i], h0, y[t], 1);
+					s[t][i] = vdotq_laneq_s32(s[t][i], l1, y[t], 2);
+					s[t][i] = vdotq_laneq_s32(s[t][i], h1, y[t], 3);
+				}
 			}
 		}
-	}
-	for (int t = 0; t < n; t++) {
-		int32x4_t top = vld1q_dup_s32((const int32_t *)in + t);
-		for (int i = 0; i < v; i++) {
-			int64x2_t lo = vmull_s32(vget_low_s32(b[t][i]), vget_low_s32(top));
-			int64x2_t hi = vmull_high_s32(b[t][i], top);
-			int32_t *to = sum[t] + lane + 4 * i;
-			vst1q_s32(to, vaddq_s32(vld1q_s32(to),
-			          vuzp2q_s32(vreinterpretq_s32_s64(lo), vreinterpretq_s32_s64(hi))));
+		if (m->run[r][1]) {
+			int32x4_t by = vdupq_n_s32(m->run[r][1]);
+			for (int t = 0; t < n; t++)
+				for (int i = 0; i < 4; i++) s[t][i] = vshlq_s32(s[t][i], by);
 		}
 	}
+	for (int t = 0; t < n; t++)
+		for (int i = 0; i < 4; i++) vst1q_s32(sum[t] + p + 4 * i, s[t][i]);
+	return w;
 }
 
-static void big_rows(int32_t (*sum)[256], const uint8_t *w, int cols)
+static void big_rows(int32_t (*sum)[256], const uint8_t *w, const struct big_mul *m)
 {
-	const int8_t *in = big_in;
-	int n = big_n;
-
-	memset(sum, 0, (size_t)n * sizeof(*sum));
-	for (int c = 0; c < cols; c += 128) {
-		const uint8_t *scales = w;
-		w += 1024;
-		for (int g = 0; g < 4; g += 2, w += 8192, in += 76 * n) {
-			if (n == 1)
-				for (int r = 0; r < 256; r += 16) big_neon64(sum, r, scales, g, w, in, 1, 4);
-			else
-				for (int r = 0; r < 256; r += 8)  big_neon64(sum, r, scales, g, w, in, 4, 2);
-		}
-	}
+	if (big_nt == 1)      for (int p = 0; p < 256; p += 16) w = big_panel(sum, p, w, m, 1);
+	else if (big_nt == 4) for (int p = 0; p < 256; p += 16) w = big_panel(sum, p, w, m, 4);
+	else                  for (int p = 0; p < 256; p += 16) w = big_panel(sum, p, w, m, big_nt);
 }
 
-static void big_floats(float *out, const int32_t *sum, const float *scale, float by)
-{
-	for (int i = 0; i < 256; i += 4)
-		vst1q_f32(out + i, vmulq_f32(vcvtq_f32_s32(vld1q_s32(sum + i)),
-		                             vmulq_n_f32(vld1q_f32(scale + i), by)));
-}
-
-static void big_match(int32_t *sum, const int8_t *keys, const int8_t *query)
+static void big_match(int32_t *sum, const int8_t *keys, const int8_t *query, int hd)
 {
 	for (int t = 0; t < 64; t += 16) {
 		int32x4_t s[4] = { vdupq_n_s32(0), vdupq_n_s32(0), vdupq_n_s32(0), vdupq_n_s32(0) };
-		for (int c = 0; c < BIG_HEAD; c += 16) {
+		for (int c = 0; c < hd; c += 16) {
 			const int8_t *k = keys + 64 * c + 4 * t;
 			int8x16_t q = vld1q_s8(query + c);
 			for (int i = 0; i < 4; i++, k += 16) {
@@ -461,96 +402,154 @@ static void big_match(int32_t *sum, const int8_t *keys, const int8_t *query)
 	}
 }
 
-static void big_mix(int32_t *sum, const int8_t *values, const int8_t *hi,
-		    const int8_t *lo, int n)
+static void big_mix(int32_t *hi, int32_t *lo, const int8_t *values, const int8_t *by_hi,
+		    const int8_t *by_lo, int n, int hd)
 {
-	for (int c = 0; c < BIG_HEAD; c += 32) {
+	for (int c = 0; c < hd; c += 32) {
+		const int8_t *v = values + 4 * c;
 		int32x4_t h[8], l[8];
 		for (int i = 0; i < 8; i++) h[i] = l[i] = vdupq_n_s32(0);
-		for (int t = 0; t < n; t += 4) {
-			int8x16_t by_h = vreinterpretq_s8_s32(vld1q_dup_s32((const int32_t *)(hi + t)));
-			int8x16_t by_l = vreinterpretq_s8_s32(vld1q_dup_s32((const int32_t *)(lo + t)));
+		for (int p = 0; p < n; p += 4, v += 4 * hd) {
+			int8x16_t x = vreinterpretq_s8_s32(vld1q_dup_s32((const int32_t *)(by_hi + p)));
+			int8x16_t y = vreinterpretq_s8_s32(vld1q_dup_s32((const int32_t *)(by_lo + p)));
 			for (int i = 0; i < 8; i++) {
-				int8x16_t v = vld1q_s8(values + 64 * t + 4 * c + 16 * i);
-				h[i] = vdotq_s32(h[i], v, by_h);
-				l[i] = vdotq_s32(l[i], v, by_l);
+				int8x16_t b = vld1q_s8(v + 16 * i);
+				h[i] = vdotq_s32(h[i], b, x);
+				l[i] = vdotq_s32(l[i], b, y);
 			}
 		}
-		for (int i = 0; i < 8; i++)
-			vst1q_s32(sum + c + 4 * i, vaddq_s32(vshlq_n_s32(h[i], 7), l[i]));
+		for (int i = 0; i < 8; i++) {
+			vst1q_s32(hi + c + 4 * i, h[i]);
+			vst1q_s32(lo + c + 4 * i, l[i]);
+		}
+	}
+}
+
+#elif defined(__AVX512VNNI__) && !defined(BIG_PLAIN)	/* a PC: vectors of 512 bits */
+
+static void big_rows(int32_t (*sum)[256], const uint8_t *w, const struct big_mul *m)
+{
+	const __m512i half = _mm512_set1_epi8(15);
+	const int n = big_nt;
+
+	for (int p = 0; p < 256; p += 16) {
+		__m512i s[BIG_BATCH];
+		int col = 0;
+		for (int t = 0; t < n; t++) s[t] = _mm512_setzero_si512();
+		for (int r = 0; r < (int)m->runs; r++) {
+			for (int g = 0; g < m->run[r][0]; g++, w += 128, col += 16) {
+				__m512i a = _mm512_loadu_si512(w), b = _mm512_loadu_si512(w + 64);
+				__m512i a_hi = _mm512_and_si512(_mm512_srli_epi16(a, 4), half);
+				__m512i b_hi = _mm512_and_si512(_mm512_srli_epi16(b, 4), half);
+				a = _mm512_and_si512(a, half);
+				b = _mm512_and_si512(b, half);
+				for (int t = 0; t < n; t++) {
+					int32_t x[4];
+					memcpy(x, big_in[t] + col, 16);
+					s[t] = _mm512_dpbusd_epi32(s[t], a,    _mm512_set1_epi32(x[0]));
+					s[t] = _mm512_dpbusd_epi32(s[t], a_hi, _mm512_set1_epi32(x[1]));
+					s[t] = _mm512_dpbusd_epi32(s[t], b,    _mm512_set1_epi32(x[2]));
+					s[t] = _mm512_dpbusd_epi32(s[t], b_hi, _mm512_set1_epi32(x[3]));
+				}
+			}
+			if (m->run[r][1])
+				for (int t = 0; t < n; t++) s[t] = _mm512_sll_epi32(s[t], _mm_cvtsi32_si128(m->run[r][1]));
+		}
+		for (int t = 0; t < n; t++) _mm512_storeu_si512(sum[t] + p, s[t]);
+	}
+}
+
+/* The product takes one factor without a sign: the keys + 128, and the rest is taken off. */
+static void big_match(int32_t *sum, const int8_t *keys, const int8_t *query, int hd)
+{
+	const __m512i flip = _mm512_set1_epi8((char)0x80);
+	__m512i s[4] = { _mm512_setzero_si512(), _mm512_setzero_si512(),
+	                 _mm512_setzero_si512(), _mm512_setzero_si512() };
+	int all = 0;
+	for (int c = 0; c < hd; c += 4, keys += 256) {
+		int32_t x;
+		memcpy(&x, query + c, 4);
+		__m512i q = _mm512_set1_epi32(x);
+		for (int i = 0; i < 4; i++)
+			s[i] = _mm512_dpbusd_epi32(s[i], _mm512_xor_si512(_mm512_loadu_si512(keys + 64 * i), flip), q);
+		all += query[c] + query[c + 1] + query[c + 2] + query[c + 3];
+	}
+	for (int i = 0; i < 4; i++)
+		_mm512_storeu_si512(sum + 16 * i, _mm512_sub_epi32(s[i], _mm512_set1_epi32(128 * all)));
+}
+
+static void big_mix(int32_t *hi, int32_t *lo, const int8_t *values, const int8_t *by_hi,
+		    const int8_t *by_lo, int n, int hd)
+{
+	for (int c = 0; c < hd; c += 64) {
+		const int8_t *v = values + 4 * c;
+		__m512i h[4], l[4];
+		for (int i = 0; i < 4; i++) h[i] = l[i] = _mm512_setzero_si512();
+		for (int p = 0; p < n; p += 4, v += 4 * hd) {
+			int32_t a, b;
+			memcpy(&a, by_hi + p, 4);
+			memcpy(&b, by_lo + p, 4);
+			__m512i x = _mm512_set1_epi32(a), y = _mm512_set1_epi32(b);
+			for (int i = 0; i < 4; i++) {
+				__m512i k = _mm512_loadu_si512(v + 64 * i);
+				h[i] = _mm512_dpbusd_epi32(h[i], x, k);
+				l[i] = _mm512_dpbusd_epi32(l[i], y, k);
+			}
+		}
+		for (int i = 0; i < 4; i++) {
+			_mm512_storeu_si512(hi + c + 16 * i, h[i]);
+			_mm512_storeu_si512(lo + c + 16 * i, l[i]);
+		}
 	}
 }
 
 #else	/* any CPU */
 
-/* sum[lane] += the 4 weights of each of 256 lanes * 4 inputs */
-static inline void big_dot(int32_t *sum, const uint8_t *w, const int8_t *x)
+static void big_rows(int32_t (*sum)[256], const uint8_t *w, const struct big_mul *m)
 {
-#if defined(__AVX512VNNI__) && !defined(BIG_PLAIN)
-	__m512i in = _mm512_set1_epi32(*(const int32_t *)x), half = _mm512_set1_epi8(15);
-	__m512i in2 = _mm512_set1_epi32(*(const int32_t *)(x + 4));
-	for (int i = 0; i < 256; i += 16) {
-		__m512i b = _mm512_loadu_si512(w + 4 * i), s = _mm512_loadu_si512(sum + i);
-		s = _mm512_dpbusd_epi32(s, _mm512_and_si512(b, half), in);
-		s = _mm512_dpbusd_epi32(s, _mm512_and_si512(_mm512_srli_epi16(b, 4), half), in2);
-		_mm512_storeu_si512(sum + i, s);
-	}
-#else
-	for (int i = 0; i < 256; i++, w += 4)
-		for (int j = 0; j < 4; j++)
-			sum[i] += (w[j] & 15) * x[j] + (w[j] >> 4) * x[4 + j];
-#endif
-}
-
-static void big_rows(int32_t (*sum)[256], const uint8_t *w, int cols)
-{
-	const int8_t *in = big_in;
-	int32_t s[256], b[BIG_BATCH][256];
-	memset(sum, 0, (size_t)big_n * sizeof(*sum));
-	for (int c = 0; c < cols; c += 128) {
-		const uint8_t *k = w;
-		w += 1024;
-		for (int g = 0; g < 4; g++, w += 4096) {
-			for (int t = 0; t < big_n; t++) {
-				const int8_t *x = in + 4 * big_n + 16 * t;
-				for (int i = 0; i < 256; i++) s[i] = ((const int32_t *)in)[t];
-				big_dot(s, w, x);
-				big_dot(s, w + 1024, x + 8);
-				big_dot(s, w + 2048, x + 16 * big_n);
-				big_dot(s, w + 3072, x + 16 * big_n + 8);
-				for (int i = 0; i < 256; i++)
-					b[t][i] = (g & 1 ? b[t][i] : 0) + s[i] * k[4 * i + g];
-			}
-			in += 36 * big_n;
-			if (!(g & 1)) continue;
-			for (int t = 0; t < big_n; t++, in += 4)
-				for (int i = 0; i < 256; i++)
-					sum[t][i] += (int32_t)((int64_t)b[t][i] * *(const int32_t *)in >> 32);
+	for (int p = 0; p < 256; p += 16) {
+		uint32_t s[BIG_BATCH][16];
+		int col = 0;
+		memset(s, 0, sizeof(s));
+		for (int r = 0; r < (int)m->runs; r++) {
+			for (int g = 0; g < m->run[r][0]; g++, w += 128, col += 16)
+				for (int t = 0; t < big_nt; t++) {
+					const int8_t *x = big_in[t] + col;
+					for (int i = 0; i < 16; i++) {
+						const uint8_t *b = w + 4 * i;
+						int one = 0;
+						for (int j = 0; j < 4; j++)
+							one += (b[j] & 15) * x[j] + (b[j] >> 4) * x[4 + j]
+							     + (b[64 + j] & 15) * x[8 + j] + (b[64 + j] >> 4) * x[12 + j];
+						s[t][i] += (uint32_t)one;
+					}
+				}
+			for (int t = 0; t < big_nt; t++)
+				for (int i = 0; i < 16; i++) s[t][i] <<= m->run[r][1];
 		}
+		for (int t = 0; t < big_nt; t++) memcpy(sum[t] + p, s[t], sizeof(s[t]));
 	}
 }
 
-static void big_floats(float *out, const int32_t *sum, const float *scale, float by)
-{
-	for (int i = 0; i < 256; i++) out[i] = (float)sum[i] * (scale[i] * by);
-}
-
-static void big_match(int32_t *sum, const int8_t *keys, const int8_t *query)
+static void big_match(int32_t *sum, const int8_t *keys, const int8_t *query, int hd)
 {
 	memset(sum, 0, 64 * sizeof(*sum));
-	for (int c = 0; c < BIG_HEAD; c += 4)
-		for (int t = 0; t < 64; t++, keys += 4)
-			for (int j = 0; j < 4; j++) sum[t] += keys[j] * query[c + j];
+	for (int c = 0; c < hd; c += 4)
+		for (int p = 0; p < 64; p++, keys += 4)
+			for (int j = 0; j < 4; j++) sum[p] += keys[j] * query[c + j];
 }
 
-static void big_mix(int32_t *sum, const int8_t *values, const int8_t *hi,
-		    const int8_t *lo, int n)
+static void big_mix(int32_t *hi, int32_t *lo, const int8_t *values, const int8_t *by_hi,
+		    const int8_t *by_lo, int n, int hd)
 {
-	memset(sum, 0, BIG_HEAD * sizeof(*sum));
-	for (int t = 0; t < n; t += 4)
-		for (int c = 0; c < BIG_HEAD; c++, values += 4)
-			for (int j = 0; j < 4; j++)
-				sum[c] += values[j] * (hi[t + j] * 128 + lo[t + j]);
+	memset(hi, 0, (size_t)hd * sizeof(*hi));
+	memset(lo, 0, (size_t)hd * sizeof(*lo));
+	for (int p = 0; p < n; p += 4)
+		for (int c = 0; c < hd; c++, values += 4)
+			for (int j = 0; j < 4; j++) {
+				hi[c] += values[j] * by_hi[p + j];
+				lo[c] += values[j] * by_lo[p + j];
+			}
 }
 
 #endif
@@ -585,166 +584,258 @@ static void big_bytes(int8_t *out, const float *in, int n, float by)
 	}
 }
 
+/* What to multiply n numbers by, so that their mean square is 1. */
+static float big_even(const float *a, int n)
+{
+	v4 ss = v4_all(0);
+	for (int i = 0; i < n; i += 4) ss += V(a + i) * V(a + i);
+	return 1.0f / __builtin_sqrtf(v4_sum(ss) / (float)n + BIG_EPS);
+}
+
+/* The soft switch: nearly 0 for a negative number, nearly the number for a positive one. */
+static inline v4 big_gelu(v4 a)
+{
+	v4 u = a + a * a * a * 0.044715f;
+	return a / (v4_exp(u * -1.5957691216f) + 1.0f);
+}
+
 /* ---- The parts of a layer ------------------------------------------ */
 
-/* Prepare big_in from the array at this offset in each token. */
-static void big_input(size_t from, int cols)
+/* Prepare the input of a multiplication from the array at this offset in each token.  normed:
+ * the input is that array made even, which only changes what a byte stands for. */
+static void big_input(size_t from, const struct big_mul *m, int normed)
 {
-	int8_t bytes[64];
-	int n = big_n;
-	for (int t = 0; t < n; t++) {
-		const float *in = (const float *)((const char *)&big_tok[t] + from);
-		float max[BIG_FFN_MAX / 64], top = 0;
-		for (int c = 0; c < cols; c += 64) {
-			max[c / 64] = big_largest(in + c, 64);
-			if (max[c / 64] > top) top = max[c / 64];
+	int n = (int)m->inputs;
+	float *v = big_scaled;
+
+	for (int t = 0; t < big_nt; t++) {
+		const float *x = (const float *)((const char *)big_t[t] + from);
+		int8_t *b = big_in[t];
+		const int8_t *q = b;
+		uint32_t sum = 0;
+
+		for (int i = 0; i < n; i += 4) V(v + i) = V(x + i) * V(m->by + i);
+		float top = big_largest(v, n), by = 127.0f / top;
+		memset(b, 0, m->cols);
+		for (int i = 0; i < n; i += 4) {
+			i4 w = big_whole(V(v + i) * by);
+			for (int j = 0; j < 4; j++) b[m->at[i + j]] = (int8_t)w[j];
 		}
-		big_top[t] = top / 127 * 2;
-		for (int c = 0; c < cols; c += 64) {
-			int8_t *to = big_in + c / 64 * 76 * n;
-			big_bytes(bytes, in + c, 64, 127 / max[c / 64]);
-			for (int g = 0; g < 2; g++, to += 36 * n) {
-				int sum = 0;
-				for (int i = 0; i < 32; i++) sum += bytes[32 * g + i];
-				((int32_t *)to)[t] = -8 * sum;
-				memcpy(to + 4 * n + 16 * t, bytes + 32 * g, 16);
-				memcpy(to + 20 * n + 16 * t, bytes + 32 * g + 16, 16);
+		for (int r = 0; r < (int)m->runs; r++) {
+			int one = 0;
+			for (int i = 0; i < 16 * m->run[r][0]; i++) one += *q++;
+			sum = (sum + (uint32_t)one) << m->run[r][1];
+		}
+		big_less[t] = 8 * sum;
+		big_unit[t] = top / 127.0f;
+		if (normed) big_unit[t] *= big_even(x, n);
+	}
+	big_widen((int)m->cols);
+}
+
+static const struct big_mul *big_mul_now;
+static size_t big_mul_to;		/* the result goes to this offset in each token, */
+static float *big_mul_out;		/* or here */
+
+/* 256 rows of 4 bits, or 128 of 8 bits. */
+static void big_part_multiply(int part)
+{
+	int32_t sum[BIG_BATCH][256] __attribute__((aligned(64)));
+	const struct big_mul *m = big_mul_now;
+	int four = (int)m->rows4 / 256;
+
+	big_rows(sum, m->w + (size_t)part * m->cols * 128, m);
+	for (int t = 0; t < big_nt; t++) {
+		float *out = big_mul_out ? big_mul_out : (float *)((char *)big_t[t] + big_mul_to);
+		v4 unit = v4_all(big_unit[t]);
+		u4 less = { big_less[t], big_less[t], big_less[t], big_less[t] };
+		if (part < four) {
+			const float *scale = m->scale + 256 * part, *add = m->add + 256 * part;
+			out += 256 * part;
+			for (int i = 0; i < 256; i += 4)
+				V(out + i) = __builtin_convertvector((i4)(*(u4 *)(sum[t] + i) - less), v4)
+				           * (V(scale + i) * unit) + V(add + i);
+		} else {
+			int r = (int)m->rows4 + 128 * (part - four);
+			const float *scale = m->scale + r, *add = m->add + r;
+			out += r;
+			for (int i = 0; i < 128; i += 4) {
+				const int32_t *hi = sum[t] + 32 * (i / 16) + i % 16;
+				V(out + i) = (__builtin_convertvector((i4)(*(u4 *)hi - less), v4) * 16.0f
+				              + __builtin_convertvector(*(i4 *)(hi + 16), v4))
+				           * (V(scale + i) * unit) + V(add + i);
 			}
-			((int32_t *)to)[t] = (int32_t)(max[c / 64] / top * 2147483520.0f);
 		}
 	}
 }
 
-/* Multiply up to three matrices with the same input. */
-static struct { const struct big_matrix *a; float *out; } big_todo[3];
-
-static void big_part_multiply(int part)
+static void big_multiply(const struct big_mul *m, size_t to, float *out)
 {
-	int32_t sum[BIG_BATCH][256] __attribute__((aligned(256)));
-	int i = 0;
-	for (; part >= big_todo[i].a->rows / 256; i++) part -= big_todo[i].a->rows / 256;
-	const struct big_matrix *a = big_todo[i].a;
-	big_rows(sum, a->w + (long)part * a->cols * 136, a->cols);
-	for (int t = 0; t < big_n; t++)
-		big_floats((float *)((char *)big_todo[i].out + t * (long)sizeof(*big_tok))
-		           + 256 * part, sum[t], a->scale + 256 * part, big_top[t]);
+	big_mul_now = m;
+	big_mul_to  = to;
+	big_mul_out = out;
+	big_run(big_part_multiply, (int)(m->rows4 + 2 * m->rows8) / 256);
 }
 
-static void big_multiply(const struct big_matrix *a, float *a_out,
-			 const struct big_matrix *b, float *b_out,
-			 const struct big_matrix *c, float *c_out)
+/* x += a made even, times the learned weights. */
+static void big_add_even(float *x, const float *a, const float *w, int n)
 {
-	int rows = a->rows + (b ? b->rows : 0) + (c ? c->rows : 0);
-	big_todo[0].a = a; big_todo[0].out = a_out;
-	big_todo[1].a = b; big_todo[1].out = b_out;
-	big_todo[2].a = c; big_todo[2].out = c_out;
-	big_run(big_part_multiply, rows / 256);
-}
-
-/* Scale to unit root-mean-square, then by the learned weights. */
-static void big_norm_to(float *out, const float *in, const float *w)
-{
-	v4 ss = v4_all(0);
-	for (int i = 0; i < (int)big->dim; i += 4) ss += V(in + i) * V(in + i);
-	float s = 1.0f / __builtin_sqrtf(v4_sum(ss) / (float)big->dim + 1e-5f);
-	for (int i = 0; i < (int)big->dim; i += 4) V(out + i) = V(in + i) * V(w + i) * s;
+	float s = big_even(a, n);
+	for (int i = 0; i < n; i += 4) V(x + i) += V(a + i) * V(w + i) * s;
 }
 
 /* Position is told by turning pairs of numbers, each at its own speed. */
-static void big_turn(float *a, const struct big_token *t)
+static void big_turn(float *a, const struct big_token *t, int far, int hd)
 {
-	const int half = BIG_HEAD / 2;
+	const int half = hd / 2;
 	for (int i = 0; i < half; i += 4) {
-		v4 x = V(a + i), y = V(a + half + i), s = V(t->sin + i), c = V(t->cos + i);
+		v4 x = V(a + i), y = V(a + half + i), s = V(t->sin[far] + i), c = V(t->cos[far] + i);
 		V(a + i)        = x * c - y * s;
 		V(a + half + i) = y * c + x * s;
 	}
 }
 
-static int big_now_layer, big_pos;	/* of the first of the big_n tokens */
+static const struct big_layer *big_now;
 
-/* One head: keep the keys and values of the new tokens, and give each a mix of the
- * values up to its own, by how well their keys match its query. */
-static void big_part_attend(int h)
+/* For each head of each token that looks back: a number for every token it sees. */
+static int32_t *big_seen_sum;
+static float   *big_seen;
+static int8_t  *big_seen_hi, *big_seen_lo;
+
+/* Keep the key and the value of a new token, where later ones find them. */
+static void big_keep(const struct big_layer *a, const struct big_token *t)
 {
-	long head  = (long)big_now_layer * big->heads + h, from = h * BIG_HEAD;
-	int8_t *keys   = big_keys   + head * big_room * BIG_HEAD;
-	int8_t *values = big_values + head * big_room * BIG_HEAD;
-	float  *kscale = big_kscale + head * big_room, *vscale = big_vscale + head * big_room;
-	int8_t  b[BIG_HEAD] __attribute__((aligned(16)));
+	int hd = a->head, p = t->pos;
+	const float *k = t->out + (int)big->heads * hd, *v = k + hd;
+	float f[BIG_HEAD_MAX], even, max;
+	int8_t b[BIG_HEAD_MAX];
 
-	for (int t = 0; t < big_n; t++) {
-		int p = big_pos + t;
-		float *k = big_tok[t].k + from, *v = big_tok[t].v + from, max;
-		big_turn(big_tok[t].q + from, &big_tok[t]);
-		big_turn(k, &big_tok[t]);
-		max = big_largest(k, BIG_HEAD);
-		kscale[p] = max / 127;
-		big_bytes(b, k, BIG_HEAD, 127 / max);
-		int32_t *to = (int32_t *)(keys + p / 64 * 4096) + p % 64;
-		for (int c = 0; c < BIG_HEAD; c += 4) to[16 * c] = *(int32_t *)(b + c);
-		max = big_largest(v, BIG_HEAD);
-		vscale[p] = max / 127;
-		big_bytes(b, v, BIG_HEAD, 127 / max);
-		for (int c = 0; c < BIG_HEAD; c++) values[p / 4 * 256 + 4 * c + p % 4] = b[c];
-	}
-	for (int t = 0; t < big_n; t++) {
-		int n = big_pos + t + 1, n4 = (n + 3) & ~3;
-		int32_t sum[(n + 63) & ~63] __attribute__((aligned(256)));
-		float   att[(n + 63) & ~63];
-		int8_t  hi[n4], lo[n4];
-		float  *q = big_tok[t].q + from, max = big_largest(q, BIG_HEAD);
-		big_bytes(b, q, BIG_HEAD, 127 / max);
-		for (int p = 0; p < n; p += 64) big_match(sum + p, keys + p * BIG_HEAD, b);
-		for (int p = 0; p < n; p += 4)
-			V(att + p) = __builtin_convertvector(*(i4 *)(sum + p), v4)
-			             * V(kscale + p) * (max / 127 / 8);	/* 8: root of 64 */
-		softmax(att, n);
-		for (int p = 0; p < n; p += 4) V(att + p) *= V(vscale + p);
-		for (int p = n; p < n4; p++) att[p] = 0;
-		max = big_largest(att, n4);
-		for (int p = 0; p < n; p += 4) {
-			i4 a = big_whole(V(att + p) * (16383 / max));
-			for (int j = 0; j < 4; j++) {
-				hi[p + j] = (int8_t)(a[j] >> 7);
-				lo[p + j] = (int8_t)(a[j] & 127);
-			}
-		}
-		big_mix(sum, values, hi, lo, n);
-		for (int c = 0; c < BIG_HEAD; c += 4)
-			V(big_tok[t].out + from + c) =
-				__builtin_convertvector(*(i4 *)(sum + c), v4) * (max / 16383);
-	}
+	even = big_even(k, hd);
+	for (int i = 0; i < hd; i += 4) V(f + i) = V(k + i) * V(a->k_norm + i);
+	big_turn(f, t, a->far, hd);
+	max = big_largest(f, hd);
+	a->kscale[p] = max / 127.0f * even;
+	big_bytes(b, f, hd, 127.0f / max);
+	int8_t *to = a->keys + (size_t)(p / 64) * 64 * (size_t)hd + 4 * (p % 64);
+	for (int c = 0; c < hd; c += 4) memcpy(to + 64 * c, b + c, 4);
+
+	even = big_even(v, hd);
+	max = big_largest(v, hd);
+	a->vscale[p] = max / 127.0f * even;
+	big_bytes(b, v, hd, 127.0f / max);
+	to = a->values + (size_t)(p / 4) * 4 * (size_t)hd + p % 4;
+	for (int c = 0; c < hd; c++) to[4 * c] = b[c];
 }
 
-/* gate = gate * sigmoid(gate) * up, a quarter of it */
+/* One head of one token: a mix of the values of the tokens up to it, by how well their keys
+ * match its query.  A near layer looks at the last big->window tokens only. */
+static void big_part_attend(int part)
+{
+	const struct big_layer *a = big_now, *kept = &big_layer[a->src];
+	struct big_token *t = big_t[part / (int)big->heads];
+	int h = part % (int)big->heads, hd = a->head;
+	int n = t->pos + 1, first = a->far || n <= (int)big->window ? 0 : n - (int)big->window;
+	int from = first & ~63, from4 = first & ~3, to4 = (n + 3) & ~3;
+	int32_t *sum = big_seen_sum + (size_t)part * ((size_t)big_room + 64);
+	float   *att = big_seen + (size_t)part * ((size_t)big_room + 64);
+	int8_t  *by_hi = big_seen_hi + (size_t)part * ((size_t)big_room + 64);
+	int8_t  *by_lo = big_seen_lo + (size_t)part * ((size_t)big_room + 64);
+	int32_t hi[BIG_HEAD_MAX] __attribute__((aligned(64))), lo[BIG_HEAD_MAX] __attribute__((aligned(64)));
+	float   f[BIG_HEAD_MAX], max;
+	int8_t  b[BIG_HEAD_MAX] __attribute__((aligned(16)));
+	const float *q = t->out + h * hd;
+
+	float even = big_even(q, hd);
+	for (int i = 0; i < hd; i += 4) V(f + i) = V(q + i) * V(a->q_norm + i);
+	big_turn(f, t, a->far, hd);
+	max = big_largest(f, hd);
+	big_bytes(b, f, hd, 127.0f / max);
+	for (int p = from; p < n; p += 64)
+		big_match(sum + (p - from), kept->keys + (size_t)(p / 64) * 64 * (size_t)hd, b, hd);
+	for (int p = from; p < n; p += 4)
+		V(att + (p - from)) = __builtin_convertvector(*(i4 *)(sum + (p - from)), v4)
+		                    * V(kept->kscale + p) * (max / 127.0f * even);
+	softmax(att + (first - from), n - first);
+
+	/* Each weight times the scale of its value, as two digits of 7 bits. */
+	float *w = att + (from4 - from);
+	for (int p = from4; p < first; p++) w[p - from4] = 0;
+	for (int p = n; p < to4; p++) w[p - from4] = 0;
+	for (int p = from4; p < to4; p += 4) V(w + (p - from4)) *= V(kept->vscale + p);
+	max = big_largest(w, to4 - from4);
+	for (int p = 0; p < to4 - from4; p += 4) {
+		i4 x = big_whole(V(w + p) * (16383.0f / max));
+		for (int j = 0; j < 4; j++) {
+			by_hi[p + j] = (int8_t)(x[j] >> 7);
+			by_lo[p + j] = (int8_t)(x[j] & 127);
+		}
+	}
+	big_mix(hi, lo, kept->values + (size_t)from4 * (size_t)hd, by_hi, by_lo, to4 - from4, hd);
+	float *out = t->in + h * hd;
+	for (int c = 0; c < hd; c += 4)
+		V(out + c) = (__builtin_convertvector(*(i4 *)(hi + c), v4) * 128.0f
+		              + __builtin_convertvector(*(i4 *)(lo + c), v4)) * (max / 16383.0f);
+}
+
+/* in = switch(gate) * up, a quarter of it */
 static void big_part_gate(int part)
 {
-	int n = (int)big->ffn / 4;
-	for (int t = 0; t < big_n; t++) {
-		float *g = big_tok[t].gate + part * n, *u = big_tok[t].up + part * n;
-		for (int i = 0; i < n; i += 4)
-			V(g + i) = V(g + i) / (v4_exp(-V(g + i)) + 1.0f) * V(u + i);
+	int n = big_now->ffn_rows / 4;
+	for (int t = 0; t < big_nt; t++) {
+		const float *g = big_t[t]->out + part * n, *u = g + big_now->ffn_rows;
+		float *to = big_t[t]->in + part * n;
+		for (int i = 0; i < n; i += 4) V(to + i) = big_gelu(V(g + i)) * V(u + i);
 	}
 }
 
 /* ---- The model ----------------------------------------------------- */
 
-/* The numbers a token starts with are its row of the matrix. */
-static void big_embedding(float *out, int token)
+#ifndef BIG_TRACE
+#define BIG_TRACE(step)		/* tools/trace-model.c looks at the numbers after each step */
+#endif
+
+/* One layer, for the tokens in big_t. */
+static void big_think(int l)
 {
-	int lane = token % 256, cols = big_embed.cols;
-	const uint8_t *w = big_embed.w + (long)(token / 256) * cols * 136 + 4 * lane;
-	for (int c = 0; c < cols; c += 128, w += 1024 + 16384)
-		for (int g = 0; g < 4; g++) {
-			float scale = big_embed.scale[token] * w[g];
-			for (int s = 0; s < 4; s++)
-				for (int j = 0; j < 4; j++) {
-					int b = w[1024 + 1024 * (4 * g + s) + j];
-					out[c + 32 * g + 8 * s + j]     = scale * (float)((b & 15) - 8);
-					out[c + 32 * g + 8 * s + j + 4] = scale * (float)((b >> 4) - 8);
-				}
-		}
+	const struct big_layer *a = &big_layer[l];
+	const size_t x = offsetof(struct big_token, x), in = offsetof(struct big_token, in),
+	             out = offsetof(struct big_token, out);
+	int n = big_nt, d = (int)big->dim, per = (int)big->per;
+
+	big_now = a;
+	big_input(x, &a->qkv, 1);			/* look back */
+	big_multiply(&a->qkv, out, 0);
+	if (l < (int)big->own)
+		for (int t = 0; t < n; t++) big_keep(a, big_t[t]);
+	big_run(big_part_attend, n * (int)big->heads);
+	big_input(in, &a->o, 0);
+	big_multiply(&a->o, out, 0);
+	for (int t = 0; t < n; t++) big_add_even(big_t[t]->x, big_t[t]->out, a->attn_norm, d);
+	BIG_TRACE(4 * l + 1);
+
+	big_input(x, &a->ffn, 1);			/* think */
+	big_multiply(&a->ffn, out, 0);
+	big_run(big_part_gate, 4);
+	big_input(in, &a->down, 0);
+	big_multiply(&a->down, out, 0);
+	for (int t = 0; t < n; t++) big_add_even(big_t[t]->x, big_t[t]->out, a->ffw_norm, d);
+	BIG_TRACE(4 * l + 2);
+
+	big_input(x, &a->ig, 0);			/* what the token itself is */
+	big_multiply(&a->ig, out, 0);
+	for (int t = 0; t < n; t++) {
+		struct big_token *k = big_t[t];
+		for (int i = 0; i < per; i += 4)
+			V(k->in + i) = big_gelu(V(k->out + i)) * V(k->told[l] + i);
+	}
+	big_input(in, &a->proj, 0);
+	big_multiply(&a->proj, out, 0);
+	for (int t = 0; t < n; t++) {
+		struct big_token *k = big_t[t];
+		big_add_even(k->x, k->out, a->post_norm, d);
+		for (int i = 0; i < d; i += 4) V(k->x + i) *= a->scalar;
+	}
+	BIG_TRACE(4 * l + 3);
 }
 
 /* sin and cos for 0 <= a < 1e5: reduce to |r| <= pi/4, then Taylor. */
@@ -762,7 +853,44 @@ static void big_sincos(double a, float *s, float *c)
 	if ((n + 1) & 2) *c = -*c;
 }
 
-/* Run n tokens, 1 or BIG_BATCH, that come after the first pos. */
+/* What a token starts with, and what each layer is told about it.  The file has both as
+ * numbers of a few bits: each stands for one of a short list, a book, times the size
+ * of the whole row, which is a byte. */
+static void big_begin(struct big_token *k, int token, int pos)
+{
+	const uint8_t *r = big_record(token);
+	int per = (int)big->per, bits = (int)big->told_bits, d = (int)big->dim;
+
+	for (int l = 0; l < (int)big->layers; l++) {
+		const float *book = big_told_book + ((size_t)l << bits), *by = big_told_by + l * per;
+		float size = big_sizes[*r++], *to = k->told[l];
+		uint32_t have = 0, held = 0;
+		for (int i = 0; i < per; i++) {
+			while (held < (uint32_t)bits) { have |= (uint32_t)*r++ << held; held += 8; }
+			to[i] = book[have & ((1u << bits) - 1)] * size * by[i];
+			have >>= bits;
+			held -= (uint32_t)bits;
+		}
+	}
+	bits = (int)big->emb_bits;
+	float size = big_sizes[*r++];
+	uint32_t have = 0, held = 0;
+	for (int i = 0; i < d; i++) {
+		while (held < (uint32_t)bits) { have |= (uint32_t)*r++ << held; held += 8; }
+		k->x[i] = big_emb_book[have & ((1u << bits) - 1)] * size;
+		have >>= bits;
+		held -= (uint32_t)bits;
+	}
+	k->pos = pos;
+	for (int far = 0; far < 2; far++) {
+		int half = (int)(far ? big->head_far : big->head_near) / 2;
+		for (int i = 0; i < half; i++)
+			big_sincos((double)((float)pos * big_theta[far][i]), &k->sin[far][i], &k->cos[far][i]);
+	}
+}
+
+/* Run n tokens, up to BIG_BATCH, that come after the first pos: the layers that keep keys and
+ * values. */
 static void big_read(const int *token, int n, int pos)
 {
 	if (big_remote) {
@@ -774,52 +902,36 @@ static void big_read(const int *token, int n, int pos)
 		big_pos = pos;
 		return;
 	}
+	if (pos + n > big_room) die("that is too long");
 	big_wake();
 	big_n   = n;
 	big_pos = pos;
+	big_nt  = n;
 	for (int t = 0; t < n; t++) {
-		struct big_token *k = &big_tok[t];
-		big_embedding(k->x, token[t]);
-		for (int i = 0; i < BIG_HEAD / 2; i++)
-			big_sincos((double)(pos + t) * big_speed[i], &k->sin[i], &k->cos[i]);
+		big_t[t] = &big_tok[t];
+		big_begin(big_t[t], token[t], pos + t);
 	}
-	for (int l = 0; l < (int)big->layers; l++) {
-		const struct big_layer *a = &big_layer[l];
-		struct big_token *k = big_tok;
-		int d = (int)big->dim;
-		big_now_layer = l;
-		for (int t = 0; t < n; t++) big_norm_to(k[t].in, k[t].x, a->norm1);
-		big_input(offsetof(struct big_token, in), d);
-		big_multiply(&a->q, k->q, &a->k, k->k, &a->v, k->v);
-		big_run(big_part_attend, (int)big->heads);
-		big_input(offsetof(struct big_token, out), d);
-		big_multiply(&a->o, k->in, 0, 0, 0, 0);
-		for (int t = 0; t < n; t++) {
-			for (int i = 0; i < d; i += 4) V(k[t].x + i) += V(k[t].in + i);
-			big_norm_to(k[t].in, k[t].x, a->norm2);
-		}
-		big_input(offsetof(struct big_token, in), d);
-		big_multiply(&a->gate, k->gate, &a->up, k->up, 0, 0);
-		big_run(big_part_gate, 4);
-		big_input(offsetof(struct big_token, gate), (int)big->ffn);
-		big_multiply(&a->down, k->out, 0, 0, 0, 0);
-		for (int t = 0; t < n; t++)
-			for (int i = 0; i < d; i += 4) V(k[t].x + i) += V(k[t].out + i);
-	}
+	for (int l = 0; l < (int)big->own; l++) big_think(l);
 }
 
-/* What comes after token t of those that big_read() has just read?  Fills big_logits and
- * returns the most likely token.  For more than one t, go up from 0: it needs
- * the place of the first. */
+/* What comes after token t of those that big_read() has just read?  Runs the other layers
+ * for it, fills big_logits and returns the most likely token. */
 static int big_after(int t)
 {
-	int n = big_n, best = 0;
-	if (t) memcpy(big_tok[0].x, big_tok[t].x, sizeof(big_tok[0].x));
-	big_n = 1;
-	big_norm_to(big_tok[0].in, big_tok[0].x, big_norm);
-	big_input(offsetof(struct big_token, in), (int)big->dim);
-	big_multiply(&big_embed, big_logits, 0, 0, 0, 0);
-	big_n = n;
+	struct big_token *k = &big_tok[BIG_BATCH], *from = &big_tok[t];
+	int best = 0;
+
+	big_wake();
+	memcpy(k->x, from->x, sizeof(k->x));
+	memcpy(k->told, from->told, sizeof(k->told));
+	memcpy(k->sin, from->sin, sizeof(k->sin));
+	memcpy(k->cos, from->cos, sizeof(k->cos));
+	k->pos   = from->pos;
+	big_t[0] = k;
+	big_nt   = 1;
+	for (int l = (int)big->own; l < (int)big->layers; l++) big_think(l);
+	big_input(offsetof(struct big_token, x), &big_scores, 1);
+	big_multiply(&big_scores, 0, big_logits);
 	for (int i = 1; i < (int)big->vocab; i++)
 		if (big_logits[i] > big_logits[best]) best = i;
 	return best;
@@ -836,7 +948,8 @@ static double big_log(double a)
 	       + z * (1.0/7 + z * (1.0/9 + z * (1.0/11))))));
 }
 
-/* The same as big_after(), and how likely that token and `wanted` are, as logarithms. */
+/* The same as big_after(), and how likely that token and `wanted` are, as logarithms.  The
+ * model was trained with scores that stay below big->cap, so they are bent first. */
 static int big_rate(int t, int wanted, float *score, float *wanted_score)
 {
 	if (big_remote) {
@@ -848,6 +961,11 @@ static int big_rate(int t, int wanted, float *score, float *wanted_score)
 		return a.best;
 	}
 	int   b = big_after(t);
+	float cap = big->cap;
+	for (int i = 0; i < (int)big->vocab; i += 4) {
+		v4 e = v4_exp(V(big_logits + i) * (2.0f / cap));
+		V(big_logits + i) = (1.0f - 2.0f / (e + 1.0f)) * cap;
+	}
 	float top = big_logits[b];
 	v4    all = v4_all(0);
 	for (int i = 0; i < (int)big->vocab; i += 4) all += v4_exp(V(big_logits + i) - top);
@@ -864,144 +982,205 @@ static int big_next(void)
 	return big_remote ? big_rate(big_n - 1, 0, &score, &other) : big_after(big_n - 1);
 }
 
+/* Does the model end its answer with this token? */
+static int big_ends(int token) { return token == TOK_END || token == 1; }
+
 /* ---- Text to tokens ------------------------------------------------ */
 
-static int big_kind(int c)	/* of a character: 0 space, 1 letter, 2 digit, 3 other */
-{
-	if (c == ' ' || (c >= 9 && c <= 13)) return 0;
-	if ((c | 32) >= 'a' && (c | 32) <= 'z') return 1;
-	return c >= '0' && c <= '9' ? 2 : c >= 128 ? 1 : 3;
-}
+/* The tables of the file: where the text of each token starts, the text as it is shown,
+ * the pairs that are joined (a, b, rank, joined: sorted by a, b), and the token of each
+ * single character (code point, token: sorted). */
+static const uint32_t *big_text_at, *big_pair, *big_char;
+static const char     *big_text;
+static uint32_t        big_pairs, big_chars;
+static int             big_first_byte;		/* the token of the byte 0 */
 
-/* How long is the word that starts at s?  Only the pieces of a word are joined. */
-static int big_word(const char *s)
-{
-	const unsigned char *u = (const unsigned char *)s;
-	int n = 0;
-	if (s[0] == '\'') {
-		static const char *const ends[] = { "'s", "'t", "'re", "'ve", "'m", "'ll", "'d" };
-		for (int i = 0; i < 7; i++)
-			if (!strncmp(s, ends[i], strlen(ends[i]))) return (int)strlen(ends[i]);
-	}
-	if (big_kind(u[0]) == 2) return 1;
-	if (big_kind(u[0]) == 0) {
-		while (u[n] && big_kind(u[n]) == 0) n++;
-		if (!u[n]) return n;
-		if (n > 1) return n - 1;	/* the last one belongs to the next word */
-		if (u[0] != ' ' || big_kind(u[1]) == 2) return 1;
-	}
-	int kind = big_kind(u[n]);
-	while (u[n] && big_kind(u[n]) == kind) n++;
-	return n;
-}
+#define BIG_PIECE	65536			/* characters that are joined together */
+#define BIG_NONE	0xffffffffu
 
 /* Which token do a and b make, and how early was that learned? */
 static int big_join(int a, int b, uint32_t *rank)
 {
 	uint64_t want = (uint64_t)a << 32 | (uint32_t)b;
-	int lo = 0, hi = (int)big->pairs;
+	uint32_t lo = 0, hi = big_pairs;
 	while (lo < hi) {
-		int mid = (lo + hi) / 2;
-		const uint32_t *p = big_pair + 4L * mid;
+		uint32_t mid = (lo + hi) / 2;
+		const uint32_t *p = big_pair + 4 * (size_t)mid;
 		uint64_t have = (uint64_t)p[0] << 32 | p[1];
 		if (have == want) { *rank = p[2]; return (int)p[3]; }
 		if (have < want) lo = mid + 1; else hi = mid;
 	}
+	*rank = BIG_NONE;
 	return -1;
 }
 
-/* Add the tokens of a text; returns how many there are then. */
+/* The token of one character, or -1. */
+static int big_char_token(uint32_t c)
+{
+	uint32_t lo = 0, hi = big_chars;
+	while (lo < hi) {
+		uint32_t mid = (lo + hi) / 2;
+		if (big_char[2 * mid] == c) return (int)big_char[2 * mid + 1];
+		if (big_char[2 * mid] < c) lo = mid + 1; else hi = mid;
+	}
+	return -1;
+}
+
+/* How many bytes is the character at u, and which one is it?  0: these bytes are none. */
+static int big_utf8(const unsigned char *u, uint32_t *c)
+{
+	if (u[0] < 0x80) { *c = u[0]; return 1; }
+	if (u[0] >= 0xC2 && u[0] <= 0xDF && (u[1] & 0xC0) == 0x80) {
+		*c = (uint32_t)(u[0] & 31) << 6 | (u[1] & 63);
+		return 2;
+	}
+	if ((u[0] & 0xF0) == 0xE0 && (u[1] & 0xC0) == 0x80 && (u[2] & 0xC0) == 0x80) {
+		*c = (uint32_t)(u[0] & 15) << 12 | (uint32_t)(u[1] & 63) << 6 | (u[2] & 63);
+		return *c >= 0x800 && (*c < 0xD800 || *c > 0xDFFF) ? 3 : 0;
+	}
+	if ((u[0] & 0xF8) == 0xF0 && (u[1] & 0xC0) == 0x80 && (u[2] & 0xC0) == 0x80
+	 && (u[3] & 0xC0) == 0x80) {
+		*c = (uint32_t)(u[0] & 7) << 18 | (uint32_t)(u[1] & 63) << 12
+		   | (uint32_t)(u[2] & 63) << 6 | (u[3] & 63);
+		return *c >= 0x10000 && *c <= 0x10FFFF ? 4 : 0;
+	}
+	return 0;
+}
+
+/* A piece of text while its tokens are joined: the token at each place, or -1 when it
+ * went into the one before; the places before and after; and for the pair that starts
+ * there its rank and what it makes. */
+static struct big_piece {
+	int      sym[BIG_PIECE], next[BIG_PIECE], prev[BIG_PIECE], to[BIG_PIECE];
+	uint32_t rank[BIG_PIECE];
+	uint64_t heap[3 * BIG_PIECE];	/* rank << 32 | place: the smallest is first */
+	int      n, in_heap;
+} *big_piece;
+
+static void big_heap_add(uint32_t rank, int at)
+{
+	uint64_t *h = big_piece->heap, v = (uint64_t)rank << 32 | (uint32_t)at;
+	int i = big_piece->in_heap++;
+	for (; i && h[(i - 1) / 2] > v; i = (i - 1) / 2) h[i] = h[(i - 1) / 2];
+	h[i] = v;
+}
+
+static uint64_t big_heap_take(void)
+{
+	uint64_t *h = big_piece->heap, first = h[0], v = h[--big_piece->in_heap];
+	int n = big_piece->in_heap, i = 0;
+	for (;;) {
+		int k = 2 * i + 1;
+		if (k >= n) break;
+		if (k + 1 < n && h[k + 1] < h[k]) k++;
+		if (h[k] >= v) break;
+		h[i] = h[k];
+		i = k;
+	}
+	h[i] = v;
+	return first;
+}
+
+/* Note the pair that starts at this place, if the two can be joined. */
+static void big_pair_at(int at)
+{
+	struct big_piece *p = big_piece;
+	p->rank[at] = BIG_NONE;
+	if (p->next[at] >= p->n) return;
+	p->to[at] = big_join(p->sym[at], p->sym[p->next[at]], &p->rank[at]);
+	if (p->to[at] >= 0) big_heap_add(p->rank[at], at);
+}
+
+/* Join the tokens of the piece: always the pair that was learned earliest, and of those
+ * the first.  Adds what is left to token[]; returns how many there are then. */
+static int big_joined(int *token, int n, int most)
+{
+	struct big_piece *p = big_piece;
+	p->in_heap = 0;
+	for (int i = 0; i < p->n; i++) {
+		p->next[i] = i + 1;
+		p->prev[i] = i - 1;
+	}
+	for (int i = 0; i < p->n; i++) big_pair_at(i);
+	while (p->in_heap) {
+		uint64_t top = big_heap_take();
+		int at = (int)(uint32_t)top, after;
+		if (p->rank[at] != (uint32_t)(top >> 32)) continue;	/* no longer so */
+		after = p->next[at];
+		p->sym[at]     = p->to[at];
+		p->sym[after]  = -1;
+		p->rank[after] = BIG_NONE;
+		p->next[at]    = p->next[after];
+		if (p->next[at] < p->n) p->prev[p->next[at]] = at;
+		if (p->prev[at] >= 0) big_pair_at(p->prev[at]);
+		big_pair_at(at);
+	}
+	for (int i = 0; i < p->n; i++) {
+		if (p->sym[i] < 0) continue;
+		if (n >= most) die("that is too long");
+		token[n++] = p->sym[i];
+	}
+	p->n = 0;
+	return n;
+}
+
+/* Add the tokens of a text; returns how many there are then.  A space is the character
+ * U+2581 to the model.  No token has a line end and something else, so the text is
+ * taken piece by piece: what is between line ends, and the line ends. */
 static int big_encode(const char *s, int *token, int n, int most)
 {
-	while (*s) {
-		int len = big_word(s), first = n;
-		if (n + len > most) die("that is too long");
-		for (int i = 0; i < len; i++) token[n++] = big_byte[(unsigned char)s[i]];
-		s += len;
-		for (;;) {
-			uint32_t best = ~0u, rank;
-			int at = -1, to = 0;
-			for (int i = first; i + 1 < n; i++) {
-				int t = big_join(token[i], token[i + 1], &rank);
-				if (t >= 0 && rank < best) { best = rank; at = i; to = t; }
-			}
-			if (at < 0) break;
-			token[at] = to;
-			n--;
-			memmove(token + at + 1, token + at + 2, (size_t)(n - at - 1) * sizeof(*token));
+	const unsigned char *u = (const unsigned char *)s;
+	struct big_piece *p = big_piece;
+	int ends = 0;
+	p->n = 0;
+	while (*u) {
+		uint32_t c = 0;
+		int len = big_utf8(u, &c), t = -1;
+		if ((*u == '\n') != ends || p->n > BIG_PIECE - 4) {
+			n = big_joined(token, n, most);
+			ends = *u == '\n';
 		}
+		if (len) t = big_char_token(c == ' ' ? 0x2581 : c);
+		if (t >= 0) p->sym[p->n++] = t;
+		else for (int i = 0; i < (len ? len : 1); i++) p->sym[p->n++] = big_first_byte + u[i];
+		u += len ? len : 1;
 	}
-	return n;
+	return big_joined(token, n, most);
 }
 
 /* A question as the model learned to expect one.  Returns the number of tokens. */
 static int big_ask(const char *rules, const char *ask, int *token, int most)
 {
+	static char text[16384];
 	int n = 0;
-	token[n++] = TOK_START;
-	n = big_encode("system\n", token, n, most - 9);
-	n = big_encode(rules, token, n, most - 8);
+	if (strlen(rules) + 8 > sizeof(text) || (ask && strlen(ask) + 8 > sizeof(text)))
+		die("that is too long");
+	token[n++] = TOK_BOS;
+	token[n++] = TOK_TURN;
+	snprintf(text, sizeof(text), "system\n%s", rules);
+	n = big_encode(text, token, n, most - 8);
 	token[n++] = TOK_END;
 	n = big_encode("\n", token, n, most - 7);
-	token[n++] = TOK_START;
-	n = big_encode("user\n", token, n, most - 6);
-	if (!ask) return n;
-	n = big_encode(ask, token, n, most - 5);
+	token[n++] = TOK_TURN;
+	if (!ask) return big_encode("user\n", token, n, most - 6);
+	snprintf(text, sizeof(text), "user\n%s", ask);
+	n = big_encode(text, token, n, most - 5);
 	token[n++] = TOK_END;
 	n = big_encode("\n", token, n, most - 4);
-	token[n++] = TOK_START;
-	return big_encode("assistant\n", token, n, most);
-}
-
-/* ---- What was read ahead ------------------------------------------- */
-
-/* The rules before a question are the same each time, so the file has what the model
- * keeps after reading them.  For each: the number of tokens, the tokens, and at the
- * next 256 bytes for each head the keys, values and their scales, for a multiple of
- * 64 tokens.  A 0 ends the list. */
-static size_t big_ahead_bytes(int n)
-{
-	size_t heads = (size_t)big->layers * big->heads, room = (size_t)((n + 63) & ~63);
-	return heads * room * (2 * BIG_HEAD + 2 * sizeof(float));
-}
-
-/* Copy between the cache and such a record, either way. */
-static void big_ahead_copy(char *p, int n, int save)
-{
-	size_t room = (size_t)((n + 63) & ~63);
-	for (long h = 0; h < (long)big->layers * (long)big->heads; h++) {
-		struct { void *at; size_t bytes; } a[4] = {
-			{ big_keys   + h * big_room * BIG_HEAD, room * BIG_HEAD },
-			{ big_values + h * big_room * BIG_HEAD, room * BIG_HEAD },
-			{ big_kscale + h * big_room, room * sizeof(float) },
-			{ big_vscale + h * big_room, room * sizeof(float) } };
-		for (int i = 0; i < 4; p += a[i++].bytes)
-			memcpy(save ? p : a[i].at, save ? a[i].at : p, a[i].bytes);
-	}
-}
-
-/* How many of these n tokens need not be read, because the file has them?  At
- * least one is left, for big_next(). */
-static int big_ahead(const int *token, int n)
-{
-	if (!big->ahead) return 0;
-	const char *p = (const char *)big + (size_t)big->ahead * 4096;
-	for (int k, number = 0; (k = *(const int *)p) != 0; number++) {
-		const int *t = (const int *)p + 1;
-		p += (4 * ((size_t)k + 1) + 255) & ~(size_t)255;
-		if (k < n && k <= big_room && !memcmp(t, token, (size_t)k * sizeof(*t))) {
-			struct model_req r = { .op = MODEL_AHEAD, .n = number };
-			struct model_ans a;
-			if (big_remote) big_remote(&r, &a);
-			else big_ahead_copy((char *)p, k, 0);
-			return k;
-		}
-		p += big_ahead_bytes(k);
-	}
-	return 0;
+	token[n++] = TOK_TURN;
+	return big_encode("model\n", token, n, most);
 }
 
 /* ---- Opening it ---------------------------------------------------- */
+
+/* How much of the file a program needs that only turns text into tokens and back: the first
+ * page, and the tables for that. */
+static size_t big_tables(const struct big_file *f)
+{
+	const size_t r = 255;
+	return 4096 + ((4 * ((size_t)f->vocab + 1) + r) & ~r) + (((size_t)f->text + r) & ~r)
+	     + ((16 * (size_t)f->pairs + r) & ~r) + ((8 * (size_t)f->chars + r) & ~r);
+}
 
 static const void *big_at;
 
@@ -1012,57 +1191,100 @@ static const void *big_take_bytes(size_t bytes)
 	return p;
 }
 
-static struct big_matrix big_take_matrix(int rows, int cols)
+static struct big_mul big_take_mul(void)
 {
-	/* 128 columns are 64 bytes of weights and 4 of scales */
-	size_t bytes = 4 * (size_t)rows + (size_t)rows * (size_t)cols / 128 * 68;
-	const char *p = big_take_bytes(bytes);
-	return (struct big_matrix){ (const float *)p, (const uint8_t *)p + 4 * rows, rows, cols };
+	const uint32_t *h = big_take_bytes(256);
+	struct big_mul m = { .rows4 = h[0], .rows8 = h[1], .inputs = h[2], .cols = h[3], .runs = h[4] };
+	size_t rows = (size_t)m.rows4 + m.rows8;
+	if (m.runs > BIG_RUNS || m.cols > BIG_FFN_MAX + 16 * BIG_RUNS || m.inputs > BIG_FFN_MAX
+	 || m.rows4 % 256 || m.rows8 % 128 || m.inputs % 4)
+		die("I cannot use this model");
+	memcpy(m.run, h + 5, m.runs * sizeof(m.run[0]));
+	m.at    = big_take_bytes(2 * (size_t)m.inputs);
+	m.by    = big_take_bytes(4 * (size_t)m.inputs);
+	m.scale = big_take_bytes(4 * rows);
+	m.add   = big_take_bytes(4 * rows);
+	m.w     = big_take_bytes(((size_t)m.rows4 + 2 * (size_t)m.rows8) * m.cols / 2);
+	return m;
 }
 
 /* file is the mapped model.  Working memory for that many tokens. */
 static void big_open(const void *file, int tokens)
 {
 	big = file;
-	int d = (int)big->dim, f = (int)big->ffn, v = (int)big->vocab;
-	if (memcmp(big->magic, "KAPMODEL", 8) || !d || d > BIG_DIM_MAX || f > BIG_FFN_MAX
-	 || d != (int)big->heads * BIG_HEAD)
+	int d = (int)big->dim, v = (int)big->vocab, layers = (int)big->layers;
+	if (memcmp(big->magic, "KAPMODEL", 8) || big->version != 2 || !d || d > BIG_DIM_MAX
+	 || big->ffn_high > BIG_FFN_MAX || big->ffn_low > BIG_FFN_MAX || big->head_far > BIG_HEAD_MAX
+	 || big->head_near > big->head_far || layers > BIG_LAYERS_MAX || big->own > big->layers
+	 || big->per > BIG_PER_MAX || big->heads * big->head_far > BIG_FFN_MAX
+	 || big->told_bits > 8 || big->emb_bits > 8)
 		die("I cannot use this model");
 	big_at      = (const char *)file + 4096;
 	big_text_at = big_take_bytes(4 * ((size_t)v + 1));
 	big_text    = big_take_bytes(big->text);
 	big_pair    = big_take_bytes(16 * (size_t)big->pairs);
-	big_norm    = big_take_bytes(4 * (size_t)d);
-	big_embed   = big_take_matrix(v, d);
-	big_layer   = need(big->layers * sizeof(*big_layer));
-	for (int i = 0; i < (int)big->layers; i++) {
-		struct big_layer *l = &big_layer[i];
-		l->norm1 = big_take_bytes(4 * (size_t)d);
-		l->norm2 = big_take_bytes(4 * (size_t)d);
-		l->q    = big_take_matrix(d, d);
-		l->k    = big_take_matrix(d, d);
-		l->v    = big_take_matrix(d, d);
-		l->o    = big_take_matrix(d, d);
-		l->gate = big_take_matrix(f, d);
-		l->up   = big_take_matrix(f, d);
-		l->down = big_take_matrix(d, f);
-	}
-	for (int i = 0; i < v; i++)
-		if (big_text_at[i + 1] - big_text_at[i] == 1)
-			big_byte[(unsigned char)big_text[big_text_at[i]]] = i;
-	for (int i = 0; i < BIG_HEAD / 2; i++)
-		big_speed[i] = exp1(-(float)i / (BIG_HEAD / 2) * big->log_theta);
-
-	big_room   = (tokens + 63) & ~63;
+	big_char    = big_take_bytes(8 * (size_t)big->chars);
+	big_pairs   = big->pairs;
+	big_chars   = big->chars;
+	big_first_byte = (int)big->first_byte;
+	big_piece   = need_big(sizeof(*big_piece));
+	big_room    = (tokens + 63) & ~63;
 	if (big_remote) return;		/* the machine has all that follows */
-	size_t cache = (size_t)big->layers * big->heads * (size_t)big_room;
-	big_tok    = need(BIG_BATCH * sizeof(*big_tok));
-	big_logits = need((size_t)v * sizeof(float));
-	big_in     = need(BIG_FFN_MAX / 64 * 76 * BIG_BATCH);
-	big_keys   = need_big(cache * BIG_HEAD);
-	big_values = need_big(cache * BIG_HEAD);
-	big_kscale = need_big(cache * sizeof(float));
-	big_vscale = need_big(cache * sizeof(float));
+
+	big_theta[0]  = big_take_bytes(2 * (size_t)big->head_near);
+	big_theta[1]  = big_take_bytes(2 * (size_t)big->head_far);
+	big_told_book = big_take_bytes(((size_t)layers << big->told_bits) * 4);
+	big_told_by   = big_take_bytes((size_t)layers * big->per * 4);
+	big_emb_book  = big_take_bytes((size_t)4 << big->emb_bits);
+	big_sizes     = big_take_bytes(4 * 256);
+	big_layer     = need((size_t)layers * sizeof(*big_layer));
+	for (int i = 0; i < layers; i++) {
+		struct big_layer *l = &big_layer[i];
+		l->far  = (int)(big->far >> i & 1);
+		l->head = (int)(l->far ? big->head_far : big->head_near);
+		l->ffn_rows = (int)(i < (int)big->own ? big->ffn_low : big->ffn_high);
+		l->qkv  = big_take_mul();
+		l->q_norm = big_take_bytes(4 * (size_t)l->head);
+		if (i < (int)big->own) l->k_norm = big_take_bytes(4 * (size_t)l->head);
+		l->o    = big_take_mul();
+		l->attn_norm = big_take_bytes(4 * (size_t)d);
+		l->ffn  = big_take_mul();
+		l->down = big_take_mul();
+		l->ffw_norm = big_take_bytes(4 * (size_t)d);
+		l->ig   = big_take_mul();
+		l->proj = big_take_mul();
+		l->post_norm = big_take_bytes(4 * (size_t)d);
+		l->scalar = *(const float *)big_take_bytes(4);
+		l->src = i;
+		if (i < (int)big->own) {
+			l->keys   = need_big((size_t)big_room * (size_t)l->head);
+			l->values = need_big((size_t)big_room * (size_t)l->head);
+			l->kscale = need_big(((size_t)big_room + 64) * sizeof(float));
+			l->vscale = need_big(((size_t)big_room + 64) * sizeof(float));
+		} else {		/* the last layer of its kind that keeps them */
+			for (l->src = (int)big->own - 1; l->src > 0 && big_layer[l->src].far != l->far; ) l->src--;
+		}
+		if ((int)l->qkv.rows4 != (int)big->heads * l->head || (int)l->ffn.rows4 != 2 * l->ffn_rows
+		 || (int)l->qkv.rows8 != (i < (int)big->own ? 2 * l->head : 0))
+			die("I cannot use this model");
+	}
+	big_scores  = big_take_mul();
+	big_records = (const uint8_t *)file + big->records;
+
+	big_tok    = need_big((BIG_BATCH + 1) * sizeof(*big_tok));
+	big_logits = need_big((size_t)v * sizeof(float));
+	big_scaled = need_big(BIG_FFN_MAX * sizeof(float));
+	size_t seen = (size_t)BIG_BATCH * big->heads * ((size_t)big_room + 64);
+	big_seen_sum = need_big(seen * sizeof(*big_seen_sum));
+	big_seen     = need_big(seen * sizeof(*big_seen));
+	big_seen_hi  = need_big(seen);
+	big_seen_lo  = need_big(seen);
+	for (int t = 0; t < BIG_BATCH; t++) {
+		big_in[t] = need_big(BIG_FFN_MAX + 16 * BIG_RUNS + 256);
+#ifdef HAS_SVE_CODE
+		big_wide[t] = need_big(8 * (BIG_FFN_MAX + 16 * BIG_RUNS) + 256);
+#endif
+	}
 }
 
 #endif /* CMD_BIGMODEL_H */

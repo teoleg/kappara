@@ -26,7 +26,7 @@ url, tokenizer, tasks, out = sys.argv[1:5]
 limit = ["--limit", sys.argv[5]] if len(sys.argv) == 6 else []
 api_models.Collator = SameBeginningTogether
 sys.argv = ["lm-eval", "run", "--model", "local-completions", "--model_args",
-            f"model=smollm2,base_url={url}/v1/completions,tokenizer={tokenizer},"
+            f"model=gemma4,base_url={url}/v1/completions,tokenizer={tokenizer},"
             "tokenizer_backend=huggingface,max_length=1024,timeout=1800,num_concurrent=1",
             "--tasks", tasks, "--output_path", out, "--log_samples", *limit]
 cli_evaluate()

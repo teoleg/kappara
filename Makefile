@@ -258,19 +258,19 @@ ami-run: $(AMI_IMG)
 # second VM under a name it already has.
 UTM_NAME := kappara-$(VERSION)
 
-# Without the big model of tellme, for the tests: quick to make.
-TEST_ZIP := $(BUILD)/kappara-test.utm.zip
-$(TEST_ZIP): $(KERNEL) tools/make-utm.py
+UTM_ZIP := $(BUILD)/kappara.utm.zip
+$(UTM_ZIP): $(KERNEL) tools/make-utm.py
 	@python3 tools/make-utm.py $(KERNEL) $@ $(UTM_NAME)
 
-# The one that is published has the model (ADR-0005).  Needs numpy, a download of 3.4 GB
-# into $(MODEL_FROM) and 1.5 GB of memory to run.  See models/smollm2/README.md.
-# phone-run boots the bundle here with the QEMU arguments UTM would use.
-MODEL_FROM := $(BUILD)/smollm2
-MODEL      := $(BUILD)/smollm2.model
+# The model of tellme, Gemma 4 E2B (ADR-0014, models/gemma4/README.md), is not in the repository.
+# `make model` makes it from Google's weights: a download of 10 GB into $(MODEL_FROM), NumPy,
+# 16 GB of memory and an hour or two.  `make fetch-model` takes the published file instead, 3 GB.
+# The app's emulator uses it as a device (smoke-emu-model).  For QEMU it is a part of the kernel
+# file (run-big, smoke-big), which then needs $(BIG_MB) MB of memory.
+MODEL_FROM := $(BUILD)/gemma4
+MODEL      := $(BUILD)/gemma4.model
 BIG_ELF    := $(BUILD)/kappara-big.elf
-UTM_ZIP    := $(BUILD)/kappara.utm.zip
-BIG_MB     := 1536
+BIG_MB     := 3584
 
 # A compiler may round a * b + c once or twice.  Always twice, and the big model gives
 # exactly the same numbers in kappara and on a PC (docs/BENCHMARK.md).
@@ -278,16 +278,16 @@ SAME_MATHS := -ffp-contract=off
 HOST_CPU   := $(if $(filter x86_64,$(shell uname -m)),-march=native,-march=armv8.2-a+dotprod -DBIG_NEON)
 HOST_TOOL   = cc -O3 $(HOST_CPU) $(SAME_MATHS) -fno-math-errno -Wall -Wextra \
               -Wno-unused-function -Wno-unused-variable -pthread
-$(BUILD)/ask-model: tools/ask-model.c cmd/bigmodel.h cmd/rules.h cmd/maths.h
+$(BUILD)/ask-model: tools/ask-model.c cmd/bigmodel.h cmd/maths.h
 	@mkdir -p $(BUILD)
 	@$(HOST_TOOL) -o $@ $<
 $(BUILD)/serve-model: tools/serve-model.c cmd/completions.h cmd/bigmodel.h cmd/maths.h
 	@mkdir -p $(BUILD)
 	@$(HOST_TOOL) -o $@ $<
 # Do the loops for this machine compute the same as the plain ones?  With the model, also:
-# is every score the same as on other machines, and how fast is it?
-MODEL_SUM  := 6befe0d4
-.PHONY: check-loops model-check
+# is it the published file, is every score the same as on other machines, and how fast is it?
+MODEL_SUM  := 00000000
+.PHONY: check-loops model-check model fetch-model
 check-loops:
 	@mkdir -p $(BUILD)
 	@$(HOST_TOOL) -o $(BUILD)/loops tools/test-loops.c
@@ -295,19 +295,20 @@ check-loops:
 	@$(BUILD)/loops > $(BUILD)/loops.txt; $(BUILD)/loops-plain | cmp - $(BUILD)/loops.txt
 	@echo "==> check-loops PASS"
 model-check: check-loops $(BUILD)/ask-model
+	@tools/model-parts.sh check $(MODEL)
 	@$(BUILD)/ask-model -c $(MODEL) | tee $(BUILD)/check.txt
 	@grep -q "checksum $(MODEL_SUM)" $(BUILD)/check.txt || { echo "not the same as elsewhere"; exit 1; }
 	@echo "==> model-check PASS"
-$(MODEL): tools/convert-model.py tools/get-model.sh models/smollm2/importance $(BUILD)/ask-model
+model: $(MODEL)
+$(MODEL): tools/convert-model.py tools/get-model.sh models/gemma4/calibration
 	@tools/get-model.sh $(MODEL_FROM)
-	@tools/convert-model.py $(MODEL_FROM) models/smollm2/importance $@.new
-	@$(BUILD)/ask-model -p $@.new
+	@python3 tools/convert-model.py $(MODEL_FROM) models/gemma4/calibration $@.new
 	@mv $@.new $@
+fetch-model:
+	@mkdir -p $(BUILD)
+	@tools/model-parts.sh fetch $(MODEL)
 $(BIG_ELF): $(KERNEL) $(MODEL) tools/join-model.py
 	@python3 tools/join-model.py $(KERNEL) $(MODEL) $@
-$(UTM_ZIP): $(BIG_ELF) tools/make-utm.py
-	@python3 tools/make-utm.py --big $(BIG_MB) $< $@ $(UTM_NAME)
-	@echo "$@: $$(du -h $@ | cut -f1), VM $(UTM_NAME)"
 
 .PHONY: phone phone-run run-big smoke-big
 phone: $(UTM_ZIP)
@@ -605,10 +606,10 @@ check-kfs: $(BUILD)/test-kfs
 	@P=; for part in random full stops convert damage; do $< $$part & P="$$P $$!"; done; \
 	 for p in $$P; do wait $$p || BAD=1; done; [ -z "$$BAD" ] && echo "==> check-kfs PASS"
 
-smoke-disk: $(TEST_ZIP) check-kfs
+smoke-disk: $(UTM_ZIP) check-kfs
 	@echo "==> /home of the iPhone bundle survives a kill; an unknown disk is not formatted"; \
 	 D=$$(mktemp -d); trap "rm -rf $$D" EXIT; \
-	 python3 tools/make-utm.py --args $(TEST_ZIP) $$D | tr '\n' '\0' > $$D/args; \
+	 python3 tools/make-utm.py --args $(UTM_ZIP) $$D | tr '\n' '\0' > $$D/args; \
 	 boot() { ( sleep 4; for c in "$$@"; do echo "$$c"; sleep 1; done; sleep 1 ) \
 	     | xargs -0 -a $$D/args timeout -s KILL $$((6 + $$#)) $(QEMU) 2>&1 | tr -d '\0'; }; \
 	 boot "teach who is rex = A dog that survives." "cp /etc/motd /home/m2" \
@@ -851,29 +852,12 @@ smoke-model: $(KERNEL) tools/join-model.py
 	     || { echo "smoke-model: failed"; tail -30 $$TMPDIR/out; exit 1; }; \
 	 echo "==> smoke-model PASS"
 
-# The big model answers in kappara, as the phone would start it.  The first question is
-# worded from the page about vi, the second has a page with a live number.
-smoke-big: $(UTM_ZIP)
-	@echo "==> tellme with the big model"; \
-	 TMPDIR=$$(mktemp -d); trap "rm -rf $$TMPDIR" EXIT; \
-	 python3 tools/make-utm.py --args $(UTM_ZIP) $$TMPDIR | tr '\n' '\0' > $$TMPDIR/args; \
-	 ( sleep 8; echo "tellme -v how do i leave vi"; sleep 100; \
-	   echo "tellme how much ram is left"; sleep 10; echo "test model"; sleep 25; echo halt; sleep 3 ) \
-	   | xargs -0 -a $$TMPDIR/args timeout 170 $(QEMU) \
-	     > $$TMPDIR/out 2>&1; \
-	 for want in '(man vi)' 'tokens in' ':wq' ' of 1536 MB' 'model: PASS (8'; do \
-	     grep -aqF -- "$$want" $$TMPDIR/out || { echo "smoke-big: no \"$$want\""; \
-	         tail -40 $$TMPDIR/out; exit 1; }; \
-	 done; \
-	 grep -aF 'tokens in' $$TMPDIR/out; \
-	 echo "==> the model over the network: modeld"; \
-	 ( sleep 8; echo modeld; sleep 80 ) | timeout 90 $(QEMU) -M virt,gic-version=3 -cpu max -smp 4 \
-	     -nographic -m 1536 -global virtio-mmio.force-legacy=false \
-	     -netdev user,id=n0,hostfwd=tcp:127.0.0.1:8088-:8080 -device virtio-net-device,netdev=n0 \
-	     -kernel $(BIG_ELF) > $$TMPDIR/out 2>&1 & QPID=$$!; \
-	 sleep 16; timeout 70 python3 tools/test-modeld.py http://127.0.0.1:8088 \
-	     || { echo "smoke-big: modeld failed"; tail -20 $$TMPDIR/out; kill $$QPID; exit 1; }; \
-	 kill $$QPID; echo "==> smoke-big PASS"
+# The big model in kappara in QEMU, where a program computes it itself (ADR-0005): tellme, the
+# mapping, and modeld over the network.  QEMU is slow at that: about a quarter of an hour.
+smoke-big: $(BIG_ELF)
+	@echo "==> the big model in kappara: tellme, test model, modeld"
+	@python3 tools/test-big.py $(QEMU) $(BIG_ELF) $(BIG_MB)
+	@echo "==> smoke-big PASS"
 
 # Unified test runner.  Runs every smoke target in sequence + cmd/test
 # all under QEMU.  This is the canonical "is HEAD healthy?" check.

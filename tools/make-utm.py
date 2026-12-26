@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """Pack kernel.img into a UTM virtual machine for iPhone / iPad / Mac.
 
-  make-utm.py build/kernel.img build/kappara-test.utm.zip NAME
+  make-utm.py build/kernel.img build/kappara.utm.zip NAME
         write the bundle; NAME is what UTM lists the VM as
-  make-utm.py --big MB build/kappara-big.elf build/kappara.utm.zip NAME
-        the same with MB of memory, for the kernel with the big model (ADR-0005)
   make-utm.py --test MB test.elf build/phonetest.utm.zip NAME
         the same for the phone test: MB of memory, 4 CPUs, no disk, no network
   make-utm.py --args build/kappara.utm.zip DIR         unpack it into DIR and
@@ -101,9 +99,9 @@ def test_config(vm_name, memory):
     return c
 
 
-def pack(kernel, out, vm_name, test_memory=0, memory=256):
+def pack(kernel, out, vm_name, test_memory=0):
     files = [("config.plist", plistlib.dumps(test_config(vm_name, test_memory)
-                                             if test_memory else config(vm_name, memory))),
+                                             if test_memory else config(vm_name))),
              ("Data/", b""), ("Data/" + KERNEL, Path(kernel).read_bytes())]
     if not test_memory:
         files.append(("Data/" + HOME, empty_disk(HOME_BYTES)))
@@ -150,8 +148,6 @@ if __name__ == "__main__":
         print("\n".join(qemu_args(sys.argv[2], sys.argv[3])))
     elif len(sys.argv) == 6 and sys.argv[1] == "--test":
         pack(*sys.argv[3:], test_memory=int(sys.argv[2]))
-    elif len(sys.argv) == 6 and sys.argv[1] == "--big":
-        pack(*sys.argv[3:], memory=int(sys.argv[2]))
     elif len(sys.argv) == 4:
         pack(*sys.argv[1:])
     else:

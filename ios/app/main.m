@@ -203,7 +203,7 @@
 	const long have = (long)(_model.have / 1000000), size = (long)(_model.size / 1000000);
 	switch (_model.state) {
 	case ModelMissing:
-		text = @"Get the language model: 0.9 GB, over Wi-Fi";
+		text = @"Get the language model: 3 GB, over Wi-Fi";
 		break;
 	case ModelComing:
 		text = [NSString stringWithFormat:@"%ld of %ld MB.  Tap to stop", have, size];

@@ -10,8 +10,10 @@ set -eu
 out=$1 model=${2:-}
 id=org.kappara.app
 mkdir -p "$out"
-grep -q "$(cat models/smollm2/sha256)" ios/app/ModelDownload.m ||
-    { echo "test-app: the app wants another model than models/smollm2/sha256"; exit 1; }
+for sum in $(cut -d' ' -f1 models/gemma4/sha256); do
+	grep -q "\"$sum\"" ios/app/ModelDownload.m ||
+	    { echo "test-app: the app wants another model than models/gemma4/sha256"; exit 1; }
+done
 
 xcodebuild -version
 # build SDK ARCH SIGNING: the simulated iPhone needs no certificate, but some signature for
@@ -48,7 +50,7 @@ xcrun simctl install "$phone" "$app"
 if [ -n "$model" ]; then
 	files=$(xcrun simctl get_app_container "$phone" $id data)/Documents
 	mkdir -p "$files"
-	cp -c "$model" "$files/smollm2.model" || cp "$model" "$files/smollm2.model"
+	tools/model-parts.sh split "$model" "$files"
 fi
 
 # start NAME SECONDS WHAT COMMANDS [ARGUMENTS]: until kappara has written WHAT, then a picture
@@ -74,10 +76,10 @@ start() {
 
 save="cp /etc/motd /home/kept"
 if [ -z "$model" ]; then
-	start fetch 400 '^model: The model is here' "$save" -fetch YES
+	start fetch 1500 '^model: The model is here' "$save" -fetch YES
 	save=uptime
 fi
-start prompt 120 'wrote [0-9]* in' "$save;uptime;tellme -v how do i delete a folder"
+start prompt 600 'wrote [0-9]* in' "$save;uptime;tellme -v how do i delete a folder"
 # The size of the letters.  kappara knows how many fit in a row, a key changes that, and the app
 # keeps it until the next start.
 columns() { grep -a '^rows [0-9]*; columns [0-9]*' "$out/$1.txt" | sed 's/.*columns //' | tr -d '\r' | tr '\n' ' '; }

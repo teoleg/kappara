@@ -579,15 +579,15 @@ static void show_speed(UILabel *l, double speed)
 	                 : now.does == ModelWrites ? @"Writes" : @"Ready";
 	if (here) {
 		_modelText.text = now.reads > 0
-			? @"SmolLM2, 1.7 billion weights.  A token is a short word or a part of one."
-			: @"SmolLM2, 1.7 billion weights.  Ask tellme something to see its speed.";
+			? @"Gemma 4 E2B, by Google.  A token is a short word or a part of one."
+			: @"Gemma 4 E2B, by Google.  Ask tellme something to see its speed.";
 		return;
 	}
 	const long have = (long)(_model.have / 1000000), all = (long)(_model.size / 1000000);
 	_modelText.text = @"Without it tellme only finds texts and does not answer in its own words.";
 	switch (_model.state) {
 	case ModelMissing:
-		name_button(_fetch, @"Get it: 0.9 GB, over Wi-Fi");
+		name_button(_fetch, @"Get it: 3 GB, over Wi-Fi");
 		break;
 	case ModelComing:
 		name_button(_fetch, [NSString stringWithFormat:@"%ld of %ld MB.  Tap to stop", have, all]);

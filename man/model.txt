@@ -1,9 +1,9 @@
 model - the language model in the system
 
-There is one language model, SmolLM2 with 1.7 billion weights. Programs reach it through
-/dev/model, and tellme and modeld use it. It takes 0.9 GB, outside the memory that
-programs get. The phone app fetches it once, over Wi-Fi. Without it tellme shows the
-text that it found.
+There is one language model, Gemma 4 E2B, which Google made. Programs reach it through
+/dev/model, and tellme and modeld use it. It takes 1.2 GB, outside the memory that
+programs get, and a table of 1.8 GB that stays on storage. The phone app fetches both
+once, 3 GB over Wi-Fi. Without the model tellme shows the text that it found.
 
 How it works
 
@@ -11,12 +11,14 @@ In the phone app the phone's own chip computes the model. A program writes a req
 /dev/model, such as read these words, and reads the answer: which word is likely next.
 The kernel passes both to the app like a disk request.
 
-In UTM, and in QEMU with the big kernel file, there is no such device. There the program
-maps the model from /dev/model into its memory and computes itself, on all cores. On a
-phone that is much slower, about 14 times in our test.
+In QEMU with the big kernel file there is no such device. There the program maps the
+model from /dev/model into its memory and computes itself, on all cores. That needs 3 GB
+of memory for the model, more than a phone gives UTM, so the version for UTM has no
+model.
 
 The model writes one token at a time, a short word or a part of one. For each it goes
-through all its weights once. So the speed is given in tokens per second.
+through all its 35 layers once. A token that it only reads goes through the first 15, so
+reading is several times as fast. The speed is given in tokens per second.
 
 The search in tellme does not use this model. It has a small network of its own, 22 MB,
 that compares meanings and cannot write.
@@ -31,4 +33,4 @@ In the source
 
 The driver is uts/os/io/modeldev.c, with uts/virt/virtio_model.c for the phone app. The
 calculation is cmd/bigmodel.h, and cmd/devmodel.h talks to the device. The decisions are
-docs/adr/0005 and docs/adr/0007.
+docs/adr/0005, docs/adr/0007 and docs/adr/0014.

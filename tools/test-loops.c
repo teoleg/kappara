@@ -26,49 +26,56 @@ static uint64_t hash(const void *p, size_t n)
 	return h;
 }
 
+static int8_t byte(void) { return (int8_t)((int)(rnd() % 255) - 127); }
+
 int main(void)
 {
-	enum { COLS = 1024 };
-	static uint8_t w[COLS * 136];
-	static int8_t  in[COLS / 64 * 76 * BIG_BATCH], keys[64 * 256], query[64], hi[64], lo[64];
-	static int32_t sum[BIG_BATCH][256];
-	static float   scale[256], out[256];
+	/* Classes of 5, 1, 2 and 9 times 16 columns, with doublings between them. */
+	static struct big_mul m = { .rows4 = 256, .cols = 272, .inputs = 272, .runs = 4,
+	                            .run = { { 5, 3 }, { 1, 1 }, { 2, 2 }, { 9, 0 } } };
+	enum { HEAD = BIG_HEAD_MAX, SEEN = 200 };
+	static uint8_t w[272 * 128];
+	static int8_t  keys[64 * HEAD], values[SEEN * HEAD], query[HEAD], hi[SEEN], lo[SEEN];
+	static int32_t sum[BIG_BATCH][256] __attribute__((aligned(64)));
+	static int32_t a[HEAD] __attribute__((aligned(64))), b[HEAD] __attribute__((aligned(64)));
 
-	big_in = in;
+#ifdef HAS_SVE_CODE
+	has_sve2 = 1;
+	if (!big_can_run()) { puts("this CPU has no vectors of 2048 bits"); return 1; }
+#endif
+	for (int t = 0; t < BIG_BATCH; t++) {
+		big_in[t] = need(512);
+#ifdef HAS_SVE_CODE
+		big_wide[t] = need(8 * 512);
+#endif
+	}
 	for (int round = 0; round < 20; round++) {
 		for (size_t i = 0; i < sizeof(w); i++) w[i] = (uint8_t)rnd();
-		for (size_t i = 0; i < sizeof(keys); i++) keys[i] = (int8_t)((int)(rnd() % 255) - 127);
-		for (int i = 0; i < 64; i++) {
-			query[i] = (int8_t)((int)(rnd() % 255) - 127);
-			hi[i] = (int8_t)((int)(rnd() % 256) - 128);
+		for (size_t i = 0; i < sizeof(keys); i++) keys[i] = byte();
+		for (size_t i = 0; i < sizeof(values); i++) values[i] = byte();
+		for (int i = 0; i < HEAD; i++) query[i] = round ? byte() : 127;
+		for (int i = 0; i < SEEN; i++) {
+			hi[i] = (int8_t)(round ? rnd() % 128 : 127);
 			lo[i] = (int8_t)(rnd() % 128);
 		}
-		for (int i = 0; i < 256; i++) scale[i] = (float)rnd() * 1e-12f;
-		for (big_n = 1; big_n <= BIG_BATCH; big_n += BIG_BATCH - 1) {
-			int8_t *to = in;
-			for (int c = 0; c < COLS; c += 64) {
-				for (int g = 0; g < 2; g++, to += 36 * big_n)
-					for (int t = 0; t < big_n; t++) {
-						int all = 0;
-						for (int i = 0; i < 32; i++) {
-							int x = round ? (int)(rnd() % 255) - 127 : 127;
-							to[4 * big_n + 16 * (i / 16 * big_n + t) + i % 16] = (int8_t)x;
-							all += x;
-						}
-						((int32_t *)to)[t] = -8 * all;
-					}
-				for (int t = 0; t < big_n; t++, to += 4) *(int32_t *)to = (int32_t)(rnd() >> 1);
-			}
-			big_rows(sum, w, COLS);
-			printf("rows of %d  %016llx\n", big_n,
-			       (unsigned long long)hash(sum, (size_t)big_n * sizeof(*sum)));
+		for (big_nt = 1; big_nt <= BIG_BATCH; big_nt++) {
+			for (int t = 0; t < big_nt; t++)
+				for (int i = 0; i < 272; i++) big_in[t][i] = round ? byte() : 127;
+			big_widen(272);
+			big_rows(sum, w, &m);
+			printf("rows of %d  %016llx\n", big_nt,
+			       (unsigned long long)hash(sum, (size_t)big_nt * sizeof(*sum)));
 		}
-		big_floats(out, sum[3], scale, 0.37f);
-		printf("floats     %016llx\n", (unsigned long long)hash(out, sizeof(out)));
-		big_match(sum[0], keys, query);
-		printf("match      %016llx\n", (unsigned long long)hash(sum[0], 256));
-		big_mix(sum[0], keys, hi, lo, 64);
-		printf("mix        %016llx\n", (unsigned long long)hash(sum[0], 256));
+		for (int hd = HEAD / 2; hd <= HEAD; hd *= 2) {
+			big_match(sum[0], keys, query, hd);
+			printf("match %d  %016llx\n", hd, (unsigned long long)hash(sum[0], 256));
+			for (int n = 4; n <= SEEN / (hd / 128); n += 92) {
+				big_mix(a, b, values, hi, lo, n, hd);
+				printf("mix %d %d  %016llx %016llx\n", hd, n,
+				       (unsigned long long)hash(a, (size_t)hd * 4),
+				       (unsigned long long)hash(b, (size_t)hd * 4));
+			}
+		}
 	}
 	return 0;
 }

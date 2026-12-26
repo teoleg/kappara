@@ -1,8 +1,8 @@
 /*
  * ios/app/ModelDownload.h -- fetch the big model, once
  *
- * 0.9 GB, over Wi-Fi, from this project's releases on GitHub.  iOS does it, so it goes on when
- * the app is not on the screen.  Only a file with the right SHA-256 is kept.
+ * 3 GB in two files, over Wi-Fi, from this project's releases on GitHub.  iOS does it, so it goes
+ * on when the app is not on the screen.  Only a file with the right SHA-256 is kept.
  */
 #import <Foundation/Foundation.h>
 

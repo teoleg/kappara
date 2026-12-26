@@ -2,7 +2,8 @@
  * cmd/devmodel.h -- the big model as programs in kappara get it (ADR-0005)
  *
  * It is mapped from /dev/model, and threads on the other CPUs help with it.  In the
- * iPhone app the machine computes it, and the program only asks (ADR-0007).
+ * iPhone app the machine computes it, and the program only asks (ADR-0007): it maps no more
+ * than the tables that turn text into tokens.
  */
 #ifndef CMD_DEVMODEL_H
 #define CMD_DEVMODEL_H
@@ -39,7 +40,7 @@ static const struct big_file *big_from_kernel(void)
 
 	const struct big_file *f = mmap(0, 4096, PROT_READ, MAP_SHARED, big_fd, 0);
 	if (f == MAP_FAILED) return 0;
-	f = mmap(0, f->size, PROT_READ, MAP_SHARED, big_fd, 0);
+	f = mmap(0, big_remote ? big_tables(f) : f->size, PROT_READ, MAP_SHARED, big_fd, 0);
 	return f == MAP_FAILED ? 0 : f;
 }
 
