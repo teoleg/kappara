@@ -86,7 +86,7 @@ A shallow clone cannot count commits and gives `0.0`; run
 | `make ami-run`  | Smoke-boot that image under QEMU + AAVMF -- requires `qemu-efi-aarch64` |
 | `make phone`    | Pack the kernel as a ready-made UTM virtual machine for iPhone, `build/kappara.utm.zip` (see `docs/PHONE.md`).  It has no language model (ADR-0014) |
 | `make model`    | Make the big model of `tellme`, `build/gemma4.model`, from Google's weights (`models/gemma4/README.md`).  Not part of `make`: it downloads 10 GB once, needs python3 with NumPy 2.5.5 and 16 GB of memory, and takes an hour and a half on 4 CPUs |
-| `make fetch-model` | Take the published model instead: two files, 3 GB, checked against `models/gemma4/sha256` |
+| `make fetch-model` | Take the published model instead: two files, 3 GB, checked against `models/gemma4/sha256`.  When they are not that model, it says which release is published and which one this source wants: after a change of the model CI publishes the new one at the end of its run |
 | `make phone-run`, `make run-big` | Boot that bundle with the arguments UTM would use; or boot the kernel with the model behind it, `build/kappara-big.elf`, with networking forwarded and 3584 MB of memory |
 | `make smoke-big` | Ask the big model something there, with `tellme` and over the network with `modeld`, and compare every score of one request with what this machine computes (`tools/test-big.py`, `tools/test-modeld.py`); QEMU computes the model slowly, so this is not part of `make test` |
 | `make build/serve-model` | The server of `modeld` for the PC, for benchmarks: `build/serve-model build/gemma4.model 8099` (`docs/BENCHMARK.md`) |

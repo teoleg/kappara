@@ -35,7 +35,14 @@ fetch)
 	for name in gemma4.model gemma4.model.2; do
 		curl -fL --retry 5 --no-progress-meter -o "$dir/$name" "$at/$name"
 	done
-	(cd "$dir" && sha256sum -c) < "$here/sha256"
+	(cd "$dir" && sha256sum -c) < "$here/sha256" || {
+		echo "model-parts: the published parts are not the model of models/gemma4/sha256."
+		echo "model-parts: published is release $(curl -fsSL "$at/release.txt" || echo '?')," \
+		     "and this source wants release $(cat "$here/release")."
+		echo "model-parts: when the two differ, CI is still making or publishing the new model" \
+		     "(the jobs big and phone).  Fetch again after that."
+		rm -r "$dir"
+		exit 1; }
 	cat "$dir/gemma4.model" "$dir/gemma4.model.2" > "$whole"
 	rm -r "$dir" ;;
 *)
