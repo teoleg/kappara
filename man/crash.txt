@@ -1,0 +1,30 @@
+crash - what happens when something fails
+
+When a program makes a mistake, only that program ends, with a segmentation fault
+(SIGSEGV). When the kernel itself makes one, the whole system stops with a panic and has
+to be restarted. Files in /home are kept when it is on a disk. A wrong address in a
+system call can still stop the kernel: see man syscalls.
+
+How it works
+
+The CPU notices when code uses memory that it may not, and calls the kernel. The kernel
+looks who it was. A program gets the signal SIGSEGV, and its memory is taken back.
+
+A panic is a mistake in the kernel. After a wrong memory access it prints the registers,
+the kind of mistake and the function where it happened. Then the system stops, because
+going on could damage files.
+
+To find a mistake in a program, look at the messages with cat /dev/klog. After a panic
+there is no prompt any more: read the last lines on the screen. A kernel built with make
+TRACE=1 has ftrace, which shows the last functions that ran.
+
+Why it is made this way
+
+The kernel contains the names of its own functions (kallsyms), so a panic names the
+place and not only a number. That costs little space and saves much searching.
+
+In the source
+
+Mistakes arrive in trap_dispatch in uts/aarch64/trap.c. The panic is kpanic in
+uts/os/core/printk.c, the names of functions uts/os/core/kallsyms.c, and tracing
+uts/os/core/ftrace.c.

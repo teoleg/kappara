@@ -4,9 +4,9 @@
  *
  * The "top-level" of the kernel after boot.S has done its part.
  * Brings each subsystem up in dependency order: serial console, trap
- * vectors, page tables, page allocator, slab allocator, scheduler, timer,
- * STREAMS and the network, file systems, and at last the shells.  Then
- * kmain itself becomes a thread that only yields.
+ * vectors, page tables, page allocator, slab allocator, block cache and
+ * file systems, STREAMS, scheduler, timer, the network, the shells, and at
+ * last the other CPUs.  Then kmain itself becomes the first CPU's idle loop.
  */
 
 #include <stdint.h>
@@ -105,7 +105,7 @@ static unsigned current_el(void)
 
 /*
  * The original kernel-mode SVC demo and the alpha/beta busy-printer
- * threads were dropped in favour of the interactive ksh shell.
+ * threads were dropped in favour of the interactive shell (user/init.c).
  * Everything they exercised (svc dispatch, fd table, /dev/loop, I_PUSH,
  * delay-srvp, putmsg/getmsg) is now reachable by typing commands at
  * the kappara# prompt.
@@ -300,12 +300,10 @@ void kmain(void)
 	/*
 	 * Carve the user-mapped VA windows out of the PMM.
 	 *
-	 * The kernel runs identity-mapped (VA == PA).  user_init() and
-	 * exec_space_init() later call mmu_map_user_2mb() to remap four
-	 * L2 entries so that the EL0-accessible 2 MB blocks at
-	 * 0x10000000, 0x20000000, 0x20200000, and 0x20400000 point at
-	 * dedicated BSS storage (user_storage / exec_storage /
-	 * exec_stack_storage / exec_heap_storage).
+	 * The kernel runs identity-mapped (VA == PA).  user_init()
+	 * later calls mmu_map_user_2mb() to remap the L2 entry of the
+	 * shells' 2 MB block at 0x10000000 to its own storage
+	 * (user_storage).
 	 *
 	 * If we let PMM hand out a 4 KB page whose PA falls inside one of
 	 * those windows, the kernel's own access through the identity VA
@@ -512,8 +510,8 @@ void kmain(void)
 	kernel_backtrace();
 
 	/* Console RX feeder: polls PL011 RX FIFO and putnext's received
-	 * bytes into /dev/console's read chain.  Spawned before ksh so
-	 * the feeder thread is in the ready queue when ksh issues its
+	 * bytes up the stream of the terminal in front.  Spawned before the shells
+	 * so the feeder thread is in the ready queue when one issues its
 	 * first SYS_read. */
 	kthread_create("uart_rx", uart_rx_main, NULL);
 

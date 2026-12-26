@@ -1,12 +1,12 @@
 ifconfig, dhcpagent - show the network status and set addresses
 
 The network is $network. ifconfig shows the status of the network: which interfaces
-there are, whether each one is up, and its IP address and netmask.
+there are, and the IP address and netmask of each.
 
-Your IP address is $ip. The router gives it out by DHCP when the system
-starts.
+Your IP address is $ip. The router gives it out by DHCP when the system starts. If none
+answers, it is 10.0.2.15.
 
-To set the address by hand, type: ifconfig eth0 10.0.2.20 netmask
-255.255.255.0 gw 10.0.2.2 (gw is the gateway, the way out to the internet).
+To set the address by hand, type: ifconfig eth0 10.0.2.20 netmask 255.255.255.0 gw
+10.0.2.2 (gw is the gateway, the way out to the internet).
 
 dhcpagent asks the router for an address again.

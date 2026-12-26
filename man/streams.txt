@@ -1,22 +1,35 @@
 streams - how drivers and modules are connected
 
-A stream is a chain of modules between a program and a device. Data goes through
-it as messages: down from the program to the device, and up from the device to
-the program. STREAMS comes from Unix SVR4, and almost everything in kappara that
-is not a file uses it.
+A stream is a chain of modules between a program and a device. Data goes through it as
+messages: down from the program to the device, and up from the device to the program.
+STREAMS comes from Unix SVR4, and almost everything in kappara that is not a file uses
+it.
 
 How it works
 
-Each module does one job and knows only its neighbours, to which it passes
-messages. So modules can be put together in new ways. A program can push one
-onto a stream or pop it off while the stream is open.
+Each module does one job and knows only its neighbours, to which it passes messages. So
+modules can be put together in new ways. A program can push one onto a stream or pop it
+off while the stream is open.
 
-When you type a key, the kernel thread uart_rx reads it from the serial line and
-sends it up the stream of the terminal you see. The module ldterm on that stream
-handles Backspace and Ctrl-C. Then the shell or the program that is waiting for
-input wakes up and gets the key. What a program prints goes down the same
-stream.
+When you type a key, the kernel thread uart_rx reads it from the serial line and sends
+it up the stream of the terminal you see. For Ctrl-C it sends a signal instead. The
+module ldterm on that stream handles Backspace while a program runs. Then the shell or
+the program that is waiting for input wakes up and gets the key. What a program prints
+goes down the same stream.
 
-IP is a special kind of module, a multiplexor. It has several streams below it,
-one for each network interface, and several above it, one for each connection.
-It decides which message goes where.
+IP is a special kind of module, a multiplexor. It has several streams below it, one for
+each network interface, and several above it, one for each connection. It decides which
+message goes where.
+
+Why it is made this way
+
+STREAMS modules can be combined while the system runs, and each can be understood and
+tested alone. pktfilter shows it: a filter for outgoing UDP packets that is pushed onto
+an open /dev/udp without a change to UDP. The price is speed, because each message goes
+through one more function at every step.
+
+In the source
+
+STREAMS is in uts/os/io/streams.c (messages and queues) and uts/os/io/stream_head.c
+(what a program sees, and I_PUSH, I_POP and I_LINK). The table of drivers is in
+uts/os/io/cdevsw.c, a small example module in uts/os/net/pktfilter.c.

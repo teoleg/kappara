@@ -1,8 +1,8 @@
 /*
  * lib/libc/src/malloc.c -- free-list allocator backed by sys_brk
  *
- * The heap lives at EXEC_HEAP_VA (0x20400000), a 2 MB window the
- * kernel maps at exec_space_init time.  sys_brk(0) returns the
+ * The heap lives at EXEC_HEAP_VA (0x21200000), up to 4 MB; the kernel maps
+ * its pages when sys_brk moves the break.  sys_brk(0) returns the
  * current break; sys_brk(addr) sets it.  We maintain a singly-
  * linked free list and split/coalesce in the usual way.
  *

@@ -56,7 +56,7 @@
  * ----------------
  *   struct kthread {
  *       void *sp;          // saved kernel SP, the resume point
- *       void *stack_base;  // page allocated for this thread's stack
+ *       void *stack_base;  // this thread's stack, KSTACK_SIZE bytes
  *       const char *name;  // for diagnostics
  *       unsigned tid;
  *       enum   state;      // READY / RUNNING / BLOCKED

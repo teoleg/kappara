@@ -1,4 +1,4 @@
 mount - show the disks
 
-These disks are mounted: $disks. mount shows the disks and file systems and the
+The mounted disks are: $disks. mount shows the disks and file systems and the
 directory where each one appears, how big it is, and how much space is left on it.

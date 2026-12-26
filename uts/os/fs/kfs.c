@@ -36,7 +36,7 @@
  * Limitations still here
  * ----------------------
  *   - per-file allocation is fixed at mkimage / creat time
- *     (KFS_BLOCKS_PER_FILE blocks).  Append past that returns EIO.
+ *     (KFS_BLOCKS_PER_FILE blocks).  A write past that is short or returns -1.
  *   - bitmap holds only the first 4096 blocks (one 512 B page).
  */
 

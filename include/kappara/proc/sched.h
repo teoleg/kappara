@@ -3,8 +3,8 @@
  *
  * kappara's threading model:
  *
- *   * Each CPU has a queue for each of the 64 priorities; the highest one
- *     that has a thread runs first, equals take turns.
+ *   * All CPUs share one queue for each of the 64 priorities; the highest
+ *     one that has a thread runs first, equals take turns.
  *   * One kernel stack of KSTACK_SIZE per thread (kstack_alloc).
  *   * Cooperative kthread_yield() + preemptive sched_tick() (called
  *     from the timer IRQ handler) both end up doing the same thing.
@@ -242,10 +242,9 @@ struct kthread {
 	uint32_t       sig_saved_mask;
 	int            sig_mask_save_pending;
 	/* Per-signal dispositions.  Indexed by signal number 1..NSIG-1
-	 * (entry [0] is unused).  We embed the array inline so a
-	 * sigaction() call is a one-field copy under no extra lock.
-	 * sizeof(sigaction_k) is 16, NSIG is 32 -> 512 bytes per
-	 * thread.  The size-1024 slab cache absorbs it. */
+	 * (entry [0] is unused).  The array is allocated on its own,
+	 * when a thread first needs it.
+	 * sizeof(sigaction_k) is 16, NSIG is 32 -> 512 bytes. */
 	struct sigaction_k *sig_actions;	/* allocated on first sigaction call */
 	/* User FP/SIMD registers, or NULL if this thread has never used
 	 * them (ADR-0002).  Stale while the thread is running: the live

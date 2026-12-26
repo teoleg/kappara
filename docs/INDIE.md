@@ -1,9 +1,10 @@
 # Running Linux binaries on kappara
 
-This is the roadmap for getting kappara from "binaries built
-against our libc.so" to "any aarch64 Linux binary just runs."
+kappara runs simple Linux programs: static ones for 64-bit ARM, such as those
+built with musl, that need only a few system calls.  Stages 1 to 3 below did
+that.  Stages 4 to 7, programs with Linux's shared libraries, are not done.
 
-Goal: zero SDK.  An external developer does
+The goal is that nobody needs an SDK.  An external developer does
 
     aarch64-linux-musl-gcc hello.c -o hello
 
@@ -30,6 +31,7 @@ glibc compat is theoretically possible but is a much bigger
 investment for no real win at kappara's scale.
 
 ## Stages
+<!-- tellme: history -->
 
 ### Stage 1 -- Run a Linux-ABI static-pie binary
 

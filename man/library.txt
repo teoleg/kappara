@@ -1,0 +1,29 @@
+library - the C library that programs share
+
+Programs share one C library, /lib/libc.so, with printf, malloc, files, strings and
+signals. It is kappara's own and small. ldd shows which libraries a program needs.
+
+How it works
+
+When a program that uses the library starts, the kernel puts three files into its
+memory: the program, the library, and the dynamic linker, a small helper. The kernel
+jumps into the linker. It puts the real addresses into the program, so that it finds
+printf and the others, and then starts the program itself.
+
+Each program has its own copy of the library in memory.
+
+A program can load more libraries while it runs, with dlopen, up to four at the same
+time. For these the kernel itself puts in the addresses.
+
+malloc takes memory from the program's heap, which can grow to 4 MB. For more, a program
+asks for whole pages with mmap, up to 128 MB.
+
+Why it is made this way
+
+The dynamic linker is a program and not a part of the kernel, as in SVR4 and Linux. A
+mistake in it then stops one program and not the system.
+
+In the source
+
+The C library is in lib/libc, the dynamic linker in lib/ld-kappara. The kernel loads
+programs and libraries in uts/os/user/user.c.

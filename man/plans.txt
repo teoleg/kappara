@@ -1,0 +1,10 @@
+plans - what kappara does not do yet
+
+Some ideas are not built, and none is a promise. The file system may get files bigger than 32 KB; that is only a proposal.
+Linux programs that need Linux's own libraries do not run yet.
+
+kappara ran on Amazon's servers (AWS Graviton) and on a Raspberry Pi 3 before. Both are parked: the current
+version is made for the phone and QEMU, and is not tested there.
+
+What is missing and may never come: IPv6, users with passwords, encryption, graphics, sound, USB, and more than
+one CPU core in the kernel at a time.

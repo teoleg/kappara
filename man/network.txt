@@ -3,39 +3,54 @@ network - how the network is built
 The network is $network. Neighbours on the local network: $neighbours. Open ports:
 $ports. Connections: $connections.
 
-The network stack is kappara's own TCP/IP stack, IP version 4 only, no IPv6. TCP,
-UDP, ICMP and ARP are STREAMS modules.
+The network stack is kappara's own TCP/IP stack, IP version 4 only, no IPv6. TCP, UDP
+and ICMP are STREAMS modules on top of the driver IP.
 
-There is no wifi here. The network card is a virtual one, eth0, and the app
-(kappara's own or UTM) passes its traffic to the phone's own connection.
+There is no wifi here. The network card is a virtual one, eth0, and the app (kappara's
+own or UTM) passes its traffic to the phone's own connection.
 
 How it works
 
-A program uses the network by opening a device, such as /dev/tcp or /dev/udp.
-Each open gets its own chain of modules: TCP or UDP on top of IP. The program
-and the modules send each other messages, such as connect to this address, here
-is some data, or the other side hung up.
+A program uses the network by opening a device, such as /dev/tcp or /dev/udp. Each open
+gets its own chain of modules: TCP or UDP on top of IP. The program and the modules send
+each other messages, such as connect to this address, here is some data, or the other
+side hung up.
 
-When a program sends data, TCP cuts it into segments that fit the network, up to
-1460 bytes, and gives each a number and a checksum. IP puts the addresses in
-front and picks the interface: lo0 for this machine itself, otherwise eth0. The
-eth0 driver asks ARP for the hardware address of the next machine, which is the
-router for everything outside, and hands the packet to the card.
+When a program sends data, TCP cuts it into segments that fit the network, up to 1460
+bytes on the local one, and gives each a number and a checksum. IP puts the addresses in
+front and picks the interface: lo0 for addresses that begin with 127, this machine
+itself, and otherwise eth0. The eth0 driver asks ARP for the hardware address of the
+next machine, which is the router for everything outside, and hands the packet to the
+card.
 
-When a packet comes in, the card interrupts the CPU, and the driver passes the
-packet up to IP. IP checks it and gives it to the modules for its protocol. Each
-TCP or UDP module keeps only what is for its own port, and wakes the program
-that waits for it.
+When a packet comes in, the card interrupts the CPU, and the driver passes the packet up
+to IP. IP checks it and gives it to the modules for its protocol. Each TCP or UDP module
+keeps only what is for its own port, and wakes the program that waits for it.
 
-TCP makes sure that no data gets lost. It keeps a copy of what it sent until the
-other side confirms it. When no confirmation (ACK) comes, it sends the data
-again: after 1 second or more, then after twice that time, up to a minute. When
-the other side confirms the same place three more times, something is missing
-there, and TCP resends it at once.
+TCP makes sure that no data gets lost. It keeps a copy of what it sent until the other
+side confirms it. When no confirmation (ACK) comes, it sends the data again: after 1
+second or more, then after twice that time, up to a minute. When the other side confirms
+the same place three more times, something is missing there, and TCP resends it at once.
 
-TCP starts slowly and sends more with every confirmation, until something gets
-lost; then it slows down again. This is congestion control. Each side also says
-how much room it has left, so a fast sender does not flood a slow program.
+TCP starts slowly and sends more with every confirmation, until something gets lost;
+then it slows down again. This is congestion control. Each side also says how much room
+it has left, so a fast sender does not flood a slow program.
 
-At startup the program dhcpagent asks the router for an address (DHCP) and sets
-up eth0.
+At startup the program dhcpagent asks the router for an address (DHCP) and sets up eth0.
+
+A request for a TCP port that nobody uses is refused at once. A UDP packet for such a
+port is dropped.
+
+Why it is made this way
+
+The layers of the network are STREAMS modules, as in SVR4, so that each can be replaced
+or have another one put between. Direct calls, as in Linux and BSD, are faster.
+
+A program and not the kernel asks for the network address (dhcpagent), as in Solaris. So
+a mistake in it cannot stop the kernel, and both network card drivers share it.
+
+In the source
+
+The network is in uts/os/net: tcp.c, udp.c, icmp.c, ipv4.c, arp.c, and dl.c for raw
+access to the card. The driver of the phone's card is uts/virt/virtio_net.c. DHCP is
+cmd/dhcpagent.c.

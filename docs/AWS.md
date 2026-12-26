@@ -1,4 +1,5 @@
 # Porting kappara to AWS Graviton
+<!-- tellme: history -->
 
 > **Parked, and do not deploy the current kernel this way.**  kappara is
 > used on an iPhone now (`PHONE.md`).  Since the language models were added,

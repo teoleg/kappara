@@ -412,7 +412,7 @@ static int proc_stream_qopen(queue_t *q)
 /*
  * One row per CPU: id, idle/busy, current dispatch-queue depth, and
  * the name of the thread that CPU is currently running.  Useful for
- * observing the push-side load balancer (`sched_get_cpu_info` in
+ * seeing what each CPU does (`sched_get_cpu_info` in
  * uts/os/proc/sched.c) and noticing if one CPU is doing all the work.
  *
  * Snapshots are unlocked single-word reads -- a sample may be stale

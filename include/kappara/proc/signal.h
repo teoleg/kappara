@@ -93,7 +93,7 @@ struct trap_frame;	/* fwd; defined in trap.h */
 struct sigaction_k {
 	uint64_t  sa_handler;	/* user VA; SIG_DFL or SIG_IGN allowed */
 	uint32_t  sa_mask;	/* signals blocked across handler call */
-	uint32_t  sa_flags;	/* reserved -- pass 0 for now */
+	uint32_t  sa_flags;	/* SA_RESETHAND, or 0 */
 };
 
 /* sys_kill(tid, sig).  Returns 0 on success or -1 if tid not found
@@ -127,7 +127,7 @@ long sys_sigprocmask_impl(int how, const uint32_t *uset, uint32_t *uoldset);
 long sys_sigsuspend_impl(uint32_t mask);
 
 /* sys_wait: block until tid has exited (or return immediately if the
- * tid is already gone).  Returns 0 on a clean observation, -1 if tid
+ * tid is already gone).  Returns its exit status, -1 if tid
  * is malformed or the wait was interrupted by a fatal signal.  Lives
  * in uts/os/proc/signal.c next to the other thread-state syscalls. */
 long sys_wait_impl(int tid);

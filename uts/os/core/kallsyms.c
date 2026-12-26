@@ -79,8 +79,9 @@ void kernel_backtrace_from(uint64_t fp, uint64_t lr)
 		if (!fp) break;
 		/* Sanity: fp must look like a kernel address.  We don't
 		 * know exact stack bounds here (per-thread); reject anything
-		 * obviously bogus (below 1 MiB or above the bottom 1 GiB
-		 * since pmm caps there). */
+		 * obviously bogus (below 1 MiB or above the bottom 1 GiB).
+		 * On virt RAM starts at 1 GiB, so this ends each backtrace
+		 * after its first line: a known bug. */
 		if (fp < 0x100000UL || fp >= 0x40000000UL) break;
 		uint64_t *frame = (uint64_t *)(uintptr_t)fp;
 		uint64_t next_fp = frame[0];

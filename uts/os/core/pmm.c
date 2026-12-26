@@ -26,9 +26,8 @@
  * No external bitmap, no per-page metadata, no fragmentation
  * concerns -- every page is interchangeable, and alloc/free are O(1)
  * pops/pushes.  The trade-off is that we can't ask "is this
- * particular page free?" without a linear scan, and we can't do
- * multi-page contiguous allocations.  That's fine for what we need
- * right now.
+ * particular page free?" without a linear scan, and pages in a row
+ * (pmm_alloc_run) come only from memory that was never used.
  *
  * Pages that were never used
  * --------------------------

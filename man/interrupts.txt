@@ -1,0 +1,34 @@
+interrupts - how devices and the clock get the CPU's attention
+
+An interrupt stops what the CPU core is doing and calls the kernel. The clock does it
+100 times a second, and the network card when a packet arrives. The kernel does not use
+interrupts for the disk: it waits until the disk is done. On Amazon's servers it also
+asks the network card again and again.
+
+How it works
+
+A device signals the interrupt controller (GIC version 3), which has a number for each
+device and picks the core. Interrupts of devices all go to the first core. That core
+jumps to the kernel's table of vectors, saves its registers, asks the controller for the
+number, and calls the function for it.
+
+The clock's interrupt, 100 times a second on each core that works, counts the time a
+program has used and switches to another when its turn is over. On the first core it
+also drives the timers of TCP. A core with nothing to do sleeps, and all but the first
+also switch their clock off.
+
+Cores wake each other with an interrupt too (IPI). It carries no data and only means:
+look at the queue of threads again.
+
+Interrupt code runs on the kernel stack of the thread that was interrupted. That stack
+is 16 KB, and the kernel checks a mark at its end to notice when it was too small.
+
+Why it is made this way
+
+All devices that use interrupts signal the first core, because it is the only one that
+runs the kernel. So a driver never runs on two cores at once.
+
+In the source
+
+Interrupts begin in uts/aarch64/vectors.S and trap.c beside it. The controller is
+uts/virt/gic.c, the clock uts/virt/timer.c, and interrupts between cores uts/virt/ipi.c.

@@ -84,14 +84,23 @@ tables.
   know that, and not what to type.
 - `tellme` fills in the live values: `$network` (up, with which address), `$ip`, `$ports`,
   `$connections`, `$neighbours`, `$programs` (those in the background), `$threads`, `$busy` (cores,
-  without `tellme` itself), `$cores`, `$disks` (with the free space), `$free_mb`, `$total_mb`,
+  without `tellme` or `man` itself), `$cores`, `$disks` (with the free space), `$free_mb`, `$total_mb`,
   `$uptime`, `$drivers` and `$version`.  `value()` in `cmd/tellme.c` reads them from `/proc`.  The language model
   does not reword a paragraph with a live value, so the numbers are exact.
-- After a line `How it works`, on its own between empty lines, explain what happens inside.
-  Say it in plain words, in the order in which it happens, and check it against the source.
+- A page about a part of the system has the same order as all the others.  First, without a heading,
+  what it is and its state now.  Then, each on a line of its own between empty lines:
+  `How it works`, what happens inside, in the order in which it happens; `Why it is made this way`, with
+  the price of that choice and how other systems do it; and `In the source`, the files and functions.
+- Say what the code does and not what it should do, also when that is a weakness.  Check it against the
+  source and not against a comment.
 - A last line `? word word` limits the paragraph to questions that have one of those
   words.  The one that says "I am an AI" has such a line, so that it is never the answer to
   a question about something else.
+
+`tools/check-pages.py` runs in every build and ends it when a page breaks these rules: a paragraph that begins
+with "It", "This", "So" or another word that needs the paragraph before; one that is too long; a file or
+function that does not exist (any more); a page that says how it works and not where.  It cannot know whether a
+sentence is true.
 
 The build works out the meaning of each text, and nothing is trained.  CI then publishes a new phone version ([`PHONE.md`](PHONE.md)).
 
@@ -99,9 +108,14 @@ The build works out the meaning of each text, and nothing is trained.  CI then p
 
 `tools/collect-knowledge.py` runs in every build.  It takes the paragraphs of the
 documents and the comments in `uts`, `include`, `user`, `cmd` and `lib` that are
-sentences, about 3100 texts, with the heading or the function they belong to.  So a
+sentences, about 3300 texts, with the heading or the function they belong to.  So a
 better comment is a better answer, and there is no list to maintain.  It does not read
 the code itself: what no comment or document explains, `tellme` does not know.
+
+Plans and history would be told as if they were so now.  A line `<!-- tellme: history -->` under a heading
+leaves out what is under it, up to the next heading of the same rank; under the title it leaves out the
+document.  ADRs that are not accepted are left out too, and what an accepted one turned down is shown with
+"Decided against:" in front.
 
 That is thirty times as much text as the manual has, so some of it is close to any
 question by chance.  Therefore a text from the source has to be closer than a page to
@@ -297,7 +311,7 @@ How something works takes more than a paragraph.  When the question is about tha
 about the subject of a page as a whole, `tellme` shows the whole page.  "How many" and "how
 much" want a number, so they never do.  When the source
 is close too, a last line says where.  The paragraphs after
-the line "How it works" are explanations.  They count 0.10 less when the question is about
+the lines "How it works", "Why it is made this way" and "In the source" are explanations.  They count 0.10 less when the question is about
 using something.
 
 `cmd/look.h` searches `/proc`.  A word counts for more the fewer files have it,

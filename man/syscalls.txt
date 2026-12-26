@@ -1,0 +1,36 @@
+syscalls - how a program asks the kernel
+
+A system call is how a program asks the kernel for something, such as reading a file.
+kappara has 46 of its own, numbered 0 to 45: open, read, write, fork, execve, mmap, kill
+and others.
+
+How it works
+
+For a system call the program puts the number of the call into register x8 and what
+belongs to it into x0 to x5, and executes the instruction svc. The CPU switches to the
+kernel, which saves all registers, looks up the number in a table and calls that
+function. Its result comes back in x0; -1 means for most calls that it failed.
+
+For most calls the kernel checks that an address lies in the area for programs, and
+refuses others. Two weak places are left: putmsg, getmsg and the writev of Linux
+programs do not check, and an address in that area without memory behind it stops the
+kernel.
+
+System calls of Linux programs have other numbers. A number from 50 up is one of Linux:
+kappara translates a few of them, such as read, write, mmap and exit, so that simple
+Linux programs work.
+
+On a system call the program moves to the first CPU core, because only that one runs the
+kernel. Afterwards any core may go on with it.
+
+Why it is made this way
+
+The arguments are in registers and there is one instruction for all calls, because that
+is how ARM processors do it. The numbers are kappara's own, since it began without Linux
+programs in mind.
+
+In the source
+
+The table of system calls is in uts/os/proc/syscall.c, their numbers in
+include/kappara/abi/syscall.h. The entry into the kernel is uts/aarch64/vectors.S and
+uts/aarch64/trap.c, and the check of addresses uts/os/core/uaccess.c.

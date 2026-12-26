@@ -47,7 +47,7 @@ Checking the manual against the code on 2026-12-26 found three holes:
 - A mistake in a program ends at most that program.  `man syscalls`, `man memory` and `man crash` say so
   again.
 - New system calls have one rule to follow.
-- The five shells still share their memory with each other.  They are one program from us.
+- The shells still share their memory with each other.  They are one program from us.
 - The copy in `read` and `write` changes in about ten places (streams, kfs, disks, files in the kernel).
   Its speed has to be measured before and after.
 

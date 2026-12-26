@@ -1,9 +1,11 @@
 modeld - let other machines use the language model
 
-modeld is a server for the big language model of kappara: programs on other
-machines send it a text over the network, and it answers how the text goes on, or
-how likely each word is. AI benchmarks need that. It answers HTTP requests on TCP
-port 8080, or on another one: modeld 9000.
+modeld is a server for the big language model of kappara: programs on other machines
+send it a text over the network, and it answers how the text goes on, or how likely each
+word is. AI benchmarks need that. It answers HTTP requests on TCP port 8080, or on
+another one: modeld 9000.
 
-It runs until you press Ctrl-C, and shows a line for each request. Nothing starts
-it by itself. It has no password, so anybody who can reach the port can use it.
+modeld runs until you press Ctrl-C, and shows a line for each text that it had to read.
+Nothing starts it by itself. It has no password, so anybody who can reach the port can
+use it. The phone app and UTM do not let other machines reach it. In QEMU the port has
+to be forwarded.

@@ -9,12 +9,13 @@
  *
  * Trust model
  * -----------
- * "User window" = USER_VA .. USER_VA + USER_SIZE.  Anything in there
+ * "User window" = the ranges in user_ptr_ok: the shells, a program with its
+ * stack and heap, mmap, and the libraries.  Anything in there
  * was either copied in from the user binary at boot or written by
  * user code via syscalls -- the kernel doesn't trust the contents
  * (a malicious user could put anything there), but it does trust
- * that the address is harmless to dereference (the page is mapped
- * Normal cacheable, not Device, no MMIO side-effects).
+ * that the address is not a device.  It does NOT check that the page is
+ * mapped: a hole in a window faults in the kernel, which panics.
  *
  * Anything OUTSIDE the user window is one of:
  *   - kernel text/data (would leak kernel memory if read)

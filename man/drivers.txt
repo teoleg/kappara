@@ -1,4 +1,38 @@
 drivers - drivers and STREAMS modules
 
-$drivers stream drivers and modules are built in and loaded at start. cat
-/proc/streams lists them.
+$drivers stream drivers and modules are known by name, and cat /proc/streams lists them.
+Others, such as those behind the files in /proc, are not in that list.
+
+There are drivers for the serial line, the timer, the interrupt controller (GIC), the
+virtual network card, the virtual disk, the language model of the phone app, and the
+dashboard. Drivers for a real Amazon server (ENA network, NVMe disk) are there too.
+There is none for USB, Bluetooth, Wi-Fi, sound or graphics.
+
+How it works
+
+A driver registers itself with a number, the major number, in a table (cdevsw). A file
+in /dev has the same number. When each open makes a new stream, as with /dev/tcp, it has
+the number of the driver clone, and the real one as its second number. When a program
+opens it, the kernel looks up the driver in the table and builds a stream with the
+driver at its lower end. For disks there is a second table (bdevsw), and the buffer
+cache asks the driver for blocks.
+
+All drivers are part of the kernel. None can be loaded while the system runs, but
+STREAMS modules can be put on an open device with push.
+
+The virtual network card and the language model interrupt the first CPU core when they
+have something. The driver looks what it is, for example a packet that came in, sends it
+up as a message, and the program that waits for it wakes up. The serial line is looked
+at 100 times a second, and for the disk the kernel waits.
+
+Why it is made this way
+
+Drivers are found by number in a table, as in SVR4, so the file system need not know
+them. A program opens a device like a file. Drivers that can be loaded later would need
+a linker inside the kernel, and all devices here are known in advance.
+
+In the source
+
+Drivers for virtual devices are in uts/virt, for example virtio_net.c and virtio_blk.c,
+the serial line is uts/aarch64/uart.c. The tables are in uts/os/io/cdevsw.c and
+uts/os/io/bdevsw.c.

@@ -1,0 +1,36 @@
+locks - how the kernel keeps its data in order
+
+The kernel needs few locks, because only the first CPU core runs it and no thread
+interrupts another one inside it.
+
+How it works
+
+A thread in the kernel keeps the core until it waits for something or goes back to its
+program. So most data of the kernel can be changed without a lock.
+
+A lock is needed for what an interrupt changes too, or another core: the queue of
+threads, the free memory, the ARP list. These are spinlocks: who finds one taken tries
+again until it is free. Interrupts are off while a thread holds one.
+
+A thread that waits, for example for a key, sleeps in a queue and uses no CPU time. The
+lock of that queue is given up only when the thread is fully asleep, so that a wake-up
+in between is not lost.
+
+Files and inodes count their users with special instructions of the CPU (atomic
+counters), so that the count would stay right with several cores in the kernel.
+
+Locks that are held together are always taken in the same order, for example that of the
+slab allocator before that of the free pages. Otherwise two threads could wait for each
+other for ever (deadlock).
+
+Why it is made this way
+
+Linux and Solaris let all cores into the kernel and have a lock for each structure. That
+is faster when many programs ask the kernel for much, and much harder to get right. See
+docs/adr/0006.
+
+In the source
+
+Spinlocks are in include/kappara/core/spinlock.h, atomic counters in
+include/kappara/core/atomic.h, and the queues of sleeping threads in
+uts/os/proc/sched.c.

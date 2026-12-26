@@ -8,8 +8,8 @@
  * Walks a singly-linked list; we never have more than a handful of
  * interfaces.  The longest-prefix-match `netif_route` helper isn't
  * used by IP itself anymore (IP routes through ip_lowers[] which
- * carries the netif pointer per linked stream) but is exposed for
- * future callers that want the bare lookup.
+ * carries the netif pointer per linked stream) but TCP
+ * uses it to find the MTU for its segments.
  */
 
 #include <stdint.h>

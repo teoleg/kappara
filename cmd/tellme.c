@@ -607,25 +607,25 @@ static void value(const char *name, int len, char *out, size_t size)
 		}
 		snprintf(out, size, "%d", n);
 	} else if (IS("programs")) {
-		/* Those in user mode, without the shells and tellme itself. */
+		/* Those in user mode, without the shells and this one, tellme or man. */
 		size_t n = 0;
 		char class[24], program[24];
 		for (const char *l = read_proc("/proc/ps"); (l = next_line(l)); ) {
 			column(l, 3, class);
 			column(l, 5, program);
 			if (strcmp(class, "TS") || !strncmp(program, "user-init", 9)
-			 || !strcmp(program, "tellme")) continue;
+			 || !strcmp(program, prog)) continue;
 			n = more_of(out, size, n, program);
 		}
 		if (!n) snprintf(out, size, "none");
 	} else if (IS("busy")) {
-		/* tellme is always one of them: leave it out. */
+		/* This program is always one of them: leave it out. */
 		int busy = 0;
 		char state[24], program[24];
 		for (const char *l = read_proc("/proc/cpuload"); (l = next_line(l)); ) {
 			column(l, 1, state);
 			column(l, 4, program);
-			if (!strcmp(state, "BUSY") && strcmp(program, "tellme")) busy++;
+			if (!strcmp(state, "BUSY") && strcmp(program, prog)) busy++;
 		}
 		snprintf(out, size, "%d", busy);
 	} else if (IS("disks")) {

@@ -26,12 +26,11 @@
  *
  * What the handlers can assume
  * ----------------------------
- *   * IRQs are masked on entry (the exception entry sets DAIF on
- *     AArch64, CPSR.I on ARMv7).  Handlers that want to be
- *     preemptible can re-enable them; today none do.
- *   * Pointer args point to KERNEL memory.  Once EL0/USR exists,
- *     this contract changes: pointer args will be USER addresses
- *     and the handlers will go through copy_from_user / copy_to_user.
+ *   * IRQs are on: trap_dispatch unmasks them before the call.  No other
+ *     thread runs in the kernel until this one sleeps or returns.
+ *   * Pointer args are USER addresses and must go through
+ *     copy_from_user / copy_to_user.  putmsg, getmsg and Linux's writev
+ *     do not do that yet.
  *   * Returning -1 signals an error to the caller.  Once we have an
  *     errno-style channel that will be more interesting.
  *
@@ -679,7 +678,7 @@ static const syscall_fn syscall_table[SYS_MAX] = {
  * Maps Linux aarch64 syscall numbers (asm-generic/unistd.h) to our
  * native handlers when the calling binary uses the Linux ABI.  Today
  * we route any `x8 >= 50` through the Linux table -- our native
- * syscalls all sit below 42 and the Linux numbers we care about for
+ * syscalls all sit below 46 and the Linux numbers we care about for
  * static-musl programs (write=64, exit=93, brk=214, mmap=222,
  * mprotect=226, exit_group=94, writev=66) all start at 50+.
  *

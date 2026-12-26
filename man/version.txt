@@ -1,6 +1,6 @@
 version - which version this is
 
-This is kappara $version.
+The version of kappara is $version.
 
-To update to a new version, open the install link in Safari again. The new
-version appears next to the old one in UTM.
+To update to a new version of the phone app, open TestFlight and tap Update. In UTM,
+open the install link in Safari again; the new version appears next to the old one.

@@ -1,14 +1,13 @@
 start - how to use this system, the first steps
 
-You use this operating system by typing commands. Type a command after the
-prompt kappara:/# and press Enter. It has only text: no windows, no mouse and no
-apps to tap.
+You use this operating system by typing commands. Type a command after the prompt
+kappara:/# and press Enter. It has only text: no windows, no mouse and no apps to tap.
 
-First try ls, which shows the files here, cd /home, which goes to the directory
-for your own files, and ps, which shows what is running.
+First try ls, which shows the files here, cd /home, which goes to the directory for your
+own files, and ps, which shows what is running.
 
-To write a file, type vi notes, press i and write. Then press Esc, type :wq and
-press Enter. cat notes shows it. Files in /home survive a restart.
+To write a file, type vi notes, press i and write. Then press Esc, type :wq and press
+Enter. cat notes shows it. Files in /home survive a restart on the phone.
 
-help lists all the commands, man ls explains one of them, and tellme answers a
-question in your own words. When you are done, type halt.
+help lists the commands, man ls explains one of them, and tellme answers a question in
+your own words. When you are done, type halt.

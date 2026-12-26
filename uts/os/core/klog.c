@@ -1,9 +1,9 @@
 /*
- * uts/os/core/klog.c -- kernel log ring buffer
- * =======================================
+ * uts/os/core/klog.c -- kernel log buffer
+ * ====================================
  *
- * A small RAM-resident buffer that holds every byte kprintf has
- * emitted since boot.  The mirror is built into printk.c: each
+ * A small RAM-resident buffer that holds the first 8 KB that kprintf has
+ * emitted since boot; when it is full, later ones are not kept.  The mirror is built into printk.c: each
  * byte that goes out via uart_putc is also fed here via klog_putc.
  *
  *      kprintf("foo")

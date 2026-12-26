@@ -5,12 +5,12 @@
  * the shell's helpers (cwrite, cputc, vt_move, resolve_path, cwd,
  * ustrlen, ustrcmp, udec).  Living inside the init binary means no
  * second user blob is needed -- the shell's "kc" verb just calls
- * kc_main(), which paints the panels, runs an input loop, and
+ * cmd_kc(), which paints the panels, runs an input loop, and
  * returns to the prompt on F10/Esc/q.
  *
  * Layout (80x24, hardcoded -- NC was 80x25 / 80x24 forever)
  * --------------------------------------------------------
- *   Row 1            Header bar.  Two paths: left + right.
+ *   Row 1            Header bar.
  *   Rows 2..21       Panel rows (20 entries each).
  *   Row 22           Horizontal separator.
  *   Row 23           Info bar: selected entry's full path + size.

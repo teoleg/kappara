@@ -1,6 +1,6 @@
 help, man - all commands and the manual
 
-help lists all commands that are there, and is the place to start for beginners.
+help lists the commands, and is the place to start for beginners.
 
-man shows the manual page of a command: man vi. man alone lists the pages,
-which are the documentation: first the commands, then other subjects.
+man shows the manual page of a command: man vi. man alone lists the pages, which are the
+documentation: first the commands, then other subjects.

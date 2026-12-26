@@ -1,7 +1,7 @@
 cpu - the processor
 
-Besides tellme, $busy of the $cores CPU cores are busy now. cat /proc/cpuload shows how
-busy the CPU is and what each core is doing.
+Besides this command, $busy of the $cores CPU cores are busy now. cat /proc/cpuload
+shows how busy the CPU is and what each core is doing.
 
 The number of CPU cores in use is $cores.
 
@@ -12,3 +12,9 @@ One instruction can calculate with vectors as wide as cat /proc/cpuload says. Wi
 vectors (SVE) make the AI model behind tellme faster.
 
 kappara runs on 64-bit ARM processors (AArch64), not on Intel or AMD.
+
+In the source
+
+Starting the other cores is smp_start_cpus in uts/os/main.c, and what they run is
+decided in uts/os/proc/sched.c. The registers for calculating with vectors are saved in
+uts/aarch64/fpsimd.c.

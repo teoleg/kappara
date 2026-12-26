@@ -1,6 +1,6 @@
 /*
- * uts/os/user/user.c -- AArch64 EL0 userspace, first cut
- * =================================================
+ * uts/os/user/user.c -- AArch64 EL0 userspace: exec, fork, dlopen
+ * =========================================================
  *
  * What this file is
  * -----------------
@@ -45,7 +45,9 @@
  * ----------------------------------
  * We have one TTBR0 with kernel + user mappings co-resident; the
  * AP[2:1]=01 bit on the user 2 MB block is what makes it accessible
- * from EL0.  No TTBR1 split yet, no per-process page tables.
+ * from EL0.  No TTBR1 split yet.  This block is for the shells, and all of
+ * them share it; programs that are exec'd get page tables of their own,
+ * in which it is visible too.
  *
  * user_storage is a 2 MB-aligned BSS region; mmu_map_user_2mb
  * remaps VA 0x10000000..0x10200000 to user_storage's PA with user
@@ -280,9 +282,8 @@ void user_spawn(void)
 
 /* DYNAMIC.md stage 6: libc.so window.  Shared C library, ET_DYN
  * (PIE), loaded by the kernel at this fixed VA for every ET_DYN
- * exec.  Kernel applies its RELATIVE relocs and resolves the app's
- * GLOB_DAT / JUMP_SLOT entries against libc.so's dynsym.  Stage 7
- * (dlopen) moves the resolution into ld-kappara.so user-space.
+ * exec.  ld-kappara.so applies its RELATIVE relocs and resolves the app's
+ * GLOB_DAT / JUMP_SLOT entries against its dynsym, in user space.
  *
  * Sits at 0x38000000 (NOT 0x40000000) because each vm_map uses a
  * single L2 table backing the first 1 GB of VA (L1[0] -> L2);
@@ -752,8 +753,8 @@ long sys_fork_impl(struct trap_frame *parent_tf)
 		return -1;
 	}
 
-	/* Build child vm_map and walk parent's three user regions
-	 * (code, stack, heap), per-page allocating + copying. */
+	/* Build child vm_map and walk parent's user regions
+	 * (code, stack, heap, mmap, libraries), per-page allocating + copying. */
 	struct vm_map *cvm = vm_map_create();
 	if (!cvm) {
 		kprintf("fork: vm_map_create failed\n");
@@ -993,16 +994,14 @@ extern char more_blob_start[];
 extern char more_blob_end[];
 
 /* DYNAMIC.md stage 5: ld-kappara.so is referenced directly by the
- * exec loader; it doesn't go through VFS for the bootstrap.  Once
- * dlopen lands (stage 7) the file will also be registered at
- * /lib/ld-kappara.so for symbolic discovery. */
+ * exec loader; it doesn't go through VFS for the bootstrap.  It is
+ * also registered at /lib/ld-kappara.so. */
 extern char ld_kappara_blob_start[];
 extern char ld_kappara_blob_end[];
 
 /* DYNAMIC.md stage 6: libc.so blob -- same path as ld-kappara.so.
- * Loaded by the kernel at LIBC_VA for every ET_DYN exec.  Stage 7
- * will register it at /lib/libc.so once dlopen needs symbolic
- * discovery. */
+ * Loaded by the kernel at LIBC_VA for every ET_DYN exec, and also
+ * registered at /lib/libc.so. */
 extern char libc_so_blob_start[];
 extern char libc_so_blob_end[];
 
@@ -1757,7 +1756,7 @@ long sys_execve_impl(const char *path, int argc, const char *const argv[])
 	 * Padding test: total bytes from SP to strings is
 	 * 8 (argc) + 8*argc (argv slots) + 8 (argv NUL) + 8 (envp NUL)
 	 * + 5 * 16 (auxv: 4 entries + NULL terminator) = 104 + 8*argc.
-	 * SP must be 16-aligned, so we pad with 8 bytes when argc is odd. */
+	 * SP must be 16-aligned, so we pad with 8 bytes when argc is even. */
 	int effective_argc = (argc > EXEC_MAX_ARGS) ? EXEC_MAX_ARGS : argc;
 	uint64_t sp = EXEC_STACK_TOP;
 	uint64_t uva_strings[EXEC_MAX_ARGS];

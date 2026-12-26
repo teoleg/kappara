@@ -13,8 +13,8 @@
  *   user putmsg T_BIND_REQ{port=N}
  *     -> udp_wq_putp records local_port = N, sends M_PROTO{IP_T_BIND_REQ,
  *        proto=17, key=N} down to IP.
- *   IP records (proto=17, key=N, upper_rq) in ip_uppers[].  If the
- *   (proto, key) pair is already taken by another endpoint, IP NAKs.
+ *   IP records (proto=17, key=N, upper_rq) in ip_uppers[].  IP
+ *   refuses only when its table is full or this queue is there already.
  *   The M_PROTO ACK/NAK flows back up to our rput, which translates
  *   it to T_BIND_ACK / T_BIND_NAK and putnexts UP to the stream head.
  *   Port 0 means "any" -- we pick an ephemeral via local counter.

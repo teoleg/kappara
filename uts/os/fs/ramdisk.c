@@ -5,7 +5,7 @@
  * Two in-RAM disks behind a single bdevsw[BDEV_MAJ_RAMDISK] entry:
  *
  *   minor 0  ramdisk0 (2048 * 512 = 1 MiB)   <- backs /usr/bin
- *   minor 1  ramdisk1 (1024 * 512 = 512 KiB) <- backs /home (when no NVMe)
+ *   minor 1  ramdisk1 (1024 * 512 = 512 KiB) <- backs /home (when no usable disk)
  *
  * Both are SVR4-style: the only entry the rest of the kernel can
  * reach is d_strategy(minor, struct buf *), which fulfils the I/O
@@ -32,7 +32,7 @@
  * cmd ELF programs all fit; KFS_BLOCKS_PER_FILE = 64 means the
  * ceiling is (RAMDISK0_BLOCKS - 3) / 64 files. */
 #define RAMDISK0_BLOCKS	2048
-#define RAMDISK1_BLOCKS	1024	/* /home when no NVMe -- 512 KiB */
+#define RAMDISK1_BLOCKS	1024	/* /home when no usable disk -- 512 KiB */
 
 #define RAMDISK_MINOR_USRBIN	0
 #define RAMDISK_MINOR_HOME	1

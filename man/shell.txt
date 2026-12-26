@@ -1,10 +1,8 @@
 shell - keys and terminals
 
-The up arrow brings back earlier commands (the history). Backspace deletes a
-letter.
+The up arrow brings back earlier commands (the history). Backspace deletes a letter.
 
-Ctrl-X and a number from 0 to 3 switches to another terminal, with its own
-shell.
+Ctrl-X and a number from 0 to 3 switches to another terminal, with its own shell.
 
-A pipe sends what one command prints to another: ls /home | more. Most commands
-here read files only; more is the one that reads a pipe.
+A pipe sends what one command prints to another: ls /home | more. Most commands here
+read files only; more and head can read a pipe.

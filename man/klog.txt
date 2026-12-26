@@ -1,3 +1,4 @@
 klog - messages of the kernel
 
-cat /dev/klog shows the kernel's log: the messages since boot, with errors.
+cat /dev/klog shows the kernel's log: its first 8 KB of messages since boot, with
+errors. When the log is full, later messages are only on the first terminal.

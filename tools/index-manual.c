@@ -239,8 +239,11 @@ static void add_page(const char *path, const char *text)
 	int explains = 0;
 	while ((s = next_paragraph(s, &p))) {
 		int n = n_entries;
-		if (p.len == sizeof(EXPLAINS_FROM) - 1
-		 && !memcmp(p.text, EXPLAINS_FROM, (size_t)p.len)) {
+		int heading = 0;
+		for (size_t i = 0; i < sizeof(explains_from) / sizeof(*explains_from); i++)
+			heading |= (size_t)p.len == strlen(explains_from[i])
+			        && !memcmp(p.text, explains_from[i], (size_t)p.len);
+		if (heading) {
 			explains = 1;
 			continue;
 		}

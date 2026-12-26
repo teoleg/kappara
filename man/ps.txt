@@ -1,7 +1,7 @@
 ps, pid - show the running programs
 
-Programs that are running in the background: $programs. $threads threads are running
-now, with the shells and the helpers in the kernel. ps lists the running programs,
-processes and threads with their number, state, and the CPU time each has used.
+Programs that are running in the background: $programs. There are $threads threads now,
+with the shells and the helpers in the kernel. ps lists the running programs, processes
+and threads with their number, state, and the CPU time each has used.
 
 pid shows the number of the shell itself.

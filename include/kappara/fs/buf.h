@@ -6,14 +6,14 @@
  * read a block; the cache either hands back an in-memory copy or
  * blocks while the driver pulls it from the disk.  bwrite(buf)
  * commits a dirty buffer; bdwrite(buf) marks it for delayed
- * write-back so the next bdflush sweep handles it.
+ * write-back: it is written when its place is needed (no bdflush yet).
  *
  * Phase S1.  SVR4 buffer-cache shape with the standard verbs;
  * implementation in uts/os/io/buf.c.
  *
  * Memory model:
  *   - A fixed pool of BUF_POOL_SIZE struct buf headers.
- *   - Each buf owns one BUF_BLOCK_SIZE data page.
+ *   - Each buf owns BUF_BLOCK_SIZE bytes of data.
  *   - Lookup via hash on (dev, blkno).
  *   - Eviction: pick the head of the LRU free list.
  *
@@ -31,7 +31,7 @@
  *   B_DONE     I/O completed (successfully or otherwise).
  *   B_ERROR    I/O failed.
  *   B_BUSY     Buffer is checked out; another getblk() must wait.
- *   B_DELWRI   Delayed write -- dirty, will be written by bdflush.
+ *   B_DELWRI   Delayed write -- dirty, written when it is evicted.
  *   B_VALID    Data in b_data reflects the on-disk content.
  */
 #ifndef KAPPARA_BUF_H
@@ -83,7 +83,7 @@ struct buf {
 };
 
 /* Initialise the buffer cache.  Allocates the pool of buf headers
- * + their data pages from pmm.  Called once from kmain, after
+ * + their data with kmalloc.  Called once from kmain, after
  * pmm_init but before any fs touches it. */
 void buf_init(void);
 
@@ -105,7 +105,7 @@ struct buf *bread(dev_t dev, uint64_t blkno);
  * clears B_DELWRI.  Returns 0 on success, -1 on driver error. */
 int  bwrite(struct buf *bp);
 
-/* Delayed write: mark B_DELWRI; bdflush will commit later.  Cheap. */
+/* Delayed write: mark B_DELWRI; written when it is evicted.  Cheap. */
 void bdwrite(struct buf *bp);
 
 /* Optional callback: hint that this buf is unlikely to be reused

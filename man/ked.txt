@@ -1,4 +1,6 @@
 ked - a small line editor
 
-ked edits a file line by line, for terminals where vi does not work: ked
-notes. In it, a adds lines, a period alone ends that, w saves and q quits.
+ked edits a file line by line, for terminals where vi does not work: ked notes. In it, a
+adds lines, a period alone ends that, w saves and q quits, or q! without saving. ked is
+for small files: 64 lines of up to 119 letters. When you save a longer file, the rest is
+lost.

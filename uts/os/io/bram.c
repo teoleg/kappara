@@ -1,7 +1,7 @@
 /*
  * uts/os/io/bram.c -- in-memory block device + S1 buf-cache selftest
  *
- * A 64-block (256 KiB) ramdisk that registers under BDEV_MAJ_RAM.
+ * A 512-block (256 KiB) ramdisk that registers under BDEV_MAJ_RAM.
  * Just enough to exercise the buffer cache end-to-end without
  * waiting for the SD/EMMC driver in S2.  Once that lands, this
  * file becomes the regression-test backbone for "do reads come

@@ -1,15 +1,15 @@
 exec, hello, spawn - start a program
 
-To start a program, type its name. exec runs one by its path: exec
-/home/hello.
+To start a program, type its name. exec runs one by its path: exec /home/hello.
 
 ls /usr/bin and ls /bin list the programs that are installed.
 
-There is no package manager or app store. New programs come with a new version
-of kappara, or over FTP into /home.
+There is no package manager or app store. New programs come with a new version of
+kappara, or over FTP into /home.
 
-Linux programs work if they are for 64-bit ARM, static and simple. Windows,
-Mac and iPhone apps do not run.
+Simple Linux programs work if they are for 64-bit ARM and built as static-pie, for
+example with musl. In /home a program can have 32 KB. Windows, Mac and iPhone apps do
+not run.
 
-hello is a small example program, and spawn starts a thread that counts for a
-while. Both are for testing.
+hello is a small example program, and spawn starts a thread that counts for a while.
+Both are for testing.

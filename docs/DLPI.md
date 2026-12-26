@@ -4,6 +4,7 @@ Status: implemented (stages 1-5 landed); lease renewal and a
 real route table remain future work.
 
 ## Why
+<!-- tellme: history -->
 
 Both Ethernet drivers (`uts/virt/ena.c`, `uts/virt/virtio_net.c`)
 grew a private embedded DHCP client during AWS bring-up: ~300
@@ -173,6 +174,7 @@ IP wire-up now happen unconditionally at init).
   one without touching drivers again.
 
 ## Rollout stages (each builds + passes `make test`)
+<!-- tellme: history -->
 
 1. arp.c + /proc/arp, drivers converted to it.
 2. netif gateway/flags + SIOCSIF* + default route + ifconfig verbs.

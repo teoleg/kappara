@@ -16,6 +16,7 @@ landed, so addresses and limits in it can be older than the code;
 `ARCHITECTURE.md` has the current ones.
 
 ## Where it started
+<!-- tellme: history -->
 
 - **libc**: ~25 functions across `lib/libc/src/{string,printf,stdlib,
   io,signal,malloc,file}.c`.  Real-binary-shaped surface but lots of
@@ -52,6 +53,7 @@ These constrain everything below.
   whether to wire the resolver trampoline.
 
 ## Stages
+<!-- tellme: history -->
 
 ### Stage 1 -- libc fill-out
 
@@ -426,6 +428,7 @@ Verified: `cmd/test all` 14/14 (the new `dl` test passes), boot
 unchanged, `make smoke-ftp` 5/5 PASS.
 
 ## Open questions
+<!-- tellme: history -->
 
 - **PLT lazy resolution**: skipped initially.  Wire the trampoline
   if any later workload needs it.

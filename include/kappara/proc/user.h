@@ -78,9 +78,8 @@ long sys_fork_impl(struct trap_frame *parent_tf);
  * dlsym walks the loaded .so's dynsym for `name` and returns its runtime
  * VA (handle + st_value), or 0 if absent.
  *
- * Today only one .so per process can be dlopen'd; calling dlopen twice
- * with the same path returns the cached handle.  Caller releases the
- * mapping by exiting (no dlclose yet). */
+ * Up to four .so per process can be open at a time; calling dlopen twice
+ * with the same path returns the cached handle.  dlclose releases it. */
 uint64_t sys_dlopen_impl(const char *path);
 uint64_t sys_dlsym_impl(uint64_t handle, const char *name);
 long     sys_dlclose_impl(uint64_t handle);

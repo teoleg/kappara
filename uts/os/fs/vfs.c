@@ -30,9 +30,9 @@
  *      dev            (INODE_DIR)
  *       |  +-> "loop" component matches a child dentry
  *       v
- *      loop           (INODE_CHRDEV, i_private = &loop_streamtab)
+ *      loop           (INODE_CHRDEV, i_rdev = its major and minor)
  *
- *   No symlinks, no mounts, no fancy hashing yet -- linear sibling
+ *   No symlinks, no fancy hashing yet -- linear sibling
  *   scan at each level.  The tree is tiny.
  *
  * open flow (in sys_open_impl)

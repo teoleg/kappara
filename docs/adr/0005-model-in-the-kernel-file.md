@@ -57,7 +57,8 @@ phone test is one.
    in `cdevsw`, SVR4's `d_mmap`, and maps the pages themselves: read-only, shared by all
    processes, in 2 MB blocks, at 0x2000000000.  Nothing is copied, `fork` shares them, and exit
    frees only the page tables.
-4. **There are two bundles.**  `kappara.utm.zip` stays at 20 MB.  `kappara-big.utm.zip` has the
+4. **At first, two bundles were decided; there is only one now** (see the end of this point).
+   `kappara.utm.zip` stays at 20 MB.  `kappara-big.utm.zip` has the
    model, asks for 1536 MB of memory, and is published only when something in it is worth
    the download.
    *Changed by the owner on the day it was accepted: there is one bundle, `kappara.utm.zip`, with the

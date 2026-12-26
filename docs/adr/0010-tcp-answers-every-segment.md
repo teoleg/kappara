@@ -19,6 +19,8 @@ TCP confirms data only when it is exactly the next byte.  Everything else it dro
 - When one segment is missing, those after it are dropped in silence.  The other side does not learn of
   it and waits for its timer, a second or more, each time.
 - A refusal (RST) while connecting is ignored, so a closed port takes about a minute to fail.
+- When both sides close at the same moment, the last confirmation is ignored (the state CLOSING has no
+  code), and the connection ends only with a timeout.
 - Connections to machines beyond the router use segments of 536 bytes instead of 1460, because
   `netif_route` does not know the router.
 
@@ -34,6 +36,7 @@ Inside the phone nothing gets lost, so it has not shown.  On a real network it d
    and sends the missing one at once.
 3. **A RST that confirms our SYN ends the attempt**, and the program is told that it was refused.
 4. **`netif_route` falls back to the interface with a router**, as IP does.
+5. **CLOSING gets its way to TIME_WAIT**, so that all states of RFC 793 are there.
 
 ## Consequences
 

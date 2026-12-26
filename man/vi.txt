@@ -1,11 +1,11 @@
 vi - edit a file
 
-vi edits a text file on the full screen: vi notes. If there is no such file,
-it makes a new one when you save.
+vi edits a text file on the full screen: vi notes. If there is no such file, it makes a
+new one when you save. vi is for small files: 64 lines of up to 119 letters. When you
+save a longer file, the rest is lost.
 
-In vi, type i to start writing. Before that, letters are commands and nothing
-is typed. The Esc key ends writing. x deletes a letter and dd a line. The arrow
-keys always move.
+In vi, type i to start writing. Before that, letters are commands and nothing is typed.
+The Esc key ends writing. x deletes a letter and dd a line. The arrow keys always move.
 
-To save and leave vi, press Esc and type :wq and Enter. To leave without
-saving, type :q! instead.
+To save and leave vi, press Esc and type :wq and Enter. To leave without saving, type
+:q! instead.

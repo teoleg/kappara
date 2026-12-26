@@ -34,8 +34,8 @@
  *
  *     l0_table[0]   -> l1_table          (covers VA 0..512 GB)
  *     l1_table[0]   -> l2_table          (covers VA 0..1 GB)
- *     l1_table[1]   -> 1 GB Device block (covers VA 1..2 GB,
- *                                          BCM2836 local peripherals)
+ *     l1_table[1]   -> l2_table_hi       (covers VA 1..2 GB, the RAM
+ *                                          of the virt machine)
  *     l2_table[i]   -> 2 MB block        (each one covers a 2 MB
  *                                          chunk of the low 1 GB)
  *
@@ -86,7 +86,7 @@
  *   TG0=00         4 KB granule
  *   EPD1=1         disable TTBR1 walks (we don't use the high half yet)
  *   TG1=10         4 KB for TTBR1 (moot with EPD1=1, but encoded)
- *   IPS=001        36-bit output physical address space
+ *   IPS=100        44-bit output physical address space
  *
  * The MMU enable dance
  * --------------------
@@ -456,8 +456,8 @@ void mmu_init(void)
  * (covering the low 1 GB) and L1[1] is the shared peripheral mapping
  * carried over from boot.  L2 starts as a verbatim copy of the boot
  * L2 -- which gives the process the same identity-mapped kernel
- * region -- then sys_execve later overwrites the USER_VA L2 slot to
- * point at this process's user code/data.
+ * region, and also the shells' 2 MB block at USER_VA, which programs can
+ * therefore reach.  sys_execve then adds the pages of the program.
  *
  * Memory cost per process: 3 x 4 KiB = 12 KiB of page-table state,
  * pmm-allocated, freed on process exit.

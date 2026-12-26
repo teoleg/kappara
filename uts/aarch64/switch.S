@@ -22,8 +22,8 @@
  *     x19, x20, x21, x22, x23, x24, x25, x26, x27, x28,
  *     x29 (frame pointer), x30 (link register == return address)
  *
- * Twelve 64-bit registers = 96 bytes, 16-byte aligned (AAPCS
- * requirement).  Saved as six stp pairs at the top of the outgoing
+ * Twelve 64-bit registers and DAIF = 112 bytes with padding, 16-byte
+ * aligned (AAPCS requirement).  The registers are saved as six stp pairs at the top of the outgoing
  * thread's kernel stack.  When we `mov sp, new_sp; ldp ...; ret`,
  * the `ret` jumps to whatever x30 was popped -- usually the inside of
  * the kthread_yield() call that the new thread last made (so it

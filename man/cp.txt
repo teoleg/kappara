@@ -1,3 +1,4 @@
 cp - copy a file
 
-cp makes a copy of a file, for example as a backup: cp notes copy.
+cp makes a copy of a file, for example as a backup: cp notes copy. The second name
+should not exist yet: when that file is longer, its old end stays.

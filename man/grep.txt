@@ -1,4 +1,4 @@
 grep - find text in a file
 
-grep searches a file for a word or some text and prints the lines that have
-it: grep hello notes.
+grep searches a file for a word or a part of one and prints the lines that have it: grep
+hello notes.

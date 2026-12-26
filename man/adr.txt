@@ -1,0 +1,30 @@
+adr - the decisions behind the design
+
+An ADR (architecture decision record) writes down one decision that is expensive to
+undo, and why it was made. kappara has them in docs/adr on GitHub, one file each, and
+docs/ADR.md explains them.
+
+The decisions in force: floating point and SVE registers are saved only for threads that
+use them, the language model is loaded with the kernel file, only the first CPU core runs
+the kernel, and the phone app has its own emulator and computes the model as a device.
+
+How it works
+
+Each ADR has the same four parts: what the situation was, what was decided, what follows
+from it, and what was considered and turned down. It is a proposal until the owner
+accepts it.
+
+An accepted ADR is linked into a folder of rules for Claude Code, the AI that helps to
+write kappara. When it opens a file that the decision is about, it reads the decision
+first. So a later change does not undo it by accident.
+
+Why it is made this way
+
+An ADR is read only when its code is open. Reading all of them every time would cost
+attention and say little about the task. The same method is free for other
+projects: github.com/teoleg/claude-adr-rules.
+
+In the source
+
+The decisions are the files docs/adr/0001 and those after it. The links that put them in force are in
+.claude/rules.

@@ -1,4 +1,5 @@
 kc - file manager
 
-kc is a file manager with two panels, like Norton Commander: browse, view,
-copy, move and delete files with the arrow and number keys. q leaves it.
+kc is a file manager in the style of Norton Commander: the files are on the left, and
+what is known about the chosen one is on the right. Browse, view, copy, move and delete
+files with the arrow and number keys. q leaves it.

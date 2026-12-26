@@ -1,27 +1,42 @@
 filesystem - how files are stored
 
-Files are stored in kfs, kappara's own simple file system. There is no FAT,
-NTFS or ext4.
+Files are stored in kfs, kappara's own simple file system. There is no FAT, NTFS or
+ext4.
 
-The biggest file can have 32 KB. A directory holds 26 files, and a name has up
-to 10 characters.
+The biggest file that you can write has 32 KB. A directory holds 26 files, and a name
+has up to 10 characters.
 
 How it works
 
-A kfs disk is divided into blocks of 512 bytes. Block 0 says that this is a kfs
-disk. Block 1 is a map with one bit for each block, used or free. Block 2 is the
-top directory. Files and other directories follow.
+A kfs disk is divided into blocks of 512 bytes. Block 0 says that this is a kfs disk.
+Block 1 is a map with one bit for each block, used or free. Block 2 is the top
+directory. Files and other directories follow.
 
-A new file gets 64 blocks in a row at once, 32 KB. Therefore no file can be
-bigger, and a small one takes as much space as a big one. A directory is one
-block with a list: the name, the size and the first block of each file.
+A new file gets 64 blocks in a row at once, 32 KB. Therefore no file can be bigger, and
+a small one takes as much space as a big one. A directory is one block with a list: the
+name, the size and the first block of each file.
 
-When a program opens a file, the kernel follows the path name by name through a
-tree that it keeps in memory. The program does not see what is behind a name. A
-file in /home is on a disk, the kernel makes up the text of one in /proc at that
-moment, and one in /dev is a device. All are read in the same way (VFS, the
-virtual file system).
+When a program opens a file, the kernel follows the path name by name through a tree
+that it keeps in memory. The program does not see what is behind a name. A file in /home
+is on a disk, one in /bin is inside the kernel file, the kernel makes up the text of one
+in /proc at that moment, and one in /dev is a device. All are read in the same way (VFS,
+the virtual file system).
 
-The kernel keeps the last 64 blocks in memory, so reading them again needs no
-disk (the buffer cache). A change goes to the disk at once, so files survive
-when the machine is switched off suddenly.
+The kernel keeps the last 64 blocks in memory, so reading them again needs no disk (the
+buffer cache). A change goes to the disk at once, so files survive when the machine is
+switched off suddenly. In QEMU without a disk, /home is only in memory and is lost.
+
+Why it is made this way
+
+kfs is simple so that it can be read and understood in one evening. A file in one piece
+needs only a first block and a size, and reading it needs no search. The price is the
+limit of 32 KB for a file and the space that small files waste.
+
+Writing at once is slower than collecting changes and writing them later. But iOS can
+stop the app at any moment, and then little is lost.
+
+In the source
+
+The file system kfs is in uts/os/fs/kfs.c. The tree of names and open files (VFS) is in
+uts/os/fs/vfs.c, the buffer cache in uts/os/io/buf.c, and the disk of the phone in
+uts/virt/virtio_blk.c.

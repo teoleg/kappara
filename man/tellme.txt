@@ -1,16 +1,15 @@
 tellme - what I can do, and how to ask me
 
-I am tellme, the built-in help of kappara. I can answer questions about this
-system: its commands, what it is doing now, and how it works inside. That is all
-I am capable of, but you can teach me new answers.
+I am tellme, the built-in help of kappara. I can answer questions about this system: its
+commands, what it is doing now, and how it works inside. That is all I am capable of,
+but you can teach me new answers.
 
-Type tellme and a question in your own words: tellme how much memory is free.
-tellme alone keeps asking until you enter an empty line, and more there shows
-another answer. I look in the manual, in
-the documents and source comments of kappara, and in /proc.
+Type tellme and a question in your own words: tellme how much memory is free. tellme
+alone keeps asking until you enter an empty line, and more there shows another answer. I
+look in the manual, in the documents and source comments of kappara, and in /proc.
 
 I am an AI, but a small one, and I run on this machine. There is one language model,
 SmolLM2 with 1.7 billion weights. First a search index finds the text in the manual that
-fits your question, and then the model answers from it in its own words. I am not a
-person or a chatbot.
+fits your question, and then the model, if it is there, often answers from it in its own
+words. Otherwise you see the text itself. I am not a person or a chatbot.
 ? ai robot chatbot human person model models intelligent intelligence smart think thinking alive real chatgpt gpt llm neural claude siri machine learning

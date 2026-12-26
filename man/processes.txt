@@ -1,26 +1,43 @@
 processes - how programs run
 
-A process starts others with fork and exec, as in Unix. Parent and child have
-their own memory, and processes talk through pipes and signals.
+A process starts another program with exec, and makes a copy of itself with fork. Parent
+and child have their own memory, and processes talk through pipes and signals.
 
 How it works
 
-When you type a command, the shell asks the kernel to run that program. The
-kernel makes a memory of its own for it, copies the program file (ELF) into it,
-adds a stack and the shared C library, and starts a thread at the first
-instruction. The shell waits until the program ends.
+When you type a command, the shell asks the kernel to run that program. The kernel makes
+a memory of its own for it, copies the program file (ELF) into it, adds a stack and the
+shared C library, and starts a thread. It begins in a small helper that connects the
+library, and then in the program. The shell waits until the program ends.
 
-A program runs in user mode, where it can only compute and use its own memory.
-For everything else, such as reading a file, it asks the kernel with a system
-call. The CPU switches to the kernel, which checks the request, does the work
-and goes back to the program.
+A program runs in user mode, where it can only compute and use its own memory. For
+everything else, such as reading a file, it asks the kernel with a system call. The CPU
+switches to the kernel, which checks the request, does the work and goes back to the
+program.
 
-fork makes a second copy of a running program, with a copy of all its memory.
-Both continue from the same place. exec starts another program.
+fork makes a second copy of a running program, with a copy of its memory. Both continue
+from the same place. exec starts another program in a new process, and the caller goes
+on. That is different from Unix, where the new program takes the place of the caller.
 
-A pipe connects two programs: what one writes, the other reads. The reader
-sleeps until something arrives. When the writer is done and closes its end, the
-reader gets the end of the file.
+A pipe connects two programs: what one writes, the other reads. The reader sleeps until
+something arrives. When the writer is done and closes its end, the reader gets the end
+of the file.
 
-When a program ends, the kernel closes its files, takes its memory back and
-wakes whoever waited for it.
+When a program ends, the kernel closes its files, takes its memory back and wakes
+whoever waited for it.
+
+A program can run several threads that share its memory, with spawn. They may run on
+different CPU cores at the same time.
+
+Why it is made this way
+
+fork copies all memory at once, as the first Unix systems did. Copying only when
+somebody writes (copy-on-write) is faster for big programs but needs a counter for each
+page and care when several cores are used. The programs here are small.
+
+In the source
+
+Starting a program (exec) and fork are in uts/os/user/user.c, processes in
+uts/os/proc/process.c, and threads in uts/os/proc/sched.c. The shell is user/init.c,
+which also has small commands such as cd, kill and vi. The other commands are files in
+cmd/.

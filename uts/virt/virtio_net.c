@@ -346,7 +346,7 @@ void virtio_net_irq(void)
 /* ---- eth0 streamtab + ip_attach_stream -------------------------- */
 /*
  * Write side: IP wput sends an mblk containing a raw IP datagram.
- * We prepend an Ethernet header (dst = cached gateway MAC, src = our
+ * We prepend an Ethernet header (dst = the next hop's MAC from ARP, src = our
  * MAC, ethertype = IPv4) and TX through virtio.
  */
 static int eth0_wq_putp(queue_t *q, mblk_t *mp)

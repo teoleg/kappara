@@ -1,0 +1,24 @@
+cache - disk blocks kept in memory
+
+The buffer cache keeps the last 64 blocks of the disks in memory, 512 bytes each.
+Reading them again needs no disk.
+
+How it works
+
+The buffer cache finds a block by its disk and number. When a block is not there, the
+one that was unused for the longest time makes room, and the driver reads the new one
+into its place. While one thread works with a block, others that want it wait.
+
+A write goes to the disk at once, and the block stays in the cache. So files are safe
+when the machine is switched off suddenly.
+
+Why it is made this way
+
+The buffer cache is the classic one of Unix and SVR4, with the calls bread, bwrite,
+getblk and brelse. Linux and Solaris use all free memory for whole files instead. kfs
+uses at most 2 MB of a disk, and for that 64 blocks are enough.
+
+In the source
+
+The buffer cache is uts/os/io/buf.c. The drivers it asks are in uts/virt/virtio_blk.c,
+uts/virt/nvme.c and uts/os/fs/ramdisk.c.

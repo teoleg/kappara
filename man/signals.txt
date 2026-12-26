@@ -1,17 +1,32 @@
 signals - how a program is interrupted
 
-A signal is a short message to a running program. Ctrl-C sends SIGINT, kill
-sends SIGTERM, and the kernel sends SIGSEGV when a program touches memory that
-is not its own.
+A signal is a short message to a running program. Ctrl-C sends SIGINT, kill sends
+SIGTERM, and the kernel sends SIGSEGV when a program touches memory that is not its own.
 
 How it works
 
-The kernel notes the signal in the program's thread and wakes it if it sleeps.
-The signal arrives when the program comes back from its next system call. A
-program that only computes and never asks the kernel for anything does not
-notice it.
+The kernel notes the signal in the program's thread and wakes it if it sleeps. The
+signal arrives when the program comes back from its next system call. A program that
+only computes and never asks the kernel for anything does not notice it.
 
-Most signals end the program. A program can also choose to ignore one, or have a
-function of its own called, a handler (sigaction). Then the kernel saves the
-registers on the program's stack and jumps to the handler. After it, the program
-goes on where it was. Nothing can stop SIGKILL, number 9.
+The usual signals end the thread that gets them. A program can also choose to ignore
+one, or have a function of its own called, a handler (sigaction). Then the kernel saves
+the registers on the program's stack and jumps to the handler. After it, the program
+goes on where it was. SIGKILL, number 9, cannot be caught or ignored, but it too waits
+for the next system call.
+
+A program that touches memory that is not its own gets SIGSEGV, and only this program
+ends. The rest of the system goes on.
+
+Why it is made this way
+
+Signals are those of BSD and POSIX, because the old ones of System V were unreliable: a
+handler was forgotten after one signal, and a second signal in that moment ended the
+program. Here a handler stays, and its signal is blocked while it runs. Only a handler
+for a wrong memory access (SIGSEGV) works once, or the same mistake would repeat for
+ever.
+
+In the source
+
+Signals are in uts/os/proc/signal.c: sys_kill_impl sends one, check_signals delivers it
+when a system call ends, and sendsig prepares the program's stack for the handler.

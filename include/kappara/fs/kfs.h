@@ -23,8 +23,8 @@
  * --------
  * v1 had no bitmap.  Block allocation was a monotonic counter stored
  * in the superblock, so deleted files leaked their blocks forever.
- * v2 replaces that counter with a real bitmap.  kfs_alloc_block scans
- * for the first N contiguous free blocks; kfs_free_block returns
+ * v2 replaces that counter with a real bitmap.  kfs_alloc_block_zero
+ * scans for the first N contiguous free blocks; kfs_free_blocks returns
  * them to the pool.  rm and rmdir now actually reclaim space.
  */
 
@@ -90,9 +90,9 @@ static inline int kfs_de_isdir(const struct kfs_dirent *e)
 
 /* Each file is given a fixed number of contiguous blocks at mkimage
  * time so it has room to grow when written.  Real on-disk filesystems
- * use a free-block bitmap + indirect blocks; we cheat.  64 blocks =
+ * use indirect blocks as well; we do not.  64 blocks =
  * 32 KB per file -- bumped from 16 KB when cmd/test consolidated
- * all selftests into one ~20 KB binary. */
+ * all selftests into one ~31 KB binary. */
 #define KFS_BLOCKS_PER_FILE	64
 
 /* In-memory per-file metadata pointed at by inode i_private. */
@@ -108,7 +108,7 @@ struct kfs_file {
 };
 
 /* In-memory per-directory metadata.  Directory inodes' i_private
- * points to one of these.  The mountpoint's dir_block is 1 (the
+ * points to one of these.  The mountpoint's dir_block is 2 (the
  * root directory block written by kfs_mkimage); subdirs get their
  * own block when created by kfs_dir_mkdir. */
 struct kfs_dir {

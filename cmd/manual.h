@@ -9,7 +9,8 @@
  * empty line, and paragraphs with empty lines between them.  Each paragraph
  * should make sense alone, because tellme shows one as its answer.  Its last
  * line may be "? word word ...": then a question must have one of those words.
- * The paragraphs after a line "How it works" are for questions about that.
+ * The paragraphs after a line "How it works" are for questions about that, and
+ * so are those after "Why it is made this way" and "In the source".
  *
  * In the packed file these follow each other:
  *
@@ -51,7 +52,9 @@ struct entry {			/* offsets into the text */
 
 /* It says how something works, not how to use it. */
 #define EXPLAINS	(-3)
-#define EXPLAINS_FROM	"How it works"
+static const char *const explains_from[] = {
+	"How it works", "Why it is made this way", "In the source",
+};
 
 #define WORD_PAGES	1	/* a manual page has it */
 #define WORD_LISTED	2	/* man/tech-words or man/proc-words has it */

@@ -8,7 +8,8 @@
  * saved a 288-byte struct trap_frame on the kernel stack and called
  * trap_dispatch(tf, vec_id).  This file decides whether it's an IRQ
  * (route to irq_dispatch in the timer driver) or a synchronous fault
- * (decode ESR_EL1, dump every register, panic).
+ * (decode ESR_EL1, dump every register; SIGSEGV for a program, panic for
+ * the kernel).
  *
  * ESR_EL1 layout (the Exception Syndrome Register)
  * -----------------------------------------------
@@ -133,8 +134,9 @@ static void trap_sync(struct trap_frame *tf, unsigned vec_id)
 	 * AFTER the svc, so no PC adjustment is needed; the result we
 	 * stash in tf->x[0] becomes the return value the user sees in x0.
 	 *
-	 * Unmask IRQs (PSTATE.I=0) before the handler runs so that
-	 * syscalls are preemptible -- otherwise a syscall that calls
+	 * Unmask IRQs (PSTATE.I=0) before the handler runs, so that
+	 * the clock and the devices are served during a syscall (no
+	 * other thread runs until it sleeps or returns) -- otherwise a syscall that calls
 	 * kthread_yield (e.g. sys_yield) would context-switch the next
 	 * thread in with PSTATE.I still set, leaving it unable to be
 	 * preempted by the timer and starving other threads.

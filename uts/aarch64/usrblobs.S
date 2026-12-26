@@ -214,7 +214,7 @@ ld_kappara_blob_end:
 
 /* libc.so -- stage 6 shared C library.  Same blob shape as
  * ld-kappara.so; kernel reads via libc_so_blob_{start,end} during
- * exec, loads at LIBC_VA, applies its RELATIVE relocs, and resolves
+ * exec and loads it at LIBC_VA; ld-kappara.so applies its relocs and resolves
  * cmd binaries' GLOB_DAT / JUMP_SLOT entries against its dynsym. */
 	.section ".rodata.libc_so_blob","a",%progbits
 	.balign 8
@@ -224,8 +224,8 @@ libc_so_blob_start:
 	.incbin "build/cmd/libc/libc.so"
 libc_so_blob_end:
 
-/* libdltest.so -- stage 7 dlopen smoke test target.  Tiny self-
- * contained ET_DYN with no DT_NEEDED.  Registered at /lib/libdltest.so;
+/* libdltest.so -- stage 7 dlopen smoke test target.  Tiny
+ * ET_DYN that needs libc.so.  Registered at /lib/libdltest.so;
  * the dlopen syscall reads it via vfs and loads at DLOPEN_VA. */
 	.section ".rodata.libdltest_blob","a",%progbits
 	.balign 8

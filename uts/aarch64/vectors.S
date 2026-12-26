@@ -100,7 +100,7 @@
 	/*
 	 * Mask IRQs across the epilogue.  The SVC handler in
 	 * trap_dispatch unmasks IRQs while running the syscall body
-	 * (so syscalls are preemptible), and returns here with IRQs
+	 * (so the clock and devices are served), and returns here with IRQs
 	 * still unmasked.  If we don't re-mask, an IRQ taken between
 	 *     msr elr_el1, x10        // <-- writes user PC
 	 *     msr spsr_el1, x11       // <-- writes user PSTATE

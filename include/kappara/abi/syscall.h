@@ -15,8 +15,9 @@
  *              trap    svc #0   (lands at SVC vector, vec_id == 2)
  *
  * Programs run at EL0 and make these calls with svc.  The kernel reads and
- * writes their pointers only through copy_from_user / copy_to_user, which
- * refuse addresses outside of the program (kappara/core/uaccess.h).
+ * writes their pointers through copy_from_user / copy_to_user, which
+ * refuse addresses outside of the program (kappara/core/uaccess.h);
+ * putmsg and getmsg do not check yet.
  */
 #ifndef KAPPARA_SYSCALL_H
 #define KAPPARA_SYSCALL_H
@@ -37,14 +38,14 @@
 #define SYS_seek	13	/* (int fd, long off, int whence) -> newpos */
 #define SYS_mkdir	14	/* (const char *path) -> 0 / -1             */
 #define SYS_spawn	15	/* (void (*entry)(long), long arg) -> tid   */
-#define SYS_exit	16	/* (void)  no return                        */
+#define SYS_exit	16	/* (int status)  no return                  */
 #define SYS_unlink	17	/* (const char *path) -> 0 / -1             */
 #define SYS_rmdir	18	/* (const char *path) -> 0 / -1             */
 #define SYS_kill	19	/* (int tid, int sig) -> 0 / -1             */
 #define SYS_ll		20	/* same args as SYS_ls but emits "type     */
 				/* size name\n" rows (ls -l style)         */
-#define SYS_halt	21	/* ARM semihosting SYS_EXIT -- asks QEMU   */
-				/* to terminate cleanly (no return)        */
+#define SYS_halt	21	/* PSCI SYSTEM_OFF: switches the machine   */
+				/* off (no return)                         */
 #define SYS_sigaction	22	/* (int sig, const sigaction *act,         *
 				 *  sigaction *oldact) -> 0/-1            */
 #define SYS_sigreturn	23	/* (void) -- restores sigframe; only       *
@@ -52,7 +53,7 @@
 #define SYS_sigprocmask	24	/* (int how, const uint32_t *set,          *
 				 *  uint32_t *oldset) -> 0/-1             */
 #define SYS_sigsuspend	25	/* (uint32_t mask) -> -1 (after handler)   */
-#define SYS_wait	26	/* (int tid) -> 0 once tid has exited,     *
+#define SYS_wait	26	/* (int tid) -> its exit status,           *
 				 * -1 on bad tid or interruption          */
 #define SYS_execve	27	/* (const char *path) -> tid / -1          */
 #define SYS_setpgid	28	/* (pid, pgid) -- POSIX setpgid             */
@@ -62,9 +63,8 @@
 #define SYS_tcgetpgrp	32	/* (fd) -> pgid                             */
 #define SYS_brk		33	/* (uintptr_t addr) -> new break / -1      */
 #define SYS_fork	34	/* () -> child tid (parent) / 0 (child)    *
-				 * v0: child shares parent's vm_map, gets  *
-				 * its own stack slot with parent's stack  *
-				 * copied.  See docs/ARCHITECTURE.md.      */
+				 * The child gets a copy of all memory.    *
+				 * See docs/ARCHITECTURE.md.               */
 #define SYS_clock_gettime 35	/* (int clk_id, struct timespec *ts) -> 0/-1 *
 				 * clk_id is currently ignored; we always   *
 				 * return CNTPCT-derived monotonic time.    */

@@ -1,0 +1,34 @@
+model - the language model in the system
+
+There is one language model, SmolLM2 with 1.7 billion weights. Programs reach it through
+/dev/model, and tellme and modeld use it. It takes 0.9 GB, outside the memory that
+programs get. The phone app fetches it once, over Wi-Fi. Without it tellme shows the
+text that it found.
+
+How it works
+
+In the phone app the phone's own chip computes the model. A program writes a request to
+/dev/model, such as read these words, and reads the answer: which word is likely next.
+The kernel passes both to the app like a disk request.
+
+In UTM, and in QEMU with the big kernel file, there is no such device. There the program
+maps the model from /dev/model into its memory and computes itself, on all cores. On a
+phone that is much slower, about 14 times in our test.
+
+The model writes one token at a time, a short word or a part of one. For each it goes
+through all its weights once. So the speed is given in tokens per second.
+
+The search in tellme does not use this model. It has a small network of its own, 22 MB,
+that compares meanings and cannot write.
+
+Why it is made this way
+
+The model is a device, like a printer or a disk, so that any program can use it. In the
+phone app the requests are answered one after the other. Computing it inside the kernel
+would stop everything else for seconds.
+
+In the source
+
+The driver is uts/os/io/modeldev.c, with uts/virt/virtio_model.c for the phone app. The
+calculation is cmd/bigmodel.h, and cmd/devmodel.h talks to the device. The decisions are
+docs/adr/0005 and docs/adr/0007.

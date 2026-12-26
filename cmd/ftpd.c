@@ -78,9 +78,7 @@
 
 #define LINE_MAX	256
 /* BUF_SZ must be >= TCP MSS (1460 for Ethernet) so a full data
- * segment fits in one getmsg.  Until stream_getmsg learns to
- * put-back leftover bytes, anything past `maxlen` is dropped --
- * fine for small control replies, ruinous for STOR of an ELF.
+ * segment fits in one getmsg; what does not fit stays for the next.
  * 4 KB gives us slack for any reasonable MSS. */
 #define BUF_SZ		4096
 
