@@ -1,43 +1,23 @@
 /*
- * uts/os/fs/kfs.c -- mount / mkimage for the v2 kappara filesystem
- * =============================================================
+ * uts/os/fs/kfs.c -- the kappara filesystem, v3
  *
- * See include/kappara/fs/kfs.h for the on-disk layout.  This file:
+ * What is on the disk, and in which order it is written, is in include/kappara/fs/kfs.h.
  *
- *   1. kfs_mkimage(bd)   formats `bd`: superblock at block 0, the
- *                        free-block bitmap at block 1, the root
- *                        dirent table at block 2, then a fixed
- *                        KFS_BLOCKS_PER_FILE-block run per built-in
- *                        payload.  Every allocated block is marked
- *                        used in the bitmap before it is flushed.
- *   2. kfs_mount(bd, dp) reads superblock + bitmap off the device,
- *                        walks the root dirent table, and creates
- *                        an inode under the VFS directory `dp` for
- *                        each entry (recursively for subdirs).
- *   3. regfile_fops       file_ops for files: open/close manage a
- *                        position cursor; read/write/seek move
- *                        bytes one block at a time via the buffer
- *                        cache (bread / bwrite -> bdevsw[].d_strategy);
- *                        O_TRUNC zeroes size on open.
- *   4. kfs_dir_fops       file_ops for directories: creat / mkdir /
- *                        unlink / rmdir allocate or free runs via
- *                        kfs_alloc_block_zero / kfs_free_blocks and
- *                        update the parent dirent table.
+ *   blocks       kfs_grow() and kfs_shrink() give a file blocks and take them back.  A
+ *                file that grows gets more than it needs, so that it stays in few pieces when
+ *                two are written at the same time.  The last close gives the rest back.
+ *   nodes        struct kfs_node is a file or directory in memory, with a copy of its inode.
+ *   operations   regfile_fops and kfs_dir_fops are what the VFS calls.
+ *   mounting     kfs_check() follows everything from the top directory and only reads.  A disk
+ *                that makes no sense is not mounted.  After that kfs_repair() takes back
+ *                what an interrupted change left behind.
+ *   v2           kfs_convert() makes a v3 disk of a v2 disk.
  *
- * v2 vs v1
- * --------
- * v1's "allocator" was a monotonic counter (next_free_block) in the
- * superblock.  Deleted files leaked their blocks forever -- rm
- * cleared the dirent but never reclaimed storage.  v2 swaps that
- * counter for a real bitmap so kfs_alloc_block_zero can find any
- * contiguous run of free blocks and rm / rmdir can return them to
- * the pool.
+ * The VFS has no "look this name up": the whole tree of names is made when mounting.
  *
- * Limitations still here
- * ----------------------
- *   - per-file allocation is fixed at mkimage / creat time
- *     (KFS_BLOCKS_PER_FILE blocks).  A write past that is short or returns -1.
- *   - bitmap holds only the first 4096 blocks (one 512 B page).
+ * No locks: only the first CPU runs kernel code, nothing preempts it there, and the disk
+ * drivers wait without sleeping.  A block is 4 KB, a quarter of a kernel stack, so blocks
+ * are used in the buffer cache and never copied to the stack.
  */
 
 #include <stddef.h>
@@ -48,198 +28,541 @@
 #include "kappara/fs/kfs.h"
 #include "kappara/fs/vfs.h"
 #include "kappara/core/kmem.h"
+#include "kappara/core/pmm.h"
 #include "kappara/core/printk.h"
 #include "kappara/core/string.h"
 #include "kappara/core/uaccess.h"
 
-/* ---- block-device adapters via the buffer cache ----
- *
- * Filesystems don't talk to drivers directly.  Every kfs block read
- * is `bread(dev, blkno)` (returns a busy buf with B_VALID set on
- * success); every kfs block write is `getblk` + `kmemcpy` + `bwrite`
- * (bwrite calls brelse internally).  The buffer cache + bdevsw[]
- * route the actual I/O to the right driver's d_strategy.
- *
- * These two helpers keep the per-site change minimal: one inline
- * call per former bd->bd_read / bd->bd_write.  Returns 0/-1 to
- * match the old API. */
+#define MAX_KFS_MOUNTS	4
+#define BITS		(8u * BLK_SIZE)		/* in one block of the bitmap */
+#define GROW_MIN	16			/* blocks that a growing file gets at once */
 
-static int bd_read_block(struct block_device *bd, uint32_t blkno, void *out)
+struct kfs_mnt {
+	struct block_device *bd;		/* NULL: free */
+	struct dentry       *mountpoint;	/* NULL: not mounted yet */
+	struct kfs_super     sb;
+	uint32_t             nfree;
+	uint32_t             low;		/* no block below this is free */
+	uint32_t             next_ino;		/* where to look for a free inode */
+	uint8_t             *bitmap[KFS_BITMAP_MAX];	/* the bitmap of the disk */
+};
+
+struct kfs_node {
+	struct kfs_mnt   *m;
+	uint32_t          ino;
+	uint32_t          opens;
+	struct kfs_inode  d;		/* as on the disk, or about to be */
+	struct dentry    *dentry;	/* of a directory */
+	struct kfs_node  *next;		/* directories still to do, when mounting */
+	uint32_t          v2_block;	/* where it was, when converting */
+};
+
+static struct kfs_mnt kfs_mnts[MAX_KFS_MOUNTS];
+
+static struct file_ops regfile_fops, kfs_dir_fops;
+
+static uint32_t blocks_for(uint64_t bytes)
 {
-	struct buf *bp = bread(bd->bd_dev, (uint64_t)blkno);
+	return (uint32_t)((bytes + BLK_SIZE - 1) / BLK_SIZE);
+}
+
+static struct buf *get(struct kfs_mnt *m, uint32_t block)
+{
+	return bread(m->bd->bd_dev, block);
+}
+
+/* A block whose old contents do not matter: zeros. */
+static struct buf *get_new(struct kfs_mnt *m, uint32_t block)
+{
+	struct buf *bp = getblk(m->bd->bd_dev, block);
+	if (!bp) return NULL;
+	kmemset(bp->b_data, 0, BLK_SIZE);
+	bp->b_flags |= B_VALID;
+	return bp;
+}
+
+/* ---- the bitmap ---------------------------------------------------- */
+
+static int bit(uint8_t *const *map, uint32_t i)
+{
+	return map[i / BITS][i % BITS / 8] >> (i % 8) & 1;
+}
+
+static void put_bit(uint8_t **map, uint32_t i, int val)
+{
+	uint8_t *p = &map[i / BITS][i % BITS / 8];
+	*p = (uint8_t)(val ? *p | 1u << (i % 8) : *p & ~(1u << (i % 8)));
+}
+
+/* Mark blocks as used or free, here and on the disk. */
+static int mark(struct kfs_mnt *m, uint32_t start, uint32_t count, int used)
+{
+	for (uint32_t i = 0; i < count; i++) put_bit(m->bitmap, start + i, used);
+	if (used) m->nfree -= count;
+	else      m->nfree += count;
+	if (!used && start < m->low) m->low = start;
+
+	for (uint32_t i = start / BITS; i <= (start + count - 1) / BITS; i++) {
+		struct buf *bp = getblk(m->bd->bd_dev, m->sb.bitmap_start + i);
+		if (!bp) return -1;
+		kmemcpy(bp->b_data, m->bitmap[i], BLK_SIZE);
+		bp->b_flags |= B_VALID;
+		if (bwrite(bp) < 0) return -1;
+	}
+	return 0;
+}
+
+/* How many blocks are free from this one on, at most `most`? */
+static uint32_t run_at(struct kfs_mnt *m, uint32_t start, uint32_t most)
+{
+	uint32_t n = 0;
+	while (n < most && start + n < m->sb.nblocks && !bit(m->bitmap, start + n)) n++;
+	return n;
+}
+
+/* The first run of `want` free blocks, or else the longest.  Returns its length. */
+static uint32_t find_run(struct kfs_mnt *m, uint32_t want, uint32_t *start)
+{
+	uint32_t longest = 0;
+	int first = 1;
+	for (uint32_t b = m->low; b < m->sb.nblocks; ) {
+		if (b % 8 == 0 && m->bitmap[b / BITS][b % BITS / 8] == 0xff) { b += 8; continue; }
+		uint32_t n = run_at(m, b, want);
+		if (n && first) { m->low = b; first = 0; }
+		if (n > longest) { longest = n; *start = b; }
+		if (n == want) break;
+		b += n + 1;
+	}
+	return longest;
+}
+
+/* ---- inodes and their blocks --------------------------------------- */
+
+static uint32_t inode_block(struct kfs_mnt *m, uint32_t ino)
+{
+	return m->sb.inode_start + ino / (uint32_t)KFS_INODES_PER_BLOCK;
+}
+
+static int inode_read(struct kfs_mnt *m, uint32_t ino, struct kfs_inode *d)
+{
+	struct buf *bp = get(m, inode_block(m, ino));
 	if (!bp) return -1;
-	kmemcpy(out, bp->b_data, BLK_SIZE);
+	kmemcpy(d, (struct kfs_inode *)bp->b_data + ino % KFS_INODES_PER_BLOCK, sizeof(*d));
 	brelse(bp);
 	return 0;
 }
 
-static int bd_write_block(struct block_device *bd, uint32_t blkno,
-			  const void *in)
+static int inode_write(struct kfs_mnt *m, uint32_t ino, const struct kfs_inode *d)
 {
-	struct buf *bp = getblk(bd->bd_dev, (uint64_t)blkno);
+	struct buf *bp = get(m, inode_block(m, ino));
 	if (!bp) return -1;
-	kmemcpy(bp->b_data, in, BLK_SIZE);
-	bp->b_flags |= B_VALID;
-	return bwrite(bp);	/* releases bp on the way out */
+	kmemcpy((struct kfs_inode *)bp->b_data + ino % KFS_INODES_PER_BLOCK, d, sizeof(*d));
+	return bwrite(bp);
 }
 
-/* ---- regular-file file_ops ----------------------------------------- */
+static uint32_t blocks_of(const struct kfs_inode *d)
+{
+	uint32_t n = 0;
+	for (int i = 0; i < KFS_EXTENTS; i++) n += d->extent[i].count;
+	return n;
+}
+
+/* Where on the disk is block i of this file?  0: it has no such block. */
+static uint32_t block_at(const struct kfs_inode *d, uint64_t i)
+{
+	for (int e = 0; e < KFS_EXTENTS; e++) {
+		if (i < d->extent[e].count) return d->extent[e].start + (uint32_t)i;
+		i -= d->extent[e].count;
+	}
+	return 0;
+}
+
+/* Give a file at least `need` blocks.  Returns how many it has then; the caller writes
+ * the inode when there is something in the blocks. */
+static uint32_t kfs_grow(struct kfs_node *n, uint32_t need)
+{
+	struct kfs_mnt *m = n->m;
+	uint32_t have = blocks_of(&n->d);
+	while (have < need) {
+		uint32_t want = have < GROW_MIN ? GROW_MIN : have, start = 0, got = 0;
+		if (want > m->nfree / 8) want = m->nfree / 8;
+		if (want < need - have || n->d.type == KFS_DIR) want = need - have;
+
+		int e = 0;
+		while (e < KFS_EXTENTS && n->d.extent[e].count) e++;
+		if (e) {
+			start = n->d.extent[e - 1].start + n->d.extent[e - 1].count;
+			got   = run_at(m, start, want);
+		}
+		if (got) {
+			e--;
+		} else {
+			if (e == KFS_EXTENTS || !(got = find_run(m, want, &start))) break;
+			n->d.extent[e].start = start;
+		}
+		if (mark(m, start, got, 1) < 0) {
+			mark(m, start, got, 0);
+			break;
+		}
+		n->d.extent[e].count += got;
+		have += got;
+	}
+	return have;
+}
+
+/* Leave only the first `keep` blocks.  The caller has set the size. */
+static int kfs_shrink(struct kfs_node *n, uint32_t keep)
+{
+	struct kfs_extent old[KFS_EXTENTS];
+	kmemcpy(old, n->d.extent, sizeof(old));
+	for (int e = 0; e < KFS_EXTENTS; e++) {
+		struct kfs_extent *x = &n->d.extent[e];
+		if (x->count > keep) x->count = keep;
+		keep -= x->count;
+		if (!x->count) x->start = 0;
+	}
+	if (inode_write(n->m, n->ino, &n->d) < 0) return -1;
+	for (int e = 0; e < KFS_EXTENTS; e++) {
+		uint32_t left = n->d.extent[e].count;
+		if (old[e].count > left)
+			mark(n->m, old[e].start + left, old[e].count - left, 0);
+	}
+	return 0;
+}
+
+/* From the kernel's own memory.  copy_from_caller() asks the current thread whose memory it
+ * is, and while /usr/bin is made there is no thread yet. */
+static long copy_kernel(void *dst, const void *src, size_t n)
+{
+	kmemcpy(dst, src, n);
+	return 0;
+}
+
+typedef long copy_fn(void *dst, const void *src, size_t n);
+
+/* Write into a file, or zeros when src is NULL.  Returns how much was written, or -1. */
+static long node_write(struct kfs_node *n, uint64_t pos, const void *src, size_t len,
+		       copy_fn *copy)
+{
+	if (!len) return 0;
+	uint64_t room = (uint64_t)kfs_grow(n, blocks_for(pos + len)) * BLK_SIZE;
+	if (pos >= room) return -1;
+	if (len > room - pos) len = (size_t)(room - pos);
+
+	uint32_t filled = blocks_for(n->d.size);	/* in the others there is nothing yet */
+	size_t done = 0;
+	while (done < len) {
+		uint64_t at  = pos + done;
+		uint32_t i   = (uint32_t)(at / BLK_SIZE), from = (uint32_t)(at % BLK_SIZE);
+		uint32_t blk = block_at(&n->d, i);
+		size_t   k   = BLK_SIZE - from;
+		if (k > len - done) k = len - done;
+
+		struct buf *bp = i >= filled ? get_new(n->m, blk)
+		               : k == BLK_SIZE ? getblk(n->m->bd->bd_dev, blk) : get(n->m, blk);
+		if (!bp) break;
+		uint8_t *to = (uint8_t *)bp->b_data + from;
+		if (!src) {
+			kmemset(to, 0, k);
+		} else if (copy(to, (const uint8_t *)src + done, k) < 0) {
+			bp->b_flags &= ~B_VALID;	/* part of it may be there */
+			brelse(bp);
+			break;
+		}
+		bp->b_flags |= B_VALID;
+		if (bwrite(bp) < 0) break;
+		done += k;
+	}
+	if (done && pos + done > n->d.size) {
+		n->d.size = pos + done;
+		if (inode_write(n->m, n->ino, &n->d) < 0) return -1;
+	}
+	return done ? (long)done : -1;
+}
+
+/* A new file or directory that no name leads to yet.  Returns NULL when there is no room. */
+static struct kfs_node *node_new(struct kfs_mnt *m, int type)
+{
+	struct kfs_node *n = kmalloc(sizeof(*n));
+	if (!n) return NULL;
+	kmemset(n, 0, sizeof(*n));
+	n->m       = m;
+	n->d.type  = (uint16_t)type;
+	n->d.nlink = 1;
+
+	uint32_t count = m->sb.inode_blocks * (uint32_t)KFS_INODES_PER_BLOCK;
+	for (uint32_t tried = 0; tried < count; tried++) {
+		uint32_t ino = (m->next_ino + tried) % count;
+		struct kfs_inode d;
+		if (ino < KFS_ROOT_INO) continue;
+		if (inode_read(m, ino, &d) < 0) break;
+		if (d.type != KFS_FREE) continue;
+		if (inode_write(m, ino, &n->d) < 0) break;
+		n->ino      = ino;
+		m->next_ino = ino + 1;
+		return n;
+	}
+	kfree(n);
+	return NULL;
+}
+
+/* The file is gone from the directory and nobody has it open. */
+static void node_remove(struct kfs_node *n)
+{
+	n->d.type = KFS_FREE;
+	n->d.size = 0;
+	kfs_shrink(n, 0);
+	if (n->ino < n->m->next_ino) n->m->next_ino = n->ino;
+}
+
+/* ---- directories --------------------------------------------------- */
+
+static int same_name(const char *a, const char *b)
+{
+	while (*a && *a == *b) a++, b++;
+	return *a == *b;
+}
+
+/* Find a name, or with name "" a free place.  Returns its buffer, for the caller to release or
+ * write, and which entry it is. */
+static struct buf *dir_find(struct kfs_node *dir, const char *name, unsigned *which)
+{
+	for (uint32_t i = 0; i < blocks_for(dir->d.size); i++) {
+		struct buf *bp = get(dir->m, block_at(&dir->d, i));
+		if (!bp) return NULL;
+		const struct kfs_dirent *e = bp->b_data;
+		for (unsigned k = 0; k < KFS_DIRENTS_PER_BLOCK; k++)
+			if (*name ? e[k].ino && same_name(e[k].name, name) : !e[k].ino) {
+				*which = k;
+				return bp;
+			}
+		brelse(bp);
+	}
+	return NULL;
+}
+
+static int dir_add(struct kfs_node *dir, const char *name, uint32_t ino)
+{
+	unsigned k;
+	struct buf *bp = dir_find(dir, "", &k);
+	if (!bp) {
+		if (node_write(dir, dir->d.size, NULL, BLK_SIZE, NULL) != BLK_SIZE
+		 || !(bp = dir_find(dir, "", &k))) return -1;
+	}
+	struct kfs_dirent *e = (struct kfs_dirent *)bp->b_data + k;
+	kmemset(e, 0, sizeof(*e));
+	e->ino = ino;
+	for (int i = 0; name[i] && i < KFS_NAME_MAX - 1; i++) e->name[i] = name[i];
+	return bwrite(bp);
+}
+
+static int dir_drop(struct kfs_node *dir, const char *name)
+{
+	unsigned k;
+	struct buf *bp = dir_find(dir, name, &k);
+	if (!bp) return -1;
+	kmemset((struct kfs_dirent *)bp->b_data + k, 0, sizeof(struct kfs_dirent));
+	return bwrite(bp);
+}
+
+/* Show a node in the tree of names. */
+static int show(struct kfs_node *dir, const char *name, struct kfs_node *n)
+{
+	char *copy = kmalloc(KFS_NAME_MAX);
+	if (!copy) return -1;
+	kmemset(copy, 0, KFS_NAME_MAX);
+	for (int i = 0; name[i] && i < KFS_NAME_MAX - 1; i++) copy[i] = name[i];
+	if (n->d.type == KFS_FILE) {
+		if (vfs_mknod_regfile(dir->dentry, copy, &regfile_fops, n)) return 0;
+	} else if ((n->dentry = vfs_mkdir(dir->dentry, copy))) {
+		n->dentry->d_inode->i_fops    = &kfs_dir_fops;
+		n->dentry->d_inode->i_private = n;
+		return 0;
+	}
+	kfree(copy);
+	return -1;
+}
+
+static int dir_make(struct inode *parent, const char *name, int type)
+{
+	struct kfs_node *dir = parent->i_private;
+	unsigned k;
+	if (!dir) return -1;
+	if (kstrlen(name) >= KFS_NAME_MAX) {
+		kprintf("kfs: a name can have %d letters\n", KFS_NAME_MAX - 1);
+		return -1;
+	}
+	struct buf *bp = dir_find(dir, name, &k);
+	if (bp) {
+		brelse(bp);
+		return -1;
+	}
+	struct kfs_node *n = node_new(dir->m, type);
+	if (!n) {
+		kprintf("kfs: no room for another file\n");
+		return -1;
+	}
+	if (dir_add(dir, name, n->ino) == 0) {
+		if (show(dir, name, n) == 0) return 0;
+		dir_drop(dir, name);
+	} else {
+		kprintf("kfs: the disk is full\n");
+	}
+	node_remove(n);
+	kfree(n);
+	return -1;
+}
+
+static int kfs_dir_creat(struct inode *dir, const char *name)
+{
+	return dir_make(dir, name, KFS_FILE);
+}
+
+static int kfs_dir_mkdir(struct inode *dir, const char *name)
+{
+	return dir_make(dir, name, KFS_DIR);
+}
+
+/* Take a name away.  The file itself goes when nobody has it open: node_inactive(). */
+static int dir_remove(struct inode *parent, const char *name, int type)
+{
+	struct kfs_node *dir = parent->i_private;
+	if (!dir) return -1;
+	struct dentry *c = dir->dentry->d_child;
+	while (c && !same_name(c->d_name, name)) c = c->d_sibling;
+	if (!c || (c->d_inode->i_fops != &regfile_fops && c->d_inode->i_fops != &kfs_dir_fops))
+		return -1;
+	struct kfs_node *n = c->d_inode->i_private;
+	if (n->d.type != type || c->d_child) return -1;
+	if (dir_drop(dir, name) < 0) return -1;
+	n->d.nlink = 0;
+	return 0;
+}
+
+static int kfs_dir_unlink(struct inode *dir, const char *name)
+{
+	return dir_remove(dir, name, KFS_FILE);
+}
+
+static int kfs_dir_rmdir(struct inode *dir, const char *name)
+{
+	return dir_remove(dir, name, KFS_DIR);
+}
+
+/* SVR4 vop_inactive: the last reference is gone. */
+static void node_inactive(struct inode *ino)
+{
+	struct kfs_node *n = ino->i_private;
+	ino->i_private = NULL;
+	if (!n) return;
+	if (!n->d.nlink) node_remove(n);
+	kfree(n);
+}
+
+static struct file_ops kfs_dir_fops = {
+	.creat    = kfs_dir_creat,
+	.mkdir    = kfs_dir_mkdir,
+	.unlink   = kfs_dir_unlink,
+	.rmdir    = kfs_dir_rmdir,
+	.inactive = node_inactive,
+};
+
+/* ---- files --------------------------------------------------------- */
 
 struct regfile_cursor {
-	struct kfs_file	*kf;
-	uint32_t	 pos;
+	struct kfs_node *n;
+	uint64_t         pos;
 };
 
 static int regfile_open(struct file *f)
 {
+	struct kfs_node *n = f->f_inode->i_private;
 	struct regfile_cursor *c = kmalloc(sizeof(*c));
-	if (!c)
-		return -1;
-	c->kf  = (struct kfs_file *)f->f_inode->i_private;
+	if (!c) return -1;
+	c->n   = n;
 	c->pos = 0;
-	f->f_private = c;
-
-	/* O_TRUNC: zero size + push to disk so subsequent reads see EOF
-	 * immediately and `echo` style overwrites don't leak the tail of
-	 * the previous content. */
-	if (f->f_flags & O_TRUNC) {
-		struct kfs_file *kf = c->kf;
-		kf->size_bytes = 0;
-		struct kfs_dirent dir[KFS_DIRENTS_ALLOC];
-		if (bd_read_block(kf->bd, kf->dir_block, dir) == 0) {
-			dir[kf->dirent_idx].size_bytes = 0;
-			bd_write_block(kf->bd, kf->dir_block, dir);
+	if (f->f_flags & O_TRUNC && blocks_of(&n->d)) {
+		n->d.size = 0;
+		if (kfs_shrink(n, 0) < 0) {
+			kfree(c);
+			return -1;
 		}
 	}
+	n->opens++;
+	f->f_private = c;
 	return 0;
 }
 
 static int regfile_close(struct file *f)
 {
-	if (f->f_private)
-		kfree(f->f_private);
+	struct regfile_cursor *c = f->f_private;
+	if (!c) return 0;
+	struct kfs_node *n = c->n;
+	if (--n->opens == 0 && blocks_of(&n->d) > blocks_for(n->d.size))
+		kfs_shrink(n, blocks_for(n->d.size));
+	kfree(c);
 	f->f_private = NULL;
 	return 0;
 }
 
 static long regfile_read(struct file *f, void *buf, size_t len)
 {
-	struct regfile_cursor *c  = f->f_private;
-	struct kfs_file       *kf = c->kf;
-	if (c->pos >= kf->size_bytes)
-		return 0;	/* EOF */
+	struct regfile_cursor *c = f->f_private;
+	struct kfs_node *n = c->n;
+	if (c->pos >= n->d.size) return 0;
+	if (len > n->d.size - c->pos) len = (size_t)(n->d.size - c->pos);
 
-	uint32_t blk    = kf->start_block + (c->pos / BLK_SIZE);
-	uint32_t offblk = c->pos % BLK_SIZE;
-
-	unsigned char tmp[BLK_SIZE];
-	if (bd_read_block(kf->bd, blk, tmp) < 0)
-		return -1;
-
-	size_t avail   = BLK_SIZE - offblk;
-	size_t file_av = kf->size_bytes - c->pos;
-	size_t n       = len;
-	if (n > avail)   n = avail;
-	if (n > file_av) n = file_av;
-
-	if (copy_to_caller(buf, tmp + offblk, n) < 0)
-		return -1;
-	c->pos += (uint32_t)n;
-	return (long)n;
+	size_t done = 0;
+	while (done < len) {
+		uint32_t from = (uint32_t)(c->pos % BLK_SIZE);
+		size_t   k    = BLK_SIZE - from;
+		if (k > len - done) k = len - done;
+		struct buf *bp = get(n->m, block_at(&n->d, c->pos / BLK_SIZE));
+		if (!bp) break;
+		long bad = copy_to_caller((uint8_t *)buf + done, (uint8_t *)bp->b_data + from, k);
+		brelse(bp);
+		if (bad) break;
+		done   += k;
+		c->pos += k;
+	}
+	return done || !len ? (long)done : -1;
 }
 
-/*
- * Write bytes at the cursor.  Bounded by the file's pre-allocated
- * KFS_BLOCKS_PER_FILE blocks; we never re-allocate.  If the cursor
- * advances past the previous EOF we update size_bytes in memory and
- * push the change back to the directory block on the device so it
- * survives across mount cycles (once we have persistent storage).
- *
- * Each block is read-modify-written so we preserve neighbouring
- * bytes when len doesn't fill the whole block.
- */
 static long regfile_write(struct file *f, const void *buf, size_t len)
 {
-	struct regfile_cursor *c  = f->f_private;
-	struct kfs_file       *kf = c->kf;
-
-	uint32_t max = kf->alloc_blocks * BLK_SIZE;
-	if (c->pos >= max)
-		return -1;
-	if (c->pos + len > max)
-		len = max - c->pos;
-
-	const unsigned char *src = buf;
-	size_t written = 0;
-	while (written < len) {
-		uint32_t off_total = c->pos + (uint32_t)written;
-		uint32_t blk       = kf->start_block + off_total / BLK_SIZE;
-		uint32_t offblk    = off_total % BLK_SIZE;
-
-		unsigned char tmp[BLK_SIZE];
-		if (bd_read_block(kf->bd, blk, tmp) < 0)
-			break;
-
-		size_t n = BLK_SIZE - offblk;
-		if (n > len - written)
-			n = len - written;
-		if (copy_from_caller(tmp + offblk, src + written, n) < 0) {
-			if (!written) return -1;
-			break;
-		}
-
-		if (bd_write_block(kf->bd, blk, tmp) < 0)
-			break;
-		written += n;
+	struct regfile_cursor *c = f->f_private;
+	struct kfs_node *n = c->n;
+	uint64_t most = (uint64_t)n->m->sb.nblocks * BLK_SIZE;
+	if (!len) return 0;
+	if (c->pos >= most) return -1;
+	if (len > most - c->pos) len = (size_t)(most - c->pos);
+	if (c->pos > n->d.size) {
+		/* The program went past the end: zeros in between, if there is room. */
+		if (blocks_for(c->pos) > blocks_of(&n->d) + n->m->nfree) return -1;
+		while (c->pos > n->d.size)
+			if (node_write(n, n->d.size, NULL,
+			               (size_t)(c->pos - n->d.size), NULL) < 0) return -1;
 	}
-	c->pos += (uint32_t)written;
-
-	if (c->pos > kf->size_bytes) {
-		kf->size_bytes = c->pos;
-		/* Push the new size back to the directory entry on disk. */
-		struct kfs_dirent dir[KFS_DIRENTS_ALLOC];
-		if (bd_read_block(kf->bd, kf->dir_block, dir) == 0) {
-			dir[kf->dirent_idx].size_bytes = kf->size_bytes;
-			bd_write_block(kf->bd, kf->dir_block, dir);
-		}
-	}
-	return (long)written;
+	long k = node_write(n, c->pos, buf, len, copy_from_caller);
+	if (k > 0) c->pos += (uint64_t)k;
+	return k;
 }
 
 static long regfile_seek(struct file *f, long offset, int whence)
 {
-	struct regfile_cursor *c  = f->f_private;
-	struct kfs_file       *kf = c->kf;
-	long newpos;
-	switch (whence) {
-	case 0: newpos = offset; break;			/* SEEK_SET */
-	case 1: newpos = (long)c->pos + offset; break;	/* SEEK_CUR */
-	case 2: newpos = (long)kf->size_bytes + offset; break;	/* SEEK_END */
-	default: return -1;
-	}
-	if (newpos < 0)
+	struct regfile_cursor *c = f->f_private;
+	long from = whence == 0 ? 0 : whence == 1 ? (long)c->pos : (long)c->n->d.size;
+	long to;
+	if (whence < 0 || whence > 2 || __builtin_add_overflow(from, offset, &to) || to < 0)
 		return -1;
-	c->pos = (uint32_t)newpos;
-	return newpos;
+	c->pos = (uint64_t)to;
+	return to;
 }
 
-/* Return the file's current size for ls -l / stat.  The kfs_file
- * pointer lives in inode->i_private; it tracks size as bytes are
- * written and as O_TRUNC zeroes the file. */
 static long regfile_size(struct inode *ino)
 {
-	struct kfs_file *kf = (struct kfs_file *)ino->i_private;
-	return kf ? (long)kf->size_bytes : -1;
-}
-
-/* SVR4 vop_inactive: the inode's last reference just dropped, so
- * the kfs_file metadata behind i_private can go.  The on-disk
- * blocks were already returned to the bitmap by kfs_dir_unlink
- * before vfs_remove_child triggered this. */
-static void regfile_inactive(struct inode *ino)
-{
-	kfree(ino->i_private);
-	ino->i_private = NULL;
+	struct kfs_node *n = ino->i_private;
+	return n ? (long)n->d.size : -1;
 }
 
 static struct file_ops regfile_fops = {
@@ -249,536 +572,475 @@ static struct file_ops regfile_fops = {
 	.write    = regfile_write,
 	.seek     = regfile_seek,
 	.size     = regfile_size,
-	.inactive = regfile_inactive,
+	.inactive = node_inactive,
 };
 
-/*
- * Per-mount state.  Each kfs_mount(bd, dp) call grabs the first free
- * slot here; bitmap caches stay independent so multiple kfs ramdisks
- * (e.g. /usr/bin + /home) can be mounted side by side without one
- * stomping the other's free-block view.
- *
- * MAX_KFS_MOUNTS sets a static cap; one slot per concurrent kfs.
- * Increase if you ever mount more.
- */
-#define MAX_KFS_MOUNTS	4
+/* ---- formatting ---------------------------------------------------- */
 
-struct kfs_mnt {
-	struct block_device *bd;	/* NULL = slot free */
-	struct dentry       *mountpoint;	/* for /proc/mounts walks */
-	uint8_t              bitmap[BLK_SIZE];
-};
-
-static struct kfs_mnt kfs_mnts[MAX_KFS_MOUNTS];
-
-/* O(N) by bd pointer.  Called on the hot path of every block alloc /
- * free; with N <= MAX_KFS_MOUNTS this is fine. */
-static struct kfs_mnt *kfs_mnt_for(struct block_device *bd)
+static void mnt_free(struct kfs_mnt *m)
 {
-	for (unsigned i = 0; i < MAX_KFS_MOUNTS; i++)
-		if (kfs_mnts[i].bd == bd) return &kfs_mnts[i];
+	for (int i = 0; i < KFS_BITMAP_MAX; i++)
+		if (m->bitmap[i]) pmm_free(m->bitmap[i]);
+	kmemset(m, 0, sizeof(*m));
+}
+
+/* A place for a disk with this superblock, and an empty bitmap for it in memory. */
+static struct kfs_mnt *mnt_new(struct block_device *bd, const struct kfs_super *sb)
+{
+	struct kfs_mnt *m = NULL;
+	for (int i = 0; i < MAX_KFS_MOUNTS && !m; i++)
+		if (!kfs_mnts[i].bd) m = &kfs_mnts[i];
+	if (!m) return NULL;
+	kmemset(m, 0, sizeof(*m));
+	m->bd       = bd;
+	m->sb       = *sb;
+	m->nfree    = sb->nblocks;
+	m->next_ino = KFS_ROOT_INO;
+	for (uint32_t i = 0; i < sb->bitmap_blocks; i++) {
+		if (!(m->bitmap[i] = pmm_alloc())) {
+			kprintf("kfs: no memory for the bitmap\n");
+			mnt_free(m);
+			return NULL;
+		}
+		kmemset(m->bitmap[i], 0, BLK_SIZE);
+	}
+	return m;
+}
+
+/* In memory only: these blocks are used.  -1 when one is outside the disk or already used. */
+static int claim(struct kfs_mnt *m, uint32_t start, uint32_t count)
+{
+	if (start >= m->sb.nblocks || count > m->sb.nblocks - start) return -1;
+	for (uint32_t i = 0; i < count; i++) {
+		if (bit(m->bitmap, start + i)) return -1;
+		put_bit(m->bitmap, start + i, 1);
+	}
+	m->nfree -= count;
+	return 0;
+}
+
+static int claim_tables(struct kfs_mnt *m)
+{
+	return claim(m, 0, 1) < 0
+	    || claim(m, m->sb.bitmap_start, m->sb.bitmap_blocks) < 0
+	    || claim(m, m->sb.inode_start, m->sb.inode_blocks) < 0 ? -1 : 0;
+}
+
+/* Bring the bitmap on the disk in line with the one in memory.  Returns how many blocks
+ * of it were different, or -1. */
+static int bitmap_sync(struct kfs_mnt *m)
+{
+	int changed = 0;
+	for (uint32_t i = 0; i < m->sb.bitmap_blocks; i++) {
+		struct buf *bp = get(m, m->sb.bitmap_start + i);
+		if (!bp) return -1;
+		if (!kmemcmp(bp->b_data, m->bitmap[i], BLK_SIZE)) {
+			brelse(bp);
+			continue;
+		}
+		kmemcpy(bp->b_data, m->bitmap[i], BLK_SIZE);
+		if (bwrite(bp) < 0) return -1;
+		changed++;
+	}
+	return changed;
+}
+
+/* Make an empty filesystem whose tables begin at this block.  Without the superblock,
+ * so nobody sees it yet.  Returns its top directory. */
+static struct kfs_node *format(struct block_device *bd, uint32_t at)
+{
+	struct kfs_super sb = { .magic = KFS_MAGIC, .nblocks = bd->bd_nblocks };
+	if (sb.nblocks > KFS_BITMAP_MAX * BITS) sb.nblocks = KFS_BITMAP_MAX * BITS;
+	uint32_t inodes = sb.nblocks / 2;	/* one for each 8 KB */
+	if (inodes > KFS_INODES_MAX) inodes = KFS_INODES_MAX;
+	sb.bitmap_start  = at;
+	sb.bitmap_blocks = (sb.nblocks + BITS - 1) / BITS;
+	sb.inode_start   = at + sb.bitmap_blocks;
+	sb.inode_blocks  = (inodes + (uint32_t)KFS_INODES_PER_BLOCK - 1)
+	                 / (uint32_t)KFS_INODES_PER_BLOCK;
+
+	struct kfs_mnt *m = mnt_new(bd, &sb);
+	if (!m) return NULL;
+	if (claim_tables(m) < 0) goto bad;
+	m->low = sb.inode_start + sb.inode_blocks;
+	for (uint32_t i = 0; i < sb.inode_blocks; i++) {
+		struct buf *bp = get_new(m, sb.inode_start + i);
+		if (!bp || bwrite(bp) < 0) goto bad;
+	}
+	if (bitmap_sync(m) < 0) goto bad;
+	struct kfs_node *root = node_new(m, KFS_DIR);
+	if (root) return root;
+bad:
+	mnt_free(m);
 	return NULL;
 }
 
-static struct kfs_mnt *kfs_mnt_alloc(struct block_device *bd)
+/* The last step: now it is a v3 disk.  The rest of the block stays as it is. */
+static int write_super(struct kfs_mnt *m)
 {
-	for (unsigned i = 0; i < MAX_KFS_MOUNTS; i++) {
-		if (kfs_mnts[i].bd == NULL) {
-			kfs_mnts[i].bd = bd;
-			kmemset(kfs_mnts[i].bitmap, 0, BLK_SIZE);
-			return &kfs_mnts[i];
-		}
+	struct buf *bp = get(m, 0);
+	if (!bp) return -1;
+	kmemset(bp->b_data, 0, SECTOR_SIZE);
+	kmemcpy(bp->b_data, &m->sb, sizeof(m->sb));
+	return bwrite(bp);
+}
+
+/* A file with these contents.  Returns 0 or -1. */
+static int add_file(struct kfs_node *dir, const char *name, const void *data, size_t size)
+{
+	struct kfs_node *n = node_new(dir->m, KFS_FILE);
+	if (!n) return -1;
+	int ok = (!size || node_write(n, 0, data, size, copy_kernel) == (long)size)
+	      && kfs_shrink(n, blocks_for(size)) == 0
+	      && dir_add(dir, name, n->ino) == 0;
+	if (!ok) node_remove(n);
+	kfree(n);
+	return ok ? 0 : -1;
+}
+
+int kfs_is_blank(struct block_device *bd)
+{
+	for (uint32_t i = 0; i < 16 && i < bd->bd_nblocks; i++) {
+		struct buf *bp = bread(bd->bd_dev, i);
+		if (!bp) return 0;	/* cannot tell */
+		const uint64_t *p = bp->b_data;
+		uint64_t any = 0;
+		for (unsigned k = 0; k < BLK_SIZE / sizeof(*p); k++) any |= p[k];
+		brelse(bp);
+		if (any) return 0;
 	}
-	return NULL;
+	return 1;
 }
 
-static struct file_ops kfs_dir_fops;	/* fwd; defined below */
-
-static int  kfs_bit_get(struct kfs_mnt *m, uint32_t blk)
+int kfs_mkimage(struct block_device *bd, const struct kfs_payload *payloads, unsigned count)
 {
-	return (m->bitmap[blk / 8] >> (blk % 8)) & 1;
+	struct kfs_node *root = format(bd, 1);
+	if (!root) {
+		kprintf("kfs: cannot format %s\n", bd->bd_name);
+		return -1;
+	}
+	for (unsigned i = 0; i < count; i++)
+		if (add_file(root, payloads[i].name, payloads[i].data, payloads[i].size) < 0)
+			kprintf("kfs: no room for %s, it is left out\n", payloads[i].name);
+	int rc = write_super(root->m);
+	mnt_free(root->m);
+	kfree(root);
+	return rc;
 }
 
-static void kfs_bit_set(struct kfs_mnt *m, uint32_t blk, int val)
+/* ---- v2 ------------------------------------------------------------ */
+
+/* v2 had blocks of 512 bytes: superblock, bitmap, the top directory, and then runs of 64
+ * blocks for files and single ones for directories.  Its bitmap was one block, so it never
+ * used more than the first 2 MB.  A directory had 26 of these: */
+struct v2_dirent {
+	char     name[11];
+	uint32_t start;			/* the top bit: a directory */
+	uint32_t size;
+} __attribute__((packed));
+
+#define V2_BLOCKS	4096u
+#define V2_ROOT		2u
+#define V2_DIRENTS	26
+#define V2_FILE_MAX	(64u * SECTOR_SIZE)
+#define V2_DIR		0x80000000u
+#define V2_END		(V2_BLOCKS * SECTOR_SIZE / BLK_SIZE)	/* in blocks of v3 */
+
+static int v2_read(struct kfs_mnt *m, uint32_t block, void *to)
 {
-	if (val)
-		m->bitmap[blk / 8] |=  (uint8_t)(1u << (blk % 8));
-	else
-		m->bitmap[blk / 8] &= (uint8_t)~(1u << (blk % 8));
+	struct buf *bp = get(m, block / (BLK_SIZE / SECTOR_SIZE));
+	if (!bp) return -1;
+	kmemcpy(to, (uint8_t *)bp->b_data + block % (BLK_SIZE / SECTOR_SIZE) * SECTOR_SIZE,
+	        SECTOR_SIZE);
+	brelse(bp);
+	return 0;
 }
 
-static void kfs_bitmap_save(struct kfs_mnt *m)
+static int v2_name_ok(const char *name)
 {
-	if (m && m->bd)
-		bd_write_block(m->bd, KFS_BITMAP_BLOCK, m->bitmap);
+	int n = 0;
+	while (n < 11 && name[n] && name[n] != '/') n++;
+	return n && n < 11 && !name[n];
+}
+
+/* Copy one v2 file.  `page` has room for a block. */
+static int v2_file(struct kfs_node *dir, const struct v2_dirent *e, uint8_t *page)
+{
+	if (e->size > V2_FILE_MAX || e->start <= V2_ROOT
+	 || e->start > V2_BLOCKS - V2_FILE_MAX / SECTOR_SIZE) return -1;
+	struct kfs_node *n = node_new(dir->m, KFS_FILE);
+	if (!n) return -1;
+	int ok = 1;
+	for (uint32_t at = 0; ok && at < e->size; ) {
+		uint32_t k = 0;
+		for (; ok && k < BLK_SIZE && at + k < e->size; k += SECTOR_SIZE)
+			ok = v2_read(dir->m, e->start + (at + k) / SECTOR_SIZE, page + k) == 0;
+		if (k > e->size - at) k = e->size - at;
+		ok = ok && node_write(n, at, page, k, copy_kernel) == (long)k;
+		at += k;
+	}
+	ok = ok && kfs_shrink(n, blocks_for(e->size)) == 0 && dir_add(dir, e->name, n->ino) == 0;
+	kfree(n);
+	return ok ? 0 : -1;
 }
 
 /*
- * Find the first run of `count` contiguous free blocks and mark them
- * allocated.  Returns the starting block number, or 0 (which is the
- * superblock so never a valid data block) on failure.
+ * Make a v3 disk of a v2 disk, with all its files.
  *
- * Also zeroes the freshly-allocated blocks so they read as 0 if
- * something pulls them up before they're written.
+ * The new filesystem is written behind the first 2 MB, where v2 has nothing.  Writing the
+ * superblock is what turns it on.  When kappara stops before that, the disk is still the v2 disk
+ * it was, and the next start begins again.
  */
-static uint32_t kfs_alloc_block_zero(struct block_device *bd, uint32_t count)
+static int kfs_convert(struct block_device *bd)
 {
-	struct kfs_mnt *m = kfs_mnt_for(bd);
-	if (!m) { kprintf("kfs_alloc: no mnt for bd %p\n", bd); return 0; }
-
-	uint32_t total = bd->bd_nblocks;
-	if (total > BLK_SIZE * 8) total = BLK_SIZE * 8;	/* bitmap cap */
-
-	for (uint32_t start = KFS_ROOT_BLOCK + 1;
-	     start + count <= total; start++) {
-		unsigned ok = 1;
-		for (uint32_t i = 0; i < count; i++) {
-			if (kfs_bit_get(m, start + i)) { ok = 0; break; }
-		}
-		if (!ok) continue;
-
-		for (uint32_t i = 0; i < count; i++)
-			kfs_bit_set(m, start + i, 1);
-		kfs_bitmap_save(m);
-
-		unsigned char zero[BLK_SIZE];
-		for (size_t i = 0; i < BLK_SIZE; i++) zero[i] = 0;
-		for (uint32_t b = 0; b < count; b++)
-			if (bd_write_block(bd, start + b, zero) < 0) return 0;
-		return start;
-	}
-	kprintf("kfs_alloc: no contiguous %u-block run available\n",
-		(unsigned)count);
-	return 0;
-}
-
-static void kfs_free_blocks(struct block_device *bd,
-			    uint32_t start, uint32_t count)
-{
-	struct kfs_mnt *m = kfs_mnt_for(bd);
-	if (!m) return;
-	for (uint32_t i = 0; i < count; i++)
-		kfs_bit_set(m, start + i, 0);
-	kfs_bitmap_save(m);
-}
-
-/* Look up the dir_block to operate on for a directory inode.  The
- * inode's i_private points at a struct kfs_dir we set up at mount
- * (or kfs_dir_mkdir) time. */
-static struct kfs_dir *kfs_dir_of(struct inode *dir)
-{
-	return (struct kfs_dir *)dir->i_private;
-}
-
-/* Scan a dirent block for a free slot and reject duplicates.
- * Returns the slot index or -1.  Caller already loaded dir_blk. */
-static int kfs_dir_find_slot(struct kfs_dirent *dir_blk, const char *name)
-{
-	int slot = -1;
-	size_t nlen = 0;
-	while (name[nlen]) nlen++;
-	if (nlen >= KFS_NAME_MAX) return -1;
-	for (unsigned i = 0; i < KFS_DIRENTS; i++) {
-		if (dir_blk[i].name[0] == '\0') {
-			if (slot < 0) slot = (int)i;
-			continue;
-		}
-		size_t k;
-		for (k = 0; k < KFS_NAME_MAX && dir_blk[i].name[k] == name[k]; k++)
-			if (name[k] == '\0') break;
-		if (k < KFS_NAME_MAX && dir_blk[i].name[k] == name[k])
-			return -1;	/* duplicate */
-	}
-	return slot;
-}
-
-static char *kfs_dup_name(const char *name)
-{
-	char *nm = kmalloc(KFS_NAME_MAX);
-	if (!nm) return NULL;
-	size_t i = 0;
-	for (; i < KFS_NAME_MAX - 1 && name[i]; i++) nm[i] = name[i];
-	nm[i] = '\0';
-	return nm;
-}
-
-static int kfs_dir_creat(struct inode *dir, const char *name)
-{
-	struct kfs_dir *d = kfs_dir_of(dir);
-	if (!d) return -1;
-	struct block_device *bd = d->bd;
-
-	struct kfs_dirent dir_blk[KFS_DIRENTS_ALLOC];
-	if (bd_read_block(bd, d->dir_block, dir_blk) < 0) return -1;
-
-	int slot = kfs_dir_find_slot(dir_blk, name);
-	if (slot < 0) { kprintf("kfs_creat: full or dup\n"); return -1; }
-
-	uint32_t start = kfs_alloc_block_zero(bd, KFS_BLOCKS_PER_FILE);
-	if (!start) return -1;
-
-	for (size_t i = 0; i < KFS_NAME_MAX; i++) dir_blk[slot].name[i] = 0;
-	for (size_t i = 0; name[i] && i < KFS_NAME_MAX - 1; i++)
-		dir_blk[slot].name[i] = name[i];
-	dir_blk[slot].start_block = start;	/* dir bit clear = file */
-	dir_blk[slot].size_bytes  = 0;
-	if (bd_write_block(bd, d->dir_block, dir_blk) < 0) return -1;
-
-	struct kfs_file *kf = kmalloc(sizeof(*kf));
-	char *nm = kfs_dup_name(name);
-	if (!kf || !nm) return -1;
-	kf->bd           = bd;
-	kf->start_block  = start;
-	kf->size_bytes   = 0;
-	kf->alloc_blocks = KFS_BLOCKS_PER_FILE;
-	kf->dir_block    = d->dir_block;
-	kf->dirent_idx   = (uint8_t)slot;
-	vfs_mknod_regfile(d->dentry, nm, &regfile_fops, kf);
-
-	kprintf("kfs_creat: '%s' in dir_block=%u slot=%d blocks=%u..%u\n",
-		name, d->dir_block, slot, start,
-		start + KFS_BLOCKS_PER_FILE - 1);
-	return 0;
-}
-
-static int kfs_dir_mkdir(struct inode *dir, const char *name)
-{
-	struct kfs_dir *d = kfs_dir_of(dir);
-	if (!d) return -1;
-	struct block_device *bd = d->bd;
-
-	struct kfs_dirent dir_blk[KFS_DIRENTS_ALLOC];
-	if (bd_read_block(bd, d->dir_block, dir_blk) < 0) return -1;
-
-	int slot = kfs_dir_find_slot(dir_blk, name);
-	if (slot < 0) { kprintf("kfs_mkdir: full or dup\n"); return -1; }
-
-	uint32_t subblk = kfs_alloc_block_zero(bd, 1);
-	if (!subblk) return -1;
-
-	for (size_t i = 0; i < KFS_NAME_MAX; i++) dir_blk[slot].name[i] = 0;
-	for (size_t i = 0; name[i] && i < KFS_NAME_MAX - 1; i++)
-		dir_blk[slot].name[i] = name[i];
-	dir_blk[slot].start_block = subblk | KFS_DE_DIR_BIT;
-	dir_blk[slot].size_bytes  = 0;
-	if (bd_write_block(bd, d->dir_block, dir_blk) < 0) return -1;
-
-	/* Hook into VFS: a new directory dentry whose i_fops route
-	 * subsequent creat/mkdir back here and whose i_private knows
-	 * the new dirent block. */
-	char *nm = kfs_dup_name(name);
-	struct kfs_dir *sub = kmalloc(sizeof(*sub));
-	if (!nm || !sub) return -1;
-	struct dentry *sub_dentry = vfs_mkdir(d->dentry, nm);
-	if (!sub_dentry) return -1;
-	sub->bd        = bd;
-	sub->dir_block = subblk;
-	sub->dentry    = sub_dentry;
-	sub_dentry->d_inode->i_fops    = &kfs_dir_fops;
-	sub_dentry->d_inode->i_private = sub;
-
-	kprintf("kfs_mkdir: '%s' dirent_block=%u under dir_block=%u slot=%d\n",
-		name, subblk, d->dir_block, slot);
-	return 0;
-}
-
-/* Scan a directory block for an entry matching `name`.  Returns the
- * slot index or -1.  Compares up to the first NUL on either side. */
-static int kfs_dir_find_named(const struct kfs_dirent *dir_blk,
-			      const char *name)
-{
-	for (unsigned i = 0; i < KFS_DIRENTS; i++) {
-		if (dir_blk[i].name[0] == '\0')
-			continue;
-		size_t k = 0;
-		while (k < KFS_NAME_MAX
-		       && dir_blk[i].name[k] == name[k]
-		       && name[k]
-		       && dir_blk[i].name[k])
-			k++;
-		if (k < KFS_NAME_MAX
-		    && dir_blk[i].name[k] == '\0'
-		    && name[k] == '\0')
-			return (int)i;
-	}
-	return -1;
-}
-
-static int kfs_dir_unlink(struct inode *dir, const char *name)
-{
-	struct kfs_dir *d = kfs_dir_of(dir);
-	if (!d) return -1;
-	struct block_device *bd = d->bd;
-
-	struct kfs_dirent dir_blk[KFS_DIRENTS_ALLOC];
-	if (bd_read_block(bd, d->dir_block, dir_blk) < 0) return -1;
-	int slot = kfs_dir_find_named(dir_blk, name);
-	if (slot < 0) {
-		kprintf("kfs_unlink: '%s' not found in dir_block=%u\n",
-			name, d->dir_block);
+	if (bd->bd_nblocks < 2 * V2_END + 64) {
+		kprintf("kfs: %s is too small for the new format\n", bd->bd_name);
 		return -1;
 	}
-	if (kfs_de_isdir(&dir_blk[slot])) {
-		kprintf("kfs_unlink: '%s' is not a regular file\n", name);
-		return -1;
+	struct kfs_node *root = format(bd, V2_END), *todo = root, *last = root;
+	uint8_t *page = pmm_alloc(), *seen = pmm_alloc();
+	unsigned files = 0, bad = !root || !page || !seen;
+	if (!bad) {
+		kmemset(seen, 0, PAGE_SIZE);
+		root->v2_block = V2_ROOT;
 	}
-	/* Reclaim the file's data blocks via the bitmap, then clear the
-	 * dirent (name[0]=0 marks empty). */
-	uint32_t reclaim_start = kfs_de_start(&dir_blk[slot]);
-	for (size_t i = 0; i < KFS_NAME_MAX; i++) dir_blk[slot].name[i] = 0;
-	dir_blk[slot].start_block = 0;
-	dir_blk[slot].size_bytes  = 0;
-	if (bd_write_block(bd, d->dir_block, dir_blk) < 0) return -1;
-	if (reclaim_start) kfs_free_blocks(bd, reclaim_start, KFS_BLOCKS_PER_FILE);
-
-	kprintf("kfs_unlink: '%s' from dir_block=%u slot=%d (freed blocks %u..%u)\n",
-		name, d->dir_block, slot, reclaim_start,
-		reclaim_start + KFS_BLOCKS_PER_FILE - 1);
-	return 0;
-}
-
-static int kfs_dir_rmdir(struct inode *dir, const char *name)
-{
-	struct kfs_dir *d = kfs_dir_of(dir);
-	if (!d) return -1;
-	struct block_device *bd = d->bd;
-
-	struct kfs_dirent dir_blk[KFS_DIRENTS_ALLOC];
-	if (bd_read_block(bd, d->dir_block, dir_blk) < 0) return -1;
-	int slot = kfs_dir_find_named(dir_blk, name);
-	if (slot < 0) {
-		kprintf("kfs_rmdir: '%s' not found\n", name);
-		return -1;
-	}
-	if (!kfs_de_isdir(&dir_blk[slot])) {
-		kprintf("kfs_rmdir: '%s' is not a directory\n", name);
-		return -1;
-	}
-	/* Refuse to remove a non-empty dir. */
-	struct kfs_dirent sub[KFS_DIRENTS_ALLOC];
-	uint32_t sub_block = kfs_de_start(&dir_blk[slot]);
-	if (bd_read_block(bd, sub_block, sub) < 0) return -1;
-	for (unsigned i = 0; i < KFS_DIRENTS; i++) {
-		if (sub[i].name[0] != '\0') {
-			kprintf("kfs_rmdir: '%s' is not empty\n", name);
-			return -1;
-		}
-	}
-
-	for (size_t i = 0; i < KFS_NAME_MAX; i++) dir_blk[slot].name[i] = 0;
-	dir_blk[slot].start_block = 0;
-	dir_blk[slot].size_bytes  = 0;
-	if (bd_write_block(bd, d->dir_block, dir_blk) < 0) return -1;
-	kfs_free_blocks(bd, sub_block, 1);
-
-	kprintf("kfs_rmdir: '%s' from dir_block=%u slot=%d (freed block %u)\n",
-		name, d->dir_block, slot, sub_block);
-	return 0;
-}
-
-/* Same as regfile_inactive but for the kfs_dir handle that
- * directory inodes hang off of.  Triggered by rmdir + the last
- * close of any open fd referring to this dir. */
-static void kfs_dir_inactive(struct inode *ino)
-{
-	kfree(ino->i_private);
-	ino->i_private = NULL;
-}
-
-static struct file_ops kfs_dir_fops = {
-	.creat    = kfs_dir_creat,
-	.mkdir    = kfs_dir_mkdir,
-	.unlink   = kfs_dir_unlink,
-	.rmdir    = kfs_dir_rmdir,
-	.inactive = kfs_dir_inactive,
-};
-
-/* ---- mkimage: build a fresh fs in `bd` from the caller's payload table --- */
-
-void kfs_mkimage(struct block_device *bd,
-		 const struct kfs_payload *payloads, unsigned n_payloads)
-{
-	/* Allocate or reuse a kfs_mnt slot for this bd so the bitmap we
-	 * compute here is the same slot kfs_mount will reload from disk
-	 * later.  Idempotent: mkimage-then-mount on the same bd hits the
-	 * same slot. */
-	struct kfs_mnt *m = kfs_mnt_for(bd);
-	if (!m) m = kfs_mnt_alloc(bd);
-	if (!m) {
-		kprintf("kfs_mkimage: MAX_KFS_MOUNTS exceeded\n");
-		return;
-	}
-	kmemset(m->bitmap, 0, BLK_SIZE);
-	/* Reserve super, bitmap, root dir. */
-	kfs_bit_set(m, KFS_SUPER_BLOCK,  1);
-	kfs_bit_set(m, KFS_BITMAP_BLOCK, 1);
-	kfs_bit_set(m, KFS_ROOT_BLOCK,   1);
-
-	struct kfs_super sb;
-	kmemset(&sb, 0, sizeof(sb));
-	sb.magic     = KFS_MAGIC;
-	sb.num_files = n_payloads;
-	bd_write_block(bd, KFS_SUPER_BLOCK, &sb);
-
-	struct kfs_dirent dir[KFS_DIRENTS_ALLOC];
-	kmemset(dir, 0, sizeof(dir));
-
-	/*
-	 * Each file gets a fixed KFS_BLOCKS_PER_FILE-block slot so it
-	 * can be overwritten or extended in place up to that size, with
-	 * no indirect-block management needed.  Unused trailing blocks
-	 * are zeroed so they read as zeros if the file later grows into
-	 * them.
-	 */
-	uint32_t cur_block = KFS_ROOT_BLOCK + 1;
-	for (unsigned i = 0; i < n_payloads && i < KFS_DIRENTS; i++) {
-		const struct kfs_payload *p = &payloads[i];
-		if (p->size > KFS_BLOCKS_PER_FILE * BLK_SIZE) {
-			kprintf("kfs: '%s' is too big (%u bytes) and left out\n",
-				p->name, (unsigned)p->size);
-			continue;
-		}
-		size_t nlen = 0;
-		while (p->name[nlen] && nlen < KFS_NAME_MAX - 1) {
-			dir[i].name[nlen] = p->name[nlen];
-			nlen++;
-		}
-		dir[i].name[nlen]    = '\0';
-		dir[i].start_block   = cur_block;	/* dir bit clear */
-		dir[i].size_bytes    = p->size;
-
-		const unsigned char *src = (const unsigned char *)p->data;
-		uint32_t             rem = p->size;
-		for (uint32_t b = 0; b < KFS_BLOCKS_PER_FILE; b++) {
-			unsigned char buf[BLK_SIZE];
-			kmemset(buf, 0, sizeof(buf));
-			if (rem > 0) {
-				size_t n = (rem < BLK_SIZE) ? rem : BLK_SIZE;
-				kmemcpy(buf, src, n);
-				src += n;
-				rem -= n;
+	while (todo) {
+		struct kfs_node *dir = todo;
+		struct v2_dirent e[V2_DIRENTS + 1];	/* the whole block */
+		bad = bad || v2_read(dir->m, dir->v2_block, e) < 0;
+		for (int i = 0; !bad && i < V2_DIRENTS; i++) {
+			if (!e[i].name[0]) continue;
+			if (!v2_name_ok(e[i].name)) { bad = 1; break; }
+			files++;
+			if (!(e[i].start & V2_DIR)) {
+				bad = v2_file(dir, &e[i], page) < 0;
+				continue;
 			}
-			bd_write_block(bd, cur_block + b, buf);
-			kfs_bit_set(m, cur_block + b, 1);
+			uint32_t block = e[i].start & ~V2_DIR;
+			struct kfs_node *sub = NULL;
+			if (block > V2_ROOT && block < V2_BLOCKS && !bit(&seen, block))
+				sub = node_new(dir->m, KFS_DIR);
+			if (!sub) { bad = 1; break; }
+			put_bit(&seen, block, 1);
+			sub->v2_block = block;
+			last = last->next = sub;
+			bad = dir_add(dir, e[i].name, sub->ino) < 0;
 		}
-		cur_block += KFS_BLOCKS_PER_FILE;
+		todo = dir->next;
+		if (dir != root) kfree(dir);
 	}
-	bd_write_block(bd, KFS_ROOT_BLOCK, dir);
-
-	/* Flush the bitmap. */
-	bd_write_block(bd, KFS_BITMAP_BLOCK, m->bitmap);
-
-	kprintf("kfs: mkimage wrote %u files (blocks used: 0..%u)\n",
-		n_payloads, (unsigned)(cur_block - 1));
+	if (!bad) bad = write_super(root->m) < 0;
+	if (root) {
+		mnt_free(root->m);
+		kfree(root);
+	}
+	if (page) pmm_free(page);
+	if (seen) pmm_free(seen);
+	kprintf(bad ? "kfs: the old files on %s cannot be converted\n"
+	            : "kfs: %s has the new format now, with all its files (%u)\n",
+	        bd->bd_name, files);
+	return bad ? -1 : 0;
 }
 
-/* ---- mount: pull metadata off the device, attach to the VFS -------- */
+/* ---- mounting ------------------------------------------------------ */
 
-/* Recursively walk a dir block and populate the VFS subtree rooted
- * at vfs_parent.  Subdirectories get their own dir block + kfs_dir
- * metadata so creat/mkdir on them lands in the right place. */
-static void kfs_mount_dir(struct block_device *bd,
-			  uint32_t dir_block,
-			  struct dentry *vfs_parent)
+static int dirent_ok(const struct kfs_dirent *e, uint32_t inodes)
 {
-	struct kfs_dirent dir[KFS_DIRENTS_ALLOC];
-	if (bd_read_block(bd, dir_block, dir) < 0)
-		return;
+	int n = 0;
+	while (n < KFS_NAME_MAX && e->name[n] && e->name[n] != '/') n++;
+	return e->ino < inodes && n && n < KFS_NAME_MAX && !e->name[n];
+}
 
-	for (unsigned i = 0; i < KFS_DIRENTS; i++) {
-		if (dir[i].name[0] == '\0')
-			continue;
+/* Does this inode make sense?  Claims its blocks, but not those behind its end. */
+static int inode_ok(struct kfs_mnt *m, const struct kfs_inode *d)
+{
+	uint64_t need = d->size / BLK_SIZE + (d->size % BLK_SIZE != 0);
+	if (d->type != KFS_FILE && d->type != KFS_DIR) return 0;
+	if (d->type == KFS_DIR && d->size % BLK_SIZE) return 0;
+	for (int e = 0; e < KFS_EXTENTS && need; e++) {
+		uint32_t k = d->extent[e].count;
+		if (!k) return 0;
+		if (k > need) k = (uint32_t)need;
+		if (claim(m, d->extent[e].start, k) < 0) return 0;
+		need -= k;
+	}
+	return !need;
+}
 
-		char *nm = kfs_dup_name(dir[i].name);
-		if (!nm) continue;
-
-		if (kfs_de_isdir(&dir[i])) {
-			struct kfs_dir *sub = kmalloc(sizeof(*sub));
-			if (!sub) { kfree(nm); continue; }
-			struct dentry *sd = vfs_mkdir(vfs_parent, nm);
-			if (!sd) { kfree(nm); kfree(sub); continue; }
-			sub->bd        = bd;
-			sub->dir_block = kfs_de_start(&dir[i]);
-			sub->dentry    = sd;
-			sd->d_inode->i_fops    = &kfs_dir_fops;
-			sd->d_inode->i_private = sub;
-			kfs_mount_dir(bd, kfs_de_start(&dir[i]), sd);
-		} else {
-			struct kfs_file *kf = kmalloc(sizeof(*kf));
-			if (!kf) { kfree(nm); continue; }
-			kf->bd           = bd;
-			kf->start_block  = kfs_de_start(&dir[i]);
-			kf->size_bytes   = dir[i].size_bytes;
-			kf->alloc_blocks = KFS_BLOCKS_PER_FILE;
-			kf->dir_block    = dir_block;
-			kf->dirent_idx   = (uint8_t)i;
-			vfs_mknod_regfile(vfs_parent, nm,
-					  &regfile_fops, kf);
+/* Follow everything from the top directory.  Only reads the disk.  Sets a bit in `seen` for each
+ * inode that a name leads to, and fills the bitmap in memory. */
+static int kfs_check(struct kfs_mnt *m, uint8_t *seen, uint8_t *done)
+{
+	uint32_t inodes = m->sb.inode_blocks * (uint32_t)KFS_INODES_PER_BLOCK;
+	put_bit(&seen, KFS_ROOT_INO, 1);
+	for (int more = 1; more; ) {
+		more = 0;
+		for (uint32_t ino = KFS_ROOT_INO; ino < inodes; ino++) {
+			struct kfs_inode d;
+			if (!bit(&seen, ino) || bit(&done, ino)) continue;
+			put_bit(&done, ino, 1);
+			more = 1;
+			if (inode_read(m, ino, &d) < 0) return -1;
+			if (d.type == KFS_FREE && ino != KFS_ROOT_INO) continue;
+			if (!inode_ok(m, &d) || (ino == KFS_ROOT_INO && d.type != KFS_DIR)) return -1;
+			if (d.type != KFS_DIR) continue;
+			for (uint32_t i = 0; i < blocks_for(d.size); i++) {
+				struct buf *bp = get(m, block_at(&d, i));
+				if (!bp) return -1;
+				const struct kfs_dirent *e = bp->b_data;
+				int ok = 1;
+				for (unsigned k = 0; ok && k < KFS_DIRENTS_PER_BLOCK; k++) {
+					if (!e[k].ino) continue;
+					ok = dirent_ok(&e[k], inodes) && !bit(&seen, e[k].ino);
+					if (ok) put_bit(&seen, e[k].ino, 1);
+				}
+				brelse(bp);
+				if (!ok) return -1;
+			}
 		}
 	}
+	return 0;
+}
+
+/* Take back what a change that was interrupted has left: inodes without a name, and
+ * blocks behind the end of a file. */
+static int kfs_repair(struct kfs_mnt *m, uint8_t *seen)
+{
+	int fixed = 0;
+	for (uint32_t b = 0; b < m->sb.inode_blocks; b++) {
+		struct buf *bp = get(m, m->sb.inode_start + b);
+		if (!bp) return -1;
+		struct kfs_inode *d = bp->b_data;
+		int dirty = 0;
+		for (unsigned i = 0; i < KFS_INODES_PER_BLOCK; i++, d++) {
+			uint32_t ino = b * (uint32_t)KFS_INODES_PER_BLOCK + i;
+			if (d->type == KFS_FREE) continue;
+			if (!bit(&seen, ino)) {
+				kmemset(d, 0, sizeof(*d));
+				dirty++;
+				continue;
+			}
+			uint32_t keep = blocks_for(d->size);
+			if (blocks_of(d) == keep) continue;
+			for (int e = 0; e < KFS_EXTENTS; e++) {
+				if (d->extent[e].count > keep) d->extent[e].count = keep;
+				keep -= d->extent[e].count;
+				if (!d->extent[e].count) d->extent[e].start = 0;
+			}
+			dirty++;
+		}
+		fixed += dirty;
+		if (!dirty) brelse(bp);
+		else if (bwrite(bp) < 0) return -1;
+	}
+	int maps = bitmap_sync(m);
+	if (maps < 0) return -1;
+	if (fixed || maps)
+		kprintf("kfs: took back the space of changes that were interrupted\n");
+	return 0;
+}
+
+/* Make the tree of names, directory by directory. */
+static void show_all(struct kfs_node *root)
+{
+	struct kfs_node *last = root;
+	for (struct kfs_node *dir = root; dir; dir = dir->next)
+		for (uint32_t i = 0; i < blocks_for(dir->d.size); i++)
+			for (unsigned k = 0; k < KFS_DIRENTS_PER_BLOCK; k++) {
+				struct buf *bp = get(dir->m, block_at(&dir->d, i));
+				if (!bp) break;
+				struct kfs_dirent e = ((struct kfs_dirent *)bp->b_data)[k];
+				brelse(bp);
+				if (!e.ino) continue;
+				struct kfs_node *n = kmalloc(sizeof(*n));
+				if (!n) return;
+				kmemset(n, 0, sizeof(*n));
+				n->m   = dir->m;
+				n->ino = e.ino;
+				int read = inode_read(n->m, n->ino, &n->d);
+				if (read == 0 && n->d.type == KFS_FREE)
+					dir_drop(dir, e.name);	/* its inode never reached the disk */
+				else if (read == 0 && show(dir, e.name, n) == 0) {
+					if (n->d.type == KFS_DIR) last = last->next = n;
+					continue;
+				}
+				kfree(n);
+			}
+}
+
+static int super_ok(const struct kfs_super *sb, const struct block_device *bd)
+{
+	return sb->nblocks && sb->nblocks <= bd->bd_nblocks
+	    && sb->nblocks <= KFS_BITMAP_MAX * BITS
+	    && sb->bitmap_blocks == (sb->nblocks + BITS - 1) / BITS
+	    && sb->inode_blocks
+	    && sb->inode_blocks <= KFS_INODES_MAX / KFS_INODES_PER_BLOCK;
 }
 
 int kfs_mount(struct block_device *bd, struct dentry *mountpoint)
 {
-	struct kfs_super sb;
-	if (bd_read_block(bd, KFS_SUPER_BLOCK, &sb) < 0) {
-		kprintf("kfs_mount: superblock read failed\n");
-		return -1;
+	struct kfs_super sb = { 0 };
+	for (int i = 0; i < 2; i++) {
+		struct buf *bp = bread(bd->bd_dev, 0);
+		if (!bp) return -1;
+		kmemcpy(&sb, bp->b_data, sizeof(sb));
+		brelse(bp);
+		if (sb.magic != KFS_MAGIC_V2) break;
+		if (kfs_convert(bd) < 0) return -1;
 	}
-	if (sb.magic != KFS_MAGIC) {
-		kprintf("kfs_mount: bad magic 0x%lx (want 0x%lx)\n",
-			(unsigned long)sb.magic, (unsigned long)KFS_MAGIC);
+	if (sb.magic != KFS_MAGIC) return -1;
+	if (!super_ok(&sb, bd)) {
+		kprintf("kfs: the superblock of %s makes no sense\n", bd->bd_name);
 		return -1;
 	}
 
-	struct kfs_mnt *m = kfs_mnt_for(bd);
-	if (!m) m = kfs_mnt_alloc(bd);
-	if (!m) {
-		kprintf("kfs_mount: MAX_KFS_MOUNTS exceeded\n");
-		return -1;
+	struct kfs_mnt *m = mnt_new(bd, &sb);
+	uint8_t *seen = pmm_alloc(), *done = pmm_alloc();
+	struct kfs_node *root = kmalloc(sizeof(*root));
+	int ok = m && seen && done && root;
+	if (ok) {
+		kmemset(seen, 0, PAGE_SIZE);
+		kmemset(done, 0, PAGE_SIZE);
+		ok = claim_tables(m) == 0 && kfs_check(m, seen, done) == 0;
+		if (!ok) kprintf("kfs: the filesystem on %s is damaged\n", bd->bd_name);
 	}
-	if (bd_read_block(bd, KFS_BITMAP_BLOCK, m->bitmap) < 0) {
-		kprintf("kfs_mount: bitmap read failed\n");
+	ok = ok && kfs_repair(m, seen) == 0;
+	if (ok) {
+		kmemset(root, 0, sizeof(*root));
+		root->m      = m;
+		root->ino    = KFS_ROOT_INO;
+		root->dentry = mountpoint;
+		ok = inode_read(m, KFS_ROOT_INO, &root->d) == 0;
+	}
+	if (seen) pmm_free(seen);
+	if (done) pmm_free(done);
+	if (!ok) {
+		if (m)    mnt_free(m);
+		if (root) kfree(root);
 		return -1;
 	}
 	m->mountpoint = mountpoint;
-
-	/* Publish creat/mkdir on the mountpoint's inode and stash a
-	 * kfs_dir so kfs_dir_creat / kfs_dir_mkdir know which dir
-	 * block to operate on. */
-	struct kfs_dir *root = kmalloc(sizeof(*root));
-	if (!root) return -1;
-	root->bd        = bd;
-	root->dir_block = KFS_ROOT_BLOCK;
-	root->dentry    = mountpoint;
 	mountpoint->d_inode->i_fops    = &kfs_dir_fops;
 	mountpoint->d_inode->i_private = root;
-
-	kfs_mount_dir(bd, KFS_ROOT_BLOCK, mountpoint);
-
-	kprintf("kfs: mounted '%s' at mountpoint '%s'\n",
-		bd->bd_name, mountpoint->d_name);
+	show_all(root);
 	return 0;
 }
 
-/* Walk the static mount table; cheap (N <= MAX_KFS_MOUNTS).  Used
- * by /proc/mounts. */
-int kfs_space(struct block_device *bd, uint32_t *total, uint32_t *unused)
+int kfs_space(struct block_device *bd, uint64_t *total, uint64_t *unused)
 {
-	struct kfs_mnt *m = kfs_mnt_for(bd);
-	if (!m) return -1;
-	*total  = bd->bd_nblocks < BLK_SIZE * 8 ? bd->bd_nblocks : BLK_SIZE * 8;
-	*unused = 0;
-	for (uint32_t i = 0; i < *total; i++) *unused += !kfs_bit_get(m, i);
-	return 0;
+	for (int i = 0; i < MAX_KFS_MOUNTS; i++) {
+		if (kfs_mnts[i].bd != bd || !kfs_mnts[i].mountpoint) continue;
+		*total  = (uint64_t)kfs_mnts[i].sb.nblocks * (BLK_SIZE / 1024);
+		*unused = (uint64_t)kfs_mnts[i].nfree * (BLK_SIZE / 1024);
+		return 0;
+	}
+	return -1;
 }
 
-int kfs_for_each_mount(int (*cb)(struct block_device *,
-				 struct dentry *, void *),
-		       void *arg)
+int kfs_for_each_mount(int (*cb)(struct block_device *, struct dentry *, void *), void *arg)
 {
-	for (unsigned i = 0; i < MAX_KFS_MOUNTS; i++) {
-		if (!kfs_mnts[i].bd) continue;
+	for (int i = 0; i < MAX_KFS_MOUNTS; i++) {
+		if (!kfs_mnts[i].mountpoint) continue;
 		int r = cb(kfs_mnts[i].bd, kfs_mnts[i].mountpoint, arg);
 		if (r) return r;
 	}

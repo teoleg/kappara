@@ -4,8 +4,8 @@
  *
  * Two in-RAM disks behind a single bdevsw[BDEV_MAJ_RAMDISK] entry:
  *
- *   minor 0  ramdisk0 (2048 * 512 = 1 MiB)   <- backs /usr/bin
- *   minor 1  ramdisk1 (1024 * 512 = 512 KiB) <- backs /home (when no usable disk)
+ *   minor 0  ramdisk0 (512 KB)  <- backs /usr/bin
+ *   minor 1  ramdisk1 (512 KB)  <- backs /home (when no usable disk)
  *
  * Both are SVR4-style: the only entry the rest of the kernel can
  * reach is d_strategy(minor, struct buf *), which fulfils the I/O
@@ -28,11 +28,9 @@
 #include "kappara/core/printk.h"
 #include "kappara/core/string.h"
 
-/* RAMDISK0_BLOCKS = 2048 blocks * 512 B = 1 MiB.  Sized so the
- * cmd ELF programs all fit; KFS_BLOCKS_PER_FILE = 64 means the
- * ceiling is (RAMDISK0_BLOCKS - 3) / 64 files. */
-#define RAMDISK0_BLOCKS	2048
-#define RAMDISK1_BLOCKS	1024	/* /home when no usable disk -- 512 KiB */
+/* The programs in /usr/bin take about half of the first. */
+#define RAMDISK0_BLOCKS	128
+#define RAMDISK1_BLOCKS	128	/* /home when no usable disk */
 
 #define RAMDISK_MINOR_USRBIN	0
 #define RAMDISK_MINOR_HOME	1
@@ -40,7 +38,7 @@
 static unsigned char ramdisk0_storage[RAMDISK0_BLOCKS * BLK_SIZE];
 static unsigned char ramdisk1_storage[RAMDISK1_BLOCKS * BLK_SIZE];
 
-/* d_strategy: pick the storage by minor, copy one sector, biodone.
+/* d_strategy: pick the storage by minor, copy one block, biodone.
  * Sync inline -- the SVR4 contract is "complete via biodone before
  * returning OR async via an iodone IRQ"; for an in-memory disk the
  * sync path is the obvious one. */

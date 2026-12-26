@@ -57,7 +57,7 @@
 #define SHARED		0.10f	/* what sharing all words adds */
 #define LEAD		0.10f	/* a sentence this much closer than the first leads */
 #define NUMBER		0.20f	/* and one with a number, when asked for one */
-#define TAUGHT_MAX	50	/* a kfs file holds 32 KB */
+#define TAUGHT_MAX	50	/* all of them are searched for each question */
 
 struct taught {
 	char   question[80];

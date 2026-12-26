@@ -1,7 +1,7 @@
 plans - what kappara does not do yet
 
-Decided but not built yet: files bigger than 32 KB, with a new disk format. The other ideas here are no promise.
-Linux programs that need Linux's own libraries do not run yet.
+Linux programs that need Linux's own libraries do not run on kappara yet. Nothing on this page is a
+promise.
 
 kappara ran on Amazon's servers (AWS Graviton) and on a Raspberry Pi 3 before. Both are parked: the current
 version is made for the phone and QEMU, and is not tested there.

@@ -1047,11 +1047,11 @@ static int mount_row(struct block_device *bd, struct dentry *mp, void *arg)
 	pb_str(b, "  on  ");
 	pb_dentry_path(b, mp);
 	pb_str(b, "  type kfs  ");
-	uint32_t total, unused;
+	uint64_t total, unused;
 	if (kfs_space(bd, &total, &unused) == 0) {
-		pb_pad_dec(b, total / 2, 0);
+		pb_pad_dec(b, total, 0);
 		pb_str(b, " KB, ");
-		pb_pad_dec(b, unused / 2, 0);
+		pb_pad_dec(b, unused, 0);
 		pb_str(b, " KB free");
 	}
 	pb_putc(b, '\n');

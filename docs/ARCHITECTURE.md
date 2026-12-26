@@ -324,8 +324,7 @@ Where the programs come from:
 | `/lib`, `/etc` | blobs | shared libraries; `motd` and `readme` |
 
 A blob is a read-only file served straight from the kernel image through
-`blob_fops`, without a copy.  It is the way around kfs's limits of 32 KB per
-file and 26 names per directory.  The exec loader doesn't care which kind it
+`blob_fops`, without a copy, so it takes no room in the ramdisk of `/usr/bin`.  The exec loader doesn't care which kind it
 is reading: `read_file_kernel` goes through `f_ops->read`, which ends in
 `blob_read` or in kfs's `regfile_read`.
 
@@ -824,33 +823,42 @@ Majors:
 - `BDEV_MAJ_NVME` (4) -- nvme minors 0 (whole disk), 1 (`/home`, from 32 MB on)
 - `BDEV_MAJ_VIOBLK` (5) -- vioblk minor 0 (`/home` in the iPhone bundle)
 
-`uts/virt/virtio_blk.c` does one 512-byte request at a time and waits for it.  It
+`uts/virt/virtio_blk.c` does one request of 4 KB at a time and waits for it.  It
 turns down the device's write cache, so a write is on the disk when `bwrite`
-returns: iOS can end the app at any moment.  A virtio disk is formatted only when its
-first 64 KB are zeros.  One that holds something else is left alone, and `/home` is
-then in memory.  An NVMe disk is still formatted when mounting fails
-(ADR-0003, proposed, would change that).
+returns: iOS can end the app at any moment.
 
 ## kfs
 
-Simple disk layout:
+Version 3, decided in [ADR-0003](adr/0003-kfs-v3-extents-and-4k-blocks.md).  In blocks of 4 KB:
 
 ```
-block 0   superblock (magic, num_files)
-block 1   free-block bitmap
-block 2   root dirent table
-block 3+  data, subdir dirent tables
+block 0    superblock: number of blocks, where the other parts are
+           bitmap: one bit per block, one block of it for 128 MB of disk
+           inode table: 128 bytes per file or directory
+           data
 ```
 
-Each file gets `KFS_BLOCKS_PER_FILE` contiguous blocks pre-allocated
-(64 blocks = 32 KB, which is also the largest a file can be).  The bitmap
-supports alloc/free, so `rm` actually returns blocks to the pool
-(see commit `fb3f938`).
+An inode has the size and up to 12 extents, runs of blocks side by side.  A file that grows gets its
+next blocks behind the last ones if they are free.  It gets some more than it needs, so that two files
+written at the same time do not end up in many pieces, and the last `close` gives the rest back.  A
+directory is a file of 32-byte entries: inode number and name, up to 27 letters.
 
-Its other limits: one directory block holds 26 names of at most 10
-characters, and the bitmap is one block, so only the first 2 MB of a disk
-are used.  `docs/adr/0003-kfs-v3-extents-and-4k-blocks.md` proposes a format
-without these limits; it has not been accepted or built.
+Limits: 64 GB of a disk, one inode per 8 KB of disk and at most 32768, 12 extents per file.
+
+**Order of writing.**  Something is on the disk before anything points to it: data and bitmap, inode,
+directory entry.  When kappara stops in between, blocks may be marked that nobody has.  `kfs_repair`
+takes them back at the next mount.  A file that is removed while a program has it open keeps its blocks
+until the last close.
+
+**Mounting** follows everything from the top directory (`kfs_check`) and only reads.  A disk that
+contradicts itself, or holds something else, is refused and not changed; `/home` is then in memory, and the
+console says so.  Only a disk that starts with 64 KB of zeros is formatted.  `mkfs` writes those zeros.
+
+**A v2 disk** (512-byte blocks, 32 KB per file) is converted by `kfs_convert`: the new filesystem is
+built behind the 2 MB that v2 uses, and the superblock is written last.
+
+`tools/test-kfs.c` (`make check-kfs`) runs this same file on a PC: random changes against a list of what
+should be there, a disk that stops after every single write, conversion, and damaged disks.
 
 `kfs_mkimage` is data-driven: callers pass a `struct kfs_payload[]`
 of `{name, data, size}` tuples and mkimage lays them out at root

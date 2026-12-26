@@ -976,6 +976,8 @@ extern char echo_blob_start[];
 extern char echo_blob_end[];
 extern char uptime_blob_start[];
 extern char uptime_blob_end[];
+extern char mkfs_blob_start[];
+extern char mkfs_blob_end[];
 extern char dhcpagent_blob_start[];
 extern char dhcpagent_blob_end[];
 extern char nm_blob_start[];
@@ -1007,7 +1009,7 @@ extern char libc_so_blob_end[];
 extern char libdltest_blob_start[];
 extern char libdltest_blob_end[];
 
-/* tellme, its model and what it knows: too big for kfs files (32 KB). */
+/* tellme, its model and what it knows: not in kfs, so there is no second copy. */
 extern char tellme_blob_start[],  tellme_blob_end[];
 extern char modeld_blob_start[],  modeld_blob_end[];
 extern char minilm_start[],       minilm_end[];
@@ -1138,6 +1140,8 @@ void exec_space_init(void)
 		PAY("mount",      mount_blob_start,      mount_blob_end),
 		PAY("more",       more_blob_start,       more_blob_end),
 		PAY("dhcpagent",  dhcpagent_blob_start,  dhcpagent_blob_end),
+		PAY("mkfs",       mkfs_blob_start,       mkfs_blob_end),
+		PAY("test",       test_blob_start,       test_blob_end),
 	};
 #undef PAY
 	const unsigned n_usrbin = sizeof(usrbin_payloads) / sizeof(usrbin_payloads[0]);
@@ -1163,38 +1167,25 @@ void exec_space_init(void)
 	else
 		kprintf("exec: /usr/bin mounted from ramdisk (%u files)\n",
 		        n_usrbin);
-	/* More than the 32 KB that kfs can hold. */
-	static struct blob_priv test_priv;
-	test_priv.data = (const unsigned char *)test_blob_start;
-	test_priv.size = (size_t)(test_blob_end - test_blob_start);
-	vfs_mknod_regfile(usrbin, "test", &blob_fops, &test_priv);
-
 	/* /home: writable kfs separate from /usr/bin so an FTP STOR can't
 	 * overwrite a binary mid-exec.  On a disk when there is one, so that
 	 * files survive a restart: NVMe (docs/AWS.md stage F) or the virtio
 	 * disk of the iPhone bundle (docs/PHONE.md).  Otherwise in memory.
 	 *
-	 * A new disk has no filesystem yet, so mounting fails and it is
-	 * formatted.  The virtio disk only when it is blank: anything else may
-	 * be somebody's files, from another version of kfs for example. */
+	 * A new disk has no filesystem yet and is formatted, but only when it is
+	 * blank: anything else may be somebody's files (ADR-0003). */
 	struct block_device *home_bd  = nvme_get();
 	const char          *home_src = "nvme0n1 (persistent)";
-	int                  format   = 1;
-	if (!home_bd && (home_bd = virtio_blk_get())) {
+	if (!home_bd && (home_bd = virtio_blk_get()))
 		home_src = "vioblk0 (persistent)";
-		format   = virtio_blk_is_blank();
-	}
 	struct dentry *home = vfs_mkdir(vfs_root(), "home");
+	if (home_bd && kfs_is_blank(home_bd) && kfs_mkimage(home_bd, NULL, 0) == 0)
+		kprintf("exec: %s formatted\n", home_bd->bd_name);
 	int mounted = home_bd && kfs_mount(home_bd, home) == 0;
-	if (home_bd && !mounted && format) {
-		kfs_mkimage(home_bd, NULL, 0);
-		mounted = kfs_mount(home_bd, home) == 0;
-		if (mounted) kprintf("exec: %s formatted\n", home_bd->bd_name);
-	}
 	if (!mounted) {
 		if (home_bd)
 			kprintf("exec: cannot read the filesystem on %s, so /home is "
-				"in memory. The disk was not changed.\n",
+				"in memory. The disk was not changed. mkfs erases it.\n",
 				home_bd->bd_name);
 		home_bd  = ramdisk_home_get();
 		home_src = "ramdisk1 (volatile)";

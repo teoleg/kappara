@@ -71,6 +71,7 @@ A shallow clone cannot count commits and gives `0.0`; run
 | `make run`      | Boots `build/kernel.img` in QEMU `virt`, networking forwarded (FTP 2121, telnet 2323, FTP-PASV 30000-30007).  4 CPUs; `SMP=1` gives it one, for the tests too |
 | `make test`     | Full health check: smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-telnet + smoke-loss + smoke-tellme + smoke-disk + smoke-files + smoke-model + smoke-emu + `cmd/test all 22/22` |
 | `make smoke-ftp` | One smoke test alone; also `smoke-sdk`, `smoke-linux`, `smoke-linux-mmap`, `smoke-tcp`, `smoke-telnet`, `smoke-loss`, `smoke-tellme`, `smoke-disk`, `smoke-files`, `smoke-model`, `smoke-emu` |
+| `make check-kfs` | The filesystem alone, on the PC: random changes, a disk that stops after every write, conversion of old disks, damaged disks.  Part of `smoke-disk` |
 | `make run-emu`  | Boots `build/kernel.elf` in our own emulator, `build/emu` (`make emu`, `docs/APP.md`), with a network; with `-open` telnet and FTP into it work from this PC, on ports 2323 and 2121 of 127.0.0.1.  Ctrl-A x quits, Ctrl-A r restarts, Ctrl-A s shows what the app's dashboard asks for.  Needs clang |
 | `make smoke-emu` | Compares that emulator with QEMU, instruction by instruction (`tools/test-emulator.py`), then runs `test all` in it, with 1 and 4 CPUs, and tries disk and network |
 | `make smoke-net` | The network of that emulator (`ios/emu/net.c`) against Linux's TCP; part of `smoke-emu`.  Needs root or `sudo` without a password |
@@ -162,8 +163,8 @@ That's it — `-MMD -MP` picks up the header deps automatically.
    to `exec_space_init()` in `uts/os/user/user.c`.
 5. Update `docs/SHELL.md` (the /usr/bin table).
 
-`/usr/bin` holds at most 26 programs of up to 32 KB, and all 26 places are
-taken.  Further programs go in `/bin`, which has neither limit: follow
-`tellme` through the `Makefile`, `usrblobs.S` and `exec_space_init()`.  A new
-self-test needs no program of its own; add it to the registry in
+`/usr/bin` is a ramdisk of 512 KB (`RAMDISK0_BLOCKS` in `uts/os/fs/ramdisk.c`); the console says
+"no room for" a program that does not fit.  Big programs go in `/bin`, which reads
+them from the kernel file: follow `tellme` through the `Makefile`, `usrblobs.S` and
+`exec_space_init()`.  A new self-test needs no program of its own; add it to the registry in
 `cmd/test.c`.

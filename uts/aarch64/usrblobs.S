@@ -4,9 +4,8 @@
  * Each cmd/ ELF is incbin'd into a named .rodata section.
  * uts/os/user/user.c registers them in VFS at exec_space_init time.
  *
- * Going forward, prefer adding new selftests to cmd/test.c rather
- * than creating new top-level ELFs -- KFS_DIRENTS caps /usr/bin at
- * 26 files, and each new ELF burns kernel image space via incbin.
+ * Prefer adding new selftests to cmd/test.c rather than creating new
+ * programs: each one takes room in the kernel file and in memory.
  */
 
 	.section ".rodata.ps_blob","a",%progbits
@@ -242,6 +241,14 @@ libdltest_blob_end:
 more_blob_start:
 	.incbin "build/cmd/more.elf"
 more_blob_end:
+
+	.section ".rodata.mkfs_blob","a",%progbits
+	.balign 8
+	.global mkfs_blob_start
+	.global mkfs_blob_end
+mkfs_blob_start:
+	.incbin "build/cmd/mkfs.elf"
+mkfs_blob_end:
 
 	.section ".rodata.dhcpagent_blob","a",%progbits
 	.global dhcpagent_blob_start

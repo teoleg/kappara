@@ -57,8 +57,9 @@ iOS lets no app use a partition of the phone itself.  UTM can also share a folde
 Files app with a virtual machine.  kappara cannot use that yet: it needs PCI
 without UEFI, a virtio-9p driver and a filesystem on top.
 
-The disk may grow to 1 GB, but kfs uses the first 2 MB of it: about 60 files of up to 32 KB
-each, 26 in one directory.
+The disk may grow to 1 GB, and `/home` can use all of it.  `mount` shows how much is free.  A disk
+of an older version is converted at the first start, with all its files.  After that the older
+version cannot read it.
 
 ## Try it
 

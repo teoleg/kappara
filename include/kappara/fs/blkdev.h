@@ -25,9 +25,8 @@
  * buffer cache for a buf and either reads it (B_VALID set after
  * the strategy returns) or dirties it and bwrites.
  *
- * Sector size is fixed at 512 bytes -- the de facto block-device
- * granularity since the floppy era.  Real SDHCI/NVMe/USB are happy
- * to do 512 too, so we don't lose anything.
+ * A block is 4 KB: one page, one request to the disk (ADR-0003).  The
+ * disks count in sectors of 512 bytes; their drivers multiply.
  */
 
 #ifndef KAPPARA_BLKDEV_H
@@ -38,7 +37,9 @@
 
 #include "kappara/io/cdevsw.h"	/* dev_t / MAJOR / MINOR / MKDEV */
 
-#define BLK_SIZE	512
+#define BLK_SIZE	4096
+#define SECTOR_SIZE	512
+#define SECTORS_PER_BLK	(BLK_SIZE / SECTOR_SIZE)
 
 struct block_device {
 	const char *bd_name;	/* "ramdisk0", "nvme0n1", ... */

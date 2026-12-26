@@ -4,12 +4,15 @@ An ADR (architecture decision record) writes down one decision that is expensive
 undo, and why it was made. kappara has them in docs/adr on GitHub, one file each, and
 docs/ADR.md explains them.
 
-The decisions in force: floating point and SVE registers are saved only for threads that
+Decisions in force: floating point and SVE registers are saved only for threads that
 use them, the language model is loaded with the kernel file, only the first CPU core runs
-the kernel, the phone app has its own emulator and computes the model as a device, a wrong
+the kernel, and the phone app has its own emulator and computes the model as a device.
+
+Others in force are about safety: a wrong
 address in a system call gives an error and never stops the kernel, a signal also
-reaches a program that only computes, TCP answers every segment that carries data, and
-no command loses part of a file without saying so.
+reaches a program that only computes, TCP answers every segment that carries data, no
+command loses part of a file without saying so, and the disk format has files of any size and never
+erases a disk that it does not know.
 
 How it works
 

@@ -444,11 +444,9 @@ What landed in `uts/os/user/user.c::exec_space_init`:
 
 - If `nvme_get()` returns a block_device, use it for `/home`;
   otherwise fall back to `ramdisk_home_get()`.
-- First-boot logic: try `kfs_mount` straight away.  If it
-  reports bad magic (= raw / freshly created namespace),
-  `kfs_mkimage` it as an empty kfs, then mount.  On a
-  reboot with a populated disk the first mount succeeds
-  and no mkimage runs -- preserving everything.
+- An empty disk (64 KB of zeros at the start of the partition) is
+  formatted, a kfs disk is mounted, and an old one is converted.
+  Anything else is left alone (ADR-0003).
 
 Two bugs landed alongside, both regressed by stage F:
 

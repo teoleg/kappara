@@ -45,8 +45,8 @@ in one shell at a time.
 | `echo <path> <text>`       | Overwrite an existing file with `<text>`; make it with `touch` first.        |
 | `vc <n> <text>`            | Write `<text>` to `/dev/tty<n>` (one-digit minor) without doing the cwd-relative open the `echo` command does.  Lets you put bytes into an inactive virtual console's cell buffer; switch to that tty via `Ctrl-X <n>` to see them.  See ARCHITECTURE.md "Virtual consoles" for the bigger picture. |
 | `append <path> <text>`     | Append `<text>` + newline to an existing file.                        |
-| `touch <path>`             | Create an empty file under a kfs mount.                     |
-| `mkdir <path>`             | Create a directory under a kfs mount.                       |
+| `touch <path>`             | Create an empty file in `/home`.                           |
+| `mkdir <path>`             | Create a directory in `/home`.                             |
 | `rm <path> [...]`          | Remove regular files (kfs blocks reclaimed via the bitmap).  Standalone `/usr/bin/rm`. |
 | `rmdir <path>`             | Remove an empty directory.                                  |
 | `ked <path>`               | Tiny ed-like line editor.  See [KED.md](KED.md).             |
@@ -100,6 +100,7 @@ unrecognised command.  Source lives in `cmd/`.
 | `uptime`                | Print monotonic seconds since boot.  Output shape: `up 42s` / `up 5m 03s` / `up 1h 23m 45s`.  Exercises the `SYS_clock_gettime` syscall + `<time.h>` end-to-end. |
 | `more <file> [...]`     | Show files a screen at a time.  With `nc` press Enter after the key.                          |
 | `mount`                 | Show what is mounted (`/proc/mounts`).                  |
+| `mkfs <device>`         | Erase a disk, after asking, so that the next start formats it for `/home`.  Refuses a disk that is in use. |
 | `nm <elf>`              | Dump dynamic symbols of an ELF, one per line: `value type name`.  T=text, D=data, U=undefined.  Covers `.dynsym` (stripped libraries hide `.symtab`). |
 | `ldd <elf>`             | List `DT_NEEDED` entries of an ELF -- typically just `libc.so`. |
 | `objdump [-h\|-p\|-x] <elf>` | Dump ELF header, program headers, and/or section headers (subset of GNU objdump). |
@@ -120,14 +121,7 @@ A command line can have 32 words, as many as `execve` takes.
 
 ---
 
-`/usr/bin` is capped at `KFS_DIRENTS=26` per dirent block; bump
-that and `KFS_NAME_MAX` together if you need more.  The dirent
-struct is `__attribute__((packed))` so KFS_NAME_MAX doesn't have
-to be 4-byte aligned (otherwise the compiler adds padding and
-the per-entry size grows by up to 3 bytes).  Longest entry today
-is `tcpconnect` (10 chars + NUL = 11).  The ramdisk itself caps
-at `(RAMDISK0_BLOCKS - 3) / KFS_BLOCKS_PER_FILE` slots (currently
-31).  New selftests go into `cmd/test.c` as another entry in its
+`/usr/bin` is a ramdisk of 512 KB, and a name there can have 27 letters.  New selftests go into `cmd/test.c` as another entry in its
 registry, not a new ELF -- the registry shares one slab.
 
 `test` subcommands (the registry lives in `cmd/test.c`):

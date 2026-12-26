@@ -3,7 +3,6 @@ id: ADR-0003
 title: kfs v3 stores files as extents of 4 KB blocks and never formats an unknown disk
 status: accepted
 date: 2026-12-26
-built: no
 paths:
   - "uts/os/fs/kfs.c"
   - "include/kappara/fs/kfs.h"
@@ -44,20 +43,22 @@ another filesystem, or a future kfs version, is erased at boot.
    the write fails with "no space"; there are no indirect extents.
 4. **The bitmap spans as many blocks as the disk needs** (one per 128 MB).
    The superblock records the block count, and where the bitmap, inode
-   table and data begin.
+   table and data begin.  kappara uses at most 64 GB of a disk (512 blocks of bitmap).
 5. **Directories are ordinary files** of 32-byte entries: a 4-byte inode
    number and a name of up to 27 characters.  They grow like files.
 6. **Boot formats only a blank disk**, meaning the first 64 KB of the
    `/home` area is all zeros.  A valid kfs is mounted.  Anything else is
    left untouched, `/home` falls back to the ramdisk, and the console says
    why.  Reusing such a disk takes an explicit `mkfs` command.
-7. **v2 disks are not converted.**  They count as "anything else" above.
-   Files worth keeping are copied off over FTP before upgrading.
-   *Open: since this was written the owner asked that the files in `/home` survive a new version, and the
-   phone has a disk now.  Before this is built, this point has to change to: an old disk is converted.*
+7. **A v2 disk is converted when it is mounted**, with all its files.  The new filesystem is built behind
+   the 2 MB that v2 uses, and the superblock is written last, in one sector.  Until then the disk is
+   still a v2 disk, so nothing is lost when kappara stops in between.
+   *The first text said that v2 disks are not converted.  The owner asked that the files in `/home`
+   survive a new version.*
 8. **Metadata is written before it is referenced**: bitmap, then inode,
    then directory entry.  A crash can leak blocks but not share them
-   between two files.  There is no journal.
+   between two files.  Mounting takes leaked blocks back.  There is no journal.
+9. **Mounting first checks and does not write.**  A disk that contradicts itself is refused and not changed.
 
 ## Consequences
 
@@ -69,6 +70,7 @@ another filesystem, or a future kfs version, is erased at boot.
 - The buffer cache grows from 32 KB to 256 KB of RAM at 64 slots.
 - FTP upload, `ls` and exec must be checked for 32-bit sizes and for the
   10-character name limit.
+- `make check-kfs` runs `kfs.c` on the PC, with a disk that stops after any of its writes.
 - Done means: a 64 MB file uploaded over FTP reads back identical after a
   reboot, and a disk with foreign contents survives a boot unchanged.
 

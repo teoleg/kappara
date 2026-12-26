@@ -125,11 +125,7 @@ Verified end-to-end:
   tty4.  `ls /` shows `home/` alongside `usr/`, `bin/`, etc.
 
 Carry-overs for step 3:
-- `kfs_dir_creat` allocates a fixed `KFS_BLOCKS_PER_FILE = 64`
-  slot per file (32 KB cap).  Plenty for `cmd/*` ELFs (current
-  largest is ~50 KB and that's `cmd/test.c` with every selftest
-  inside) but may bite if anyone STORs a multi-MB blob.  Track
-  this when ftpd starts seeing real uploads.
+- (Then; ADR-0003 ended this.)  Every file got a fixed 32 KB.
 - (Then; `O_TRUNC` works by now.)  `regfile_write` appends sequentially; there's no truncate-
   on-open in kfs yet.  STOR over an existing file would tail
   with stale bytes from the previous version.  Either drop in
@@ -189,7 +185,7 @@ Verified on virt:
   reads the bytes back identical to host source.
 
 Carry-overs:
-- Throughput cliff fixed.  Files up to 32 KB now upload at
+- Throughput cliff fixed.  Files up to 32 KB (the limit then) upload at
   4-8 MiB/s and download byte-identical at 2-3 MiB/s.  Real
   ELFs uploaded over FTP run cleanly: `exec /home/foo` after
   STOR'ing `build/cmd/ifconfig.elf` prints the eth0 / lo0 dump
@@ -222,8 +218,9 @@ Carry-overs:
   of `make smoke-ftp`).  Before, `putmsg` failed for the 4 KB blocks
   that ftpd reads, or TCP gave up when 64 KB were waiting, and ftpd said
   "Transfer complete" to an empty file.  Now it says 451 when sending
-  failed, and 452 when an upload does not fit: a kfs file has at most
-  32 KB (ADR-0003).
+  failed, and 452 when an upload does not fit on the disk.
+- After a download ftpd waits ten seconds for the client's FIN.  When that comes later, because it got
+  lost, ftpd says 426 although the client has the whole file.
 - A client that hangs up without QUIT no longer leaves ftpd waiting
   forever: `do_close` (`cmd/tpi.h`, shared with `modeld`) waits at most
   10 seconds for the other side.
@@ -293,7 +290,7 @@ End-to-end push-and-run:
     ftp> user anonymous any
     ftp> binary
     ftp> cd /home
-    ftp> put my_program             # lands at /home/my_program, 32 KB at most
+    ftp> put my_program             # lands at /home/my_program
     ftp> bye
 
     # Terminal B: telnet to kappara's shell and exec what you just put

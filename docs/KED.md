@@ -81,7 +81,6 @@ after line N (`0a` inserts at the very top).
 ```
 kappara:/# cd /home
 kappara:/home# touch poem
-kfs_creat: 'poem' in dir_block=2 slot=0 blocks=3..66
 kappara:/home# ked poem
 ked: /home/poem (0 lines)
 * a

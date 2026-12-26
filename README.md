@@ -203,7 +203,7 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `uts/os/io/cdevsw.c`           | SVR4 character-device switch keyed by major number                |
 | `uts/os/io/tty.c`              | tty / ldterm line discipline                                      |
 | `uts/os/fs/vfs.c`              | In-memory dentry/inode tree, fd table, vnode v_count              |
-| `uts/os/fs/kfs.c`              | "kappara filesystem" — superblock + bitmap + dirent table         |
+| `uts/os/fs/kfs.c`              | "kappara filesystem" — bitmap, inodes with extents, directories   |
 | `uts/os/fs/ramdisk.c`          | Block device backing kfs                                          |
 | `uts/os/fs/procfs.c`           | `/proc/*` STREAMS chrdevs (see list below)                        |
 | `uts/os/net/ipv4.c`            | IP multiplexor (`/dev/ip`), per-proto fan-out                     |

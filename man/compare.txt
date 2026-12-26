@@ -72,8 +72,8 @@ Linux and Solaris keep files in all the memory that is free (page cache) and wri
 later. kappara writes at once, so little is lost when the power goes.
 
 The file system kfs is much simpler than ext4, UFS or ZFS. It has no journal, no owners
-and permissions, and gives each file 32 KB in one piece. ext4 and ZFS spread a file over
-the disk, and can repair or undo what a crash left half done.
+and permissions. Like ext4 it stores a file as a few long pieces, called extents. After a
+crash it takes back lost space, but it cannot undo a change that was half done, as ZFS can.
 
 /proc is made in another way than in Linux. In Linux it is a file system with a
 directory for each process. In kappara each file in /proc is a small STREAMS device that

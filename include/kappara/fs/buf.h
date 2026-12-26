@@ -43,12 +43,9 @@
 #include "kappara/proc/sched.h"
 #include "kappara/core/spinlock.h"
 
-/* Cache slot size = device logical sector size.  512 B matches
- * kfs's on-disk layout and every block device we ship today
- * (ramdisk, nvme); the 4096 B legacy value pre-dated the kfs/nvme
- * shape and only made sense when the bram test driver was the
- * sole consumer. */
-#define BUF_BLOCK_SIZE	512
+/* A slot is one block, which is also one page: the disk writes to and reads from
+ * one piece of physical memory. */
+#define BUF_BLOCK_SIZE	4096
 #define BUF_POOL_SIZE	64		/* total cache slots          */
 #define BUF_HASH_BUCKETS 16
 
@@ -83,7 +80,7 @@ struct buf {
 };
 
 /* Initialise the buffer cache.  Allocates the pool of buf headers
- * + their data with kmalloc.  Called once from kmain, after
+ * + a page for each.  Called once from kmain, after
  * pmm_init but before any fs touches it. */
 void buf_init(void);
 
@@ -128,8 +125,8 @@ int  biowait(struct buf *bp);
 void buf_stats(void);
 
 /* In-memory test block device + selftest harness.  bram_init
- * registers BDEV_MAJ_RAM minor 0 backed by a static 256 KiB
- * buffer; buf_selftest exercises the cache through it. */
+ * registers BDEV_MAJ_RAM minor 0 backed by a buffer in
+ * memory; buf_selftest exercises the cache through it. */
 void bram_init    (void);
 void buf_selftest (void);
 

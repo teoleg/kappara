@@ -422,9 +422,8 @@ static void cmd_stor(struct session *s, const char *arg)
 		return;
 	}
 
-	/* kfs doesn't have O_TRUNC plumbed through, so unlink first
-	 * if the name already exists.  Ignore the result -- failure
-	 * just means there was nothing to unlink. */
+	/* A new file instead of the old one: whoever is reading that, or
+	 * running it, keeps it.  Fails when there was none, which is fine. */
 	(void)sys_unlink(path);
 
 	/* sys_creat lands in /home/<name>, then sys_open it for write. */

@@ -1,5 +1,5 @@
 cp - copy a file
 
 cp makes a copy of a file, for example as a backup: cp notes copy. The second name
-is a whole file name. If that file exists, it is replaced. cp says so when the file is
-too big, more than 32 KB, or the disk is full; then the copy has only the beginning.
+is a whole file name. If that file exists, it is replaced. cp says so when the disk
+is full; then the copy has only the beginning.

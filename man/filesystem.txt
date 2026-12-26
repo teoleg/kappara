@@ -3,18 +3,22 @@ filesystem - how files are stored
 Files are stored in kfs, kappara's own simple file system. There is no FAT, NTFS or
 ext4.
 
-The biggest file that you can write has 32 KB. A directory holds 26 files, and a name
-has up to 10 characters.
+A file can be as big as the free space on the disk, and a directory can hold as many files as
+you like. A name has up to 27 letters. mount shows how much space is left.
 
 How it works
 
-A kfs disk is divided into blocks of 512 bytes. Block 0 says that this is a kfs disk.
-Block 1 is a map with one bit for each block, used or free. Block 2 is the top
-directory. Files and other directories follow.
+A kfs disk is divided into blocks of 4 KB. Block 0 says that this is a kfs disk. After it
+come a map with one bit for each block, used or free, and a table of inodes. An inode
+describes one file: how big it is, and where its blocks are. The files themselves follow.
 
-A new file gets 64 blocks in a row at once, 32 KB. Therefore no file can be bigger, and
-a small one takes as much space as a big one. A directory is one block with a list: the
-name, the size and the first block of each file.
+A file lies in up to 12 pieces, called extents. When a file grows, kfs first takes the blocks
+right behind it, so most files are one piece. A directory is a file with a list of names,
+and each name has the number of an inode.
+
+When kappara starts, it checks the disk before it writes anything. An empty disk gets a file
+system. A disk of an older version is converted, and all files stay. A disk with something
+else on it is not touched; mkfs erases such a disk.
 
 When a program opens a file, the kernel follows the path name by name through a tree
 that it keeps in memory. The program does not see what is behind a name. A file in /home
@@ -28,9 +32,14 @@ switched off suddenly. In QEMU without a disk, /home is only in memory and is lo
 
 Why it is made this way
 
-kfs is simple so that it can be read and understood in one evening. A file in one piece
-needs only a first block and a size, and reading it needs no search. The price is the
-limit of 32 KB for a file and the space that small files waste.
+kfs is simple so that it can be read and understood in one evening. Extents describe a big
+file with a few numbers, where the older UFS needs a list of all its blocks. VxFS, a file
+system often used with SVR4, did it with extents too. The price: a file fails to grow when the free
+space is in too many small pieces.
+
+There is no journal. Instead a block is written before anything points to it. If the power
+goes in between, some blocks look used but belong to nobody, and the next start
+takes them back.
 
 Writing at once is slower than collecting changes and writing them later. But iOS can
 stop the app at any moment, and then little is lost.

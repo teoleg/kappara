@@ -1,7 +1,7 @@
 /*
  * uts/os/io/bram.c -- in-memory block device + S1 buf-cache selftest
  *
- * A 512-block (256 KiB) ramdisk that registers under BDEV_MAJ_RAM.
+ * A small ramdisk that registers under BDEV_MAJ_RAM.
  * Just enough to exercise the buffer cache end-to-end without
  * waiting for the SD/EMMC driver in S2.  Once that lands, this
  * file becomes the regression-test backbone for "do reads come
@@ -17,9 +17,8 @@
 #include "kappara/core/printk.h"
 #include "kappara/core/string.h"
 
-/* 256 KiB total, same as before; just expressed as 512-block units
- * now that the buffer cache is 512 B per slot. */
-#define BRAM_BLOCKS	512
+/* A few more than the cache has, to see it evict some. */
+#define BRAM_BLOCKS	(BUF_POOL_SIZE + 4)
 static unsigned char bram_data[BRAM_BLOCKS][BUF_BLOCK_SIZE];
 
 /* d_strategy: copy bytes in or out of bram_data, set B_DONE,

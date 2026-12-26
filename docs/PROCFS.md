@@ -495,15 +495,14 @@ Empty / "no controller" line when no PCI device with class
 ### /proc/mounts
 
 Live kfs mount table.  One row per mounted block_device with its
-mountpoint path, filesystem type, and the space that the file system can use and has free.  kfs
-uses at most 2 MB of a disk.  Backs the `mount` userspace
+mountpoint path, filesystem type, and the space that the file system can use and has free.  Backs the `mount` userspace
 command.
 
 ```
 kappara:/# mount
 DEVICE     MOUNTPOINT     FSTYPE  SPACE
-ramdisk0  on  /usr/bin  type kfs  1024 KB, 190 KB free
-nvme0n1p1  on  /home  type kfs  2048 KB, 2014 KB free
+ramdisk0  on  /usr/bin  type kfs  512 KB, 244 KB free
+nvme0n1p1  on  /home  type kfs  1015808 KB, 983280 KB free
 ```
 
 `nvme0n1p1` only shows up under UEFI boot when an NVMe controller

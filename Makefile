@@ -594,7 +594,18 @@ smoke-tcp: $(KERNEL)
 # The disk of the iPhone bundle: files are there after QEMU was killed without a
 # warning, as iOS does, and a disk with something else on it is left alone.  One of the
 # files is new and written with vi.
-smoke-disk: $(TEST_ZIP)
+# The filesystem itself, on this PC, with a disk that stops at any moment.
+.PHONY: check-kfs
+$(BUILD)/test-kfs: tools/test-kfs.c uts/os/fs/kfs.c include/kappara/fs/kfs.h include/kappara/fs/blkdev.h
+	@mkdir -p $(@D)
+	$(HOSTCC) -O2 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-format-truncation \
+	    -Iinclude -include stdint.h -include stdarg.h -o $@ $<
+
+check-kfs: $(BUILD)/test-kfs
+	@P=; for part in random full stops convert damage; do $< $$part & P="$$P $$!"; done; \
+	 for p in $$P; do wait $$p || BAD=1; done; [ -z "$$BAD" ] && echo "==> check-kfs PASS"
+
+smoke-disk: $(TEST_ZIP) check-kfs
 	@echo "==> /home of the iPhone bundle survives a kill; an unknown disk is not formatted"; \
 	 D=$$(mktemp -d); trap "rm -rf $$D" EXIT; \
 	 python3 tools/make-utm.py --args $(TEST_ZIP) $$D | tr '\n' '\0' > $$D/args; \
@@ -613,6 +624,20 @@ smoke-disk: $(TEST_ZIP)
 	     || { echo "smoke-disk: vi did not save a new file"; tail -8 $$D/2; exit 1; }; \
 	 grep -q '^ramdisk1  on  /home' $$D/3 && cmp $$D/other $$D/$(UTM_NAME).utm/Data/home.qcow2 \
 	     || { echo "smoke-disk: the unknown disk was used"; tail -8 $$D/3; exit 1; }; \
+	 raw() { F=$$1; shift; ( sleep 4; for c in "$$@"; do echo "$$c"; sleep 1; done ) \
+	     | timeout -s KILL $$((5 + $$#)) $(QEMU) -M virt,gic-version=3 -cpu cortex-a72 -nographic -m 256 \
+	         -nic none -global virtio-mmio.force-legacy=false -drive if=none,id=h,format=raw,file=$$F \
+	         -device virtio-blk-device,drive=h -kernel $(KERNEL) 2>&1 | tr -d '\0'; }; \
+	 $(BUILD)/test-kfs old $$D/old; \
+	 raw $$D/old "cat /home/d/hello" "cp /bin/tellme /home/d/a_copy_of_tellme" > $$D/4 & \
+	 ( raw $$D/other "mkfs /dev/vioblk0" "yes" > $$D/5; raw $$D/other "mkfs /dev/vioblk0" > $$D/6 ) & wait; \
+	 raw $$D/old "/home/d/a_copy_of_tellme is there swap" "cat /home/d/hello" > $$D/7; \
+	 grep -q 'vioblk0 has the new format' $$D/4 && ! grep -q 'new format' $$D/7 && grep -q '^cp: ' $$D/4 \
+	     && grep -q '^Written by an old' $$D/4 && grep -q '^Written by an old' $$D/7 \
+	     && grep -q 'There is no swap' $$D/7 \
+	     || { echo "smoke-disk: an old disk"; tail -8 $$D/4 $$D/7; exit 1; }; \
+	 grep -q 'empty now' $$D/5 && grep -q 'vioblk0 formatted' $$D/6 && grep -q 'is in use' $$D/6 \
+	     || { echo "smoke-disk: mkfs"; tail -8 $$D/5 $$D/6; exit 1; }; \
 	 echo "==> smoke-disk PASS"
 
 # No command loses part of a file (ADR-0011).
@@ -1080,7 +1105,7 @@ sdk-tarball: sdk
 CMD_BUILD  := build/cmd
 CMD_NAMES  := ps ping ifconfig netstat test tcpconnect ftpd \
               ls ll cat cp mv rm head tail wc grep echo uptime \
-              nm ldd objdump host mount more dhcpagent
+              nm ldd objdump host mount more dhcpagent mkfs
 # tellme and modeld go to /bin instead: the /usr/bin directory block is full.
 CMD_ELFS   := $(addprefix $(CMD_BUILD)/, $(addsuffix .elf, $(CMD_NAMES) tellme modeld))
 

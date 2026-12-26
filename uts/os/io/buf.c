@@ -8,8 +8,8 @@
  *
  * Data structures:
  *   - bufs[BUF_POOL_SIZE]: pool of struct buf headers
- *     set up at buf_init time.  Each carries one 512-byte block
- *     from kmalloc.
+ *     set up at buf_init time.  Each carries one block, a page
+ *     from pmm_alloc.
  *   - hash[BUF_HASH_BUCKETS]: bucket-per-hash chain.  Hash is
  *     dev * 31 + blkno, masked to BUF_HASH_BUCKETS-1.
  *   - lru: doubly-linked list of buffers NOT currently B_BUSY.
@@ -93,13 +93,10 @@ void buf_init(void)
 {
 	for (unsigned i = 0; i < BUF_POOL_SIZE; i++) {
 		struct buf *bp = &buf_pool[i];
-		/* 512-byte slots fit in the slab's size-512 cache.  pmm_alloc
-		 * would waste 7/8 of every 4 KiB page on us, and we want the
-		 * pool dense enough that real workloads (kfs walks, FTP STORs)
-		 * don't keep evicting each other. */
-		bp->b_data = kmalloc(BUF_BLOCK_SIZE);
+		/* A page, because the disks need it in one piece. */
+		bp->b_data = pmm_alloc();
 		if (!bp->b_data) {
-			kprintf("buf_init: slab exhausted at slot %u\n", i);
+			kprintf("buf_init: no memory at slot %u\n", i);
 			break;
 		}
 		bp->b_addr  = bp->b_data;	/* cache flow: addr == data */
@@ -244,6 +241,7 @@ int bwrite(struct buf *bp)
 	int rc = strategy_and_wait(bp);
 	bp->b_flags &= ~B_WRITE;
 	if (rc < 0) {
+		bp->b_flags &= ~B_VALID;	/* the disk has something else */
 		brelse(bp);
 		return -1;
 	}

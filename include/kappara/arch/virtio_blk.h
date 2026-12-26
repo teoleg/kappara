@@ -15,7 +15,4 @@ void                 virtio_blk_init(void);
 /* The disk, or NULL. */
 struct block_device *virtio_blk_get(void);
 
-/* 1 when the start of the disk has only zeros, so nobody has used it yet. */
-int                  virtio_blk_is_blank(void);
-
 #endif /* KAPPARA_ARCH_VIRTIO_BLK_H */

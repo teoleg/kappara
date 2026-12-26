@@ -108,7 +108,7 @@ static void vioblk_strategy(unsigned minor, struct buf *bp)
 {
 	bp->b_resid = 0;
 	if (minor != 0 || bp->b_blkno >= vb.bd.bd_nblocks || bp->b_bcount != BLK_SIZE
-	 || transfer(!(bp->b_flags & B_READ), bp->b_blkno, bp->b_addr) < 0) {
+	 || transfer(!(bp->b_flags & B_READ), bp->b_blkno * SECTORS_PER_BLK, bp->b_addr) < 0) {
 		bp->b_flags |= B_ERROR;
 		bp->b_error  = -1;
 		bp->b_resid  = bp->b_bcount;
@@ -174,7 +174,8 @@ void virtio_blk_init(void)
 		return;
 	}
 
-	uint64_t blocks = rd(VMMIO_CONFIG) | (uint64_t)rd(VMMIO_CONFIG + 4) << 32;
+	uint64_t sectors = rd(VMMIO_CONFIG) | (uint64_t)rd(VMMIO_CONFIG + 4) << 32;
+	uint64_t blocks  = sectors / SECTORS_PER_BLK;
 	vb.bd.bd_name    = "vioblk0";
 	vb.bd.bd_dev     = MKDEV(BDEV_MAJ_VIOBLK, 0);
 	vb.bd.bd_nblocks = blocks > 0xffffffffu ? 0xffffffffu : (uint32_t)blocks;
@@ -184,24 +185,10 @@ void virtio_blk_init(void)
 	}
 	struct dentry *dev = vfs_lookup("/dev");
 	if (dev) vfs_mknod_blkdev(dev, "vioblk0", vb.bd.bd_dev);
-	kprintf("vioblk0: slot %u, %lu MB\n", slot, (unsigned long)(blocks >> 11));
+	kprintf("vioblk0: slot %u, %lu MB\n", slot, (unsigned long)(sectors >> 11));
 }
 
 struct block_device *virtio_blk_get(void)
 {
 	return vb.bd.bd_nblocks ? &vb.bd : NULL;
-}
-
-int virtio_blk_is_blank(void)
-{
-	for (uint32_t i = 0; i < 128 && i < vb.bd.bd_nblocks; i++) {
-		struct buf *bp = bread(vb.bd.bd_dev, i);
-		if (!bp) return 0;	/* cannot tell */
-		const uint8_t *p = bp->b_addr;
-		int zero = 1;
-		for (int k = 0; k < BLK_SIZE; k++) zero &= p[k] == 0;
-		brelse(bp);
-		if (!zero) return 0;
-	}
-	return 1;
 }
