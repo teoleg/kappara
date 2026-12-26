@@ -1,8 +1,9 @@
 ---
 id: ADR-0015
 title: Each program at the model device has a text of its own, and a second one waits
-status: proposed
+status: accepted
 date: 2026-12-26
+built: no
 paths:
   - "uts/os/io/modeldev.c"
   - "uts/virt/virtio_model.c"
