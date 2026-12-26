@@ -54,9 +54,10 @@ class Wire(threading.Thread):
         self.guest, self.net = udp(), udp()			# our ends
         self.guest_at = self.net_at = None			# theirs
         self.loss = self.swap = 0
-        self.random = random.Random(1)
+        self.random = random.Random(int(os.environ.get("SEED", 1)))
         self.dropped = self.swapped = self.passed = 0
         self.held = {}
+        self.opening = None					# ports of QEMU's last SYN
         self.segments = []					# for 10.0.2.77 and beyond
         self.seen = threading.Condition()
         self.mac = self.ip = None
@@ -83,7 +84,8 @@ class Wire(threading.Thread):
     def forward(self, s, frame):
         tcp = frame[12:14] == b"\x08\0" and frame[23] == 6
         self.passed += tcp
-        if tcp and self.random.random() < self.loss:
+        spared = tcp and s is self.net and self.spared(frame)
+        if tcp and self.random.random() < self.loss and not spared:
             self.dropped += 1
             return
         if tcp and s not in self.held and self.random.random() < self.swap:
@@ -93,6 +95,15 @@ class Wire(threading.Thread):
         if tcp and s in self.held:
             self.swapped += 1
             self.send(s, self.held.pop(s)[0])
+
+    def spared(self, frame):
+        """The first and last segments of QEMU's TCP are not dropped.  It repeats a lost FIN only after
+        ftpd has stopped waiting, and when its first ACK is lost it may cut off an upload: it sends
+        its FIN before the last data.  That kappara copes with such losses, Peer shows."""
+        tcp = frame[14 + (frame[14] & 15) * 4:]
+        first = tcp[:4] == self.opening
+        self.opening = tcp[:4] if tcp[13] & SYN else None if first else self.opening
+        return first or bool(tcp[13] & (SYN | FIN))
 
     def mine(self, frame):
         kind = frame[12:14]
