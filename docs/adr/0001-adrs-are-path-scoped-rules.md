@@ -52,6 +52,7 @@ proposed ADR with the same scope did not load.
 5. An ADR is for a choice that is expensive to reverse or that spans
    files: a register-save policy, an on-disk format, a lock order, an ABI.
    Bug fixes and single-command changes do not need one.
+   *Changed by the owner on 2026-12-26: a fix of a serious problem gets one too.*
 6. `paths` must name real files or directories.  An ADR without `paths`
    loads in every session, so that needs a reason in the text.
 

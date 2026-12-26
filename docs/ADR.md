@@ -1,0 +1,71 @@
+# Decisions: how kappara uses ADRs
+
+An ADR, an architecture decision record, is a short text about one decision that is expensive to
+undo: what the situation was, what was decided, what follows from it, and what was turned down.
+kappara has them in [`docs/adr/`](adr).
+
+## Why
+
+The code says what the system does.  It does not say why, or what must not be changed without
+thinking again.  Much of kappara is written with Claude Code, which starts each session without a
+memory of the last one.  A decision that is only in a chat is lost.
+
+## The decisions
+
+| | Decision | Status |
+|---|---|---|
+| [0001](adr/0001-adrs-are-path-scoped-rules.md) | An accepted ADR is a rule linked into `.claude/rules` | accepted |
+| [0002](adr/0002-fp-state-allocated-on-first-use.md) | Floating point registers are saved only for threads that use them | accepted |
+| [0003](adr/0003-kfs-v3-extents-and-4k-blocks.md) | A new disk format for bigger files | proposed |
+| [0004](adr/0004-sve-state-allocated-on-first-use.md) | The same as 0002 for the wide vectors of SVE | accepted |
+| [0005](adr/0005-model-in-the-kernel-file.md) | The language model is a part of the kernel file, mapped through `/dev/model` | accepted |
+| [0006](adr/0006-only-the-first-cpu-runs-the-kernel.md) | Only the first CPU runs the kernel | accepted |
+| [0007](adr/0007-own-emulator-and-ai-device.md) | The iPhone app has an emulator of its own, and the model is a device | accepted |
+| [0008](adr/0008-programs-reach-only-their-own-memory.md) | A program reaches only its own memory, and a bad address never stops the kernel | proposed |
+| [0009](adr/0009-signals-reach-computing-programs.md) | A signal also reaches a program that only computes | proposed |
+| [0010](adr/0010-tcp-answers-every-segment.md) | TCP answers every segment that carries data, and notices a refusal | proposed |
+| [0011](adr/0011-no-command-loses-part-of-a-file.md) | No command loses part of a file without saying so | proposed |
+
+`tools/check-pages.py` ends the build when a file is missing in this table or has another status, so the
+table cannot get old.
+
+## How it works
+
+```
+docs/adr/0006-only-the-first-cpu-runs-the-kernel.md      the decision, with the paths it covers
+.claude/rules/0006-only-the-first-cpu-runs-the-kernel.md a link to it: the decision is in force
+```
+
+Each ADR begins with a few lines for programs: its number, status, date, and `paths`, the files it
+is about.  Claude Code reads the files in `.claude/rules/` by itself, each one only when a file is opened that
+matches its `paths`.  So opening `uts/os/proc/sched.c` brings ADR-0006 with it, and work on the manual does not.
+
+The link is what counts.  Accepting an ADR adds it, and replacing the ADR removes it.  That is the arrangement of
+`/etc/init.d` and `/etc/rc2.d` in SVR4: the file is the content, and the link turns it on.
+
+## The way of a decision
+
+1. **Proposed.**  Claude reads the code and writes a draft.  It has no link, and nothing is built.
+2. **Accepted.**  Only the owner does that.  The status changes and the link is added.
+3. **Superseded**, when a later ADR replaces it, or **rejected**.  The file stays, because the reasons are
+   worth keeping, and the link goes.
+
+A serious fix gets an ADR as well: it says what was wrong, and which rule keeps it from coming back.  A small
+fix or a new command needs none.  An ADR is also for a choice that spans several files or is hard to take back: which
+registers are saved when, a disk format, the order of locks, an interface that programs use.
+
+## What tellme does with them
+
+`tellme` searches the accepted ones like the other documents.  A paragraph under "Alternatives" is
+shown with "Decided against:" in front.  Proposals are left out, because they do not say how kappara is.
+
+## In your own project
+
+The method does not depend on kappara.  [claude-adr-rules](https://github.com/teoleg/claude-adr-rules) has it as a plugin
+for Claude Code, with commands to draft, accept, reject, replace and check ADRs:
+
+```
+/plugin marketplace add teoleg/claude-adr-rules
+/plugin install adr@adr-rules
+/adr:init
+```

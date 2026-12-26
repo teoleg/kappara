@@ -144,6 +144,7 @@ matches an already-merged PR was that PR squashed; `/git-sync` covers it.
 
 Choices that are expensive to reverse or span files (register-save
 policy, on-disk format, lock order, ABI) get an ADR in `docs/adr/`.
+So does the fix of a serious problem.
 Draft it as `proposed` and stop; only the owner accepts.  Accepting
 adds a link in `.claude/rules/`, which is what makes it load when the
 code it covers is opened.  See ADR-0001 for the format.

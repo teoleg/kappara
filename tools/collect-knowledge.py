@@ -19,6 +19,9 @@ SIGNS = {'—': '--', '–': '-', '→': '->', '←': '<-', '↔': '<->', '×': 
          '§': 'section ', '≈': '~', 'µ': 'u'}
 # Pages of documents with example questions would answer those and nothing else.
 NOT_DOCS = ('docs/TELLME.md',)
+# In a document after a heading: what follows, up to the next heading of the same
+# rank, was a plan or is history.  tellme must not tell it as the state of things.
+HISTORY = '<!-- tellme: history -->'
 
 
 def clean(s):
@@ -58,13 +61,30 @@ def document(path):
         buf.clear()
         if is_prose(text):
             for p in passages(text):
+                if heads and heads[-1] == 'Alternatives':
+                    p = 'Decided against: ' + p
                 yield f'{path}, {heads[-1] if heads else ""}', ' - '.join(heads[-2:]), p
 
     lines = open(path, encoding='utf-8').read().split('\n')
     if lines[0] == '---':       # an ADR starts with data for programs: id, paths
-        del lines[:lines.index('---', 1) + 1]
+        end = lines.index('---', 1)
+        if 'status: accepted' not in lines[:end]:
+            return              # a proposal, or replaced by another one
+        del lines[:end + 1]
+    past = 0                    # the rank of the heading that HISTORY is under
     for line in lines:
-        head = re.match(r'(#+) (.*)', line)
+        head = not code and re.match(r'(#+) (.*)', line)
+        if head and past and len(head[1]) <= past:
+            past = 0
+        if line.strip() == HISTORY:
+            past = max(len(heads), 1)
+            continue
+        if past:
+            if line.lstrip().startswith('```'):
+                code = not code
+            elif head:
+                heads = heads[:len(head[1]) - 1] + [clean(head[2])]
+            continue
         if line.lstrip().startswith('```'):
             code = not code
             yield from flush()
