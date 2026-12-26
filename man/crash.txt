@@ -3,7 +3,7 @@ crash - what happens when something fails
 When a program makes a mistake, only that program ends, with a segmentation fault
 (SIGSEGV). When the kernel itself makes one, the whole system stops with a panic and has
 to be restarted. Files in /home are kept when it is on a disk. A wrong address in a
-system call can still stop the kernel: see man syscalls.
+system call is a mistake of the program: the call returns -1, and nothing stops.
 
 How it works
 

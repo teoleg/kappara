@@ -110,7 +110,11 @@ void trap_dispatch(struct trap_frame *tf, unsigned vec_id)
 	    vec_id == VEC_IRQ_LO64 || vec_id == VEC_IRQ_LO32) {
 		/* From user mode the thread may go on on another CPU. */
 		curthread->t_in_user = vec_id == VEC_IRQ_LO64;
+		/* A fault in the interrupt's own code is not the copy's. */
+		uintptr_t lofault = curthread->t_lofault;
+		curthread->t_lofault = 0;
 		irq_dispatch();
+		curthread->t_lofault = lofault;
 		curthread->t_in_user = 0;
 		return;
 	}
@@ -200,6 +204,14 @@ static void trap_sync(struct trap_frame *tf, unsigned vec_id)
 		return;
 	if (ec == 0x19 && vec_id == VEC_SYNC_LO64 && sve_first_use() == 0)
 		return;
+
+	/* A copy from or to a program met an address without memory: go on where
+	 * uaccess.c said, and the system call returns -1. */
+	if (ec == 0x25 && vec_id == VEC_SYNC_SPX && curthread->t_lofault) {
+		tf->elr = curthread->t_lofault;
+		curthread->t_lofault = 0;
+		return;
+	}
 
 	kprintf("\n!! trap: %s  ec=0x%x (%s)  iss=0x%x\n",
 		vec_name(vec_id), ec, ec_name(ec), iss);

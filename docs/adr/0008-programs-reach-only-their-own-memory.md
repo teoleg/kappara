@@ -3,7 +3,6 @@ id: ADR-0008
 title: A program reaches only its own memory, and a bad address never stops the kernel
 status: accepted
 date: 2026-12-26
-built: no
 paths:
   - "uts/os/core/uaccess.c"
   - "include/kappara/core/uaccess.h"
@@ -51,6 +50,10 @@ Checking the manual against the code on 2026-12-26 found three holes:
 - The shells still share their memory with each other.  They are one program from us.
 - The copy in `read` and `write` changes in about ten places (streams, kfs, disks, files in the kernel).
   Its speed has to be measured before and after.
+  *Measured when it was built, in QEMU: reading 16 KB takes 5.6 instead of 9.6 microseconds, because the new
+  copy moves 64 bytes at a time.  The smallest calls take 1 to 3% longer.*
+- All windows for programs start empty in their page table, not only the one of the shells.  Else the kernel's copy
+  would find the kernel's own mapping of a device in a hole, and not fault.
 
 ## Alternatives
 

@@ -11,10 +11,10 @@ belongs to it into x0 to x5, and executes the instruction svc. The CPU switches 
 kernel, which saves all registers, looks up the number in a table and calls that
 function. Its result comes back in x0; -1 means for most calls that it failed.
 
-For most calls the kernel checks that an address lies in the area for programs, and
-refuses others. Two weak places are left: putmsg, getmsg and the writev of Linux
-programs do not check, and an address in that area without memory behind it stops the
-kernel.
+A program also gives the kernel addresses, for example where to put what it read. The
+kernel never uses one directly. It copies with a few functions that refuse an address
+outside of the program's own memory. When there is no memory behind the address, the copy
+stops and the call returns -1. The kernel and the other programs go on.
 
 System calls of Linux programs have other numbers. A number from 50 up is one of Linux:
 kappara translates a few of them, such as read, write, mmap and exit, so that simple
@@ -29,8 +29,12 @@ The arguments are in registers and there is one instruction for all calls, becau
 is how ARM processors do it. The numbers are kappara's own, since it began without Linux
 programs in mind.
 
+The copy tries an address and notices the fault, as in Unix SVR4 (copyin and copyout),
+instead of looking into the page table first. Looking first is not safe: another thread
+of the program can give the memory back in between.
+
 In the source
 
 The table of system calls is in uts/os/proc/syscall.c, their numbers in
 include/kappara/abi/syscall.h. The entry into the kernel is uts/aarch64/vectors.S and
-uts/aarch64/trap.c, and the check of addresses uts/os/core/uaccess.c.
+uts/aarch64/trap.c, and the safe copying uts/os/core/uaccess.c.

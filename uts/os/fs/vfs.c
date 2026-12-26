@@ -242,8 +242,9 @@ static long blkdev_read(struct file *f, void *buf, size_t len)
 		}
 		size_t n = BLK_SIZE - inblk;
 		if (n > len - done) n = len - done;
-		kmemcpy(out + done, (uint8_t *)bp->b_data + inblk, n);
+		long bad = copy_to_caller(out + done, (uint8_t *)bp->b_data + inblk, n);
 		brelse(bp);
+		if (bad) return done ? (long)done : -1;
 		done   += n;
 		c->pos += n;
 	}
@@ -269,14 +270,18 @@ static long blkdev_write(struct file *f, const void *buf, size_t len)
 			 * the cache slot and bwrite it. */
 			bp = getblk(dev, blkno);
 			if (!bp) break;
-			kmemcpy(bp->b_data, in + done, BLK_SIZE);
-			bp->b_flags |= B_VALID;
 		} else {
 			/* Read-modify-write for partial blocks. */
 			bp = bread(dev, blkno);
 			if (!bp) break;
-			kmemcpy((uint8_t *)bp->b_data + inblk, in + done, n);
 		}
+		if (copy_from_caller((uint8_t *)bp->b_data + inblk, in + done, n) < 0) {
+			/* Part of it may be in the buffer already: forget it. */
+			bp->b_flags &= ~B_VALID;
+			brelse(bp);
+			return done ? (long)done : -1;
+		}
+		bp->b_flags |= B_VALID;
 		if (bwrite(bp) < 0) break;
 		done   += n;
 		c->pos += n;
@@ -366,21 +371,67 @@ void vfs_dump_tree(struct dentry *d)
 	dump_one(d, 0);
 }
 
+/* A list on its way to the caller of ls or ll, a piece at a time. */
+struct listing {
+	char   *out;
+	size_t  cap, sent, held;
+	int     bad;
+	char    buf[128];
+};
+
+static size_t list_room(const struct listing *l)
+{
+	return l->cap - l->sent - l->held;
+}
+
+static void list_flush(struct listing *l)
+{
+	if (copy_to_caller(l->out + l->sent, l->buf, l->held) < 0) l->bad = 1;
+	l->sent += l->held;
+	l->held  = 0;
+}
+
+static void list_char(struct listing *l, char c)
+{
+	if (!list_room(l)) return;
+	l->buf[l->held++] = c;
+	if (l->held == sizeof(l->buf)) list_flush(l);
+}
+
+static void list_str(struct listing *l, const char *s)
+{
+	while (*s) list_char(l, *s++);
+}
+
+/* v in decimal, with spaces in front up to width. */
+static void list_dec(struct listing *l, unsigned long v, int width)
+{
+	char tmp[24];
+	int  i = 0;
+	if (v == 0) tmp[i++] = '0';
+	while (v) { tmp[i++] = (char)('0' + v % 10); v /= 10; }
+	for (; width > i; width--) list_char(l, ' ');
+	while (i) list_char(l, tmp[--i]);
+}
+
+static long list_end(struct listing *l)
+{
+	list_flush(l);
+	return l->bad ? -1 : (long)l->sent;
+}
+
 long vfs_listdir(struct dentry *dir, char *out, size_t cap)
 {
 	if (!dir || !dir->d_inode || dir->d_inode->i_type != INODE_DIR)
 		return -1;
-	size_t off = 0;
+	struct listing l = { .out = out, .cap = cap };
 	for (struct dentry *c = dir->d_child; c; c = c->d_sibling) {
-		size_t nlen = kstrlen(c->d_name);
-		if (off + nlen + 1 > cap)
-			break;	/* truncate */
-		for (size_t i = 0; i < nlen; i++)
-			out[off + i] = c->d_name[i];
-		off += nlen;
-		out[off++] = '\n';
+		if (kstrlen(c->d_name) + 1 > list_room(&l))
+			break;	/* only whole names */
+		list_str(&l, c->d_name);
+		list_char(&l, '\n');
 	}
-	return (long)off;
+	return list_end(&l);
 }
 
 static const char *type_tag_short(enum inode_type t)
@@ -394,57 +445,36 @@ static const char *type_tag_short(enum inode_type t)
 	return "?";
 }
 
-/* Append `s` to out[off..cap], return new off (clipped to cap). */
-static size_t append_str(char *out, size_t off, size_t cap, const char *s)
-{
-	while (*s && off + 1 < cap) out[off++] = *s++;
-	return off;
-}
-
-/* Append unsigned decimal v (right-justified to width) to out. */
-static size_t append_dec(char *out, size_t off, size_t cap,
-			 unsigned long v, int width)
-{
-	char tmp[24];
-	int  i = 0;
-	if (v == 0) tmp[i++] = '0';
-	while (v) { tmp[i++] = (char)('0' + v % 10); v /= 10; }
-	while (i < width && off + 1 < cap) { out[off++] = ' '; width--; }
-	while (i-- && off + 1 < cap) out[off++] = tmp[i];
-	return off;
-}
-
 long vfs_listdir_long(struct dentry *dir, char *out, size_t cap)
 {
 	if (!dir || !dir->d_inode || dir->d_inode->i_type != INODE_DIR)
 		return -1;
-	size_t off = 0;
-	for (struct dentry *c = dir->d_child; c; c = c->d_sibling) {
+	/* One byte stays free, for the caller's NUL. */
+	struct listing l = { .out = out, .cap = cap ? cap - 1 : 0 };
+	for (struct dentry *c = dir->d_child; c && list_room(&l); c = c->d_sibling) {
 		struct inode *ino = c->d_inode;
-		const char *tag = ino ? type_tag_short(ino->i_type) : "?";
-		off = append_str(out, off, cap, tag);
-		out[off++] = ' ';
+		list_str(&l, ino ? type_tag_short(ino->i_type) : "?");
+		list_char(&l, ' ');
 		/* Real Unix ls -l replaces the size column with "M, N"
 		 * for character special files -- the major+minor dev_t
 		 * tuple that selects the driver in cdevsw[].  Same here. */
 		if (ino && (ino->i_type == INODE_CHRDEV ||
 			    ino->i_type == INODE_BLOCKDEV)) {
-			off = append_dec(out, off, cap, MAJOR(ino->i_rdev), 4);
-			out[off++] = ',';
-			off = append_dec(out, off, cap, MINOR(ino->i_rdev), 3);
+			list_dec(&l, MAJOR(ino->i_rdev), 4);
+			list_char(&l, ',');
+			list_dec(&l, MINOR(ino->i_rdev), 3);
 		} else {
 			long sz = 0;
 			if (ino && ino->i_fops && ino->i_fops->size)
 				sz = ino->i_fops->size(ino);
 			if (sz < 0) sz = 0;
-			off = append_dec(out, off, cap, (unsigned long)sz, 8);
+			list_dec(&l, (unsigned long)sz, 8);
 		}
-		out[off++] = ' ';
-		off = append_str(out, off, cap, c->d_name);
-		if (off + 1 >= cap) break;
-		out[off++] = '\n';
+		list_char(&l, ' ');
+		list_str(&l, c->d_name);
+		list_char(&l, '\n');
 	}
-	return (long)off;
+	return list_end(&l);
 }
 
 /* ---- fd table --------------------------------------------------------- */
@@ -849,6 +879,15 @@ long sys_read_impl(int fd, void *buf, size_t len)
 	return f->f_ops->read(f, buf, len);
 }
 
+long kread(struct file *f, void *kbuf, size_t len)
+{
+	int was = syscall_from_user;
+	syscall_from_user = 0;
+	long n = f->f_ops->read(f, kbuf, len);
+	syscall_from_user = was;
+	return n;
+}
+
 long sys_write_impl(int fd, const void *buf, size_t len)
 {
 	if (syscall_from_user && !user_ptr_ok(buf, len)) {
@@ -891,7 +930,11 @@ long sys_putmsg_impl(int fd, const struct strbuf *c,
 	struct file *f = fd_get(fd);
 	if (!f || !f->f_ops->putmsg)
 		return -1;
-	return f->f_ops->putmsg(f, c, d, flags);
+	struct strbuf kc, kd;
+	if ((c && copy_from_caller(&kc, c, sizeof(kc)) < 0) ||
+	    (d && copy_from_caller(&kd, d, sizeof(kd)) < 0))
+		return -1;
+	return f->f_ops->putmsg(f, c ? &kc : NULL, d ? &kd : NULL, flags);
 }
 
 long sys_getmsg_impl(int fd, struct strbuf *c,
@@ -900,7 +943,21 @@ long sys_getmsg_impl(int fd, struct strbuf *c,
 	struct file *f = fd_get(fd);
 	if (!f || !f->f_ops->getmsg)
 		return -1;
-	return f->f_ops->getmsg(f, c, d, flagsp);
+	struct strbuf kc, kd;
+	int kflags = 0;
+	if ((c && copy_from_caller(&kc, c, sizeof(kc)) < 0) ||
+	    (d && copy_from_caller(&kd, d, sizeof(kd)) < 0) ||
+	    (flagsp && copy_from_caller(&kflags, flagsp, sizeof(kflags)) < 0))
+		return -1;
+	long r = f->f_ops->getmsg(f, c ? &kc : NULL, d ? &kd : NULL,
+				  flagsp ? &kflags : NULL);
+	if (r < 0)
+		return r;
+	if ((c && copy_to_caller(&c->len, &kc.len, sizeof(kc.len)) < 0) ||
+	    (d && copy_to_caller(&d->len, &kd.len, sizeof(kd.len)) < 0) ||
+	    (flagsp && copy_to_caller(flagsp, &kflags, sizeof(kflags)) < 0))
+		return -1;
+	return r;
 }
 
 long sys_seek_impl(int fd, long offset, int whence)

@@ -150,6 +150,7 @@ registry, not a new ELF -- the registry shares one slab.
 | `tcpbig`       | RFC 5681 slow-start proof: ship 2000 bytes from C to R (well over IW=2*MSS), drain on the receiver until everything arrives intact.  Exercises MSS segmentation + cwnd growth across multiple RTTs. |
 | `dl`           | DYNAMIC.md stage 7 smoke: dlopen `/lib/libdltest.so`, resolve `dltest_answer` + `dltest_get_label`, check `answer == 42` and the RELATIVE-relocated string pointer reads "dltest". |
 | `mmap`         | map a file and anonymous memory, check the contents, unmap. |
+| `badptr`       | gives every system call that takes an address bad ones: the kernel, a device, the shells, a hole, the last byte of a page (ADR-0008).  Each call has to return -1, and what was in a pipe or a file has to stay.  Also a signal without a stack to put it on, and a program that reads the shells' memory. |
 | `fp`           | per-thread FP/SIMD state (ADR-0002): two processes hold different values in all 32 registers across yields and timer preemption; also fork inheritance, zeroed registers in a new thread, a signal handler that uses FP, and `longjmp`. |
 | `sve`          | the same for SVE state (ADR-0004): all z and p registers and FFR across switches, fork, first use in a new thread, and signal handlers.  Passes at once on a CPU without SVE. |
 | `cpus`         | several CPUs: threads that calculate while they move, a page freed while another CPU reads it, and how much faster all CPUs are than one. |

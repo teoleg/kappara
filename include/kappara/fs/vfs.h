@@ -181,6 +181,10 @@ struct dentry *vfs_mknod_regfile(struct dentry *parent, const char *name,
  * their inode type so you can tell directories from device files. */
 void           vfs_dump_tree(struct dentry *d);
 
+/* Read into the kernel's memory, also during a system call of a program.
+ * f_ops->read itself takes the address for one of the program then. */
+long           kread(struct file *f, void *kbuf, size_t len);
+
 /* Fill `out` with NUL-terminated names of children of dir, separated
  * by '\n'.  Returns bytes written (without trailing NUL) or -1.
  * Truncates if `out` is too small.  Used by SYS_ls. */

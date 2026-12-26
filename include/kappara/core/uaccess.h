@@ -1,34 +1,30 @@
 /*
  * include/kappara/core/uaccess.h -- user/kernel pointer safety helpers
  *
- * Before this layer existed, a syscall like sys_log(ptr) would just
- * kprintf("%s", ptr) -- the kernel ran at EL1 with full TTBR0 access
- * and would happily dereference whatever address the user passed.
- * That meant a user process could leak arbitrary kernel memory via
- * sys_log((char *)0x80000), or MMIO peripherals at 0x3F000000, etc.
+ * The kernel runs at EL1 on the page table of the program that called it.
+ * If it simply followed a pointer it was given, a program could read and
+ * change the kernel, or make it panic with an address where nothing is.
+ * So no other kernel code follows a program's pointer (ADR-0008):
  *
- * This header gives the kernel a way to say "this pointer came from
- * user mode, refuse it unless it points inside the user-accessible
- * windows".  Those are the fixed ranges for code, stack, heap, mmap
- * and shared libraries listed in uts/os/core/uaccess.c.
- *
- *   syscall_from_user   set by the arch trap dispatcher (1 on SVC
- *                       from EL0/USR, 0 on SVC from EL1/SVC).
- *
- *   user_ptr_ok(p,n)    p..p+n lies inside the user window.
- *
- *   copy_from_user      bounds-check + byte copy from user buffer
- *                       into a kernel buffer.
+ *   copy_from_user      copy n bytes from the program into the kernel.
  *   copy_to_user        the reverse.
+ *   strncpy_from_user   copy a string and its NUL.  Returns the length, or
+ *                       -1 also when there is no NUL within maxlen.
  *
- *   strncpy_from_user   copy a NUL-terminated string out of user
- *                       memory, byte-checking each one as we go.
- *                       Returns length on success, -1 on bad ptr,
- *                       -1 if no NUL appears within maxlen.
+ * All return -1 when the address is not the program's, or when there is no
+ * memory behind all of it.  Then part may have been copied.  They do not
+ * sleep.  Do not hold a spinlock around them.
  *
- * For kernel-mode SVC callers (ARMv7's in-kernel ksh) the dispatcher
- * leaves syscall_from_user=0 and the handlers fall back to direct
- * dereference -- they're trusted.
+ *   copy_from_caller    the same for code that kernel threads use as well,
+ *   copy_to_caller      with addresses of the kernel: read and write, for
+ *                       example.  syscall_from_user tells which it is.
+ *   syscall_from_user   1 while the thread is in a system call of a program.
+ *                       A system call that reads a file into the kernel
+ *                       itself uses kread (vfs.h), which puts it to 0.
+ *
+ *   user_ptr_ok(p,n)    p..p+n lies in a window where a program may have
+ *                       memory.  It says nothing about whether it has; only
+ *                       good for refusing a call early.
  */
 
 #ifndef KAPPARA_UACCESS_H
@@ -47,5 +43,8 @@ int  user_ptr_ok(const void *p, size_t n);
 long copy_from_user(void *dst, const void *usrc, size_t n);
 long copy_to_user(void *udst, const void *src, size_t n);
 long strncpy_from_user(char *dst, const char *usrc, size_t maxlen);
+
+long copy_from_caller(void *dst, const void *src, size_t n);
+long copy_to_caller(void *dst, const void *src, size_t n);
 
 #endif

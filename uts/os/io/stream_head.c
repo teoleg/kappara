@@ -1195,12 +1195,16 @@ static long stream_read(struct file *f, void *buf, size_t len)
 	 */
 	unsigned char *out = buf;
 	size_t copied = 0;
+	int bad = 0;
 	mblk_t *cur = mp;
 	while (cur && copied < len) {
 		size_t avail = (size_t)(cur->b_wptr - cur->b_rptr);
 		size_t room  = len - copied;
 		size_t n     = (avail < room) ? avail : room;
-		kmemcpy(out + copied, cur->b_rptr, n);
+		if (copy_to_caller(out + copied, cur->b_rptr, n) < 0) {
+			if (!copied) bad = 1;	/* the message stays */
+			break;
+		}
 		copied      += n;
 		cur->b_rptr += n;
 		if (cur->b_rptr == cur->b_wptr) {
@@ -1242,7 +1246,7 @@ static long stream_read(struct file *f, void *buf, size_t len)
 	 * has materially re-opened. */
 	if (copied > 0 && sd->sd_on_drain)
 		sd->sd_on_drain(sd, sd->sd_on_drain_arg);
-	return (long)copied;
+	return bad ? -1 : (long)copied;
 }
 
 static long stream_putmsg(struct file *f, const struct strbuf *ctl,
@@ -1374,18 +1378,12 @@ static long strioctl(struct stdata *sd, int cmd, long arg)
 		 * Pure-OUT commands get their payload filled by the
 		 * module on the way back. */
 		if (strioctl_copies_in(cmd)) {
-			if (syscall_from_user) {
-				if (copy_from_user(data->b_wptr,
-				                   (const void *)(uintptr_t)arg,
-				                   (size_t)payload) < 0) {
-					freemsg(iocmp);
-					freemsg(data);
-					return -1;
-				}
-			} else {
-				kmemcpy(data->b_wptr,
-				        (const void *)(uintptr_t)arg,
-				        (size_t)payload);
+			if (copy_from_caller(data->b_wptr,
+			                     (const void *)(uintptr_t)arg,
+			                     (size_t)payload) < 0) {
+				freemsg(iocmp);
+				freemsg(data);
+				return -1;
 			}
 		}
 		data->b_wptr += payload;
@@ -1421,13 +1419,8 @@ static long strioctl(struct stdata *sd, int cmd, long arg)
 			mblk_t *rdata = resp->b_cont;
 			size_t n = (size_t)(rdata->b_wptr - rdata->b_rptr);
 			if (n > (size_t)payload) n = (size_t)payload;
-			if (syscall_from_user) {
-				if (copy_to_user((void *)(uintptr_t)arg,
-				                 rdata->b_rptr, n) < 0)
-					ret = -1;
-			} else {
-				kmemcpy((void *)(uintptr_t)arg, rdata->b_rptr, n);
-			}
+			if (copy_to_caller((void *)(uintptr_t)arg, rdata->b_rptr, n) < 0)
+				ret = -1;
 		}
 	}
 	freemsg(resp);
@@ -1502,19 +1495,22 @@ static long stream_putmsg(struct file *f, const struct strbuf *ctl,
 		if (!ctlmp)
 			return -1;
 		ctlmp->b_datap->db_type = M_PROTO;
-		kmemcpy(ctlmp->b_wptr, ctl->buf, (size_t)ctl->len);
+		if (copy_from_caller(ctlmp->b_wptr, ctl->buf, (size_t)ctl->len) < 0) {
+			freemsg(ctlmp);
+			return -1;
+		}
 		ctlmp->b_wptr += ctl->len;
 	}
 	if (data && data->len > 0 && data->buf) {
 		mblk_t **end = &datamp;
 		for (int at = 0; at < data->len; end = &(*end)->b_cont) {
 			int n = data->len - at < STR_BLOCK ? data->len - at : STR_BLOCK;
-			if (!(*end = allocb((size_t)n, 0))) {
+			if (!(*end = allocb((size_t)n, 0)) ||
+			    copy_from_caller((*end)->b_wptr, (char *)data->buf + at, (size_t)n) < 0) {
 				freemsg(datamp);
 				freemsg(ctlmp);
 				return -1;
 			}
-			kmemcpy((*end)->b_wptr, data->buf + at, (size_t)n);
 			(*end)->b_wptr += n;
 			at += n;
 		}
@@ -1609,8 +1605,8 @@ static long stream_getmsg(struct file *f, struct strbuf *ctl,
 	if (ctl) {
 		if (cptr) {
 			size_t n = (size_t)(cptr->b_wptr - cptr->b_rptr);
-			if ((int)n > ctl->maxlen) n = (size_t)ctl->maxlen;
-			kmemcpy(ctl->buf, cptr->b_rptr, n);
+			if ((int)n > ctl->maxlen) n = ctl->maxlen > 0 ? (size_t)ctl->maxlen : 0;
+			if (copy_to_caller(ctl->buf, cptr->b_rptr, n) < 0) goto bad;
 			ctl->len = (int)n;
 		} else {
 			ctl->len = -1;
@@ -1619,8 +1615,8 @@ static long stream_getmsg(struct file *f, struct strbuf *ctl,
 	if (data) {
 		if (dptr) {
 			size_t n = (size_t)(dptr->b_wptr - dptr->b_rptr);
-			if ((int)n > data->maxlen) n = (size_t)data->maxlen;
-			kmemcpy(data->buf, dptr->b_rptr, n);
+			if ((int)n > data->maxlen) n = data->maxlen > 0 ? (size_t)data->maxlen : 0;
+			if (copy_to_caller(data->buf, dptr->b_rptr, n) < 0) goto bad;
 			data->len  = (int)n;
 			dptr->b_rptr += n;
 		} else {
@@ -1687,6 +1683,12 @@ static long stream_getmsg(struct file *f, struct strbuf *ctl,
 			sd->sd_on_drain(sd, sd->sd_on_drain_arg);
 	}
 	return 0;
+
+bad:	/* the message stays, as if nobody had asked */
+	wflags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
+	putbq(sd->sd_rq, mp);
+	spin_unlock_irq_restore(&sd->sd_readwait.sq_lock, wflags);
+	return -1;
 }
 
 struct file_ops stream_fops = {

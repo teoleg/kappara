@@ -909,6 +909,153 @@ static int test_mmap(void)
 	return 0;
 }
 
+/* ---- badptr (ADR-0008: a bad address gives -1, not a panic) -------- */
+
+static long call(long nr, long a, long b, long c, long d)
+{
+	register long x8 __asm__("x8") = nr;
+	register long x0 __asm__("x0") = a;
+	register long x1 __asm__("x1") = b;
+	register long x2 __asm__("x2") = c;
+	register long x3 __asm__("x3") = d;
+	register long x4 __asm__("x4") = 0;
+	register long x5 __asm__("x5") = 0;
+	__asm__ volatile ("svc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3), "+r"(x4), "+r"(x5)
+	                  : "r"(x8) : "memory", "cc");
+	return x0;
+}
+
+/* Each system call that takes an address, with a bad one.  0 from dlopen and
+ * dlsym means that it failed. */
+static int badptr_calls(const char *what, long bad, int p[2], int file)
+{
+	struct strbuf in  = { 64, 8, (void *)bad };	/* a good one that points to a bad one */
+	long iov[2] = { bad, 8 };
+	char room[64];
+	const struct { const char *name; long nr, a[4]; } t[] = {
+		{ "log",        SYS_log,         { bad } },
+		{ "open",       SYS_open,        { bad } },
+		{ "creat",      SYS_creat,       { bad } },
+		{ "mkdir",      SYS_mkdir,       { bad } },
+		{ "unlink",     SYS_unlink,      { bad } },
+		{ "rmdir",      SYS_rmdir,       { bad } },
+		{ "chdir",      SYS_chdir,       { bad } },
+		{ "getcwd",     SYS_getcwd,      { bad, 64 } },
+		{ "ls",         SYS_ls,          { bad, (long)room, sizeof(room) } },
+		{ "ls out",     SYS_ls,          { (long)"/dev", bad, 512 } },
+		{ "ll out",     SYS_ll,          { (long)"/dev", bad, 512 } },
+		{ "pipe",       SYS_pipe,        { bad } },
+		{ "read file",  SYS_read,        { file, bad, 64 } },
+		{ "write file", SYS_write,       { file, bad, 64 } },
+		{ "read pipe",  SYS_read,        { p[0], bad, 8 } },
+		{ "write pipe", SYS_write,       { p[1], bad, 8 } },
+		{ "I_PUSH",     SYS_ioctl,       { p[1], 1, bad } },
+		{ "TCGETA",     SYS_ioctl,       { 1, 0x5401 /* TCGETA */, bad } },
+		{ "TCSETA",     SYS_ioctl,       { 1, 0x5402 /* TCSETA */, bad } },
+		{ "putmsg",     SYS_putmsg,      { p[1], bad, bad } },
+		{ "putmsg ctl", SYS_putmsg,      { p[1], (long)&in, 0 } },
+		{ "putmsg dat", SYS_putmsg,      { p[1], 0, (long)&in } },
+		{ "getmsg",     SYS_getmsg,      { p[0], bad, bad } },
+		{ "getmsg dat", SYS_getmsg,      { p[0], 0, (long)&in } },
+		{ "getmsg flg", SYS_getmsg,      { p[0], 0, 0, bad } },
+		{ "sigaction",  SYS_sigaction,   { SIGTERM, bad, 0 } },
+		{ "old action", SYS_sigaction,   { SIGTERM, 0, bad } },
+		{ "procmask",   SYS_sigprocmask, { SIG_BLOCK, bad, 0 } },
+		{ "old mask",   SYS_sigprocmask, { SIG_BLOCK, 0, bad } },
+		{ "clock",      35 /* clock_gettime */, { 0, bad } },
+		{ "execve",     SYS_execve,      { bad } },
+		{ "exec argv",  SYS_execve,      { (long)"/bin/none", bad } },
+		{ "dlopen",     36 /* dlopen */,      { bad } },
+		{ "dlsym",      37 /* dlsym */,     { 0, bad } },
+		{ "writev",     66,              { p[1], bad, 1 } },
+		{ "writev buf", 66,              { p[1], (long)iov, 1 } },
+	};
+	int wrong = 0;
+	for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+		long want = t[i].nr == 36 || t[i].nr == 37 ? 0 : -1;
+		long r = call(t[i].nr, t[i].a[0], t[i].a[1], t[i].a[2], t[i].a[3]);
+		if (r == want) continue;
+		printf("badptr: FAIL %s, %s: got %ld\n", what, t[i].name, r);
+		wrong = 1;
+	}
+	return wrong;
+}
+
+static void badptr_reads_shell(long arg)
+{
+	(void)arg;
+	sys_exit(*(volatile int *)0x10000000 ? 1 : 2);
+}
+
+static void badptr_handler(int sig) { (void)sig; }
+
+/* A signal while the stack pointer is no good: there is no room for the frame. */
+static void badptr_no_stack(long arg)
+{
+	(void)arg;
+	struct sigaction sa = { .sa_handler = badptr_handler };
+	sys_sigaction(SIGTERM, &sa, 0);
+	register long x0 __asm__("x0") = sys_getpid();
+	register long x1 __asm__("x1") = SIGTERM;
+	register long x8 __asm__("x8") = SYS_kill;
+	register long hole __asm__("x9") = 0x29000000;
+	__asm__ volatile ("mov sp, x9\nsvc #0\nmov x0, #1\nmov x8, #16\nsvc #0"
+	                  : "+r"(x0) : "r"(x1), "r"(x8), "r"(hole) : "memory");
+	__builtin_unreachable();
+}
+
+static int test_badptr(void)
+{
+	const char *path = "/home/.badptr";
+	int p[2], wrong = 0;
+	char seen[16];
+	/* The last bytes of a page with nothing behind it. */
+	char *two = mmap(0, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (two == MAP_FAILED || munmap(two + 4096, 4096) < 0) { puts("badptr: FAIL mmap"); return 1; }
+	char *edge = two + 4096 - 4;
+	edge[3] = '/';			/* a path without an end */
+
+	int file = creat(path) < 0 ? -1 : open(path, 0);
+	if (file < 0 || sys_pipe(p) < 0) { puts("badptr: FAIL setup"); return 1; }
+	for (int i = 0; i < 4; i++) write(file, "0123456789abcdef0123456789abcdef", 32);
+	lseek(file, 0, 0);
+	write(p[1], "still in", 8);
+
+	wrong |= badptr_calls("the kernel", 0x40100000,    p, file);
+	wrong |= badptr_calls("a device",   0x09000000,    p, file);
+	wrong |= badptr_calls("the shells", 0x10000000,    p, file);
+	wrong |= badptr_calls("a hole",     0x29000000,    p, file);
+	wrong |= badptr_calls("the top",    -8,            p, file);
+	wrong |= badptr_calls("one byte",   (long)edge + 3, p, file);
+
+	/* What was in the pipe and in the file is still there, once. */
+	if (read(p[0], seen, sizeof(seen)) != 8 || memcmp(seen, "still in", 8)) {
+		puts("badptr: FAIL the pipe lost its message"); wrong = 1;
+	}
+	lseek(file, 0, 0);
+	if (read(file, seen, 16) != 16 || memcmp(seen, "0123456789abcdef", 16)) {
+		puts("badptr: FAIL the file changed"); wrong = 1;
+	}
+	/* Up to the edge is good. */
+	lseek(file, 0, 0);
+	if (read(file, edge, 4) != 4 || memcmp(edge, "0123", 4)) {
+		puts("badptr: FAIL the last bytes of a page"); wrong = 1;
+	}
+	/* -1: killed by a signal. */
+	if (sys_wait((int)sys_spawn(badptr_reads_shell, 0)) != -1) {
+		puts("badptr: FAIL a program can read the shells' memory"); wrong = 1;
+	}
+	long r = sys_wait((int)sys_spawn(badptr_no_stack, 0));
+	if (r != -1) {
+		printf("badptr: FAIL signal without a stack: %ld\n", r); wrong = 1;
+	}
+	close(p[0]); close(p[1]); close(file);
+	unlink(path);
+	munmap(two, 4096);
+	puts(wrong ? "badptr: FAIL" : "badptr: PASS");
+	return wrong;
+}
+
 static int has_sve;
 
 /* ---- fp (per-thread FP/SIMD state, ADR-0002) --------------------- */
@@ -1523,6 +1670,7 @@ static const struct test_entry tests[] = {
 	{ "tcpbig",   test_tcpbig },
 	{ "dl",       test_dl },
 	{ "mmap",     test_mmap },
+	{ "badptr",   test_badptr },
 	{ "fp",       test_fp },
 	{ "sve",      test_sve },
 	{ "cpus",     test_cpus },

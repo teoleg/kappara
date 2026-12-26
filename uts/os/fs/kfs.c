@@ -50,6 +50,7 @@
 #include "kappara/core/kmem.h"
 #include "kappara/core/printk.h"
 #include "kappara/core/string.h"
+#include "kappara/core/uaccess.h"
 
 /* ---- block-device adapters via the buffer cache ----
  *
@@ -141,7 +142,8 @@ static long regfile_read(struct file *f, void *buf, size_t len)
 	if (n > avail)   n = avail;
 	if (n > file_av) n = file_av;
 
-	kmemcpy(buf, tmp + offblk, n);
+	if (copy_to_caller(buf, tmp + offblk, n) < 0)
+		return -1;
 	c->pos += (uint32_t)n;
 	return (long)n;
 }
@@ -181,7 +183,10 @@ static long regfile_write(struct file *f, const void *buf, size_t len)
 		size_t n = BLK_SIZE - offblk;
 		if (n > len - written)
 			n = len - written;
-		kmemcpy(tmp + offblk, src + written, n);
+		if (copy_from_caller(tmp + offblk, src + written, n) < 0) {
+			if (!written) return -1;
+			break;
+		}
 
 		if (bd_write_block(kf->bd, blk, tmp) < 0)
 			break;
@@ -628,6 +633,11 @@ void kfs_mkimage(struct block_device *bd,
 	uint32_t cur_block = KFS_ROOT_BLOCK + 1;
 	for (unsigned i = 0; i < n_payloads && i < KFS_DIRENTS; i++) {
 		const struct kfs_payload *p = &payloads[i];
+		if (p->size > KFS_BLOCKS_PER_FILE * BLK_SIZE) {
+			kprintf("kfs: '%s' is too big (%u bytes) and left out\n",
+				p->name, (unsigned)p->size);
+			continue;
+		}
 		size_t nlen = 0;
 		while (p->name[nlen] && nlen < KFS_NAME_MAX - 1) {
 			dir[i].name[nlen] = p->name[nlen];

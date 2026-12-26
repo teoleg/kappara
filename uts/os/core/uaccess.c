@@ -2,39 +2,31 @@
  * uts/os/core/uaccess.c -- bounds-checked copy between user and kernel
  * ===============================================================
  *
- * See include/kappara/core/uaccess.h for the contract.  This file is
- * the implementation: a per-syscall flag (syscall_from_user) plus
- * three byte-copy primitives, all of which refuse pointers outside
- * the user-mapped window.
+ * See include/kappara/core/uaccess.h for the contract, and ADR-0008 for
+ * the reasons.
  *
- * Trust model
- * -----------
- * "User window" = the ranges in user_ptr_ok: the shells, a program with its
- * stack and heap, mmap, and the libraries.  Anything in there
- * was either copied in from the user binary at boot or written by
- * user code via syscalls -- the kernel doesn't trust the contents
- * (a malicious user could put anything there), but it does trust
- * that the address is not a device.  It does NOT check that the page is
- * mapped: a hole in a window faults in the kernel, which panics.
+ * Two checks work together:
  *
- * Anything OUTSIDE the user window is one of:
- *   - kernel text/data (would leak kernel memory if read)
- *   - MMIO peripherals at 0x3F000000 (would do real I/O side-effects)
- *   - unmapped (would fault)
- * All three are bugs and the kernel refuses.
+ *   - The address has to lie in one of the windows below.  That keeps a
+ *     program away from the kernel's memory and the devices, which are in
+ *     its page table too, because the kernel runs on that table.
+ *   - Inside a window there may be nothing: a hole between two mappings, or
+ *     the shells' window, which programs do not have.  So the copy may
+ *     fault.  It is noted in the thread where to go on then (t_lofault, as
+ *     in SVR4), and the copy returns -1.
  *
- * What's not yet checked
- * ----------------------
- * We trust syscall_from_user to be set correctly by the arch trap
- * dispatcher.  If it's wrong (left set after a kernel-mode call,
- * or unset for a user-mode call) the trust model breaks.  Setting
- * + clearing it bracket the syscall_dispatch call in arch trap.c.
+ * The note is only there while ucopy or ucopystr runs.  They do not sleep,
+ * and trap_dispatch puts the note away during an interrupt.  So a fault
+ * anywhere else in the kernel still panics.
+ *
+ * All of it depends on syscall_from_user, which the trap dispatcher sets
+ * around each system call.
  */
 
 #include <stddef.h>
 #include <stdint.h>
 
-#include "kappara/core/printk.h"
+#include "kappara/core/string.h"
 #include "kappara/core/uaccess.h"
 
 /*
@@ -61,66 +53,75 @@
 #define USER_SIZE	0x00200000UL
 
 
-int user_ptr_ok(const void *p, size_t n)
+/* uts/aarch64/copyinout.S */
+extern long ucopy(void *dst, const void *src, size_t n);
+extern long ucopystr(char *dst, const char *src, size_t n);
+extern char ucopy_fault[];
+
+static const struct { uintptr_t start, size; } windows[] = {
+	{ USER_VA,   USER_SIZE },	/* the shells; programs have a hole here */
+	{ EXEC_VA,   EXEC_TOTAL },
+	{ ANON_VA,   ANON_SIZE },
+	{ LD_VA,     LD_SIZE },
+	{ LIBC_VA,   LIBC_SIZE },
+	{ DLOPEN_VA, DLOPEN_SIZE },
+};
+
+/* How many bytes from p on are in the same window; 0 outside of all. */
+static size_t window_left(const void *p)
 {
 	uintptr_t a = (uintptr_t)p;
-	uintptr_t end;
-	if (__builtin_add_overflow(a, n, &end))
-		return 0;
-	if (n == 0)
-		end = a + 1;	/* treat zero-length as a 1-byte probe */
-
-	if (a >= USER_VA && end <= USER_VA + USER_SIZE)
-		return 1;
-	if (a >= EXEC_VA && end <= EXEC_VA + EXEC_TOTAL)
-		return 1;
-	/* INDIE.md Path B stage 3: anonymous mmap range. */
-	if (a >= ANON_VA && end <= ANON_VA + ANON_SIZE)
-		return 1;
-	/* DYNAMIC.md stages 5-7: dynamic linker, libc.so, dlopen slots. */
-	if (a >= LD_VA && end <= LD_VA + LD_SIZE)
-		return 1;
-	if (a >= LIBC_VA && end <= LIBC_VA + LIBC_SIZE)
-		return 1;
-	if (a >= DLOPEN_VA && end <= DLOPEN_VA + DLOPEN_SIZE)
-		return 1;
+	for (unsigned i = 0; i < sizeof(windows) / sizeof(windows[0]); i++)
+		if (a - windows[i].start < windows[i].size)
+			return windows[i].size - (a - windows[i].start);
 	return 0;
+}
+
+int user_ptr_ok(const void *p, size_t n)
+{
+	size_t left = window_left(p);
+	return left && n <= left;
+}
+
+static long guarded_copy(void *dst, const void *src, size_t n)
+{
+	curthread->t_lofault = (uintptr_t)ucopy_fault;
+	long r = ucopy(dst, src, n);
+	curthread->t_lofault = 0;
+	return r;
 }
 
 long copy_from_user(void *dst, const void *usrc, size_t n)
 {
-	if (!user_ptr_ok(usrc, n))
-		return -1;
-	const unsigned char *s = usrc;
-	unsigned char *d = dst;
-	for (size_t i = 0; i < n; i++)
-		d[i] = s[i];
-	return 0;
+	return user_ptr_ok(usrc, n) ? guarded_copy(dst, usrc, n) : -1;
 }
 
 long copy_to_user(void *udst, const void *src, size_t n)
 {
-	if (!user_ptr_ok(udst, n))
-		return -1;
-	const unsigned char *s = src;
-	unsigned char *d = udst;
-	for (size_t i = 0; i < n; i++)
-		d[i] = s[i];
-	return 0;
+	return user_ptr_ok(udst, n) ? guarded_copy(udst, src, n) : -1;
 }
 
 long strncpy_from_user(char *dst, const char *usrc, size_t maxlen)
 {
-	if (maxlen == 0)
-		return -1;
-	for (size_t i = 0; i < maxlen; i++) {
-		if (!user_ptr_ok(usrc + i, 1))
-			return -1;
-		char c = usrc[i];
-		dst[i] = c;
-		if (c == '\0')
-			return (long)i;
-	}
-	/* No NUL within maxlen; refuse rather than truncate-without-NUL. */
-	return -1;
+	size_t left = window_left(usrc);
+	curthread->t_lofault = (uintptr_t)ucopy_fault;
+	long r = ucopystr(dst, usrc, maxlen < left ? maxlen : left);
+	curthread->t_lofault = 0;
+	return r;
+}
+
+long copy_from_caller(void *dst, const void *src, size_t n)
+{
+	if (syscall_from_user)
+		return copy_from_user(dst, src, n);
+	kmemcpy(dst, src, n);
+	return 0;
+}
+
+long copy_to_caller(void *dst, const void *src, size_t n)
+{
+	if (syscall_from_user)
+		return copy_to_user(dst, src, n);
+	kmemcpy(dst, src, n);
+	return 0;
 }

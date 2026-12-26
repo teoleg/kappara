@@ -456,8 +456,8 @@ void mmu_init(void)
  * (covering the low 1 GB) and L1[1] is the shared peripheral mapping
  * carried over from boot.  L2 starts as a verbatim copy of the boot
  * L2 -- which gives the process the same identity-mapped kernel
- * region, and also the shells' 2 MB block at USER_VA, which programs can
- * therefore reach.  sys_execve then adds the pages of the program.
+ * region -- but without the shells' block, which only the boot table has
+ * (ADR-0008).  sys_execve then adds the pages of the program.
  *
  * Memory cost per process: 3 x 4 KiB = 12 KiB of page-table state,
  * pmm-allocated, freed on process exit.
@@ -469,15 +469,19 @@ void mmu_init(void)
  * need to cover user range.  Until then we eat the duplication.
  */
 
+#include "kappara/core/uaccess.h"
 #include "kappara/proc/process.h"
 
-/* Walk every L2 entry of the boot table and copy it into the new
- * process's L2.  After this the process can run kernel code through
- * the same identity mapping the boot CPU uses. */
+/* Copy the boot table's L2 into the new process's L2, so that the kernel
+ * runs on this table as well -- all but the windows where a program's own
+ * memory goes.  They start empty: the shells' memory, which the boot table has
+ * in one of them, is not for programs, and in a hole the kernel's copy has to
+ * fault instead of finding the identity mapping of a device. */
 static void vmap_dup_kernel_l2(uint64_t *dst_l2)
 {
 	for (int i = 0; i < ENTRIES_PER_TABLE; i++)
-		dst_l2[i] = l2_table[i];
+		dst_l2[i] = user_ptr_ok((void *)((uintptr_t)i << BLOCK_2M_SHIFT), 1)
+			? 0 : l2_table[i];
 }
 
 int mmu_vmap_create(struct vm_map *vm)

@@ -216,6 +216,8 @@ struct kthread {
 	 * mode.  Only then may it go on on any CPU. */
 	int            t_in_user;
 	int            t_syscall_from_user;	/* see uaccess.h */
+	/* Where to go on when a copy from or to the program faults, else 0. */
+	uintptr_t      t_lofault;
 	/* TS-class quantum bookkeeping.  cl_tick decrements
 	 * t_quantum_left each tick; when it reaches 0 the priority is
 	 * demoted and the quantum is reloaded from the dptbl.  Unused

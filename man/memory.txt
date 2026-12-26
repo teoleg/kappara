@@ -18,8 +18,8 @@ addresses to real pages with a table that the kernel makes for each program. So 
 program cannot simply read or damage another one or the kernel. One that tries is
 stopped with a segmentation fault (SIGSEGV), and the rest keeps running.
 
-The shells are an exception. They share 2 MB of memory, and every program can reach it.
-That is a weak place in the protection.
+The shells are an exception: they share 2 MB of memory with each other. Programs cannot
+reach it.
 
 A program gets 2 MB for its stack at the start, and more memory for its data when it
 asks for it (malloc).

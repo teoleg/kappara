@@ -29,8 +29,8 @@
  *   * IRQs are on: trap_dispatch unmasks them before the call.  No other
  *     thread runs in the kernel until this one sleeps or returns.
  *   * Pointer args are USER addresses and must go through
- *     copy_from_user / copy_to_user.  putmsg, getmsg and Linux's writev
- *     do not do that yet.
+ *     copy_from_user / copy_to_user, and so must every pointer inside
+ *     what they point to (ADR-0008).
  *   * Returning -1 signals an error to the caller.  Once we have an
  *     errno-style channel that will be more interesting.
  *
@@ -344,8 +344,11 @@ static long sys_pipe(long a0, long a1, long a2, long a3, long a4, long a5)
 
 	int *udst = (int *)(uintptr_t)a0;
 	if (syscall_from_user) {
-		if (copy_to_user(udst, kfds, sizeof(kfds)) < 0)
+		if (copy_to_user(udst, kfds, sizeof(kfds)) < 0) {
+			sys_close_impl(kfds[0]);
+			sys_close_impl(kfds[1]);
 			return -1;
+		}
 	} else {
 		udst[0] = kfds[0];
 		udst[1] = kfds[1];
@@ -748,16 +751,18 @@ static long linux_sys_writev(long a0, long a1, long a2, long a3, long a4, long a
 	 * iovecs in practice. */
 	(void)a3; (void)a4; (void)a5;
 	int fd = (int)a0;
-	const long *iov = (const long *)(uintptr_t)a1;
+	const struct iovec { long base, len; } *uiov = (const void *)(uintptr_t)a1;
 	int niov = (int)a2;
-	if (!iov || niov <= 0) return 0;
+	if (!uiov || niov <= 0) return 0;
 	long total = 0;
 	for (int i = 0; i < niov; i++) {
-		long base = iov[i * 2];
-		long len  = iov[i * 2 + 1];
+		struct iovec v;
+		if (copy_from_caller(&v, &uiov[i], sizeof(v)) < 0)
+			return total ? total : -1;
+		long len = v.len;
 		if (len == 0) continue;
-		long w = syscall_table[SYS_write](fd, base, len, 0, 0, 0);
-		if (w < 0) return w;
+		long w = syscall_table[SYS_write](fd, v.base, len, 0, 0, 0);
+		if (w < 0) return total ? total : w;
 		total += w;
 		if (w < len) break;
 	}

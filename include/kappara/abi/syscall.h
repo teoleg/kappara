@@ -16,8 +16,8 @@
  *
  * Programs run at EL0 and make these calls with svc.  The kernel reads and
  * writes their pointers through copy_from_user / copy_to_user, which
- * refuse addresses outside of the program (kappara/core/uaccess.h);
- * putmsg and getmsg do not check yet.
+ * refuse addresses outside of the program and survive those without
+ * memory (kappara/core/uaccess.h, ADR-0008).
  */
 #ifndef KAPPARA_SYSCALL_H
 #define KAPPARA_SYSCALL_H

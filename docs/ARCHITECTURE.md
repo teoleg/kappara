@@ -234,9 +234,8 @@ don't trip an Address Size Fault at the L1 walk.
 ```
 VA              Size    Purpose
 0x10000000      2 MB    init binary (user_storage BSS + mmu_map_user_2mb),
-                        shared by all shells and the threads they spawn.  Every program
-                        can read and write it too, because its page tables start as a
-                        copy of the kernel's.
+                        shared by all shells and the threads they spawn.  Only
+                        the boot table has it, not those of programs (ADR-0008)
                         Stack top = 0x10200000, 64 KB per thread
 0x20000000     16 MB    exec code + data   (EXEC_VA)
 0x21000000      2 MB    exec stack         (EXEC_STACK_VA)
@@ -254,6 +253,10 @@ VA              Size    Purpose
                         four slots of 512 KB per process)
 ```
 
+A program's L2 table starts as a copy of the kernel's, but with these windows empty
+(`vmap_dup_kernel_l2`).  Where the program has no memory the kernel therefore faults as well,
+instead of finding the identity mapping of a device.
+
 All of it except `/dev/model` is below 1 GB, in one L2 table.  The model gets L2 tables
 of its own (`mmu_vmap_map_ro_2mb`).
 
@@ -263,7 +266,7 @@ of its own (`mmu_vmap_map_ro_2mb`).
 
 1. Opens the VFS path via `read_file_kernel` (bypasses the fd table so
    the 256 KB static `elf_read_buf`, the limit for a program's file, can be
-   written directly without a `copy_to_user` round-trip).
+   filled with `kread`, which reads into the kernel's memory).
 2. Validates the ELF64 header: magic, ELF64 class, LE, `EM_AARCH64`,
    `ET_EXEC` or `ET_DYN` (PIE).
 3. Picks `load_base`: `EXEC_VA` for ET_DYN (cmd/* are static PIE since
@@ -1489,10 +1492,8 @@ its own `sigaction()` if it wants the same semantics.
 ### EL0 faults and SIGSEGV
 
 A synchronous fault from EL0 (NULL deref, unmapped access, etc.) never
-panics the kernel; it becomes a SIGSEGV for that thread.  (A fault in the kernel does
-panic, and a program can cause one: `user_ptr_ok` checks only the address range, not
-whether the page is mapped, and `putmsg`, `getmsg` and Linux `writev` check nothing.
-ADR-0008 proposes the fix.)  `trap_dispatch` checks
+panics the kernel; it becomes a SIGSEGV for that thread.  A fault in the kernel does
+panic, with one exception: a copy from or to a program (next section).  `trap_dispatch` checks
 whether the thread installed a SIGSEGV handler and, if so, sets
 `SA_RESETHAND` on the action, marks SIGSEGV pending, and falls
 through into `check_signals(tf)`.  The handler runs exactly once
@@ -1503,6 +1504,26 @@ auto-reset we'd loop in the fault forever.
 
 If no handler is installed, `check_signals`
 takes the default action (terminate) on the still-pending SIGSEGV.
+
+### Copies between a program and the kernel
+
+The kernel runs on the page table of the program that called it, so it could follow the program's
+pointers directly.  It must not (ADR-0008).  `copy_from_user`, `copy_to_user` and
+`strncpy_from_user` in `uts/os/core/uaccess.c` do it, in two steps:
+
+1. The address has to lie in one of the windows above, else -1.
+2. `t_lofault` in the thread gets the address `ucopy_fault`, and `ucopy` or `ucopystr`
+   (`uts/aarch64/copyinout.S`) copies.  When there is no memory, `trap_sync` finds the note, lets the
+   thread go on at `ucopy_fault`, and the copy returns -1.  SVR4 does the same in `copyin` and
+   `copyout`.
+
+`trap_dispatch` puts the note away while an interrupt is served, so any other fault in the kernel
+still panics.
+
+`read`, `write`, `putmsg` and `getmsg` of a file system or a stream are also used by kernel threads, with
+addresses of the kernel.  They call `copy_from_caller` and `copy_to_caller`, which look at
+`syscall_from_user`.  A system call that itself reads a file into the kernel, as `execve` does, uses `kread`.
+When a copy fails halfway through a stream message, the message stays in the queue.
 
 ### `sys_wait(tid)` and `thread_exit_wq`
 

@@ -325,7 +325,7 @@ long sys_spawn_impl(uint64_t entry, uint64_t arg)
 {
 	uint64_t stack_top;
 
-	if (entry >= USER_VA && entry < USER_VA + USER_SIZE) {
+	if (entry >= USER_VA && entry < USER_VA + USER_SIZE && !cur_exec_spawn_next()) {
 		if (spawn_next >= SPAWN_MAX) {
 			kprintf("sys_spawn: init pool exhausted\n");
 			return -1;
@@ -599,9 +599,7 @@ long sys_mmap_impl(uint64_t addr, uint64_t length, int prot,
 			if (!kva) break;
 			size_t pos = 0;
 			while (pos < PAGE_SIZE) {
-				long n = tmp.f_ops->read(&tmp,
-				                         (char *)kva + pos,
-				                         PAGE_SIZE - pos);
+				long n = kread(&tmp, (char *)kva + pos, PAGE_SIZE - pos);
 				if (n <= 0) break;
 				pos += (size_t)n;
 			}
@@ -904,7 +902,7 @@ static long blob_read(struct file *f, void *buf, size_t len)
 	struct blob_cursor *c = f->f_private;
 	size_t avail = c->bp->size - c->pos;
 	if (len > avail) len = avail;
-	kmemcpy(buf, c->bp->data + c->pos, len);
+	if (copy_to_caller(buf, c->bp->data + c->pos, len) < 0) return -1;
 	c->pos += len;
 	return (long)len;
 }
@@ -1119,7 +1117,6 @@ void exec_space_init(void)
 		PAY("ping",       ping_blob_start,       ping_blob_end),
 		PAY("ifconfig",   ifconfig_blob_start,   ifconfig_blob_end),
 		PAY("netstat",    netstat_blob_start,    netstat_blob_end),
-		PAY("test",       test_blob_start,       test_blob_end),
 		PAY("tcpconnect", tcpconnect_blob_start, tcpconnect_blob_end),
 		PAY("ftpd",       ftpd_blob_start,       ftpd_blob_end),
 		PAY("ls",         ls_blob_start,         ls_blob_end),
@@ -1166,6 +1163,11 @@ void exec_space_init(void)
 	else
 		kprintf("exec: /usr/bin mounted from ramdisk (%u files)\n",
 		        n_usrbin);
+	/* More than the 32 KB that kfs can hold. */
+	static struct blob_priv test_priv;
+	test_priv.data = (const unsigned char *)test_blob_start;
+	test_priv.size = (size_t)(test_blob_end - test_blob_start);
+	vfs_mknod_regfile(usrbin, "test", &blob_fops, &test_priv);
 
 	/* /home: writable kfs separate from /usr/bin so an FTP STOR can't
 	 * overwrite a binary mid-exec.  On a disk when there is one, so that
@@ -1206,9 +1208,7 @@ void exec_space_init(void)
 /* ---- ELF loader ---- */
 
 /*
- * Read an entire VFS regular file into a kernel buffer, going directly
- * through f_ops->read so the destination buffer can be anywhere in
- * kernel address space (skipping the copy_to_user path in sys_read_impl).
+ * Read an entire VFS regular file into a kernel buffer.
  */
 static long read_file_kernel(const char *path, void *buf, size_t maxsz)
 {
@@ -1232,7 +1232,7 @@ static long read_file_kernel(const char *path, void *buf, size_t maxsz)
 
 	size_t pos = 0;
 	while (pos < maxsz) {
-		long n = f->f_ops->read(f, (char *)buf + pos, maxsz - pos);
+		long n = kread(f, (char *)buf + pos, maxsz - pos);
 		if (n <= 0) break;
 		pos += (size_t)n;
 	}
