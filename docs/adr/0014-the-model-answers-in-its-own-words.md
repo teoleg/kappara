@@ -3,7 +3,6 @@ id: ADR-0014
 title: A newer model answers in its own words, when kappara's texts hold the answer
 status: accepted
 date: 2026-12-26
-built: no
 paths:
   - "cmd/tellme.c"
   - "cmd/wording.h"
@@ -17,6 +16,7 @@ paths:
 # ADR-0014: A newer model answers in its own words, when kappara's texts hold the answer
 
 ## Context
+<!-- tellme: history -->
 
 The owner's words: the only answer one really sees is the content of a manual page, and it all seems
 fixed.  That is measured: in 116 of 122 answers `tellme` shows the text of a page word for word.
@@ -120,7 +120,14 @@ Done means, measured and written into `docs/BENCHMARK.md`:
   takes about 10 seconds.  If the phone is slower than that, the decision goes back to the owner.
 - The model computes the same numbers in QEMU, in the app's emulator and on a PC, as today.
 
+*Measured when it was built (`docs/BENCHMARK.md`).  Of 50 questions the model answered 35 itself: 22
+right, 10 partly right, 2 of no use and 1 false.  These 50 are the questions that the wording of the
+prompt was tried on, so this is where `tellme` stands and not an exam on questions it has never seen.
+The owner's iPhone reads about 280 tokens a second and writes 24, in version 0.15 of the app.  The numbers
+are the same in QEMU, in the emulator and on a PC (`make smoke-big`).*
+
 ## Consequences
+<!-- tellme: history -->
 
 - About half of the questions get an answer in the model's own words, and the others look as today.
   Better pages move more questions to the first half: the last work on the pages raised the fully right

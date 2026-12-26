@@ -2171,7 +2171,7 @@ more is refused.
 | What a program maps | the whole file | 11.5 MB of it: the tables that turn text into tokens |
 | The kernel's part in an answer | none after `mmap` | two system calls, an entry in a queue and an interrupt for every 1 to 4 tokens |
 | Programs at the same time | any number, and each computes for itself | any number, each with a text of its own; the machine computes for one at a time, and the others wait for their turn |
-| Measured | QEMU on a PC: reads 4.8 tokens a second, writes 0.85 | the same PC: 250 and 23.  The iPhone: not measured yet with this model |
+| Measured | QEMU on a PC: reads 4.8 tokens a second, writes 0.85 | the same PC: 250 and 23.  The owner's iPhone, in the app: about 280 and 24 |
 | Without it | `tellme` shows the text it found | the same |
 | Decided in | ADR-0005 | ADR-0007, ADR-0014 |
 

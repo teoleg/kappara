@@ -135,7 +135,7 @@ other.  The two ways are in
 | The same PC, kappara in QEMU computes (way A): `make smoke-big` | 4.8 | 0.85 |
 | GitHub's PC, the model alone | 291 | 29.5 |
 | GitHub's PC, kappara in QEMU computes (way A) | 3.9 | 0.7 |
-| The iPhone, in the app (way B) | not measured yet with this model | |
+| The owner's iPhone, in the app version 0.15 (way B): the model line of the app after two answers | 277 and 284 | 23 and 24 |
 
 ## The same numbers on every machine
 
