@@ -251,6 +251,10 @@ The model is a file of its own in the release `phone`.  GitHub takes it out of t
 model, types commands, and leaves pictures in `OUT`.  It also builds the app for a real iPhone, unsigned.  GitHub
 runs it for each push on an Intel Mac (job `app-on-mac`) and keeps the pictures for 14 days.
 
+`.github/workflows/apple-chip.yml` does the same with Xcode 27 on a Mac with an Apple chip, and runs
+`tools/loop-speed.c` and the model there.  It sends nothing to Apple.  It runs when that file or `loop-speed.c`
+changes.  From April 2027 on App Store Connect takes only apps built with the SDK of Xcode 27.
+
 ### Sending it to the phone
 
 A push sends the app to TestFlight when the number in `ios/release` is another one than in the last run that

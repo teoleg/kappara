@@ -1,0 +1,123 @@
+# On a Mac with an Apple chip and Xcode 27, which GitHub has since October 2026:
+#
+#   speed  how fast the loops of the big model are on such a chip, and where the time goes
+#   app    the iPhone app built with Apple's newest SDK, and tested.  From April 2027 on App Store
+#          Connect takes no app that was built with an older one, and today's jobs in build.yml still
+#          use Xcode 26 on an Intel Mac (docs/APP.md)
+#
+# It sends nothing to Apple and sees no secrets.  It runs when one of the files below changes, so
+# that a Mac that is not free does not hold up the tests.
+
+name: Apple chip
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - .github/workflows/apple-chip.yml
+      - tools/loop-speed.c
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the version is the commit count
+
+      - name: Install build deps
+        run: |
+          sudo timeout 90 apt-get update
+          sudo timeout 300 apt-get install -y --no-install-recommends gcc python3 clang
+
+      - name: Build
+        run: make -j$(nproc) build/kernel.img
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-for-apple-chip
+          path: build/kernel.img
+          retention-days: 1
+
+      - name: The loops on this chip, to compare
+        run: |
+          grep -m1 'CPU part' /proc/cpuinfo; nproc
+          cc -O3 -march=armv8.2-a+dotprod -DBIG_NEON -ffp-contract=off -fno-math-errno \
+              -pthread -o build/loop-speed tools/loop-speed.c
+          build/loop-speed
+
+  speed:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Which machine?
+        run: |
+          sw_vers; xcodebuild -version; ls -d /Applications/Xcode*.app
+          sysctl machdep.cpu.brand_string hw.ncpu hw.memsize
+          sysctl hw.nperflevels hw.perflevel0 hw.perflevel1 || true
+          sysctl hw.optional.arm | grep -E 'DotProd|I8MM|SME|BF16' || true
+
+      - name: The loops
+        run: |
+          mkdir -p build
+          cc -O3 -mcpu=apple-a13 -DBIG_NEON -ffp-contract=off -fno-math-errno \
+              -o build/loop-speed tools/loop-speed.c -framework Accelerate
+          build/loop-speed
+
+      - name: Get the model
+        run: |
+          curl -fL --retry 5 --no-progress-meter -o build/phone.zip \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/phone/kappara.utm.zip"
+          python3 tools/join-model.py --out build/phone.zip build/smollm2.model
+          rm build/phone.zip
+
+      - name: The model, with 1 thread, 2, 3 and 4
+        run: |
+          for n in 0 1 2 3; do
+            sed "s/^#define BIG_WORKERS.*/#define BIG_WORKERS $n/" cmd/bigmodel.h > build/bigmodel.h
+            sed 's|"../cmd/bigmodel.h"|"../build/bigmodel.h"|' tools/ask-model.c > tools/ask-model-$n.c
+            sed -i '' 's|"maths.h"|"../cmd/maths.h"|' build/bigmodel.h
+            cc -O2 -mcpu=apple-a13 -DBIG_NEON -ffp-contract=off -fno-math-errno \
+                -o build/ask-model-$n tools/ask-model-$n.c
+            echo "threads: $((n + 1))"
+            build/ask-model-$n -c build/smollm2.model
+          done
+
+      - name: Where does the time go?
+        run: |
+          build/ask-model-0 -c build/smollm2.model > /dev/null &
+          sleep 1
+          sample $! 3 -file build/profile.txt > /dev/null
+          sed -n '/Sort by top of stack/,/Binary Images/p' build/profile.txt | head -30
+          wait
+
+  app:
+    needs: kernel
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-for-apple-chip
+          path: build
+
+      - name: The app
+        run: |
+          xcodebuild -showsdks
+          tools/test-app.sh build/pictures
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: pictures-xcode-27
+          path: build/pictures
+          retention-days: 14
