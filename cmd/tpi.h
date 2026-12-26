@@ -123,15 +123,18 @@ static int do_accept(int listener_fd)
 
 /* Say that we have finished, and wait until the other end has too, or for ten
  * seconds.  If it had finished before, give what we sent a moment to arrive:
- * close() cuts the connection off. */
-static void do_close(int fd)
+ * close() cuts the connection off.  -1 if the other end has not finished. */
+static int do_close(int fd)
 {
 	struct t_tcp_ordrel_req orq = { .prim = T_TCP_ORDREL_REQ };
 	put_prim(fd, &orq, sizeof(orq));
-	ioctl(fd, I_SRDTMO, peer_done == fd ? 100 : 10000);
-	(void)wait_prim(fd, T_TCP_ORDREL_IND);
+	int before = peer_done == fd;
+	ioctl(fd, I_SRDTMO, before ? 100 : 10000);
+	int r = wait_prim(fd, T_TCP_ORDREL_IND);
+	if (before) r = 0;
 	close(fd);
 	peer_done = -1;
+	return r;
 }
 
 #endif /* CMD_TPI_H */

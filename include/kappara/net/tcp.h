@@ -124,6 +124,7 @@ struct tcp_hdr {
 #define TCP_DISCON_REASON_NOTSUP	2	/* primitive not yet wired */
 #define TCP_DISCON_REASON_RESET		3	/* peer sent RST            */
 #define TCP_DISCON_REASON_TIMEOUT	4	/* SYN/data retransmit lim  */
+#define TCP_DISCON_REASON_REFUSED	5	/* RST for our SYN: nobody listens */
 
 struct t_tcp_bind_req {
 	uint8_t  prim;

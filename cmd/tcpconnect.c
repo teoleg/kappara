@@ -85,7 +85,7 @@ static int get_msg(int fd,
 }
 
 /* Spin getmsg until we see the wanted primitive.  Treat
- * T_TCP_DISCON_IND as a permanent failure. */
+ * T_TCP_DISCON_IND as a permanent failure: minus its reason. */
 static int wait_prim(int fd, uint8_t want)
 {
 	for (;;) {
@@ -97,7 +97,8 @@ static int wait_prim(int fd, uint8_t want)
 			return -1;
 		uint8_t prim = clen > 0 ? ctl[0] : 0;
 		if (prim == want)               return 0;
-		if (prim == T_TCP_DISCON_IND)   return -1;
+		if (prim == T_TCP_DISCON_IND)
+			return -(int)((struct t_tcp_discon_ind *)ctl)->reason;
 		/* Unexpected primitives are noise -- skip and keep
 		 * waiting.  Real code would log them. */
 	}
@@ -146,9 +147,12 @@ int main(int argc, char **argv)
 		.dst_ip   = dst_ip,
 		.dst_port = dst_port,
 	};
-	if (put_prim(fd, &cr, sizeof(cr)) < 0
-	 || wait_prim(fd, T_TCP_CONN_CON) < 0) {
-		puts("tcpconnect: connect failed");
+	int r = put_prim(fd, &cr, sizeof(cr));
+	if (r == 0) r = wait_prim(fd, T_TCP_CONN_CON);
+	if (r < 0) {
+		puts(r == -TCP_DISCON_REASON_REFUSED ? "tcpconnect: refused: nobody listens there"
+		   : r == -TCP_DISCON_REASON_TIMEOUT ? "tcpconnect: no answer"
+		   : "tcpconnect: connect failed");
 		close(fd);
 		return 1;
 	}

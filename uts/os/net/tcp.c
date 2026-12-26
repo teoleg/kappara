@@ -187,6 +187,11 @@ struct tcp_tcb {
 	 * we can keep the pipe full.  Any new ACK exits fast recovery
 	 * via cwnd = ssthresh (deflation). */
 	uint8_t    dup_ack_count;
+	/* From a loss until the peer confirms what had been sent by then
+	 * (NewReno, RFC 6582).  An ACK of only a part of it means that the next
+	 * segment is missing too: it goes out at once, without a timer. */
+	uint8_t    recovering;
+	uint32_t   recover;
 };
 
 #define TCP_RTO_MIN	100	/* 1.0 s in 10ms ticks (RFC 6298) */
@@ -450,6 +455,15 @@ static void tcp_enter_time_wait(struct tcp_tcb *s)
 	tcp_cancel_rto(s);
 }
 
+/* The time to wait for an ACK, without the doubling after a loss. */
+static void tcp_reset_rto(struct tcp_tcb *s)
+{
+	uint32_t rto = s->rtt_valid ? s->srtt_ticks + 4 * s->rttvar_ticks : TCP_RTO_INITIAL;
+	if (rto < TCP_RTO_MIN) rto = TCP_RTO_MIN;
+	if (rto > TCP_RTO_MAX) rto = TCP_RTO_MAX;
+	s->rto_ticks = rto;
+}
+
 /* RFC 6298 RTT estimator.  Karn's algorithm: don't sample on
  * retransmits (sample[retransmit_count==0] is safe). */
 static void tcp_update_rtt(struct tcp_tcb *s, uint32_t sample_ticks)
@@ -468,10 +482,7 @@ static void tcp_update_rtt(struct tcp_tcb *s, uint32_t sample_ticks)
 		s->srtt_ticks   = srtt;
 		s->rttvar_ticks = var;
 	}
-	uint32_t rto = s->srtt_ticks + 4 * s->rttvar_ticks;
-	if (rto < TCP_RTO_MIN) rto = TCP_RTO_MIN;
-	if (rto > TCP_RTO_MAX) rto = TCP_RTO_MAX;
-	s->rto_ticks = rto;
+	tcp_reset_rto(s);
 }
 
 /* Global ISS counter.  Real TCP picks ISS via a clock-keyed random
@@ -655,14 +666,19 @@ static void reply_conn_ind(queue_t *rq, uint32_t src_ip, uint16_t src_port)
 }
 
 /* Build T_DATA_IND M_PROTO + M_DATA(payload) and deliver UP to the
- * stream head so the user's getmsg can return both. */
-static void reply_data_ind(queue_t *rq, mblk_t *payload)
+ * stream head so the user's getmsg can return both.  -1 without memory:
+ * then the segment must not be confirmed, and the peer sends it again. */
+static int reply_data_ind(queue_t *rq, const uint8_t *data, unsigned len)
 {
-	mblk_t *ind = allocb(sizeof(struct t_tcp_data_ind), 0);
-	if (!ind) {
-		freemsg(payload);
-		return;
+	mblk_t *ind     = allocb(sizeof(struct t_tcp_data_ind), 0);
+	mblk_t *payload = allocb(len, 0);
+	if (!ind || !payload) {
+		if (ind)     freeb(ind);
+		if (payload) freeb(payload);
+		return -1;
 	}
+	kmemcpy(payload->b_wptr, data, len);
+	payload->b_wptr += len;
 	ind->b_datap->db_type = M_PROTO;
 	struct t_tcp_data_ind *d = (struct t_tcp_data_ind *)ind->b_wptr;
 	d->prim    = T_TCP_DATA_IND;
@@ -670,6 +686,7 @@ static void reply_data_ind(queue_t *rq, mblk_t *payload)
 	ind->b_wptr += sizeof(*d);
 	ind->b_cont  = payload;
 	putnext(rq, ind);
+	return 0;
 }
 
 /* ---- Segment send ------------------------------------------------ */
@@ -937,8 +954,8 @@ static int tcp_send_segment(struct tcp_tcb *s, uint8_t flags,
 
 	/* Arm RTO whenever the segment occupies sequence space: SYN, FIN,
 	 * or data.  Pure ACKs don't need retransmit -- if the peer didn't
-	 * see our ACK, they'll re-send their data.  (We should then ACK it
-	 * again, and do not yet.) */
+	 * see our ACK, they'll re-send their data, and tcp_input_segment
+	 * answers that. */
 	if ((flags & (TCP_FLAG_SYN | TCP_FLAG_FIN)) || plen > 0)
 		tcp_arm_rto(s, flags);
 
@@ -987,6 +1004,42 @@ static uint32_t tcp_buffered(const struct tcp_tcb *s)
 static uint32_t tcp_unsent(const struct tcp_tcb *s)
 {
 	return s->snd_buf ? tcp_buffered(s) - (s->snd_nxt - s->snd_buf_seq) : 0;
+}
+
+/* Send `len` bytes of snd_buf, from the byte `from` on. */
+static __attribute__((noinline))
+int tcp_send_from_buf(struct tcp_tcb *s, uint32_t from, uint32_t len)
+{
+	unsigned char seg_data[1500];
+	uint32_t seq = s->snd_buf_seq + from;
+	unsigned gathered = 0;
+	if (len > sizeof(seg_data)) len = sizeof(seg_data);
+	for (mblk_t *m = s->snd_buf; m && gathered < len; m = m->b_cont) {
+		unsigned n = (unsigned)(m->b_wptr - m->b_rptr);
+		if (from >= n) { from -= n; continue; }
+		unsigned take = n - from < len - gathered ? n - from : len - gathered;
+		kmemcpy(seg_data + gathered, m->b_rptr + from, take);
+		gathered += take;
+		from = 0;
+	}
+	if (tcp_emit_segment(s, seq, TCP_FLAG_ACK | TCP_FLAG_PSH, seg_data, gathered) < 0)
+		return -1;
+	return (int)gathered;
+}
+
+/* Send the oldest thing again that the peer has not confirmed: data, or a SYN or
+ * FIN when there is no data before it.  snd_nxt stays.  IRQs masked. */
+static void tcp_resend(struct tcp_tcb *s)
+{
+	if (s->snd_buf) {
+		/* Not more than was sent, or the peer confirms what we do not
+		 * know of. */
+		uint32_t len = s->snd_nxt - s->snd_buf_seq;
+		if (len > s->mss) len = s->mss;
+		if (len) (void)tcp_send_from_buf(s, 0, len);
+	} else if (s->pending_flags & (TCP_FLAG_SYN | TCP_FLAG_FIN)) {
+		(void)tcp_emit_segment(s, s->snd_una, s->pending_flags, NULL, 0);
+	}
 }
 
 /* Flow control towards the program: after a send, an ACK, and every tick, so
@@ -1043,26 +1096,9 @@ static void tcp_try_send_pending(struct tcp_tcb *s)
 		uint32_t chunk = unsent < room ? unsent : room;
 		if (chunk > s->mss) chunk = s->mss;
 
-		/* Gather `chunk` bytes starting at offset `sent` from chain
-		 * into a flat stack buffer for tcp_emit_segment. */
-		unsigned char seg_data[1500];
-		uint32_t skip = sent;
-		unsigned gathered = 0;
-		for (mblk_t *m = s->snd_buf; m && gathered < chunk; m = m->b_cont) {
-			unsigned n = (unsigned)(m->b_wptr - m->b_rptr);
-			if (skip >= n) { skip -= n; continue; }
-			unsigned from = skip; skip = 0;
-			unsigned avail = n - from;
-			unsigned take = (avail < (chunk - gathered))
-			              ? avail : (chunk - gathered);
-			kmemcpy(seg_data + gathered, m->b_rptr + from, take);
-			gathered += take;
-		}
-
-		if (tcp_emit_segment(s, s->snd_nxt,
-		    TCP_FLAG_ACK | TCP_FLAG_PSH, seg_data, gathered) < 0)
-			break;
-		s->snd_nxt += gathered;
+		int gathered = tcp_send_from_buf(s, sent, chunk);
+		if (gathered < 0) break;
+		s->snd_nxt += (uint32_t)gathered;
 		/* Arm RTO if not already running (first segment of a
 		 * fresh send burst).  ACKs that fully drain snd_buf
 		 * cancel it. */
@@ -1140,10 +1176,10 @@ static void tcp_input_segment(queue_t *q, struct tcp_tcb *s,
 	 * discoverable in tcp_tcb_table by their 4-tuple.  If a
 	 * non-SYN segment arrives on a LISTEN TCB, redirect it to the
 	 * matching child (whose state/queue handle the real work). */
-	if (s->state == TCPS_LISTEN && !(flags & TCP_FLAG_SYN)) {
+	if (s->state == TCPS_LISTEN) {
 		struct tcp_tcb *child =
 		    tcp_find_child(s->local_port, src_ip, sport);
-		if (!child) {
+		if (!child && !(flags & TCP_FLAG_SYN)) {
 			/* A peer in the queue has given up: forget it. */
 			int n = flags & TCP_FLAG_RST
 			      ? tcp_find_pending(s, src_ip, sport) : -1;
@@ -1156,8 +1192,11 @@ static void tcp_input_segment(queue_t *q, struct tcp_tcb *s,
 			freemsg(body);
 			return;
 		}
-		s = child;
-		if (child->upper_rq) q = child->upper_rq;
+		/* A SYN for a connection that we have goes to it too. */
+		if (child) {
+			s = child;
+			if (child->upper_rq) q = child->upper_rq;
+		}
 	}
 
 	/* Track the peer's advertised receive window on every segment
@@ -1168,7 +1207,9 @@ static void tcp_input_segment(queue_t *q, struct tcp_tcb *s,
 	 * peer's WS shift -- on a SYN there's no scaling yet
 	 * (snd_wnd_shift = 0 for the initial SYN-ACK), but every
 	 * post-handshake segment is interpreted scaled. */
-	if (s->state != TCPS_LISTEN) {
+	uint32_t old_wnd = s->snd_wnd;
+	if (s->state == TCPS_SYN_SENT
+	 || (s->state != TCPS_LISTEN && !(flags & TCP_FLAG_SYN))) {
 		uint32_t w = (uint32_t)ntohs16(h->window);
 		if (!(flags & TCP_FLAG_SYN))
 			w <<= s->snd_wnd_shift;
@@ -1177,6 +1218,17 @@ static void tcp_input_segment(queue_t *q, struct tcp_tcb *s,
 
 	switch (s->state) {
 	case TCPS_SYN_SENT:
+		/* Refused.  Only with a confirmation of our SYN, or an old RST
+		 * could end the attempt (RFC 793 p. 66). */
+		if (flags & TCP_FLAG_RST) {
+			if ((flags & TCP_FLAG_ACK) && seg_ack == s->snd_nxt
+			 && src_ip == s->remote_ip && sport == s->remote_port) {
+				tcp_cancel_rto(s);
+				s->state = TCPS_CLOSED;
+				reply_discon_ind(q, TCP_DISCON_REASON_REFUSED);
+			}
+			break;
+		}
 		/* Expecting SYN+ACK (passive simultaneous-open simplified).
 		 *
 		 * State transitions are updated BEFORE tcp_send_segment so
@@ -1246,8 +1298,7 @@ static void tcp_input_segment(queue_t *q, struct tcp_tcb *s,
 			 * used to get a slot of its own: they filled the queue
 			 * with connections that did not exist, and whoever
 			 * accepts waited for each of them until its timeout. */
-			if (tcp_find_child(s->local_port, src_ip, sport)
-			 || tcp_find_pending(s, src_ip, sport) >= 0) break;
+			if (tcp_find_pending(s, src_ip, sport) >= 0) break;
 			if (s->pending_count >= TCP_LISTEN_BACKLOG) break;
 			int slot = (s->pending_head + s->pending_count)
 			           % TCP_LISTEN_BACKLOG;
@@ -1285,25 +1336,35 @@ static void tcp_input_segment(queue_t *q, struct tcp_tcb *s,
 			reply_discon_ind(q, TCP_DISCON_REASON_RESET);
 			break;
 		}
+		/* The same SYN again: our answer got lost. */
+		if (flags & TCP_FLAG_SYN) {
+			if (seg_seq == s->rcv_irs && src_ip == s->remote_ip
+			 && sport == s->remote_port)
+				(void)tcp_emit_segment(s, s->snd_iss,
+				    TCP_FLAG_SYN | TCP_FLAG_ACK, NULL, 0);
+			break;
+		}
 		/* Expecting ACK for our SYN. */
-		if ((flags & TCP_FLAG_ACK)
+		if (!((flags & TCP_FLAG_ACK)
 		 && seg_ack == s->snd_nxt
 		 && src_ip == s->remote_ip
-		 && sport  == s->remote_port) {
-			if (s->retransmit_count == 0)
-				tcp_update_rtt(s,
-				    tcp_tick_counter - s->send_tick);
-			tcp_cancel_rto(s);
-			s->snd_una = seg_ack;
-			s->state   = TCPS_ESTABLISHED;
-			reply_conn_con(q, src_ip, sport);
-		}
-		break;
+		 && sport  == s->remote_port))
+			break;
+		if (s->retransmit_count == 0)
+			tcp_update_rtt(s, tcp_tick_counter - s->send_tick);
+		tcp_cancel_rto(s);
+		s->snd_una = seg_ack;
+		s->state   = TCPS_ESTABLISHED;
+		reply_conn_con(q, src_ip, sport);
+		/* The ACK itself may have got lost, and this is the data or the
+		 * FIN that came after it. */
+		__attribute__((fallthrough));
 
 	case TCPS_ESTABLISHED:
 	case TCPS_FIN_WAIT_1:
 	case TCPS_FIN_WAIT_2:
 	case TCPS_CLOSE_WAIT:
+	case TCPS_CLOSING:
 	case TCPS_LAST_ACK: {
 		/* Verify the segment belongs to this connection. */
 		if (src_ip != s->remote_ip || sport != s->remote_port)
@@ -1313,6 +1374,14 @@ static void tcp_input_segment(queue_t *q, struct tcp_tcb *s,
 		if (flags & TCP_FLAG_RST) {
 			s->state = TCPS_CLOSED;
 			reply_discon_ind(q, TCP_DISCON_REASON_RESET);
+			break;
+		}
+
+		/* A SYN here is an old one, so tell the peer where we are.  When
+		 * it repeats its SYN+ACK, that is the ACK it has missed.  When it
+		 * has started again and forgotten us, it answers with a RST. */
+		if (flags & TCP_FLAG_SYN) {
+			(void)tcp_send_segment(s, TCP_FLAG_ACK, NULL);
 			break;
 		}
 
@@ -1327,13 +1396,17 @@ static void tcp_input_segment(queue_t *q, struct tcp_tcb *s,
 			if ((int32_t)(seg_ack - s->snd_una) > 0) {
 				uint32_t acked = seg_ack - s->snd_una;
 				s->snd_una = seg_ack;
-				/* T1k: a new ACK exits fast recovery.
-				 * Deflate cwnd back to ssthresh (the
-				 * pre-loss working point) before the
+				/* T1k: an ACK of everything that was on the way
+				 * exits recovery.  Deflate cwnd back to ssthresh
+				 * (the pre-loss working point) before the
 				 * cwnd_on_ack growth step nudges it up. */
+				int partly = s->recovering
+				          && (int32_t)(seg_ack - s->recover) < 0;
 				if (s->dup_ack_count >= 3)
 					s->cwnd = s->ssthresh;
 				s->dup_ack_count = 0;
+				if (!partly) s->recovering = 0;
+				tcp_reset_rto(s);
 				/* T1j: cwnd update on every ACK that
 				 * advances snd_una -- slow start /
 				 * congestion avoidance per RFC 5681. */
@@ -1355,7 +1428,12 @@ static void tcp_input_segment(queue_t *q, struct tcp_tcb *s,
 							tcp_update_rtt(s,
 							    tcp_tick_counter
 							    - s->send_tick);
-						tcp_cancel_rto(s);
+						/* What is left is our FIN, and that
+						 * can get lost too. */
+						if (s->snd_nxt != s->snd_una)
+							tcp_arm_rto(s, s->pending_flags);
+						else
+							tcp_cancel_rto(s);
 					} else {
 						/* Walk chain, freeing fully-ACK'd mblks;
 						 * partial ACK into the head just advances
@@ -1398,12 +1476,15 @@ static void tcp_input_segment(queue_t *q, struct tcp_tcb *s,
 						}
 					}
 				}
+				if (partly && s->snd_nxt != s->snd_una)
+					tcp_resend(s);
 				/* Newly opened cwnd/snd_wnd: ship any bytes
 				 * that were queued waiting for room. */
 				tcp_try_send_pending(s);
 			} else if (seg_ack == s->snd_una
 			        && data_len == 0
-			        && !(flags & (TCP_FLAG_SYN | TCP_FLAG_FIN))
+			        && s->snd_wnd == old_wnd
+			        && !(flags & TCP_FLAG_FIN)
 			        && s->snd_buf
 			        && s->snd_nxt != s->snd_una) {
 				/* T1k duplicate ACK (RFC 5681 sec 3.2).
@@ -1415,7 +1496,7 @@ static void tcp_input_segment(queue_t *q, struct tcp_tcb *s,
 				 * we treat it as a confirmed loss
 				 * signal and fast-retransmit. */
 				s->dup_ack_count++;
-				if (s->dup_ack_count == 3) {
+				if (s->dup_ack_count == 3 && !s->recovering) {
 					uint32_t flight = s->snd_nxt - s->snd_una;
 					uint32_t half   = flight / 2;
 					if (half < 2u * s->mss) half = 2u * s->mss;
@@ -1424,15 +1505,9 @@ static void tcp_input_segment(queue_t *q, struct tcp_tcb *s,
 					 * ACKs signals one segment that left
 					 * the network. */
 					s->cwnd = s->ssthresh + 3u * s->mss;
-					/* Retransmit the head of snd_buf at
-					 * snd_buf_seq.  Capped at MSS like the
-					 * RTO retransmit path. */
-					unsigned plen = (unsigned)
-					    (s->snd_buf->b_wptr - s->snd_buf->b_rptr);
-					if (plen > s->mss) plen = s->mss;
-					(void)tcp_emit_segment(s, s->snd_buf_seq,
-					    TCP_FLAG_ACK | TCP_FLAG_PSH,
-					    s->snd_buf->b_rptr, plen);
+					s->recovering = 1;
+					s->recover    = s->snd_nxt;
+					tcp_resend(s);
 				} else if (s->dup_ack_count > 3) {
 					/* Each additional dup ACK inflates
 					 * cwnd by one MSS -- another segment
@@ -1475,34 +1550,36 @@ static void tcp_input_segment(queue_t *q, struct tcp_tcb *s,
 			}
 		}
 
-		/* In-order data delivery -- accept payload up through
-		 * CLOSE_WAIT (peer can still send before we FIN), drop
-		 * it after we've FIN'd.  data_len was hoisted to the
-		 * top of the case for dup-ACK detection. */
-		if (data_len > 0 && seg_seq == s->rcv_nxt
-		    && (s->state == TCPS_ESTABLISHED
-		     || s->state == TCPS_CLOSE_WAIT)) {
-			mblk_t *data = allocb(data_len, 0);
-			if (data) {
-				kmemcpy(data->b_wptr,
-				        body->b_rptr + hl, data_len);
-				data->b_wptr += data_len;
-				/* State-update before ACK send -- lo0 sync
-				 * trap from T1b.  Deliver T_DATA_IND
-				 * upstream FIRST so the ACK's advertised
-				 * window already accounts for the just-
-				 * queued bytes; otherwise the peer reads a
-				 * stale (too-large) window. */
-				s->rcv_nxt += data_len;
-				reply_data_ind(q, data);
-				(void)tcp_send_segment(s, TCP_FLAG_ACK, NULL);
-			}
+		/* What the segment has for us: data, and a FIN, which counts as
+		 * one byte.  If the next one we want is not in it, it is late or
+		 * early, and we drop it and say again where we are (RFC 793 p. 69,
+		 * RFC 5681 sec 3.2).  Late: our ACK got lost.  Early: one is
+		 * missing, and the third such answer makes the peer send it at
+		 * once.  An empty segment gets no answer here, or two sides could
+		 * go on answering each other for ever (ADR-0010). */
+		unsigned fin = flags & TCP_FLAG_FIN ? 1 : 0;
+		if (data_len + fin == 0) break;
+		uint32_t have = s->rcv_nxt - seg_seq;	/* of it, we have */
+		if (have >= data_len + fin) {		/* early: a huge number */
+			(void)tcp_send_segment(s, TCP_FLAG_ACK, NULL);
+			break;
+		}
+		data_len -= have;
+
+		/* Data: also after our own FIN, the peer may go on.  Deliver
+		 * upstream FIRST, so that the ACK's advertised window already
+		 * accounts for the just-queued bytes. */
+		if (data_len > 0) {
+			if (reply_data_ind(q, body->b_rptr + hl + have, data_len) < 0)
+				break;
+			/* State-update before ACK send -- lo0 sync trap from T1b. */
+			s->rcv_nxt += data_len;
+			if (!fin) (void)tcp_send_segment(s, TCP_FLAG_ACK, NULL);
 		}
 
 		/* FIN: consumes one sequence slot and triggers half-close
-		 * on our side.  Only honour if it's the next byte we
-		 * expect (post-data is fine). */
-		if ((flags & TCP_FLAG_FIN) && seg_seq + data_len == s->rcv_nxt) {
+		 * on our side. */
+		if (fin) {
 			s->rcv_nxt += 1;
 			/* T1i: state-update before send (lo0 sync).  RFC 793
 			 * full graph:
@@ -1538,13 +1615,12 @@ static void tcp_input_segment(queue_t *q, struct tcp_tcb *s,
 	case TCPS_TIME_WAIT:
 		/* 2*MSL sweep.  Peer may retransmit their FIN if our final
 		 * ACK was lost -- re-send the ACK so they tear down too.
-		 * The retransmitted FIN's seq is one before our rcv_nxt
-		 * (we advanced past it when we first accepted it).  The
+		 * The FIN may come with data that we have as well.  The
 		 * 2*MSL clock is NOT reset here: a flood of retransmits
 		 * would extend TIME_WAIT indefinitely otherwise. */
-		if ((flags & TCP_FLAG_FIN)
-		    && src_ip == s->remote_ip && sport == s->remote_port
-		    && seg_seq + 1 == s->rcv_nxt) {
+		if (!(flags & TCP_FLAG_RST)
+		    && (len > hl || (flags & (TCP_FLAG_FIN | TCP_FLAG_SYN)))
+		    && src_ip == s->remote_ip && sport == s->remote_port) {
 			(void)tcp_send_segment(s, TCP_FLAG_ACK, NULL);
 		}
 		break;
@@ -1557,6 +1633,23 @@ static void tcp_input_segment(queue_t *q, struct tcp_tcb *s,
 
 /* ---- qopen / qclose ---------------------------------------------- */
 
+/* Refuse everybody in the listener's queue.  The RST has to confirm the peer's
+ * SYN, or the peer must not believe it. */
+static void tcp_refuse_pending(struct tcp_tcb *s)
+{
+	while (s->pending_count > 0) {
+		int h = s->pending_head;
+		s->remote_ip   = s->pending_q[h].remote_ip;
+		s->remote_port = s->pending_q[h].remote_port;
+		s->rcv_nxt     = s->pending_q[h].irs + 1;
+		(void)tcp_send_segment(s, TCP_FLAG_RST | TCP_FLAG_ACK, NULL);
+		s->pending_head = (h + 1) % TCP_LISTEN_BACKLOG;
+		s->pending_count--;
+	}
+	s->remote_ip   = 0;
+	s->remote_port = 0;
+}
+
 /* Stream-head drain callback: fires after the user has consumed
  * bytes from sd_rq.  We send a pure ACK so the peer sees the
  * freshly-reopened receive window.  Without this notification
@@ -1566,7 +1659,8 @@ static void tcp_on_user_drain(struct stdata *sd, void *arg)
 {
 	(void)sd;
 	struct tcp_tcb *s = arg;
-	if (!s || s->state != TCPS_ESTABLISHED) return;
+	if (!s || (s->state != TCPS_ESTABLISHED && s->state != TCPS_FIN_WAIT_1
+	        && s->state != TCPS_FIN_WAIT_2)) return;
 	(void)tcp_send_segment(s, TCP_FLAG_ACK, NULL);
 }
 
@@ -1624,17 +1718,9 @@ static int tcp_qclose(queue_t *rq)
 	}
 	/* Listener close with queued SYNs: send RST to each peer so
 	 * they don't time out waiting for SYN-ACK.  Same shape as
-	 * T_DISCON_REQ-on-LISTEN above. */
-	if (s->state == TCPS_LISTEN && s->pending_count > 0) {
-		while (s->pending_count > 0) {
-			int h = s->pending_head;
-			s->remote_ip   = s->pending_q[h].remote_ip;
-			s->remote_port = s->pending_q[h].remote_port;
-			(void)tcp_send_segment(s, TCP_FLAG_RST, NULL);
-			s->pending_head = (h + 1) % TCP_LISTEN_BACKLOG;
-			s->pending_count--;
-		}
-	}
+	 * T_DISCON_REQ-on-LISTEN. */
+	if (s->state == TCPS_LISTEN)
+		tcp_refuse_pending(s);
 	if (s->bound) {
 		uint32_t key = tcp_bind_key(s->local_port, 0);
 		send_ip_bind(rq, IP_T_UNBIND_REQ, key);
@@ -1810,21 +1896,12 @@ static int handle_discon_req(queue_t *q, struct tcp_tcb *s)
 		(void)tcp_send_segment(s, TCP_FLAG_RST, NULL);
 		return 0;
 	}
-	if (s->state == TCPS_LISTEN && s->pending_count > 0) {
+	if (s->state == TCPS_LISTEN) {
 		/* Reject every pending SYN with RST.  Stay in LISTEN.
 		 * RFC 793: when the user aborts an arrived connection
 		 * request, the SYN gets an RST so the peer's SYN_SENT
 		 * tears down promptly instead of timing out. */
-		while (s->pending_count > 0) {
-			int h = s->pending_head;
-			s->remote_ip   = s->pending_q[h].remote_ip;
-			s->remote_port = s->pending_q[h].remote_port;
-			(void)tcp_send_segment(s, TCP_FLAG_RST, NULL);
-			s->pending_head = (h + 1) % TCP_LISTEN_BACKLOG;
-			s->pending_count--;
-		}
-		s->remote_ip   = 0;
-		s->remote_port = 0;
+		tcp_refuse_pending(s);
 	}
 	return 0;
 }
@@ -2027,6 +2104,47 @@ struct streamtab tcp_streamtab = {
  *   - If retransmit count maxed out, abort (DISCON_IND, no RST).
  *   - Else exponential-backoff RTO, re-send the pending SYN/FIN.
  */
+static void tcp_timer(struct tcp_tcb *s, uint32_t now)
+{
+	tcp_flow(s);
+	/* T1i: 2*MSL clock for TIME_WAIT. */
+	if (s->state == TCPS_TIME_WAIT) {
+		if ((int32_t)(now - s->time_wait_expires) >= 0) {
+			s->state             = TCPS_CLOSED;
+			s->time_wait_expires = 0;
+		}
+		return;
+	}
+	if (s->rto_expires == 0 || (int32_t)(now - s->rto_expires) < 0)
+		return;
+
+	if (s->retransmit_count >= TCP_MAX_RETRANSMITS) {
+		/* Give up and tell the user.  No RST is sent. */
+		s->state       = TCPS_CLOSED;
+		s->rto_expires = 0;
+		if (s->upper_rq)
+			reply_discon_ind(s->upper_rq, TCP_DISCON_REASON_TIMEOUT);
+		return;
+	}
+
+	/* Back off, re-arm, re-send -- in this order, because on lo0 the ACK
+	 * comes before tcp_resend returns.  Don't sample RTT on the eventual
+	 * ACK (Karn): retransmit_count > 0 suppresses sampling in all ACK paths.
+	 *
+	 * T1j: on the FIRST retransmit (count 0 -> 1) treat the loss as a
+	 * congestion event: halve ssthresh and reset cwnd to one MSS.  Slow
+	 * start ramps us back up after the ACK lands. */
+	if (s->retransmit_count == 0)
+		tcp_cwnd_on_rto(s);
+	s->retransmit_count++;
+	s->rto_ticks <<= 1;
+	if (s->rto_ticks > TCP_RTO_MAX) s->rto_ticks = TCP_RTO_MAX;
+	s->rto_expires = now + s->rto_ticks;
+	s->recovering  = s->snd_buf != NULL;
+	s->recover     = s->snd_nxt;
+	tcp_resend(s);
+}
+
 static void tcp_retransmit_main(void *arg)
 {
 	(void)arg;
@@ -2043,77 +2161,12 @@ static void tcp_retransmit_main(void *arg)
 		last_seen = now;
 
 		for (int i = 0; i < TCP_MAX_TCBS; i++) {
-			struct tcp_tcb *s = tcp_tcb_table[i];
-			if (!s) continue;
+			/* An ACK that comes meanwhile would take away what we
+			 * are sending. */
 			unsigned long f;
 			__asm__ volatile ("mrs %0, daif\n msr daifset, #2" : "=r"(f) :: "memory");
-			tcp_flow(s);
+			if (tcp_tcb_table[i]) tcp_timer(tcp_tcb_table[i], now);
 			__asm__ volatile ("msr daif, %0" :: "r"(f) : "memory");
-			/* T1i: 2*MSL clock for TIME_WAIT.  Drive it from
-			 * the same poll loop as RTO -- both fire off
-			 * tcp_tick_counter ticks.  Done with this slot
-			 * after the transition; nothing more to retransmit. */
-			if (s->state == TCPS_TIME_WAIT) {
-				if ((int32_t)(now - s->time_wait_expires) >= 0) {
-					s->state             = TCPS_CLOSED;
-					s->time_wait_expires = 0;
-				}
-				continue;
-			}
-			if (s->rto_expires == 0)               continue;
-			if ((int32_t)(now - s->rto_expires) < 0) continue;
-
-			if (s->retransmit_count >= TCP_MAX_RETRANSMITS) {
-				/* Give up and tell the user.  No RST is sent. */
-				uint8_t f = s->pending_flags;
-				(void)f;
-				s->state       = TCPS_CLOSED;
-				s->rto_expires = 0;
-				if (s->upper_rq)
-					reply_discon_ind(s->upper_rq,
-					    TCP_DISCON_REASON_TIMEOUT);
-				continue;
-			}
-
-			/* Back off, re-send, re-arm.  Don't sample RTT on
-			 * the eventual ACK (Karn): retransmit_count > 0
-			 * suppresses sampling in all ACK paths.
-			 *
-			 * T1j: on the FIRST retransmit (count 0 -> 1) treat
-			 * the loss as a congestion event: halve ssthresh
-			 * and reset cwnd to one MSS.  Slow start ramps us
-			 * back up after the ACK lands. */
-			if (s->retransmit_count == 0)
-				tcp_cwnd_on_rto(s);
-			uint8_t saved_count = s->retransmit_count + 1;
-			s->rto_ticks <<= 1;
-			if (s->rto_ticks > TCP_RTO_MAX) s->rto_ticks = TCP_RTO_MAX;
-
-			/* Data retransmit takes priority: if snd_buf has
-			 * unACK'd bytes, re-send up to one MSS from the
-			 * front at snd_buf_seq.  tcp_emit_segment doesn't
-			 * touch snd_nxt, so the bookkeeping is unchanged. */
-			if (s->snd_buf
-			    && s->snd_buf->b_wptr > s->snd_buf->b_rptr) {
-				unsigned plen = (unsigned)
-				    (s->snd_buf->b_wptr - s->snd_buf->b_rptr);
-				if (plen > s->mss) plen = s->mss;
-				(void)tcp_emit_segment(s, s->snd_buf_seq,
-				    TCP_FLAG_ACK | TCP_FLAG_PSH,
-				    s->snd_buf->b_rptr, plen);
-			} else if (s->pending_flags
-			    & (TCP_FLAG_SYN | TCP_FLAG_FIN)) {
-				/* SYN/FIN retransmit -- the segment
-				 * already consumed a slot of seq space
-				 * when first sent, so re-emit at the same
-				 * seq.  Use snd_una which is the oldest
-				 * unACK'd byte (== the SYN/FIN seq). */
-				(void)tcp_emit_segment(s, s->snd_una,
-				    s->pending_flags, NULL, 0);
-			}
-
-			s->retransmit_count = saved_count;
-			s->rto_expires      = now + s->rto_ticks;
 		}
 	}
 }

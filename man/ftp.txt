@@ -4,4 +4,7 @@ An FTP server on port 21 lets another computer put files into /home (upload) and
 files (download). On the phone it can be reached on port 2121 when the switch "Let other
 computers in" is on, in the dashboard of the app.
 
+If the connection breaks during a download, the server says that only the beginning was
+sent (426).
+
 FTP works while port 21 is open. Open ports: $ports.

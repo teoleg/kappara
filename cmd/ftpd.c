@@ -389,10 +389,11 @@ static void cmd_retr(struct session *s, const char *arg)
 	}
 
 	close(ffd);
-	do_close(dfd);
+	int got_all = do_close(dfd) == 0;
 	data_done(s);
-	if (n < 0 || sent < 0) reply(s->ctrl_fd, 451, "Transfer failed");
-	else                   reply(s->ctrl_fd, 226, "Transfer complete");
+	if (!got_all)               reply(s->ctrl_fd, 426, "The connection broke, only the beginning was sent");
+	else if (n < 0 || sent < 0) reply(s->ctrl_fd, 451, "Transfer failed");
+	else                        reply(s->ctrl_fd, 226, "Transfer complete");
 }
 
 /* ---- STOR ------------------------------------------------------ */

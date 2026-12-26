@@ -17,10 +17,14 @@ that waits counts too.
 TCP sends lost data again. The time it waits for a confirmation follows how long answers
 took so far, at least 1 second, and doubles each time up to 60. After 5 tries it gives
 the connection up. Three more confirmations of the same place mean that a segment is
-missing, and it goes out again at once (fast retransmit).
+missing, and it goes out again at once (fast retransmit). When more are missing, each
+goes out as soon as the one before is confirmed.
 
-A segment has up to 1460 bytes on the local network, and 536 to machines beyond the
-router.
+As receiver kappara answers every segment with data. If it has the data already, or
+something before it is missing, the answer says which byte it waits for. Data that comes
+too early is thrown away, and the other side sends it again.
+
+A segment has up to 1460 bytes on Ethernet.
 
 Congestion control limits how much is on the way. TCP begins with ten segments (the
 congestion window, cwnd), and doubles that each round trip (slow start), up to 64 KB,
@@ -41,10 +45,12 @@ TCP follows the main parts of the published rules (RFC 793, 5681, 6298, 7323), b
 it has to work with every other system. Selective confirmations (SACK) and timestamps
 are missing.
 
-Receiving is weak when packets get lost. Data that arrives out of order is thrown away
-without an answer, and data that arrives twice is not confirmed again. So a connection
-can become slow or stop on a bad network. A refused connection is noticed only after
-about a minute.
+Keeping early data would save the other side from sending it twice, and needs more code
+and memory. On a network that loses one packet in twenty, a file of 90 KB still arrives
+whole within seconds.
+
+One weak point: when the other side had no room and the message that it has room again
+gets lost, the connection stands still.
 
 TCP is a STREAMS module of its own, apart from IP. Solaris joined the two for speed.
 Here they are apart so that each can be read and replaced alone.

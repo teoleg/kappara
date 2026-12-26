@@ -146,7 +146,7 @@ To quit, type `halt`.  If the shell doesn't answer:
 To verify the tree is healthy:
 
 ```
-make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-telnet + smoke-tellme + smoke-disk + smoke-model + smoke-emu
+make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-telnet + smoke-loss + smoke-tellme + smoke-disk + smoke-model + smoke-emu
                 # + cmd/test all 22/22.  ~1 minute, all from one make.
 ```
 

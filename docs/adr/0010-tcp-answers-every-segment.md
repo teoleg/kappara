@@ -3,7 +3,6 @@ id: ADR-0010
 title: TCP answers every segment that carries data, and notices a refusal
 status: accepted
 date: 2026-12-26
-built: no
 paths:
   - "uts/os/net/tcp.c"
   - "uts/os/net/netif.c"
@@ -44,7 +43,9 @@ Inside the phone nothing gets lost, so it has not shown.  On a real network it d
 - Losses cost a round trip and not seconds, and a lost confirmation no longer ends a connection.
 - After a loss, all segments that were on the way are sent twice.  That costs traffic, not correctness.
 - Downloads beyond the router use fewer and bigger packets.
-- `tools` gets a test that drops and swaps packets on purpose, because QEMU never does.
+- `tools` gets a test that drops and swaps packets on purpose, because QEMU never does.  It showed
+  more: a FIN that got lost was never sent again, several losses in a row each waited for a timer that
+  doubled, and `ftpd` then cut the file off and said "complete".  All three are fixed with this one.
 - `man tcp` loses its paragraph on what is weak.
 
 ## Alternatives

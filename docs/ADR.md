@@ -25,6 +25,7 @@ memory of the last one.  A decision that is only in a chat is lost.
 | [0009](adr/0009-signals-reach-computing-programs.md) | A signal also reaches a program that only computes | accepted |
 | [0010](adr/0010-tcp-answers-every-segment.md) | TCP answers every segment that carries data, and notices a refusal | accepted |
 | [0011](adr/0011-no-command-loses-part-of-a-file.md) | No command loses part of a file without saying so | accepted |
+| [0012](adr/0012-tcp-asks-a-full-receiver.md) | TCP asks a full receiver whether there is room again | proposed |
 
 `tools/check-pages.py` ends the build when a file is missing in this table or has another status, so the
 table cannot get old.

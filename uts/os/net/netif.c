@@ -61,6 +61,9 @@ struct netif *netif_route(uint32_t dst_ip)
 			}
 		}
 	}
+	/* Beyond our networks: through the router, as ip_route does. */
+	for (struct netif *n = netif_list; n && !best; n = n->next)
+		if (n->gateway) best = n;
 	return best;
 }
 

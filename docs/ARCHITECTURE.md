@@ -1132,9 +1132,10 @@ of CLOSING:
 
 CLOSING is the simultaneous-close midpoint -- our FIN crossed the
 peer's FIN in flight; we move there from FIN_WAIT_1 when a peer FIN
-arrives before the ACK for our own FIN.  The way from there to TIME_WAIT does not work
-yet: `tcp_input_segment` has no case for CLOSING, so the last ACK is ignored.  The FIN
-is repeated 5 times and the connection then ends with a timeout.
+arrives before the ACK for our own FIN.  That ACK then leads to TIME_WAIT.
+
+After our FIN the peer may go on sending, and the program goes on reading, in FIN_WAIT_1 and
+FIN_WAIT_2.
 
 TIME_WAIT is the 2*MSL sweep -- the active closer absorbs any
 retransmitted FIN from the peer (in case our final ACK was lost) and
@@ -1163,6 +1164,8 @@ no TCB needed) so the peer gets "connection refused" immediately
 instead of timing out.  Exactly one RST goes out -- only the
 lowest-port listener plays responder, since every listener sees
 the fanned-out copy.  A RST is never sent in reply to a RST.
+The other way round, a RST that confirms our SYN ends the attempt, and the program gets
+`T_DISCON_IND{REFUSED}`.  A listener that goes away refuses those in its queue the same way.
 "Any state" matters: the SYN-ACK for our own active open is also a SYN,
 and counting only listeners reset every outgoing connection.
 
@@ -1209,7 +1212,7 @@ retransmit itself is also capped at one MSS now (was the whole
 snd_buf).
 
 T1k fast retransmit + fast recovery (RFC 5681 sec 3.2).  A
-duplicate ACK -- `seg_ack == snd_una`, no payload, no SYN/FIN,
+duplicate ACK -- `seg_ack == snd_una`, no payload, no SYN/FIN, the same window,
 outstanding data on our side -- bumps `dup_ack_count`.  On the
 third dup ACK we treat the head-of-snd_buf segment as confirmed
 lost without waiting for the RTO:
@@ -1217,29 +1220,37 @@ lost without waiting for the RTO:
 - `ssthresh = max(flightsize/2, 2*MSS)`
 - `cwnd = ssthresh + 3*MSS` -- the "3" accounts for the three
   segments that left the network (each dup ACK signals one).
-- Retransmit `snd_buf[0]` up to one MSS.
+- Send the oldest MSS of `snd_buf` again (`tcp_resend`).
 
 Each additional dup ACK while in fast recovery inflates cwnd by
-one MSS so we keep pushing fresh segments into the pipe.  A new
-ACK (advancing `snd_una`) exits fast recovery: `cwnd = ssthresh`
-(deflation), `dup_ack_count = 0`.
+one MSS so we keep pushing fresh segments into the pipe.
 
-Triggering fast retransmit deterministically needs an injected
-loss; the existing pktfilter module operates on TPI primitives
-above the TCP module, not on built TCP segments, so it can't help
-here.  Adding a segment-drop hook at lo0 (or a TCB-keyed "drop
-next N" knob in tcp.c) is what an integration test would look
-like.  The code is exercised through the inverse path: no test
-hits it, but happy-path tests still pass with the new branches in
-place.
+**More than one lost** (NewReno, RFC 6582).  At a loss, `recover` notes what had been sent by
+then.  An ACK that confirms only a part of it means that the next segment is missing too, and
+`tcp_resend` sends that at once.  Without this each further one waited for the timer, twice as long
+every time, and a file of 90 KB could take half a minute.  Every new ACK also ends the doubling of
+the timer.  The FIN is part of it: when all data is confirmed and the FIN is not, the timer goes on.
+
+**What a receiver says** (ADR-0010, RFC 793 p. 69).  A segment with data or a FIN that does not contain
+the next byte gets an ACK with the byte we wait for.  A late one: our ACK got lost.  An early
+one: something is missing, and we drop it, because there is no place for early data; the third such ACK
+makes the sender repeat.  Of a segment that is partly new the new part is taken.  A SYN in an existing
+connection gets an ACK as well, or in SYN_RECEIVED the SYN+ACK again.  A segment without data gets no
+answer, or two sides could answer each other for ever.  The ACK that ends the handshake may get lost: the
+data after it carries one too, and is taken at once.
+
+`make smoke-loss` tests this with `tools/test-loss.py`, which stands between kappara and the network.
+It plays another computer with single segments, and then copies files while it drops 5 % of the
+packets and swaps 10 %.  In 24 such rounds with 5 % lost every file arrived, in 4.5 seconds on
+average; before, it took 12, one file in five was cut off, and one connection ended.
 
 T1l MSS option negotiation (RFC 793 + RFC 1122).  Before this MSS
 was hardcoded to 536, so segmentation ignored the actual link
 capacity (lo0 carries 1500-byte frames; SLIP carries 296).  Now
 every outbound SYN/SYN-ACK carries the standard 4-byte MSS option
 (`kind=2, len=4, mss_hi, mss_lo`); the advertised value is `netif_route(remote_ip)->mtu
-- IP_HDR_LEN - TCP_HDR_LEN_MIN`.  For an address beyond the router `netif_route` finds
-nothing, and the value is 536.
+- IP_HDR_LEN - TCP_HDR_LEN_MIN`.  For an address beyond the router `netif_route` gives
+the interface that has a router, as IP does.
 
 On the receive side `tcp_parse_syn_options` walks the TLV stream between
 the fixed header and the data, looking for kind=2.  Unknown
@@ -1298,11 +1309,11 @@ opens a fresh `/dev/tcp` for each connection and passes its fd in
 grafts its state onto that responder's TCB, and sends SYN-ACK from
 it.  Children share the listener's local port without a separate IP
 bind -- IP multicasts every TCP segment to all bound uppers, the
-listener's tcp_input fan-out catches non-SYN segments destined for a
+listener's tcp_input fan-out catches segments destined for a
 child by 4-tuple match (`tcp_find_child`) and redirects.
 
 A peer without an answer sends its SYN again, and that is still one connection: the
-listener ignores a SYN from a peer that is in the ring or has a child already.  An RST
+listener ignores a SYN from a peer that is in the ring, and a child answers its own.  An RST
 takes a peer out of the ring, and ends a child in SYN_RECEIVED.  Without this, those who
 waited left connections behind that did not exist, and `telnetd` waited ten seconds for
 each of them.
@@ -1381,9 +1392,8 @@ and passes it in.
 
 ### Not yet
 
-- TCP as receiver: data that comes out of order is dropped without an ACK, and repeated
-  data is not
-  acknowledged again.  The other side has to wait for its timer.  ADR-0010 proposes the fix.
+- TCP keeps no data that comes early, so after a loss the sender repeats all of it.  It does not ask a
+  full receiver whether there is room again: ADR-0012 proposes the fix.
 - Inbound filter hook (would mirror outbound for the symmetric shape Solaris
   IPFilter has).
 - Interrupt-driven serial input: `uart_rx` looks at the PL011 once per tick.

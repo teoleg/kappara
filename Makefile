@@ -350,7 +350,7 @@ phonetest-run: $(PHONETEST_ZIP)
 # Use this when you want to drive the shell over telnet -- the kernel
 # splash + boot trace go to /tmp/kappara-virt.log instead of stdout,
 # and stdin/stdout belong to the telnet session on tty4.
-.PHONY: run-telnet run-ftp smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-tellme smoke-disk smoke-model test
+.PHONY: run-telnet run-ftp smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-loss smoke-tellme smoke-disk smoke-model test
 run-telnet: $(KERNEL)
 	@command -v nc >/dev/null 2>&1 || { \
 		echo "run-telnet: need 'nc' on PATH (apt install netcat-openbsd)"; \
@@ -707,6 +707,11 @@ smoke-telnet: $(KERNEL)
 	 python3 tools/test-telnet.py 127.0.0.1 2323 2121 || { tail -20 $$LOG; exit 1; }; \
 	 echo "==> smoke-telnet PASS"
 
+# TCP on a network that drops and swaps packets.  Uses ports of its own.
+smoke-loss: $(KERNEL) build/cmd/ifconfig.elf build/cmd/tellme.elf
+	@echo "==> TCP when packets get lost or swapped"; \
+	 python3 tools/test-loss.py $(KERNEL) build/cmd/ifconfig.elf build/cmd/tellme.elf
+
 # tellme, teach and man.  The questions are not listed anywhere in kappara; the
 # answers come from man/, the documents, the source, /proc, and what teach was
 # told.  Also a program that reads lines, which the terminal has to show as they are typed,
@@ -827,7 +832,7 @@ smoke-big: $(UTM_ZIP)
 
 # Unified test runner.  Runs every smoke target in sequence + cmd/test
 # all under QEMU.  This is the canonical "is HEAD healthy?" check.
-test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-tellme smoke-disk smoke-model smoke-emu
+test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-loss smoke-tellme smoke-disk smoke-model smoke-emu
 	@TMPDIR=$$(mktemp -d); \
 	 trap "rm -rf $$TMPDIR" EXIT; \
 	 printf '#!/bin/sh\nsleep 5\necho "test all"\nsleep 14\n' \

@@ -1,4 +1,6 @@
 tcpconnect - open a connection to a port
 
 tcpconnect connects to a port of another machine by hand, to try a service:
-tcpconnect example.com 80.
+tcpconnect example.com 80. If nobody listens there it says "refused" at once, and "no
+answer" after about a minute if the machine is not there. Each line you type is sent, and
+one answer is shown. A line with only a dot ends it.
