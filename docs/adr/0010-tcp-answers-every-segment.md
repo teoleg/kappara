@@ -1,8 +1,9 @@
 ---
 id: ADR-0010
 title: TCP answers every segment that carries data, and notices a refusal
-status: proposed
+status: accepted
 date: 2026-12-26
+built: no
 paths:
   - "uts/os/net/tcp.c"
   - "uts/os/net/netif.c"

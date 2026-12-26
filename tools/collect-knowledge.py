@@ -68,7 +68,7 @@ def document(path):
     lines = open(path, encoding='utf-8').read().split('\n')
     if lines[0] == '---':       # an ADR starts with data for programs: id, paths
         end = lines.index('---', 1)
-        if 'status: accepted' not in lines[:end]:
+        if 'status: accepted' not in lines[:end] or 'built: no' in lines[:end]:
             return              # a proposal, or replaced by another one
         del lines[:end + 1]
     past = 0                    # the rank of the heading that HISTORY is under

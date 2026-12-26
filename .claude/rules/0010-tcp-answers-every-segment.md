@@ -1,0 +1,1 @@
+../../docs/adr/0010-tcp-answers-every-segment.md

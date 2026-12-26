@@ -1,8 +1,9 @@
 ---
 id: ADR-0009
 title: A signal reaches a program at the next clock interrupt
-status: proposed
+status: accepted
 date: 2026-12-26
+built: no
 paths:
   - "uts/os/proc/signal.c"
   - "uts/aarch64/trap.c"

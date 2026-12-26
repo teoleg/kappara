@@ -16,15 +16,15 @@ memory of the last one.  A decision that is only in a chat is lost.
 |---|---|---|
 | [0001](adr/0001-adrs-are-path-scoped-rules.md) | An accepted ADR is a rule linked into `.claude/rules` | accepted |
 | [0002](adr/0002-fp-state-allocated-on-first-use.md) | Floating point registers are saved only for threads that use them | accepted |
-| [0003](adr/0003-kfs-v3-extents-and-4k-blocks.md) | A new disk format for bigger files | proposed |
+| [0003](adr/0003-kfs-v3-extents-and-4k-blocks.md) | A new disk format for bigger files | accepted |
 | [0004](adr/0004-sve-state-allocated-on-first-use.md) | The same as 0002 for the wide vectors of SVE | accepted |
 | [0005](adr/0005-model-in-the-kernel-file.md) | The language model is a part of the kernel file, mapped through `/dev/model` | accepted |
 | [0006](adr/0006-only-the-first-cpu-runs-the-kernel.md) | Only the first CPU runs the kernel | accepted |
 | [0007](adr/0007-own-emulator-and-ai-device.md) | The iPhone app has an emulator of its own, and the model is a device | accepted |
-| [0008](adr/0008-programs-reach-only-their-own-memory.md) | A program reaches only its own memory, and a bad address never stops the kernel | proposed |
-| [0009](adr/0009-signals-reach-computing-programs.md) | A signal also reaches a program that only computes | proposed |
-| [0010](adr/0010-tcp-answers-every-segment.md) | TCP answers every segment that carries data, and notices a refusal | proposed |
-| [0011](adr/0011-no-command-loses-part-of-a-file.md) | No command loses part of a file without saying so | proposed |
+| [0008](adr/0008-programs-reach-only-their-own-memory.md) | A program reaches only its own memory, and a bad address never stops the kernel | accepted |
+| [0009](adr/0009-signals-reach-computing-programs.md) | A signal also reaches a program that only computes | accepted |
+| [0010](adr/0010-tcp-answers-every-segment.md) | TCP answers every segment that carries data, and notices a refusal | accepted |
+| [0011](adr/0011-no-command-loses-part-of-a-file.md) | No command loses part of a file without saying so | accepted |
 
 `tools/check-pages.py` ends the build when a file is missing in this table or has another status, so the
 table cannot get old.
@@ -39,6 +39,9 @@ docs/adr/0006-only-the-first-cpu-runs-the-kernel.md      the decision, with the 
 Each ADR begins with a few lines for programs: its number, status, date, and `paths`, the files it
 is about.  Claude Code reads the files in `.claude/rules/` by itself, each one only when a file is opened that
 matches its `paths`.  So opening `uts/os/proc/sched.c` brings ADR-0006 with it, and work on the manual does not.
+
+`built: no` in those lines means that the decision is accepted and the code is still to come.  The commit that
+builds it takes the line out.
 
 The link is what counts.  Accepting an ADR adds it, and replacing the ADR removes it.  That is the arrangement of
 `/etc/init.d` and `/etc/rc2.d` in SVR4: the file is the content, and the link turns it on.
@@ -57,7 +60,8 @@ registers are saved when, a disk format, the order of locks, an interface that p
 ## What tellme does with them
 
 `tellme` searches the accepted ones like the other documents.  A paragraph under "Alternatives" is
-shown with "Decided against:" in front.  Proposals are left out, because they do not say how kappara is.
+shown with "Decided against:" in front.  Proposals and what is not built yet are left out, because they do not say
+how kappara is.
 
 ## In your own project
 

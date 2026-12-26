@@ -1,8 +1,9 @@
 ---
 id: ADR-0011
 title: No command loses part of a file without saying so
-status: proposed
+status: accepted
 date: 2026-12-26
+built: no
 paths:
   - "user/init.c"
   - "cmd/cp.c"

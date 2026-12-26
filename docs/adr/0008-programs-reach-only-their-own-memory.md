@@ -1,8 +1,9 @@
 ---
 id: ADR-0008
 title: A program reaches only its own memory, and a bad address never stops the kernel
-status: proposed
+status: accepted
 date: 2026-12-26
+built: no
 paths:
   - "uts/os/core/uaccess.c"
   - "include/kappara/core/uaccess.h"

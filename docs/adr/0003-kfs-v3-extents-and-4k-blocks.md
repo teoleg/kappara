@@ -1,8 +1,9 @@
 ---
 id: ADR-0003
 title: kfs v3 stores files as extents of 4 KB blocks and never formats an unknown disk
-status: proposed
-date: 2026-12-24
+status: accepted
+date: 2026-12-26
+built: no
 paths:
   - "uts/os/fs/kfs.c"
   - "include/kappara/fs/kfs.h"
@@ -52,6 +53,8 @@ another filesystem, or a future kfs version, is erased at boot.
    why.  Reusing such a disk takes an explicit `mkfs` command.
 7. **v2 disks are not converted.**  They count as "anything else" above.
    Files worth keeping are copied off over FTP before upgrading.
+   *Open: since this was written the owner asked that the files in `/home` survive a new version, and the
+   phone has a disk now.  Before this is built, this point has to change to: an old disk is converted.*
 8. **Metadata is written before it is referenced**: bitmap, then inode,
    then directory entry.  A crash can leak blocks but not share them
    between two files.  There is no journal.

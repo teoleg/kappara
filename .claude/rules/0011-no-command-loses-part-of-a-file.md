@@ -1,0 +1,1 @@
+../../docs/adr/0011-no-command-loses-part-of-a-file.md

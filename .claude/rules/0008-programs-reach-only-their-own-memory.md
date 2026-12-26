@@ -1,0 +1,1 @@
+../../docs/adr/0008-programs-reach-only-their-own-memory.md
