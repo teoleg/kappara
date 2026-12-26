@@ -90,14 +90,15 @@ start net 60 '^HELLO' "ping $(ipconfig getifaddr en0) 2;host github.com;tcpconne
 kill $echo
 grep -aq '^2 transmitted, 2 received' "$out/net.txt" && grep -aqE '^([0-9]+[.]){3}[0-9]+.?$' "$out/net.txt" ||
     { echo "test-app: network"; tail -30 "$out/net.txt"; exit 1; }
-# Others come in: this Mac uses the shell and puts a file there.  And the buttons /proc and /dev.
+# Others come in: this Mac uses the shell (nc shows its lines itself, so an answer follows the
+# prompt) and puts a file there.  And the buttons /proc and /dev.
 start guests 60 '^dashboard: 4 cores' "@open;@proc;@dev;@dashboard 1"
 phone_ip=$(sed -n 's/^guests: //p' "$out/guests.txt" | tr -d '\r')
 echo "the app's address for others: $phone_ip"
 ( sleep 1; echo uptime; sleep 1; echo "ps -"; sleep 2 ) | nc -w 5 "$phone_ip" 2323 > "$out/nc.txt" || true
 echo "from this Mac" > "$out/guest"
 curl -sS -m 20 -T "$out/guest" "ftp://anonymous:x@$phone_ip:2121/" || true
-grep -aq '^up ' "$out/nc.txt" && grep -aq telnetd "$out/nc.txt" && [ "$(curl -sS -m 20 "ftp://anonymous:x@$phone_ip:2121/guest")" = "from this Mac" ] ||
+grep -aq '# up [0-9]' "$out/nc.txt" && grep -aq telnetd "$out/nc.txt" && [ "$(curl -sS -m 20 "ftp://anonymous:x@$phone_ip:2121/guest")" = "from this Mac" ] ||
     { echo "test-app: guests"; cat "$out/nc.txt"; tail -30 "$out/guests.txt"; exit 1; }
 grep -aq ' cpuload' "$out/guests.txt" && grep -aq ' ksyms' "$out/guests.txt" ||
     { echo "test-app: /proc, /dev"; tail -60 "$out/guests.txt"; exit 1; }
