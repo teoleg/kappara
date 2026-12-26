@@ -1,8 +1,9 @@
 ---
 id: ADR-0014
 title: A newer model answers in its own words, when kappara's texts hold the answer
-status: proposed
+status: accepted
 date: 2026-12-26
+built: no
 paths:
   - "cmd/tellme.c"
   - "cmd/wording.h"
