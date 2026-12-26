@@ -1448,6 +1448,65 @@ static void cpu_compute(long me)
 	sys_exit(0);
 }
 
+/* ---- sigcpu (ADR-0009: signals for a program that makes no system call) -- */
+
+static volatile int busy_ready[CPU_THREADS], busy_caught;
+
+static void busy_forever(long me)
+{
+	busy_ready[me] = 1;
+	for (;;) cpu_sum[0] = cpu_work(1, 1000);
+}
+
+static void busy_handler(int sig)
+{
+	(void)sig;
+	fp_fill(77);			/* the handler has registers of its own */
+	busy_caught++;
+}
+
+/* The handler comes between any two instructions of this.  All registers and
+ * flags have to be as before, or the sum is wrong. */
+static void busy_sums(long want_sum)
+{
+	struct sigaction sa = { .sa_handler = busy_handler };
+	sys_sigaction(SIGTERM, &sa, 0);
+	fp_fill(5);
+	busy_ready[0] = 1;
+	int bad = 0;
+	while (busy_caught < 20)
+		if ((long)cpu_work(3, 100000) != want_sum) bad = 1;
+	sys_exit(bad ? 1 : fp_check(5) ? 2 : 0);
+}
+
+static int test_sigcpu(void)
+{
+	long tid[CPU_THREADS];
+	for (int i = 0; i < CPU_THREADS; i++) {
+		busy_ready[i] = 0;
+		tid[i] = sys_spawn(busy_forever, i);
+	}
+	for (int i = 0; i < CPU_THREADS; i++) while (!busy_ready[i]) sys_yield();
+	unsigned start = cpu_ms();
+	for (int i = 0; i < CPU_THREADS; i++) sys_kill((int)tid[i], i % 2 ? SIGKILL : SIGTERM);
+	for (int i = 0; i < CPU_THREADS; i++)
+		if (sys_wait((int)tid[i]) != -1) { puts("sigcpu: FAIL not killed"); return 1; }
+	unsigned took = cpu_ms() - start;
+
+	busy_ready[0] = busy_caught = 0;
+	tid[0] = sys_spawn(busy_sums, (long)cpu_work(3, 100000));
+	while (!busy_ready[0]) sys_yield();
+	for (int seen = 0; seen < 20; ) {
+		sys_kill((int)tid[0], SIGTERM);
+		while (busy_caught == seen) sys_yield();
+		seen = busy_caught;
+	}
+	long r = sys_wait((int)tid[0]);
+	if (r) { printf("sigcpu: FAIL %s changed\n", r == 1 ? "a register" : "an FP register"); return 1; }
+	printf("sigcpu: PASS (%d threads ended in %u ms)\n", CPU_THREADS, took);
+	return 0;
+}
+
 /* Wait in user mode until it is the turn of `t`. */
 static void cpu_wait(unsigned t)
 {
@@ -1674,6 +1733,7 @@ static const struct test_entry tests[] = {
 	{ "fp",       test_fp },
 	{ "sve",      test_sve },
 	{ "cpus",     test_cpus },
+	{ "sigcpu",   test_sigcpu },
 	{ "model",    test_model },
 };
 
@@ -1710,6 +1770,12 @@ int main(int argc, char **argv, char **envp)
 	for (unsigned i = 0; i < N_TESTS; i++) {
 		if (strcmp(argv[1], tests[i].name) == 0)
 			return tests[i].fn();
+	}
+
+	/* Not a test: to try Ctrl-C and kill on a program that only computes. */
+	if (strcmp(argv[1], "spin") == 0) {
+		puts("computing until a signal comes");
+		for (;;) cpu_sum[0] = cpu_work(1, 1000);
 	}
 
 	printf("test: unknown '%s'\n", argv[1]);

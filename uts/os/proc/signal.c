@@ -413,19 +413,28 @@ long sys_tcgetpgrp_impl(int fd)
 	return (long)tty_fg_pgrp(minor);
 }
 
+/* The signals to deliver to t now.  SIGKILL bypasses the mask entirely,
+ * everything else obeys it. */
+static uint32_t deliverable_signals(const struct kthread *t)
+{
+	return t->sig_pending & (~t->sig_mask | SIGBIT(SIGKILL));
+}
+
+int signal_waits(const struct kthread *t)
+{
+	return deliverable_signals(t) != 0;
+}
+
 void check_signals(struct trap_frame *tf)
 {
 	struct kthread *t = curthread;
 	if (!t) return;
 
 	for (;;) {
-		/*
-		 * SIGKILL bypasses the mask entirely.  Everything else
-		 * obeys it.  We deliver one signal per trap-return pass;
-		 * if there's more pending we'll come back next syscall.
-		 */
-		uint32_t deliverable = (t->sig_pending & ~t->sig_mask)
-				     | (t->sig_pending & SIGBIT(SIGKILL));
+		/* We deliver one signal per trap-return pass; if there's more
+		 * pending we'll come back at the next system call or clock
+		 * interrupt. */
+		uint32_t deliverable = deliverable_signals(t);
 		if (!deliverable) {
 			/*
 			 * Nothing left to deliver.  If sigsuspend stashed

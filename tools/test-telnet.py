@@ -123,6 +123,12 @@ check("Ctrl-C ends the program here", until(four[1], PROMPT).endswith(PROMPT), T
 four[0].sendall(b"is there swap\n")
 check("Ctrl-C does not reach the one there", b"There is no swap" in until(four[0], b"? "), True)
 
+four[1].sendall(b"test spin\n")
+until(four[1], b"signal comes\r\n")
+time.sleep(.5)
+four[1].sendall(b"\x03")
+check("Ctrl-C ends a program that only computes", until(four[1], PROMPT).endswith(PROMPT), True)
+
 # They leave, one of them in the middle of a program.
 for s in four:
     s.close()

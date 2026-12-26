@@ -51,7 +51,7 @@ Each ends with something that can be checked.  After steps 1 and 2 we decide whe
 
 | Step | What | Done when |
 |---|---|---|
-| 1 | The emulator, on a PC | kappara reaches its prompt, `test all` passes 21/21, and it is about as fast as in UTM or faster |
+| 1 | The emulator, on a PC | kappara reaches its prompt, `test all` passes 22/22, and it is about as fast as in UTM or faster |
 | 2 | The model on ARM chips and the AI device | the scores are the same to the last bit as in [`BENCHMARK.md`](BENCHMARK.md), and the speed is measured on a real ARM chip |
 | 3 | The app in the simulated iPhone | a picture of the prompt, made by GitHub |
 | 4 | TestFlight | kappara starts on the owner's iPhone |

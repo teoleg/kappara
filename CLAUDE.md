@@ -49,7 +49,7 @@
 
 - Canonical "is HEAD healthy?": `make test`.  Runs `smoke-ftp +
   smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-telnet + smoke-tellme + smoke-disk + smoke-model + smoke-emu` plus `cmd/test all
-  21/21` and reports a single "ALL TESTS PASS" line.
+  22/22` and reports a single "ALL TESTS PASS" line.
 - Run interactively: `make run` (Ctrl-A x to quit QEMU).
 - Drive specific shell commands:
   ```

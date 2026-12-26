@@ -17,7 +17,7 @@
  * sys_kill(tid, sig) just sets the bit in the target's sig_pending
  * and wakes the thread if it's parked on a wait queue.  Delivery
  * happens on the return-to-user path (check_signals from
- * trap_dispatch's SVC handler) where issig() scans pending&~mask,
+ * trap_dispatch, after a system call, a fault or an interrupt) where issig() scans pending&~mask,
  * picks the lowest bit, and either takes the default action
  * (terminate / ignore) or rewrites the trap frame to vector into a
  * user-space handler -- the same mechanism 4BSD's sendsig() used on
@@ -153,5 +153,9 @@ long sys_tcgetpgrp_impl(int fd);
  * SIGKILL is delivered unconditionally and always takes the default
  * action -- it cannot be masked or caught. */
 void check_signals(struct trap_frame *tf);
+
+/* Would check_signals deliver one to t?  Any CPU may ask. */
+struct kthread;
+int  signal_waits(const struct kthread *t);
 
 #endif

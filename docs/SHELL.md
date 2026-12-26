@@ -154,9 +154,11 @@ registry, not a new ELF -- the registry shares one slab.
 | `fp`           | per-thread FP/SIMD state (ADR-0002): two processes hold different values in all 32 registers across yields and timer preemption; also fork inheritance, zeroed registers in a new thread, a signal handler that uses FP, and `longjmp`. |
 | `sve`          | the same for SVE state (ADR-0004): all z and p registers and FFR across switches, fork, first use in a new thread, and signal handlers.  Passes at once on a CPU without SVE. |
 | `cpus`         | several CPUs: threads that calculate while they move, a page freed while another CPU reads it, and how much faster all CPUs are than one. |
+| `sigcpu`       | signals for programs that make no system call (ADR-0009): four computing threads end, and one with a handler still computes the right result after 20 signals. |
 | `model`        | `/dev/model`: two processes map it and read the same, a write ends the program, and the memory comes back. |
 
-To see what the kernel does with a crashing program, run `test segv`.
+To see what the kernel does with a crashing program, run `test segv`.  `test spin` only computes and never
+ends by itself, to try Ctrl-C or `kill`.
 
 Exec-space programs can call `sys_spawn` to create sub-threads.  Their
 stacks are 64 KB apart in the program's own 2 MB stack area, below

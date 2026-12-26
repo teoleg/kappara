@@ -87,8 +87,7 @@ each time, a clone device, as in SVR4.
 
 Signals work as in BSD and POSIX. kappara has the reliable signals of BSD and POSIX, set
 with sigaction, where a handler stays and signals can be blocked. In old System V a
-handler was forgotten after one signal. Unlike in Linux, a program that only computes
-gets a signal only at its next system call.
+handler was forgotten after one signal.
 
 DHCP is done as in Solaris. The program dhcpagent gets the network address, and not the
 kernel or the driver. It opens the network card itself and speaks raw Ethernet (DLPI).

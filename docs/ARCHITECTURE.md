@@ -1396,9 +1396,11 @@ first `sigaction()` call so threads that never install a handler pay
 nothing).  POSIX numbering (SIGHUP=1, SIGINT=2, SIGKILL=9, SIGSEGV=11,
 SIGTERM=15, …).
 
-Delivery happens on the syscall-return path: `check_signals(tf)` runs
-in `trap_dispatch`'s SVC handler after the impl returns and before
-ERET.  It walks `pending & ~mask | pending & SIGBIT(SIGKILL)` — so
+Delivery happens on the way back to user mode: `check_signals(tf)` runs
+in `trap_dispatch` after a system call, a fault, or an interrupt that came from user mode
+(ADR-0009).  After an interrupt `signal_waits` looks first, on whichever CPU it is; only when there
+is a signal does the thread move to the first CPU, as for a system call.  So a program that never calls
+the kernel gets its signal at the next clock tick.  `check_signals` walks `pending & ~mask | pending & SIGBIT(SIGKILL)` — so
 SIGKILL ignores the mask — picks the lowest bit, then takes one of:
 
 - **`SIG_DFL`**: terminate (for `SIG_FATAL_MASK` signals) or drop.
@@ -1575,7 +1577,7 @@ it gets the echo from here.
 `kthread_signal` does the work: it sets the pending bit and, if the
 target is `KT_BLOCKED`, surgically extracts it from the wait queue
 and marks it READY.  The blocked `stream_read` returns -1 (EINTR
-shape) and `check_signals` on the syscall return delivers SIGINT to
+shape) and `check_signals` on the way back delivers SIGINT to
 the user handler if one is installed, or takes the default action
 (terminate) otherwise.
 

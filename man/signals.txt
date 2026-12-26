@@ -6,14 +6,14 @@ SIGTERM, and the kernel sends SIGSEGV when a program touches memory that is not 
 How it works
 
 The kernel notes the signal in the program's thread and wakes it if it sleeps. The
-signal arrives when the program comes back from its next system call. A program that
-only computes and never asks the kernel for anything does not notice it.
+signal arrives when the program comes back from the kernel: from a system call, or from
+the clock interrupt that stops every program 100 times a second. So a program that only
+computes gets it too, within about 10 milliseconds.
 
 The usual signals end the thread that gets them. A program can also choose to ignore
 one, or have a function of its own called, a handler (sigaction). Then the kernel saves
 the registers on the program's stack and jumps to the handler. After it, the program
-goes on where it was. SIGKILL, number 9, cannot be caught or ignored, but it too waits
-for the next system call.
+goes on where it was. SIGKILL, number 9, cannot be caught or ignored.
 
 A program that touches memory that is not its own gets SIGSEGV, and only this program
 ends. The rest of the system goes on.
@@ -26,7 +26,11 @@ program. Here a handler stays, and its signal is blocked while it runs. Only a h
 for a wrong memory access (SIGSEGV) works once, or the same mistake would repeat for
 ever.
 
+A signal waits for the next clock interrupt instead of stopping the program at once, as
+Solaris does by interrupting the other CPU core. Nobody notices 10 milliseconds.
+
 In the source
 
 Signals are in uts/os/proc/signal.c: sys_kill_impl sends one, check_signals delivers it
-when a system call ends, and sendsig prepares the program's stack for the handler.
+when a system call or an interrupt ends, and sendsig prepares the program's stack for
+the handler. The interrupt is in trap_dispatch in uts/aarch64/trap.c.

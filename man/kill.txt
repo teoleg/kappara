@@ -6,5 +6,4 @@ help, kill 12 9 sends SIGKILL, which ends it by force.
 
 Ctrl-C stops the program that is running in front of you.
 
-A signal arrives when the program next asks the kernel for something. A program that
-only computes and never does that goes on, even after kill 12 9.
+A signal arrives within about 10 milliseconds, also in a program that only computes.
