@@ -31,6 +31,7 @@
 
 #define ROUTER	0x0a000202u
 #define BIG	(24u << 20)
+#define FULL	(256u << 10)		/* much more than a TCP sends before anything is confirmed */
 
 static int card;
 static unsigned lose;			/* so many of 1000 packets, each way */
@@ -233,6 +234,21 @@ static void *serve_inside(void *unused)
 	return unused;
 }
 
+/* The first of FTP's data ports reads nothing for a second, so it has no room and the router asks
+ * it with a byte.  Then it sends, and only after that it reads. */
+static void *serve_full(void *unused)
+{
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(30000) };
+	if (bind(fd, (void *)&a, sizeof a) || listen(fd, 100)) { perror("test-net: 30000"); exit(1); }
+	for (int c; (c = accept(fd, NULL, NULL)) >= 0; close(c)) {
+		sleep(1);
+		put_all(c, FULL);
+		take_all(c);
+	}
+	return unused;
+}
+
 /* ---- clients ------------------------------------------------------------- */
 
 static int call(int type, int protocol, uint32_t ip, unsigned port)
@@ -293,6 +309,24 @@ static bool echo_at(uint32_t ip, unsigned port, size_t n)
 }
 
 static bool echo(size_t n) { return echo_at(ROUTER, ECHO, n); }
+
+/* A full kappara still sends, and the router has to confirm that with a number that kappara
+ * accepts.  After its byte that asked for room its number was one too high, and Linux throws
+ * such a segment away with what it confirms (ADR-0016).  Then nothing comes for 5 seconds. */
+static bool full(uint32_t ip)
+{
+	struct pair p = { call(SOCK_STREAM, 0, ip, 30000), 2 * FULL };
+	struct timeval wait = { 5, 0 };
+	pthread_t t;
+	if (p.fd < 0) return false;
+	setsockopt(p.fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
+	pthread_create(&t, NULL, giver, &p);
+	bool ok = take_all(p.fd) == (long)FULL;
+	if (!ok) shutdown(p.fd, SHUT_RDWR);		/* so that the giver ends */
+	pthread_join(t, NULL);
+	close(p.fd);
+	return ok;
+}
 
 static void *echoes(void *arg)
 {
@@ -505,6 +539,7 @@ static void *clients(void *unused)
 	pthread_create(&t, NULL, from_card, NULL);
 
 	pthread_create(&t, NULL, serve_inside, NULL);
+	pthread_create(&t, NULL, serve_full, NULL);
 	uint32_t ip = 0;
 	double at = seconds();
 	CHECK("ping", ping());
@@ -546,6 +581,9 @@ static void guests(void)
 	CHECK("from outside: nobody gets in before it is allowed", call(SOCK_STREAM, 0, here, 2121) < 0);
 	CHECK("allowed", net_let_in(here) == 0);
 	CHECK("6 MB in and back", echo_at(here, 2121, BIG / 4));
+	double at = seconds();
+	CHECK("kappara is full, and what it sends is confirmed", full(here));
+	printf("  %.1f s\n", seconds() - at);
 	bool ok = true;
 	for (int i = 0; i < 200; i++) ok = ok && echo_at(here, 2121, 100);
 	CHECK("200 connections", ok);

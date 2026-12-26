@@ -132,6 +132,10 @@ follow one another: kappara's own to the router, and the phone's to the other ma
   that it has some, this one packet can get lost.  The other side then asks from time to time: kappara with
   a byte of data, Linux and BSD with a segment without data, one byte back.  Until version 13 the
   router did not answer the second kind, and such a transfer stood still.
+- **The router confirms with a number that the other side accepts** (ADR-0016).  When kappara has no room,
+  the router asks it from time to time with one byte.  That byte does not count as sent.  Until version 16
+  it did, and the router's confirmations then had a number one too high.  kappara takes such a
+  confirmation, but Linux and BSD throw it away, and with them at the cable a transfer could stand still.
 - iOS asks once whether kappara may look for machines in the local network.
 
 ### Other computers come in

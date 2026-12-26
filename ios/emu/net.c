@@ -442,7 +442,7 @@ static struct tcp {
 	/* To kappara: not confirmed yet.  in.from and out.from count like the numbers on the wire. */
 	struct pipe out;
 	uint32_t next;			/* what to send next, out.from <= next */
-	uint32_t top;			/* and how far that has ever been */
+	uint32_t top;			/* and how far that has ever been; a byte that asks does not count */
 	uint32_t room;			/* its window, from out.from on */
 	bool     out_end;		/* the socket has no more; a FIN follows the pipe */
 	bool     out_got;		/* and kappara has confirmed that */
@@ -826,6 +826,7 @@ static void tcp(uint32_t from, uint32_t to, const uint8_t *q, size_t size)
 		t->again = 0;
 		t->same  = 0;
 		if (got > sent) t->next = ack;
+		if ((int32_t)(t->next - t->top) > 0) t->top = t->next;	/* it took the byte that asked */
 		const uint32_t bytes = got < t->out.n ? got : t->out.n;
 		if (got > bytes) t->out_got = true;
 		t->out.from += bytes;
@@ -882,10 +883,15 @@ static void tcp_late(struct tcp *t)
 	}
 	t->next = t->out.from;
 	if (!t->room) {
+		/* It is full: ask with one byte.  That byte is beyond its window and does not count as
+		 * sent.  With top one higher, our segments without data would have a number that Linux
+		 * and BSD do not accept, and they throw away what such a segment confirms (ADR-0016). */
+		const uint32_t top = t->top;
 		t->room = 1;
 		tcp_send(t);
 		t->room = 0;
 		t->next = t->out.from;
+		t->top  = top;
 	} else {
 		tcp_send(t);
 	}

@@ -1,7 +1,7 @@
 ---
 id: ADR-0016
 title: The app's router confirms with a number that the other side accepts
-status: proposed
+status: accepted
 date: 2026-12-26
 paths:
   - "ios/emu/net.c"
