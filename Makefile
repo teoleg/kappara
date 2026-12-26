@@ -725,7 +725,7 @@ tellme what is the congestion window
 tellme what is the round trip time
 teach what do zebras like = Zebras like jazz, on days with $$version.
 tellme which music do zebras enjoy
-tellme me about this system
+tellme tell me about kappara
 tellme how is the scheduler implemented
 man
 man tail

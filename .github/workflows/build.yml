@@ -73,6 +73,9 @@ jobs:
   # its loops for ARM (docs/APP.md).  The model is taken out of the published phone bundle.
   emulator-on-arm:
     runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      actions: read
     outputs:
       send: ${{ steps.send.outputs.wanted }}
       number: ${{ steps.send.outputs.number }}
@@ -113,12 +116,17 @@ jobs:
           grep -m1 'CPU part' /proc/cpuinfo; nproc
           make -o build/smollm2.model model-check smoke-emu-model
 
-      # A new number in ios/release sends the app to TestFlight.
+      # A new number in ios/release sends the app to TestFlight.  New means other
+      # than in the last run that succeeded: one that failed has sent nothing.
       - name: Is this one for TestFlight?
         id: send
         env:
           BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          good=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?branch=$GITHUB_REF_NAME&event=push&status=success&per_page=1" \
+                    --jq '.workflow_runs[0].head_sha' || true)
+          if git cat-file -e "$good^{commit}" 2> /dev/null; then BEFORE=$good; fi
           echo "number=$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
           old=$(git show "$BEFORE:ios/release" 2> /dev/null || echo 0)
           if [ "$(cat ios/release)" != "$old" ]; then echo "wanted=yes" >> "$GITHUB_OUTPUT"; fi
