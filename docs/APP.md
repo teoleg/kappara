@@ -3,6 +3,7 @@
 Status: accepted, all steps are done.  The two choices that are hard to take back are in [ADR-0007](adr/0007-own-emulator-and-ai-device.md).
 
 ## Why
+<!-- tellme: history -->
 
 kappara runs on the iPhone inside UTM SE (`PHONE.md`).  An answer of `tellme` is slow there: on the
 owner's iPhone 24 seconds for a short one, 15.8 to read 36 tokens and 8.2 to write 13.  The
@@ -44,6 +45,7 @@ memory is short, and kappara needs 256 MB and not 1536.
 Everything stays in this repository.  `make` and UTM go on working.
 
 ## Steps
+<!-- tellme: history -->
 
 Each ends with something that can be checked.  After steps 1 and 2 we decide whether to go on.
 
@@ -134,7 +136,12 @@ numbers differ.  kappara sees the other computer's real address.
   So the switch is off whenever the app starts.
 - It works while the app is open.  The phone does not lock itself while the switch is on; when the
   app was in the background, it opens the ports again as it comes back, with the address of that moment.
-- One shell at a time: `telnetd` has one terminal.
+- Four computers can have a shell at the same time, on tty4 to tty7; a fifth is told that all are in use.
+- A laptop that is closed or leaves the Wi-Fi says nothing.  The phone asks after 30 seconds of silence and
+  gives the connection up after another 30 (`let_in` in `ios/emu/net.c`), so its terminal gets free.
+- `nc` sends whole lines, and the Mac's terminal shows and corrects them before that; `telnetd` notices
+  and does not show them again.  Arrow keys, `vi` and `kc` need each key at once:
+  `stty raw -echo; nc ADDRESS 2323; stty sane`.
 - Some Wi-Fis, those for guests above all, keep their devices apart.  Nothing helps there but another Wi-Fi
   or the phone's hotspot.
 
@@ -169,6 +176,7 @@ On an Apple M1, a virtual one with 3 CPUs at GitHub, the scores are the same too
 needs 24.
 
 ## What the owner does, for step 4
+<!-- tellme: history -->
 
 1. In App Store Connect: accept new agreements, and add the app with a name and a bundle ID.
 2. Create an App Store Connect API key and store it in the repository's Actions secrets.  It must never
@@ -176,6 +184,7 @@ needs 24.
 3. Install it from TestFlight as an internal tester.
 
 ## What can go wrong
+<!-- tellme: history -->
 
 - **Our emulator may be slower than UTM's**, which has been tuned for years.  Then the shell and
   the small model get slower while the big one gets faster.  Step 1 measures it before anything depends on it.
@@ -211,11 +220,13 @@ before.
   kept only when its SHA-256 is right.
 - **`Dashboard.m`** is the screen behind the button above the terminal: the model and how many tokens
   a second it read and wrote last, the load of each core with a line for the last minute, memory,
-  `/home`, the network with its traffic, the switch that lets other computers in, the services that wait for
+  `/home`, the network with its traffic of now and in total, the switch that lets other computers in, the services that wait for
   callers and who is connected, the threads that `ps` shows, the kernel's objects (slab), and buttons
   to restart, switch off or on, and fetch the model.  It asks kappara once a second for `ps`,
   `cpuload`, `meminfo`, `mounts`, `netif`, `tcp` and `slabinfo`, and not at all while nobody looks.  `status.c` reads the
   answers; `make check-status` tests it on a PC with a real kappara.  `Charts.m` draws.
+  The totals of the traffic are kappara's own counters, four numbers for the network card
+  (`/proc/netif`).  The app stores none, so they begin at 0 when kappara starts.
 - **`main.m`** is the rest, also the buttons `/proc` and `/dev` above the terminal.  They type `cd` to that
   folder and `ll`.  They do so only at the shell's prompt (`vt_prompt`), not into `vi`; the phone
   buzzes then.

@@ -101,7 +101,7 @@ void keep_awake(Machine *machine)
 	NSArray<UILabel *>   *_coreLoads;
 	MeterView     *_ramMeter, *_homeMeter;
 	UIStackView   *_memory, *_slabs, *_network, *_services, *_peers;
-	UILabel       *_slabSum, *_netState, *_in, *_out, *_guestText;
+	UILabel       *_slabSum, *_netState, *_in, *_out, *_allIn, *_allOut, *_guestText;
 	UISwitch      *_guests;
 	UILabel       *_count;
 	UIStackView   *_rows;
@@ -231,10 +231,14 @@ static UIView *tile(NSString *what, UILabel *value)
 	_netState = label(15, UIFontWeightRegular, quiet_colour());
 	_in  = label(26, UIFontWeightSemibold, text_colour());
 	_out = label(26, UIFontWeightSemibold, text_colour());
-	UIStackView *speeds = across(@[tile(@"In, a second", _in), tile(@"Out, a second", _out)]);
-	speeds.distribution = UIStackViewDistributionFillEqually;
+	_allIn  = label(26, UIFontWeightSemibold, text_colour());
+	_allOut = label(26, UIFontWeightSemibold, text_colour());
+	UIStackView *now = across(@[tile(@"In now, a second", _in), tile(@"Out now, a second", _out)]);
+	/* kappara's network card counts these since kappara started; nothing is stored here. */
+	UIStackView *all = across(@[tile(@"In, total", _allIn), tile(@"Out, total", _allOut)]);
+	now.distribution = all.distribution = UIStackViewDistributionFillEqually;
 	_network = down(8, @[]);
-	return card(@[line(title(@"Network"), _netState), speeds, _network]);
+	return card(@[line(title(@"Network"), _netState), now, all, _network]);
 }
 
 - (UIView *)servicesCard
@@ -392,7 +396,7 @@ static UIView *tile(NSString *what, UILabel *value)
 		_coreLoads[i].text = [NSString stringWithFormat:@"Core %d", i];
 	}
 	for (UIView *v in _rows.arrangedSubviews) v.hidden = YES;
-	_in.text = _out.text = _netState.text = _slabSum.text = @"–";
+	_in.text = _out.text = _allIn.text = _allOut.text = _netState.text = _slabSum.text = @"–";
 	for (UIStackView *rows in @[_memory, _slabs, _network, _services, _peers]) fill(rows, @[]);
 	[_chart clear];
 	_haveBefore = NO;
@@ -448,13 +452,15 @@ static NSString *bytes(double n)
 	_netState.text = s.ip[0] ? @"Up" : @"No address yet";
 	_in.text  = took ? bytes(MAX(s.in - _before.in, 0) / took) : @"–";
 	_out.text = took ? bytes(MAX(s.out - _before.out, 0) / took) : @"–";
+	_allIn.text  = bytes(s.in);
+	_allOut.text = bytes(s.out);
 	fill(_network, @[
 		@[@"Address", s.ip[0] ? @(s.ip) : @"–"],
 		@[@"Mask", s.mask[0] ? @(s.mask) : @"–"],
 		@[@"Router", s.gateway[0] ? @(s.gateway) : @"–"],
 		@[@"Name server", s.dns[0] ? @(s.dns) : @"–"],
-		@[@"Came in", [NSString stringWithFormat:@"%@, %.0f packets", bytes(s.in), s.packets_in]],
-		@[@"Went out", [NSString stringWithFormat:@"%@, %.0f packets", bytes(s.out), s.packets_out]],
+		@[@"Packets in, total", [NSString stringWithFormat:@"%.0f", s.packets_in]],
+		@[@"Packets out, total", [NSString stringWithFormat:@"%.0f", s.packets_out]],
 	]);
 }
 
