@@ -27,7 +27,10 @@ Linux-personality path.
 
 ## Why musl, not glibc
 
-The plan for running programs made for Linux chose musl as their C library, and not glibc:
+The plan for running programs made for Linux chose musl as their C library, and not glibc,
+because musl is about 30 times smaller, can be linked statically, and looks at nothing like
+`/proc`, `/sys`, NSS or locales when a program starts.  A static program built with musl is one
+file that needs no other.  The same reasons, one by one:
 
 - musl is ~30× smaller than glibc and statically-linkable.
 - musl makes no assumptions about `/proc`, `/sys`, NSS, locales,
@@ -39,8 +42,6 @@ The plan for running programs made for Linux chose musl as their C library, and 
 
 glibc compat is theoretically possible but is a much bigger
 investment for no real win at kappara's scale.
-
-No program built with musl or with glibc has been tested on kappara yet.
 
 ## Stages
 <!-- tellme: history -->
