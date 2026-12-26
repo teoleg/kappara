@@ -7,8 +7,9 @@ docs/ADR.md explains them.
 The decisions in force: floating point and SVE registers are saved only for threads that
 use them, the language model is loaded with the kernel file, only the first CPU core runs
 the kernel, the phone app has its own emulator and computes the model as a device, a wrong
-address in a system call gives an error and never stops the kernel, and a signal also
-reaches a program that only computes.
+address in a system call gives an error and never stops the kernel, a signal also
+reaches a program that only computes, TCP answers every segment that carries data, and
+no command loses part of a file without saying so.
 
 How it works
 

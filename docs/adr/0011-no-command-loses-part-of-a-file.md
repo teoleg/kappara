@@ -3,7 +3,6 @@ id: ADR-0011
 title: No command loses part of a file without saying so
 status: accepted
 date: 2026-12-26
-built: no
 paths:
   - "user/init.c"
   - "cmd/cp.c"
@@ -29,6 +28,9 @@ paths:
 ## Consequences
 
 - Bigger files cannot be edited until the editors can hold them.  `more` and `cat` still show them.
+- `cp` and `mv` refuse to copy a file onto itself, which would now empty it.  `kc` too.
+- `ftpd` says when an upload broke off in the middle, instead of "complete".
+- `tools/test-files.py` tries all of it, on a full disk too.
 - When the disk is full, `cp` onto an existing file loses the old one.  It says so, as in Unix.
 
 ## Alternatives

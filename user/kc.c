@@ -1207,6 +1207,8 @@ static void kc_op_delete(void)
 /* Copy file at src to file at dst.  Returns 0 on success, -1 on error. */
 static int kc_copy_file(const char *src, const char *dst)
 {
+	/* Onto itself: emptying the target would empty the source. */
+	if (ustrcmp(src, dst) == 0) return -1;
 	long sfd = sys_open(src, 0);
 	if (sfd < 0) return -1;
 
@@ -1224,7 +1226,7 @@ static int kc_copy_file(const char *src, const char *dst)
 	}
 	sys_close((int)sfd);
 	sys_close((int)dfd);
-	return 0;
+	return n < 0 ? -1 : 0;
 }
 
 static void kc_op_copy(void)
@@ -1372,6 +1374,7 @@ static void kc_op_edit(void)
 	kc_panel_load(&kc_panels[0]);
 	kc_panel_load(&kc_panels[1]);
 	kc_render_all();
+	if (vi.refused) kc_flash_msg(vi.refused);
 }
 
 static void kc_op_help(void)

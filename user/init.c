@@ -750,7 +750,7 @@ static void cmd_echo(int argc, char *argv[])
 #define KED_MAX_LINE	120
 
 static struct {
-	char	path[64];
+	char	path[128];	/* as long as cmd_ked and cmd_vi make it */
 	char	lines[KED_MAX_LINES][KED_MAX_LINE];
 	int	nlines;
 	int	cur;	/* 1..nlines; 0 means "no current line" (empty buf) */
@@ -788,69 +788,85 @@ static void ked_copy_str(char *dst, const char *src, size_t cap)
 	dst[i] = '\0';
 }
 
-static int ked_load(const char *path)
+/* For ked and vi: the whole file into `lines`, and the number of them.  A file
+ * that is not there has none.  -1 with the reason in *why if it does not fit:
+ * saving would then throw away what is missing (ADR-0011). */
+static int text_load(const char *path, char (*lines)[KED_MAX_LINE], const char **why)
 {
-	ked.nlines = 0;
-	ked.cur    = 0;
-	ked.dirty  = 0;
-	ked_copy_str(ked.path, path, sizeof(ked.path));
-
 	long fd = sys_open(path, 0);
-	if (fd < 0) {
-		/* Treat as a new file -- empty buffer is fine. */
-		return 0;
-	}
+	if (fd < 0) return 0;
 	char buf[256];
-	int  line_idx = 0;
-	int  col      = 0;
+	int  li = 0, col = 0;
 	long n;
-	while ((n = sys_read((int)fd, buf, sizeof(buf))) > 0) {
-		for (long i = 0; i < n; i++) {
+	*why = 0;
+	while (!*why && (n = sys_read((int)fd, buf, sizeof(buf))) > 0) {
+		for (long i = 0; i < n && !*why; i++) {
 			char c = buf[i];
-			if (c == '\n') {
-				if (line_idx < KED_MAX_LINES) {
-					ked.lines[line_idx][col] = '\0';
-					line_idx++;
-				}
+			if (li == KED_MAX_LINES)
+				*why = "it has more than 64 lines";
+			else if (c == '\0')
+				*why = "it is not a text file";
+			else if (c == '\n') {
+				lines[li++][col] = '\0';
 				col = 0;
-			} else if (col < KED_MAX_LINE - 1
-				   && line_idx < KED_MAX_LINES) {
-				ked.lines[line_idx][col++] = c;
-			}
+			} else if (col == KED_MAX_LINE - 1)
+				*why = "a line has more than 119 letters";
+			else
+				lines[li][col++] = c;
 		}
 	}
+	if (!*why && n < 0) *why = "it cannot be read";
+	sys_close((int)fd);
+	if (*why) return -1;
 	/* File without trailing newline -- keep the last partial line. */
-	if (col > 0 && line_idx < KED_MAX_LINES) {
-		ked.lines[line_idx][col] = '\0';
-		line_idx++;
+	if (col > 0) lines[li++][col] = '\0';
+	return li;
+}
+
+static void text_refuse(const char *who, const char *path, const char *why)
+{
+	cwrite(who); cwrite(": cannot edit '"); cwrite(path); cwrite("': ");
+	cwrite(why); cwrite(".\r\n");
+}
+
+/* The number of bytes written, or -1. */
+static long text_save(const char *path, char (*lines)[KED_MAX_LINE], int nlines)
+{
+	(void)sys_creat(path);		/* fails when it is there */
+	long fd = sys_open(path, O_TRUNC);
+	if (fd < 0) return -1;
+	long total = 0;
+	for (int i = 0; i < nlines; i++) {
+		char line[KED_MAX_LINE + 1];
+		size_t len = ustrlen(lines[i]);
+		for (size_t k = 0; k < len; k++) line[k] = lines[i][k];
+		line[len++] = '\n';
+		if (sys_write((int)fd, line, len) != (long)len) { total = -1; break; }
+		total += (long)len;
 	}
 	sys_close((int)fd);
-	ked.nlines = line_idx;
-	ked.cur    = ked.nlines;	/* ed: addr after load = last line */
+	return total;
+}
+
+static int ked_load(const char *path)
+{
+	const char *why;
+	int n = text_load(path, ked.lines, &why);
+	if (n < 0) { text_refuse("ked", path, why); return -1; }
+	ked.nlines = ked.cur = n;	/* ed: addr after load = last line */
+	ked.dirty  = 0;
+	ked_copy_str(ked.path, path, sizeof(ked.path));
 	return 0;
 }
 
 static int ked_save(void)
 {
-	long fd = sys_open(ked.path, O_TRUNC);
-	if (fd < 0) {
-		/* File didn't exist -- create it then reopen with TRUNC. */
-		if (sys_creat(ked.path) < 0) {
-			cwrite("ked: cannot create '");
-			cwrite(ked.path); cwrite("'\r\n");
-			return -1;
-		}
-		fd = sys_open(ked.path, O_TRUNC);
-		if (fd < 0) return -1;
+	long total = text_save(ked.path, ked.lines, ked.nlines);
+	if (total < 0) {
+		cwrite("ked: NOT saved: '"); cwrite(ked.path);
+		cwrite("' cannot be written, or the disk is full\r\n");
+		return -1;
 	}
-	long total = 0;
-	for (int i = 0; i < ked.nlines; i++) {
-		size_t len = ustrlen(ked.lines[i]);
-		sys_write((int)fd, ked.lines[i], len);
-		sys_write((int)fd, "\n", 1);
-		total += (long)len + 1;
-	}
-	sys_close((int)fd);
 	ked.dirty = 0;
 	cprint_long(total); cwrite(" bytes\r\n");
 	return 0;
@@ -984,7 +1000,7 @@ static void cmd_ked(int argc, char *argv[])
 	if (argc < 2) { cwrite("usage: ked <path>\r\n"); return; }
 	char path[128];
 	resolve_path(argv[1], path, sizeof(path));
-	if (ked_load(path) < 0) { cwrite("ked: load failed\r\n"); return; }
+	if (ked_load(path) < 0) return;
 	cwrite("ked: "); cwrite(path); cwrite(" (");
 	cprint_long(ked.nlines); cwrite(" lines)\r\n");
 
@@ -1024,14 +1040,14 @@ static void cmd_ked(int argc, char *argv[])
  * Plenty of headroom for follow-ups.
  */
 
-#define VI_MAX_LINES	64
-#define VI_MAX_LINE	120
+#define VI_MAX_LINES	KED_MAX_LINES
+#define VI_MAX_LINE	KED_MAX_LINE
 #define VI_ROWS		23	/* content rows; row 24 is the status bar */
 
 enum vi_mode { VI_NORMAL, VI_INSERT, VI_COMMAND };
 
 static struct {
-	char	path[64];
+	char	path[128];	/* as long as cmd_ked and cmd_vi make it */
 	char	lines[VI_MAX_LINES][VI_MAX_LINE];
 	int	nlines;
 	int	cy;		/* cursor line, 0-based */
@@ -1042,6 +1058,7 @@ static struct {
 	char	cmdbuf[40];	/* COMMAND-mode line being typed */
 	int	cmdlen;
 	char	status[80];	/* one-shot status message */
+	const char *refused;	/* why the last file was not opened; kc shows it */
 } vi;
 
 /* VT100 helpers.  Direct UART path -- we don't want history or echo
@@ -1067,44 +1084,15 @@ static void vi_copy_str(char *dst, const char *src, size_t cap)
 	dst[i] = '\0';
 }
 
-/* Same load path as ked. */
 static int vi_load(const char *path)
 {
-	vi.nlines = 0; vi.cy = vi.cx = vi.top = 0; vi.dirty = 0;
+	vi.refused = 0;
+	int n = text_load(path, vi.lines, &vi.refused);
+	if (n < 0) { text_refuse("vi", path, vi.refused); return -1; }
+	vi.nlines = n; vi.cy = vi.cx = vi.top = 0; vi.dirty = 0;
 	vi.mode = VI_NORMAL; vi.cmdlen = 0; vi.status[0] = '\0';
 	vi_copy_str(vi.path, path, sizeof(vi.path));
-
-	long fd = sys_open(path, 0);
-	if (fd < 0) {	/* a new file: one empty line to write on */
-		vi.lines[0][0] = '\0';
-		vi.nlines = 1;
-		return 0;
-	}
-	char buf[256];
-	int  li = 0, col = 0;
-	long n;
-	while ((n = sys_read((int)fd, buf, sizeof(buf))) > 0) {
-		for (long i = 0; i < n; i++) {
-			char c = buf[i];
-			if (c == '\n') {
-				if (li < VI_MAX_LINES) {
-					vi.lines[li][col] = '\0';
-					li++;
-				}
-				col = 0;
-			} else if (col < VI_MAX_LINE - 1
-				   && li < VI_MAX_LINES) {
-				vi.lines[li][col++] = c;
-			}
-		}
-	}
-	if (col > 0 && li < VI_MAX_LINES) {
-		vi.lines[li][col] = '\0';
-		li++;
-	}
-	sys_close((int)fd);
-	vi.nlines = li;
-	if (vi.nlines == 0) {
+	if (n == 0) {	/* one empty line to write on */
 		vi.lines[0][0] = '\0';
 		vi.nlines = 1;
 	}
@@ -1113,20 +1101,12 @@ static int vi_load(const char *path)
 
 static int vi_save(void)
 {
-	long fd = sys_open(vi.path, O_TRUNC);
-	if (fd < 0) {
-		if (sys_creat(vi.path) < 0) return -1;
-		fd = sys_open(vi.path, O_TRUNC);
-		if (fd < 0) return -1;
+	long total = text_save(vi.path, vi.lines, vi.nlines);
+	if (total < 0) {
+		vi_copy_str(vi.status, "NOT saved: cannot write, or disk full",
+			    sizeof(vi.status));
+		return -1;
 	}
-	long total = 0;
-	for (int i = 0; i < vi.nlines; i++) {
-		size_t l = ustrlen(vi.lines[i]);
-		sys_write((int)fd, vi.lines[i], l);
-		sys_write((int)fd, "\n", 1);
-		total += (long)l + 1;
-	}
-	sys_close((int)fd);
 	vi.dirty = 0;
 	/* Format a status: "saved N bytes". */
 	char *p = vi.status;
@@ -1222,7 +1202,10 @@ static void vi_insert_char(char c)
 {
 	char *ln = vi.lines[vi.cy];
 	int len = (int)ustrlen(ln);
-	if (len + 1 >= VI_MAX_LINE) return;
+	if (len + 1 >= VI_MAX_LINE) {
+		vi_copy_str(vi.status, "this line is full", sizeof(vi.status));
+		return;
+	}
 	for (int i = len + 1; i > vi.cx; i--) ln[i] = ln[i - 1];
 	ln[vi.cx] = c;
 	vi.cx++;
@@ -1259,9 +1242,16 @@ static void vi_delete_line(void)
 	vi.dirty = 1;
 }
 
+static int vi_full(void)
+{
+	if (vi.nlines < VI_MAX_LINES) return 0;
+	vi_copy_str(vi.status, "vi holds 64 lines, not more", sizeof(vi.status));
+	return 1;
+}
+
 static void vi_open_line_below(void)
 {
-	if (vi.nlines >= VI_MAX_LINES) return;
+	if (vi_full()) return;
 	for (int i = vi.nlines; i > vi.cy + 1; i--)
 		vi_copy_str(vi.lines[i], vi.lines[i - 1], VI_MAX_LINE);
 	vi.nlines++;
@@ -1274,7 +1264,7 @@ static void vi_open_line_below(void)
 
 static void vi_open_line_above(void)
 {
-	if (vi.nlines >= VI_MAX_LINES) return;
+	if (vi_full()) return;
 	for (int i = vi.nlines; i > vi.cy; i--)
 		vi_copy_str(vi.lines[i], vi.lines[i - 1], VI_MAX_LINE);
 	vi.nlines++;
@@ -1289,7 +1279,7 @@ static int vi_run_command(const char *cmd)
 {
 	if (cmd[0] == '\0') return 0;
 	if (!ustrcmp(cmd, "w"))   { vi_save(); return 0; }
-	if (!ustrcmp(cmd, "wq") || !ustrcmp(cmd, "x")) { vi_save(); return 1; }
+	if (!ustrcmp(cmd, "wq") || !ustrcmp(cmd, "x")) return vi_save() == 0;
 	if (!ustrcmp(cmd, "q!"))  { return 1; }
 	if (!ustrcmp(cmd, "q")) {
 		if (vi.dirty) {
@@ -1348,7 +1338,7 @@ static void cmd_vi(int argc, char *argv[])
 	if (argc < 2) { cwrite("usage: vi <path>\r\n"); return; }
 	char path[128];
 	resolve_path(argv[1], path, sizeof(path));
-	if (vi_load(path) < 0) { cwrite("vi: load failed\r\n"); return; }
+	if (vi_load(path) < 0) return;
 
 	struct sigaction saved_sigint;
 	editor_suspend_sigint(&saved_sigint);
@@ -1402,7 +1392,7 @@ static void cmd_vi(int argc, char *argv[])
 		if (vi.mode == VI_INSERT) {
 			if (c == '\r' || c == '\n') {
 				/* Split the line at cx. */
-				if (vi.nlines >= VI_MAX_LINES) continue;
+				if (vi_full()) continue;
 				char *ln = vi.lines[vi.cy];
 				char tail[VI_MAX_LINE];
 				vi_copy_str(tail, ln + vi.cx, sizeof(tail));

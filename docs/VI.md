@@ -68,7 +68,10 @@ ESCs in a row is a workaround.
 
 ## Limits
 
-- Buffer is **64 lines x 120 chars** (same as `ked`).
+- Buffer is **64 lines of 119 characters** (same as `ked`).  `vi` refuses a file with more, and one that
+  is not text, because saving it would throw the rest away (ADR-0011).  When there is no room for another
+  line or letter, the status line says so.
+- When saving fails, for example on a full disk, `:wq` and `:x` stay in the editor and say `NOT saved`.
 - Display assumes a **24x80 VT100-style terminal**; we don't query
   the actual size, just clear the screen and position glyphs at
   `(row, col)` with `ESC [ R ; C H`.  Wider/taller terminals show

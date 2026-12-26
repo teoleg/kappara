@@ -15,9 +15,8 @@ ked: /etc/motd (1 lines)
 The `*` is ked's prompt.  Press Enter to advance one line, or type a
 command.
 
-Limits: **64 lines x 120 chars** per buffer.  Files larger than that
-get truncated on load.  Long-term, this grows; for now it's enough for
-short config files.
+Limits: **64 lines of 119 characters**.  `ked` refuses a file with more, and one that is not text,
+because saving it would throw the rest away (ADR-0011).
 
 Save under `/home`.  `/etc`, `/bin` and `/lib` are read-only.
 
@@ -124,3 +123,5 @@ full-screen editor followed, see [VI.md](VI.md).
 - `w` opens the file with `O_TRUNC`, rewrites every line, writes a
   trailing `\n`, and closes.  Allocation is the existing kfs
   fixed-size pre-allocation (`KFS_BLOCKS_PER_FILE` blocks per file).
+  When that fails, for example on a full disk, it says `NOT saved`, and `q` still warns.
+- Loading and saving are `text_load` and `text_save`, the same for `vi`.

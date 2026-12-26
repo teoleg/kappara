@@ -130,7 +130,7 @@ Carry-overs for step 3:
   largest is ~50 KB and that's `cmd/test.c` with every selftest
   inside) but may bite if anyone STORs a multi-MB blob.  Track
   this when ftpd starts seeing real uploads.
-- `regfile_write` appends sequentially; there's no truncate-
+- (Then; `O_TRUNC` works by now.)  `regfile_write` appends sequentially; there's no truncate-
   on-open in kfs yet.  STOR over an existing file would tail
   with stale bytes from the previous version.  Either drop in
   `unlink` first (cheap) or wire `O_TRUNC` through to a real

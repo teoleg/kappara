@@ -350,7 +350,7 @@ phonetest-run: $(PHONETEST_ZIP)
 # Use this when you want to drive the shell over telnet -- the kernel
 # splash + boot trace go to /tmp/kappara-virt.log instead of stdout,
 # and stdin/stdout belong to the telnet session on tty4.
-.PHONY: run-telnet run-ftp smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-loss smoke-tellme smoke-disk smoke-model test
+.PHONY: run-telnet run-ftp smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-loss smoke-tellme smoke-disk smoke-files smoke-model test
 run-telnet: $(KERNEL)
 	@command -v nc >/dev/null 2>&1 || { \
 		echo "run-telnet: need 'nc' on PATH (apt install netcat-openbsd)"; \
@@ -615,6 +615,10 @@ smoke-disk: $(TEST_ZIP)
 	     || { echo "smoke-disk: the unknown disk was used"; tail -8 $$D/3; exit 1; }; \
 	 echo "==> smoke-disk PASS"
 
+# No command loses part of a file (ADR-0011).
+smoke-files: $(KERNEL)
+	@echo "==> cp, mv, vi and ked do not lose anything"; python3 tools/test-files.py $(KERNEL)
+
 # The emulator of the iPhone app (docs/APP.md), as a program for a PC.  It needs
 # clang: gcc does not promise the tail calls that it is made of.
 EMU     := $(BUILD)/emu
@@ -832,7 +836,7 @@ smoke-big: $(UTM_ZIP)
 
 # Unified test runner.  Runs every smoke target in sequence + cmd/test
 # all under QEMU.  This is the canonical "is HEAD healthy?" check.
-test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-loss smoke-tellme smoke-disk smoke-model smoke-emu
+test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-loss smoke-tellme smoke-disk smoke-files smoke-model smoke-emu
 	@TMPDIR=$$(mktemp -d); \
 	 trap "rm -rf $$TMPDIR" EXIT; \
 	 printf '#!/bin/sh\nsleep 5\necho "test all"\nsleep 14\n' \
@@ -1119,7 +1123,7 @@ build/manual: $(MAN_PAGES) $(MINILM) build/index-manual build/knowledge.txt man 
 	                   $(MAN_PAGES) man/tech-words man/proc-words
 
 $(CMD_BUILD)/%.o: cmd/%.c | $(CMD_BUILD)
-	$(USER_CC) $(CMD_CFLAGS) -c $< -o $@
+	$(USER_CC) $(CMD_CFLAGS) -MMD -MP -c $< -o $@
 
 $(CMD_BUILD)/%.elf: $(CMD_BUILD)/%.o $(LIBC_CRT0) $(LIBC_SO) user/prog_linker.ld
 	$(USER_LD) -nostdlib -pie -s -z max-page-size=4096 \
@@ -1141,4 +1145,4 @@ $(BUILD)/uts/aarch64/helloblob.o: $(HELLO_ELF)
 # Pull in compiler-emitted header deps so editing a header forces a
 # rebuild of every .o that includes it.  Placed at the very end so
 # the .d files' rules don't poison the default-goal selection.
--include $(DEPS)
+-include $(DEPS) $(wildcard $(CMD_BUILD)/*.d)

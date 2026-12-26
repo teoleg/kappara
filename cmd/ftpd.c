@@ -446,25 +446,28 @@ static void cmd_stor(struct session *s, const char *arg)
 		return;
 	}
 
-	int full = 0;
+	int full = 0, broken = 0;
 	for (;;) {
 		uint8_t ctl[16]; char dat[BUF_SZ];
 		int clen = 0, dlen = 0;
 		if (recv_msg(dfd, ctl, sizeof(ctl), &clen,
-		             dat, sizeof(dat), &dlen) < 0)
+		             dat, sizeof(dat), &dlen) < 0) {
+			broken = 1;
 			break;
+		}
 		uint8_t prim = clen > 0 ? ctl[0] : 0;
 		if (prim == T_TCP_DATA_IND && dlen > 0)
 			full |= write(ffd, dat, (size_t)dlen) != dlen;
 		else if (prim == T_TCP_ORDREL_IND) break;
-		else if (prim == T_TCP_DISCON_IND) break;
+		else if (prim == T_TCP_DISCON_IND) { broken = 1; break; }
 	}
 
 	close(ffd);
 	close(dfd);	/* peer half-closed; their ORDREL ack already drained */
 	data_done(s);
-	if (full) reply(s->ctrl_fd, 452, "The file does not fit, only its beginning is there");
-	else      reply(s->ctrl_fd, 226, "Transfer complete");
+	if (full)        reply(s->ctrl_fd, 452, "The file does not fit, only its beginning is there");
+	else if (broken) reply(s->ctrl_fd, 426, "The connection broke, only the beginning is there");
+	else             reply(s->ctrl_fd, 226, "Transfer complete");
 }
 
 /* ---- Per-session control loop --------------------------------- */

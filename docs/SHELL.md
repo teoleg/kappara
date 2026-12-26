@@ -40,8 +40,8 @@ in one shell at a time.
 | `cd [path]`                | Change directory.  `.`, `..`, mixed `..` are all canonicalized.  No arg = `/`.  `sys_chdir` checks the target -- non-existent paths and regular files are rejected without mutating cwd.  Builtin (cwd lives in the shell process). |
 | `pwd`                      | Print working directory.  Builtin.                          |
 | `cat <path> [...]`         | Dump file bytes to stdout.  Standalone `/usr/bin/cat`.       |
-| `cp <src> <dst>`           | Copy a regular file.  Standalone `/usr/bin/cp`.              |
-| `mv <src> <dst>`           | Move/rename via copy + unlink.  Standalone `/usr/bin/mv`.    |
+| `cp <src> <dst>`           | Copy a regular file.  A file that is there is replaced; one is never copied onto itself.  Standalone `/usr/bin/cp`. |
+| `mv <src> <dst>`           | Move/rename via copy + unlink; the old file goes only after all of it is copied.  Standalone `/usr/bin/mv`. |
 | `echo <path> <text>`       | Overwrite an existing file with `<text>`; make it with `touch` first.        |
 | `vc <n> <text>`            | Write `<text>` to `/dev/tty<n>` (one-digit minor) without doing the cwd-relative open the `echo` command does.  Lets you put bytes into an inactive virtual console's cell buffer; switch to that tty via `Ctrl-X <n>` to see them.  See ARCHITECTURE.md "Virtual consoles" for the bigger picture. |
 | `append <path> <text>`     | Append `<text>` + newline to an existing file.                        |

@@ -1,5 +1,5 @@
 mv - rename or move a file
 
 mv renames a file or moves it to another directory: mv notes old. The new name must be a
-whole file name, such as work/notes, and should not exist yet. mv does not move
-directories.
+whole file name, such as work/notes. If that file exists, it is replaced. The old file is
+removed only when all of it has arrived. mv does not move directories.

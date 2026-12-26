@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""No command loses part of a file (ADR-0011): python3 tools/test-files.py build/kernel.img"""
+import ftplib
+import io
+import os
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Ftp(ftplib.FTP):
+    """PASV names a port of kappara; QEMU has it under another number."""
+
+    def makepasv(self):
+        return "127.0.0.1", ports[super().makepasv()[1]]
+
+
+ports = {p: free_port() for p in [21, *range(30000, 30008)]}
+qemu = subprocess.Popen(
+    ["qemu-system-aarch64", "-M", "virt,gic-version=3", "-cpu", "cortex-a72", "-nographic", "-m", "256",
+     "-global", "virtio-mmio.force-legacy=false", "-device", "virtio-net-device,netdev=u",
+     "-netdev", "user,id=u" + "".join(f",hostfwd=tcp:127.0.0.1:{h}-:{g}" for g, h in ports.items()),
+     "-kernel", sys.argv[1]],
+    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+text = b""
+
+
+def read():
+    global text
+    while (piece := os.read(qemu.stdout.fileno(), 4096)):
+        text += piece
+
+
+def type(keys, end=rb"# $"):
+    """Type, wait for `end`, and return what came.  Lines of the kernel itself are left out."""
+    n = len(text)
+    qemu.stdin.write(keys.encode())
+    qemu.stdin.flush()
+    until = time.time() + 15
+    while time.time() < until:
+        if re.search(end, text[n:]):
+            got = text[n:].replace(b"\r", b"").decode(errors="replace")
+            return "\n".join(l for l in got.split("\n")
+                             if not l.startswith(("kfs_", "sys_", "user:", "\0")))
+        time.sleep(0.01)
+    done(f"no {end!r} after {keys!r}:\n{text[n:].decode(errors='replace')[-1500:]}")
+
+
+def done(why=None):
+    qemu.kill()
+    qemu.wait()
+    print(f"test-files: {why}" if why else "==> smoke-files PASS", flush=True)
+    os._exit(1 if why else 0)
+
+
+def check(what, got, want, there=True):
+    if (want in got) != there:
+        done(f"{what}:\n  {'want' if there else 'do not want'} {want!r} in\n{got}")
+    print("test-files:", what, flush=True)
+
+
+threading.Thread(target=read, daemon=True).start()
+def cat(path):
+    return type(f"cat {path}\n").split("\n", 1)[1].rsplit("\n", 1)[0]
+
+
+# It has started when it answers.
+until = time.time() + 20
+while not re.search(rb"kappara:/# \s+kappara:/# $", text):
+    if time.time() > until:
+        done("no prompt")
+    if b"dhcpagent: eth0 bound" in text:
+        qemu.stdin.write(b"\n")
+        qemu.stdin.flush()
+    time.sleep(0.5)
+type("cp /etc/motd /home/long\n")
+type("touch /home/short\n")
+type("echo /home/short ab\n")
+type("cp /home/short /home/long\n")
+if cat("/home/long") != "ab":
+    done(f"cp left something of the longer file: {cat('/home/long')!r}")
+print("test-files: cp over a longer file leaves nothing of it")
+for command in ("cp /home/long /home/../home/./long", "mv /home/long /home/long"):
+    check(command + ": refused", type(command + "\n"), "the same file")
+type("cd /home\n", rb"home# $")
+check("the same with a name without a directory", type("mv long /home/long\n"), "the same file")
+type("cd /\n", rb"/# $")
+if cat("/home/long") != "ab":
+    done("a file copied onto itself is empty")
+type("cp /etc/motd /home/long\n")
+type("mv /home/short /home/long\n")
+if cat("/home/long") != "ab":
+    done("mv left something of the longer file")
+check("mv has moved it", type("ls /home\n"), "short\n", False)
+check("a file that is too big is not copied without a word", type("cp /bin/tellme /home/big\n"),
+      "has only the first 32768 bytes")
+check("mv then keeps the old one", type("mv /home/big /nowhere/big\n") + type("ls /home\n"), "big\n")
+
+check("vi refuses a file that is not text", type("vi /home/big\n"), "not a text file")
+check("ked too", type("ked /home/big\n"), "not a text file")
+ftp = Ftp()
+ftp.connect("127.0.0.1", ports[21], 10)
+ftp.login()
+for name, content in (("many", b"line\n" * 65), ("wide", b"y" * 120 + b"\n"), ("last", b"line\n" * 63 + b"z" * 119)):
+    ftp.storbinary("STOR /home/" + name, io.BytesIO(content))
+ftp.quit()
+check("vi refuses 65 lines", type("vi /home/many\n"), "more than 64 lines")
+check("ked too", type("ked /home/many\n"), "more than 64 lines")
+check("vi refuses a line of 120 letters", type("vi /home/wide\n"), "more than 119 letters")
+check("ked takes 64 lines, one of them with 119 letters", type("ked /home/last\n", rb"\* $"), "(64 lines)")
+type("w\n", rb"\* $")
+type("q\n")
+if cat("/home/last") != "line\n" * 63 + "z" * 119:
+    done("ked changed a file by saving it")
+type("vi /home/last\n", rb"wq=save\+quit")
+type("G", rb"64:1")
+check("it says when there is no room for another line", type("o", rb"not more"), "vi holds 64 lines")
+type(":q!\n")
+
+for i in range(80):
+    if "failed" in (got := type(f"touch /home/f{i}\n")):
+        break
+else:
+    done(f"the disk does not get full: {got}")
+type("vi /home/new\n", rb"wq=save\+quit")
+type("iprecious", rb"1:9")
+check("on a full disk vi stays open", type("\033:wq\n", rb"NOT saved[^\0]*\+?"), "NOT saved")
+type(":q!\n")
+type("ked /home/new\n", rb"\* $")
+type("a\nprecious\n.\n", rb"\* $")
+check("ked too", type("w\n", rb"\* $"), "NOT saved")
+check("and does not leave without a warning", type("q\n", rb"\* $"), "unsaved")
+type("q!\n")
+type("rm /home/f1\n")
+type("vi /home/new\n", rb"wq=save\+quit")
+type("iprecious", rb"1:9")
+type("\033:wq\n")
+if cat("/home/new") != "precious":
+    done("vi did not save when there was room again")
+print("test-files: when there is room again, it saves")
+done()
