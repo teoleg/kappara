@@ -81,9 +81,9 @@ start prompt 120 'wrote [0-9]* in' "$save;uptime;tellme -v how do i delete a fol
 # The size of the letters.  kappara knows how many fit in a row, a key changes that, and the app
 # keeps it until the next start.
 columns() { grep -a '^rows [0-9]*; columns [0-9]*' "$out/$1.txt" | sed 's/.*columns //' | tr -d '\r' | tr '\n' ' '; }
-start bigger 60 '^size one' "stty;@bigger;stty;echo size one"
+start bigger 60 '^up [0-9]' "stty;@bigger;stty;uptime"
 read -r usual big <<< "$(columns bigger)"
-start smaller 60 '^size two' "stty;@smaller;stty;echo size two"
+start smaller 60 '^up [0-9]' "stty;@smaller;stty;uptime"
 read -r kept back <<< "$(columns smaller)"
 echo "letters in a row: $usual, bigger $big, after a new start $kept, smaller again $back"
 [ "$usual" -ge 44 ] && [ "$usual" -le 48 ] && [ "$big" -lt "$usual" ] && [ "$kept" = "$big" ] && [ "$back" = "$usual" ] ||
