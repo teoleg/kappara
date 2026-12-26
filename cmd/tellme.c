@@ -38,6 +38,7 @@
 #include "meaning.h"
 #include "manual.h"
 #include "version.h"
+#include "paper.h"
 #include "look.h"
 
 #define MODEL	"/usr/share/minilm/model.q8"
@@ -139,9 +140,6 @@ static void thought(void)
 	if (thought_at) note("\r\033[K");
 	thought_at = 0;
 }
-
-/* Print the first n characters of s. */
-static void put(const char *s, int n) { fwrite(s, 1, (size_t)n, stdout); }
 
 /* ---- Files -------------------------------------------------------- */
 
@@ -731,7 +729,16 @@ static void say_part(const char *answer, int n)
 static void say(const char *answer, int n)
 {
 	say_part(answer, n);
-	putchar('\n');
+	put_char('\n');
+}
+
+/* A paragraph of a page that is shown as a whole.  Headings are bold. */
+static void say_paragraph(const char *s, int n)
+{
+	while (n && (s[n - 1] == '\n' || s[n - 1] == ' ')) n--;
+	if (n < PAPER_WIDTH && !memchr(s, '.', (size_t)n)) paper.pen = PEN_BOLD;
+	say(s, n);
+	paper.pen = PEN_PLAIN;
 }
 
 /* ---- Searching /proc ----------------------------------------------- */
@@ -810,8 +817,9 @@ static int has_number(const char *s, int len)
 
 /* Print a paragraph of a page.  When one of its sentences is clearly closer to the
  * question than the first one, start with that: the answer to "is there swap" is
- * the last sentence of the paragraph about memory. */
-static void show_page_text(const struct entry *e)
+ * the last sentence of the paragraph about memory.  What comes first is bold when it is
+ * the main part of the answer. */
+static void show_page_text(const struct entry *e, int main_part)
 {
 	int from = 0, to, best;
 	while (from < mhead.parts && part[from].text < e->text) from++;
@@ -824,15 +832,19 @@ static void show_page_text(const struct entry *e)
 		if (i == from) first = most = close;
 		else if (close > most && close > first + LEAD) { most = close; best = i; }
 	}
-	if (best == from) {
+	paper.pen = main_part ? PEN_BOLD : PEN_PLAIN;
+	if (from == to) {
 		say(texts + e->text, e->len);
+		paper.pen = PEN_PLAIN;
 		return;
 	}
 	say_part(texts + part[best].text, part[best].len);
-	if (best == to - 1) putchar(' ');	/* there is none at the very end */
+	paper_word();
+	paper.pen = PEN_PLAIN;
+	if (best == to - 1) put_char(' ');	/* there is none at the very end */
 	for (int i = from; i < to; i++)
 		if (i != best) say_part(texts + part[i].text, part[i].len);
-	putchar('\n');
+	put_char('\n');
 }
 
 /* Where the text of a page begins. */
@@ -849,8 +861,20 @@ static void show_all(const char *page)
 	const char *s = page + line_len(page);
 	for (int n = 0; (s = next_paragraph(s, &p)); ) {
 		if (p.only) continue;
-		if (n++) putchar('\n');
-		say(p.text, p.len);
+		if (n++) {
+			put_char('\n');
+			say_paragraph(p.text, p.len);
+			continue;
+		}
+		/* What it is in one sentence. */
+		int k = 0;
+		while (k < p.len && !(p.text[k] == '.' && (k + 1 == p.len || p.text[k + 1] <= ' '))) k++;
+		if (k < p.len) k++;
+		paper.pen = PEN_BOLD;
+		say_part(p.text, k);
+		paper_word();
+		paper.pen = PEN_PLAIN;
+		say(p.text + k, p.len - k);
 	}
 }
 
@@ -863,21 +887,25 @@ static int whole_page(int i)
 }
 
 /* Returns 1 when it was a whole page. */
-static int show(int i)
+static int show(int i, int main_part)
 {
 	const struct entry *e = &entry[i];
 	const char *place = texts + e->place;
 	int whole = whole_page(i);
 	if (i < mhead.from_pages) {
 		if (whole) show_all(place);
-		else show_page_text(e);
-		printf("(man ");
+		else show_page_text(e, main_part);
+		paper.pen = PEN_GREY;
+		print("(man ");
 		put(place, name_len(place));
 	} else {
 		put(texts + e->text, e->len);
-		printf("\n(%s", place);
+		put_char('\n');
+		paper.pen = PEN_GREY;
+		print("(%s", place);
 	}
-	printf(")\n");
+	print(")\n");
+	paper.pen = PEN_PLAIN;
 	return whole;
 }
 
@@ -896,8 +924,10 @@ static char last[200];		/* the last question, tidied */
 /* Show the next best answer to the last question. */
 static void more(void)
 {
-	if (shown < n_ranked && ranked[shown].close >= SURE / 2) show(ranked[shown++].at);
-	else printf("That is all I have on it.\n");
+	paper_open();
+	if (shown < n_ranked && ranked[shown].close >= SURE / 2) show(ranked[shown++].at, 1);
+	else print("That is all I have on it.\n");
+	paper_close();
 }
 
 /* Text i was shown: more() must not repeat it. */
@@ -914,14 +944,16 @@ static void was_shown(int i)
 static void show_place(int i, const char *before)
 {
 	const char *place = texts + entry[i].place;
-	printf("(%s", before);
+	paper.pen = PEN_GREY;
+	print("(%s", before);
 	if (i < mhead.from_pages) {
-		printf("man ");
+		print("man ");
 		put(place, name_len(place));
 	} else {
-		printf("%s", place);
+		print("%s", place);
 	}
-	printf(")\n");
+	print(")\n");
+	paper.pen = PEN_PLAIN;
 }
 
 /* Let the big model answer from text i, if that is a paragraph of the manual.  A comment
@@ -942,7 +974,7 @@ static int worded(const char *question, int i)
 		return 1 + all;
 	case NOT_KNOWN:
 		thought();
-		printf("I am not sure. This is the closest I found:\n");
+		print("I am not sure. This is the closest I found:\n");
 	}
 	return 0;
 }
@@ -958,6 +990,7 @@ static void answer(const char *text, int verbose)
 	strcpy(last, typed);
 	if (!typed[0]) return;
 	thinking();
+	paper_open();
 	repair(question, sizeof(question), typed);
 	meaning(asked, question, (int)strlen(question));
 	float ahead = compare(question);
@@ -1001,66 +1034,75 @@ static void answer(const char *text, int verbose)
 	}
 	thought();
 
-	if (file < 0 && !done) printf("%s", repaired);	/* /proc is searched as typed */
+	if (file < 0 && !done) {	/* /proc is searched as typed */
+		paper.pen = PEN_GREY;
+		print("%s", repaired);
+		paper.pen = PEN_PLAIN;
+	}
 	if (t >= 0) {
+		paper.pen = PEN_BOLD;
 		say(taught[t].answer, (int)strlen(taught[t].answer));
 	} else if (file >= 0) {
 		look_show(file);
 	} else if (first >= 0) {
-		if (done == 1) putchar('\n');
+		if (done == 1) put_char('\n');
 		int whole = 1;
 		if (done == 2) show_place(first, "");
-		else whole = show(first) || done;
+		else whole = show(first, !done) || done;
 		was_shown(first);
 		/* After a whole page or an answer, only where the second is; "more" shows it. */
 		if (second >= 0 && whole) {
 			show_place(second, "see also ");
 		} else if (second >= 0) {
-			putchar('\n');
-			show(second);
+			put_char('\n');
+			show(second, 0);
 			was_shown(second);
 		}
 	} else if (page >= SURE / 2) {
 		int i = 0;
 		if (page >= CLOSEST) {
-			printf("I am not sure. This is the closest I found:\n");
-			show(page_best[0].at);
+			print("I am not sure. This is the closest I found:\n");
+			show(page_best[0].at, 0);
 			was_shown(page_best[0].at);
-			printf("\nOr is it on one of these pages?\n");
+			print("\nOr is it on one of these pages?\n");
 			i = 1;
 		} else {
-			printf("I am not sure. Is it on one of these pages?\n");
+			print("I am not sure. Is it on one of these pages?\n");
 		}
 		for (; i < 3 && page_best[i].at >= 0; i++) {
 			const char *title = texts + entry[page_best[i].at].place;
-			printf("  man ");
+			print("  man ");
 			put(title, line_len(title));
-			putchar('\n');
+			put_char('\n');
 		}
 	} else {
-		printf("I do not know that. I only know about this system.\n"
+		print("I do not know that. I only know about this system.\n"
 		       "Type man for a list of what I can explain.\n");
 	}
+	paper_close();
+	paper.as_is = 1;
 	for (int i = 0; verbose && i < 2 * 3; i++) {
 		struct match m = i < 3 ? page_best[i] : other_best[i - 3];
 		if (m.at < 0) continue;
 		int c = m.close > 0 ? (int)(m.close * 100) : 0;
 		const char *place = texts + entry[m.at].place;
-		printf("[%d.%02d ", c / 100, c % 100);
+		print("[%d.%02d ", c / 100, c % 100);
 		put(place, i < 3 ? name_len(place) : line_len(place));
-		printf(": ");
+		print(": ");
 		put(texts + entry[m.at].text, entry[m.at].len > 70 ? 70 : entry[m.at].len);
-		printf("]\n");
+		print("]\n");
 	}
 	if (verbose && big_stats[0]) big_times();
-	if (verbose) printf("[%s it is made]\n", about_making > 0 ? "how" : "using it, not how");
+	if (verbose) print("[%s it is made]\n", about_making > 0 ? "how" : "using it, not how");
+	paper.as_is = 0;
 }
 
 /* One line from the terminal; 0 when there is none. */
 static int read_line(const char *prompt, char *buf, int size)
 {
-	printf("%s", prompt);
-	fflush(stdout);
+	print("%s", prompt);
+	paper_flush();
+	paper.x = 0;		/* Enter goes to the next line */
 	if (!fgets(buf, size, stdin)) return 0;
 	buf[line_len(buf)] = 0;
 	return buf[0] != 0;
@@ -1074,7 +1116,7 @@ static int teach(const char *question, const char *reply)
 	while (*reply == ' ') reply++;
 	if (!t[0] || !*reply) die("I need a question and an answer");
 	if (strlen(reply) >= sizeof(taught[0].answer)) {
-		printf("That is too long. I can keep %d letters.\n",
+		print("That is too long. I can keep %d letters.\n",
 		       (int)sizeof(taught[0].answer) - 1);
 		return 1;
 	}
@@ -1102,11 +1144,13 @@ static void show_page(const char *page)
 {
 	const char *s = page + line_len(page);
 	struct paragraph p;
+	paper.pen = PEN_BOLD;
 	put(page, line_len(page));
-	putchar('\n');
+	put_char('\n');
+	paper.pen = PEN_PLAIN;
 	while ((s = next_paragraph(s, &p))) {
-		putchar('\n');
-		say(p.text, p.len);
+		put_char('\n');
+		say_paragraph(p.text, p.len);
 	}
 }
 
@@ -1114,9 +1158,9 @@ static void show_page(const char *page)
 static const char *list_pages(const char *p, int n)
 {
 	for (; n > 0; n--, p += strlen(p) + 1) {
-		printf("  ");
+		print("  ");
 		put(p, line_len(p));
-		putchar('\n');
+		put_char('\n');
 	}
 	return p;
 }
@@ -1125,11 +1169,11 @@ static int man(const char *name)
 {
 	const char *p = texts;
 	if (!*name) {
-		printf("Commands:\n");
+		print("Commands:\n");
 		p = list_pages(p, mhead.commands);
-		printf("\nAbout the system. These are not commands, only pages to read:\n");
+		print("\nAbout the system. These are not commands, only pages to read:\n");
 		list_pages(p, mhead.pages - mhead.commands);
-		printf("\nman and a name shows a page: man vi, man memory.\n");
+		print("\nman and a name shows a page: man vi, man memory.\n");
 		return 0;
 	}
 	for (int i = 0; i < mhead.pages; i++, p += strlen(p) + 1) {
@@ -1140,7 +1184,7 @@ static int man(const char *name)
 				return 0;
 			}
 	}
-	printf("There is no page about %s. Type man for a list.\n", name);
+	print("There is no page about %s. Type man for a list.\n", name);
 	return 1;
 }
 
@@ -1151,6 +1195,7 @@ int main(int argc, char **argv, char **envp)
 	prog = slash ? slash + 1 : argv[0];
 	int teaching = same(prog, "teach"), reading = same(prog, "man");
 	int verbose = 0, listing = 0, alone = 0, i = 1;
+	paper_start();
 
 	if (i < argc && !reading && !teaching && same(argv[i], "-m")) {
 		alone = 1;
@@ -1159,7 +1204,7 @@ int main(int argc, char **argv, char **envp)
 		if (teaching) listing = 1; else verbose = 1;
 		i++;
 	} else if (i < argc && argv[i][0] == '-') {
-		printf(teaching ? "usage: teach [-l | question = answer]\n"
+		print(teaching ? "usage: teach [-l | question = answer]\n"
 		       : reading ? "usage: man [page]\n"
 		                 : "usage: tellme [-v | -m] [question]\n");
 		return 1;
@@ -1176,8 +1221,8 @@ int main(int argc, char **argv, char **envp)
 	if (listing) {
 		load_taught();
 		for (i = 0; i < n_taught; i++)
-			printf("%s = %s\n", taught[i].question, taught[i].answer);
-		if (!n_taught) printf("Nothing taught yet.\n");
+			print("%s = %s\n", taught[i].question, taught[i].answer);
+		if (!n_taught) print("Nothing taught yet.\n");
 		return 0;
 	}
 	if (teaching) {
@@ -1215,14 +1260,14 @@ int main(int argc, char **argv, char **envp)
 
 	if (teaching) {
 		if (teach(text, reply)) return 1;
-		printf("Learned. Now ask me: %s\n", last);
+		print("Learned. Now ask me: %s\n", last);
 		return 0;
 	}
 	if (len) {
 		answer(text, verbose);
 		return 0;
 	}
-	printf("Ask me about this system. more shows another text on it, and an empty"
+	print("Ask me about this system. more shows another text on it, and an empty"
 	       " line ends.\n");
 	while (read_line("? ", text, sizeof(text)))
 		if (n_ranked && same(text, "more")) more();

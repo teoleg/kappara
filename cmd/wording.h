@@ -186,6 +186,7 @@ static int big_word_it(const char *question, const char *text, int how, int *all
 
 	int len = 0, done = 0, shown_any = 0, words = 0, new = 0, most = how ? 110 : 50;
 	long start = now_ms();
+	paper.pen = PEN_BOLD;
 	for (int i = 0; ; i++) {
 		int next = i < most && n < BIG_ROOM ? big_next() : -1;
 		if (next >= 0 && next != TOK_END) {
@@ -201,8 +202,8 @@ static int big_word_it(const char *question, const char *text, int how, int *all
 				 || !stays(out + done, len - done, known, &words, &new)
 				 || 2 * new > words) goto end;
 				if (!shown_any++) thought();
-				fwrite(out + done, 1, (size_t)(len - done), stdout);
-				fflush(stdout);
+				put(out + done, len - done);
+				paper_flush();
 				done = len;
 			}
 			if (!shown_any) thinking();
@@ -215,20 +216,21 @@ static int big_word_it(const char *question, const char *text, int how, int *all
 		if (next == TOK_END && len > done && !says_unknown(out + done)
 		 && stays(out + done, len - done, known, &words, &new) && 2 * new <= words) {
 			if (!shown_any++) thought();
-			fwrite(out + done, 1, (size_t)(len - done), stdout);
+			put(out + done, len - done);
 		}
 		break;
 	}
 end:
 	big_stats[3] = now_ms() - start;
-	if (shown_any) putchar('\n');
+	if (shown_any) put_char('\n');
+	paper.pen = PEN_PLAIN;
 	*all = has_all(out, text);
 	return shown_any ? WORDED : says_unknown(out + done) ? NOT_KNOWN : NOT_WORDED;
 }
 
 static void big_times(void)
 {
-	printf("[read %ld tokens in %ld ms, wrote %ld in %ld ms]\n",
+	print("[read %ld tokens in %ld ms, wrote %ld in %ld ms]\n",
 	       big_stats[0], big_stats[1], big_stats[2], big_stats[3]);
 }
 
@@ -246,12 +248,12 @@ static void big_alone(const char *question)
 		size_t k = big_text_at[next + 1] - big_text_at[next];
 		if (k > sizeof(copy)) k = sizeof(copy);
 		memcpy(copy, big_text + big_text_at[next], k);
-		fwrite(copy, 1, k, stdout);
-		fflush(stdout);
+		put(copy, (int)k);
+		paper_flush();
 		big_read(&next, 1, n++);
 	}
 	big_stats[3] = now_ms() - start;
-	putchar('\n');
+	put_char('\n');
 	big_times();
 }
 

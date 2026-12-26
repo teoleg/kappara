@@ -209,8 +209,8 @@ static int look_line(const char *s)
 /* kappara's printf has no %.*s. */
 static void look_print(const char *s, int n)
 {
-	fwrite(s, 1, (size_t)n, stdout);
-	putchar('\n');
+	put(s, n);
+	put_char('\n');
 }
 
 static int look_sum(unsigned found)
@@ -466,7 +466,9 @@ static void look_explain(const char *text)
 		if (sum > best) { best = sum; at = i; len = k; }
 		i += k + 1;
 	}
+	paper.pen = PEN_BOLD;
 	if (best) look_print(all + at, len);
+	paper.pen = PEN_PLAIN;
 }
 
 /* The rows with the most of the question's words, or else the first ones. */
@@ -499,7 +501,7 @@ static void look_rows(const char *text)
 		}
 		l += n + (l[n] == '\n');
 	}
-	if (more) printf("  ...\n");
+	if (more) print("  ...\n");
 }
 
 /* Say so when the file has another word than the question. */
@@ -512,21 +514,23 @@ static void look_note(const struct look_word *w, const char *text)
 	for (int o = 0; o < w->others; o++) {
 		int at = look_phrase(w->other[o], text, n, &len);
 		if (at < 0) continue;
-		printf("(looked for ");
-		fwrite(text + at, 1, (size_t)len, stdout);
-		printf(" because of ");
-		fwrite(w->asked, 1, (size_t)w->asked_len, stdout);
-		printf(")\n");
+		print("(looked for ");
+		put(text + at, len);
+		print(" because of ");
+		put(w->asked, w->asked_len);
+		print(")\n");
 		return;
 	}
 }
 
 static void look_show(int f)
 {
-	printf("The manual does not say, but /proc/%s does:\n", look_file[f].name);
+	print("The manual does not say, but /proc/%s does:\n", look_file[f].name);
 	for (int w = 0; w < look_words; w++) look_note(&look_word[w], look_file[f].text);
 	look_explain(look_file[f].text);
+	paper.as_is = 1;
 	look_rows(look_file[f].text);
+	paper.as_is = 0;
 }
 
 #endif

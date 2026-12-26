@@ -686,7 +686,7 @@ smoke-emu: $(EMU) $(KERNEL) check-vt check-status smoke-net
 	 grep instructions: $$D/instructions; \
 	 for f in one four; do grep -q '^test: 22 passed, 0 failed' $$D/$$f \
 	     || { echo "smoke-emu: test all with $$f CPU"; tail -40 $$D/$$f; exit 1; }; done; \
-	 grep -q 'preemptive, with 64 priorities' $$D/one \
+	 $(BARE) < $$D/one | tr -s '\r\n ' ' ' | grep -q 'preemptive, with 64 priorities' \
 	     || { echo "smoke-emu: tellme"; tail $$D/one; exit 1; }; \
 	 grep -q '^m2' $$D/disk2 || { echo "smoke-emu: disk"; tail $$D/disk1 $$D/disk2; exit 1; }; \
 	 grep -q '^2 transmitted, 2 received' $$D/net && grep -q '^127.0.0.1' $$D/net \
@@ -778,6 +778,8 @@ copied
 halt: switching off
 endef
 export TELLME_ASK TELLME_EXPECT
+# tellme's lines end where the screen does, and some are bold (cmd/paper.h): take that away.
+BARE = sed 's/\x1b\[[0-9;]*[mK]//g'
 smoke-tellme: $(KERNEL)
 	@echo "==> tellme, teach, man and halt; with SVE at EL2 as on a phone, with SDOT, and without at EL1"; \
 	 TMPDIR=$$(mktemp -d); trap "rm -rf $$TMPDIR" EXIT; \
@@ -788,8 +790,13 @@ smoke-tellme: $(KERNEL)
 	         -m 256 -nic none -kernel $(KERNEL) 2>&1 | tr -d '\0' | tr '\r' '\n' > $$TMPDIR/$$cpu & \
 	 done; wait; \
 	 for cpu in max cortex-a76 cortex-a72; do \
+	     $(BARE) < $$TMPDIR/$$cpu | grep -v '^kappara:/[a-z]*# ' | tr -s '\n ' ' ' > $$TMPDIR/$$cpu.bare; \
+	     [ "$$(sed -n '/# tellme is there swap/,/# tellme how your/p' $$TMPDIR/$$cpu | $(BARE) | grep -c '^──────')" = 2 ] \
+	         || { echo "smoke-tellme: no line around an answer on $$cpu"; exit 1; }; \
+	     $(BARE) < $$TMPDIR/$$cpu | sed -n '/# tellme tell me about/,/# man$$/p' | grep -v '^kappara' \
+	         | LC_ALL=C.UTF-8 grep -E '.{59}' && { echo "smoke-tellme: too wide on $$cpu"; exit 1; }; \
 	     echo "$$TELLME_EXPECT" | while read -r want; do \
-	         grep -v '^kappara:/[a-z]*# ' $$TMPDIR/$$cpu | grep -qF "$$want" \
+	         grep -qF "$$want" $$TMPDIR/$$cpu.bare \
 	             || { echo "smoke-tellme: no \"$$want\" on $$cpu"; \
 	                  tail -30 $$TMPDIR/$$cpu; exit 1; }; \
 	     done || exit 1; \

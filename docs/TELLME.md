@@ -18,6 +18,11 @@ man                           lists the commands, then the other pages
 man vi                        shows one
 ```
 
+On a terminal an answer stands between two coloured lines.  Its main part and the headings are
+bold, where it is from is grey, and lines end between words after at most 58 letters, because a phone held
+upright shows 60 (`cmd/paper.h`).  `/proc` tables keep their lines.  Into a pipe, as in `tellme ... | more`,
+goes only the bare text.
+
 Nobody writes down questions.  `tellme` searches what is there anyway:
 
 - the pages in [`man/`](../man), which say how to use the system, one paragraph for

@@ -8,6 +8,9 @@ Type tellme and a question in your own words: tellme how much memory is free. te
 alone keeps asking until you enter an empty line, and more there shows another answer. I
 look in the manual, in the documents and source comments of kappara, and in /proc.
 
+My answer stands between two coloured lines. The main part is in bold letters, and the
+last line in grey says where it is from, so that you can read more there: man vi.
+
 I am an AI, but a small one, and I run on this machine. There is one language model,
 SmolLM2 with 1.7 billion weights. First a search index finds the text in the manual that
 fits your question, and then the model, if it is there, often answers from it in its own
