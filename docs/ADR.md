@@ -28,6 +28,7 @@ memory of the last one.  A decision that is only in a chat is lost.
 | [0012](adr/0012-tcp-asks-a-full-receiver.md) | TCP asks a full receiver whether there is room again | accepted |
 | [0013](adr/0013-router-answers-about-room.md) | The app's router answers when it is asked whether it has room again | accepted |
 | [0014](adr/0014-the-model-answers-in-its-own-words.md) | A newer model answers in its own words, when kappara's texts hold the answer | accepted |
+| [0015](adr/0015-each-program-has-its-own-text-at-the-model.md) | Each program at the model device has a text of its own, and a second one waits | proposed |
 
 `tools/check-pages.py` ends the build when a file is missing in this table or has another status, so the
 table cannot get old.
