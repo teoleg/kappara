@@ -17,8 +17,8 @@ written as soon as its inputs are known.
 
 Which number a weight is rounded to depends on the last bits of sums of fractions, and those depend
 on the processor.  So that every x86 PC makes the same file, the program starts itself again with one
-kind of loops for NumPy and OpenBLAS and with four threads, and computes exp, tanh, sin and cos itself
-from additions and multiplications.  `probe` prints fingerprints of what this machine computes, to
+kind of loops for NumPy and OpenBLAS, with four threads and one size of the cache, and computes exp,
+tanh, sin and cos itself from additions and multiplications.  `probe` prints fingerprints of what this machine computes, to
 compare two machines.  texts=N, tokens=N: only the first texts and the records of the first tokens
 (to try things out).  check=1: print how much of each multiplication's result is rounding error.
 
@@ -33,7 +33,11 @@ def same_everywhere():
     """Start again so that NumPy and OpenBLAS compute with the same loops on every x86 PC."""
     if os.environ.get('KAPPARA_SAME') or os.uname().machine != 'x86_64':
         return
-    env = dict(os.environ, KAPPARA_SAME='1', OPENBLAS_CORETYPE='Haswell', OPENBLAS_NUM_THREADS='4')
+    # OPENBLAS_L2_SIZE: on an AMD processor with AVX-512 and a cache of 1 MB, OpenBLAS cuts its sums
+    # into other pieces.  That gives other last bits, and its loops for Haswell then write past the
+    # end of their buffer.  Told a size, it does not look.
+    env = dict(os.environ, KAPPARA_SAME='1', OPENBLAS_CORETYPE='Haswell', OPENBLAS_NUM_THREADS='4',
+               OPENBLAS_L2_SIZE='512')
     try:
         from numpy._core import _multiarray_umath as m
         env['NPY_DISABLE_CPU_FEATURES'] = ' '.join(f for f in m.__cpu_dispatch__ if m.__cpu_features__.get(f))
