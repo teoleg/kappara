@@ -80,10 +80,13 @@ static UIButton *bar_button(NSString *title, id target, SEL does)
 	look.title = title;
 	look.baseForegroundColor = accent_colour();
 	look.contentInsets = NSDirectionalEdgeInsetsMake(6, 10, 6, 10);
+	look.titleLineBreakMode = NSLineBreakByTruncatingTail;	/* one line; the usual is as many as it likes */
 	UIButton *button = [UIButton buttonWithConfiguration:look primaryAction:nil];
 	[button addTarget:target action:does forControlEvents:UIControlEventTouchUpInside];
 	[button setContentHuggingPriority:UILayoutPriorityRequired
 	                          forAxis:UILayoutConstraintAxisHorizontal];
+	[button setContentCompressionResistancePriority:UILayoutPriorityRequired
+	                                        forAxis:UILayoutConstraintAxisHorizontal];
 	return button;
 }
 

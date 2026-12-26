@@ -312,8 +312,11 @@ static UIView *tile(NSString *what, UILabel *value)
 
 - (void)scrollBy:(int)screens
 {
-	const CGFloat room = _scroll.bounds.size.height, last = _scroll.contentSize.height - room;
-	_scroll.contentOffset = CGPointMake(0, MIN(screens * (room - 100), last));
+	/* The top is above 0, by the space that the clock needs. */
+	const UIEdgeInsets edge = _scroll.adjustedContentInset;
+	const CGFloat room = _scroll.bounds.size.height - edge.top - edge.bottom;
+	const CGFloat last = _scroll.contentSize.height - room;
+	_scroll.contentOffset = CGPointMake(0, MIN(screens * (room - 40), last) - edge.top);
 }
 
 /* ---- once a second -------------------------------------------------- */
