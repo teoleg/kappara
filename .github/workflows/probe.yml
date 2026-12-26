@@ -1,4 +1,4 @@
-# Temporary: why does tools/convert-model.py compute other numbers on GitHub's machines, and end there?
+# Temporary: why does tools/convert-model.py compute other numbers on GitHub's AMD machines, and end there?
 name: Probe
 on:
   push:
@@ -12,42 +12,63 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.13', '3.14']
+        try: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python }}
 
       - name: Machine
         run: |
-          lscpu | grep -i 'model name\|^CPU(s)\|L1d\|L2\|L3\|Thread\|Core'
+          lscpu | grep -i 'model name\|^CPU(s)\|L1d\|L2\|L3\|Thread\|Core\|Vendor'
           grep -m1 flags /proc/cpuinfo
-          python --version
+          python3 --version
 
       - name: NumPy
         run: |
-          python -m venv v
+          python3 -m venv v
           v/bin/pip install --quiet numpy==2.5.5 threadpoolctl
-          sha256sum v/lib/python*/site-packages/numpy.libs/*
-          v/bin/python -c "import numpy; numpy.show_runtime()"
           OPENBLAS_CORETYPE=Haswell OPENBLAS_NUM_THREADS=4 OPENBLAS_VERBOSE=2 v/bin/python -c "import numpy; numpy.show_runtime()"
-          v/bin/python -c "from numpy._core import _multiarray_umath as m; print(m.__cpu_baseline__); print(m.__cpu_dispatch__); print([f for f in m.__cpu_dispatch__ if m.__cpu_features__.get(f)])"
+          v/bin/python -c "from numpy._core import _multiarray_umath as m; print([f for f in m.__cpu_dispatch__ if m.__cpu_features__.get(f)])"
 
       - name: As the converter does
-        run: v/bin/python -X faulthandler tools/convert-model.py probe || echo "exit $?"
+        run: OPENBLAS_VERBOSE=2 v/bin/python -X faulthandler tools/convert-model.py probe || echo "exit $?"
 
       - name: Nothing forced
-        run: KAPPARA_SAME=1 v/bin/python -X faulthandler tools/convert-model.py probe || echo "exit $?"
+        run: KAPPARA_SAME=1 OPENBLAS_VERBOSE=2 v/bin/python -X faulthandler tools/convert-model.py probe || echo "exit $?"
 
-      - name: Only the loops of OpenBLAS forced
-        run: KAPPARA_SAME=1 OPENBLAS_CORETYPE=Haswell OPENBLAS_NUM_THREADS=4 OPENBLAS_VERBOSE=2 v/bin/python -X faulthandler tools/convert-model.py probe || echo "exit $?"
-
-      - name: The same with one thread
-        run: KAPPARA_SAME=1 OPENBLAS_CORETYPE=Haswell OPENBLAS_NUM_THREADS=1 v/bin/python -X faulthandler tools/convert-model.py probe || echo "exit $?"
-
-      - name: Only the loops of NumPy plain
+      - name: Each kind of loops, with 4 threads and with 1
         run: |
-          plain=$(v/bin/python -c "from numpy._core import _multiarray_umath as m; print(' '.join(f for f in m.__cpu_dispatch__ if m.__cpu_features__.get(f)))")
-          echo "$plain"
-          KAPPARA_SAME=1 NPY_DISABLE_CPU_FEATURES="$plain" v/bin/python -X faulthandler tools/convert-model.py probe || echo "exit $?"
+          for core in Haswell Zen SkylakeX Sandybridge Nehalem Prescott; do
+            for threads in 4 1; do
+              echo "== $core, $threads"
+              KAPPARA_SAME=1 OPENBLAS_CORETYPE=$core OPENBLAS_NUM_THREADS=$threads OPENBLAS_VERBOSE=2 \
+                v/bin/python -X faulthandler tools/convert-model.py probe 2>&1 | head -40 || echo "exit $?"
+            done
+          done
+
+      - name: Small pieces
+        run: |
+          cat > /tmp/pieces.py <<'PY'
+          import hashlib, numpy as np
+          def numbers(*shape, seed=1):
+              v = (np.arange(int(np.prod(shape)), dtype=np.uint64) + np.uint64(seed)) * np.uint64(6364136223846793005)
+              v ^= v >> np.uint64(29)
+              v *= np.uint64(0xBF58476D1CE4E5B9)
+              v ^= v >> np.uint64(32)
+              return ((v >> np.uint64(40)).astype(np.float64) / 2 ** 23 - 1).astype(np.float32).reshape(shape)
+          mark = lambda name, a: print(f'{name:14s}', hashlib.sha256(np.ascontiguousarray(a).tobytes()).hexdigest()[:16], flush=True)
+          x, w = numbers(1500, 2100), numbers(1300, 2100, seed=2)
+          mark('inputs', np.concatenate([x.ravel(), w.ravel()]))
+          for m, n, k in [(1, 1, 8), (1, 1, 64), (1, 1, 2100), (4, 4, 2100), (16, 16, 512), (64, 64, 512), (300, 300, 2100), (1500, 1300, 2100)]:
+              mark(f'f32 {m}x{n}x{k}', x[:m, :k] @ w[:n, :k].T)
+              mark(f'f64 {m}x{n}x{k}', x[:m, :k].astype(np.float64) @ w[:n, :k].T.astype(np.float64))
+          mark('dot f32', np.array([x[0] @ w[0]]))
+          mark('dot f64', np.array([x[0].astype(np.float64) @ w[0].astype(np.float64)]))
+          mark('gemv f32', x @ w[0])
+          mark('gemv f64', x.astype(np.float64) @ w[0].astype(np.float64))
+          mark('syrk f32', x[:, :700].T @ x[:, :700])
+          mark('syrk f64', x[:, :700].T.astype(np.float64) @ x[:, :700].astype(np.float64))
+          PY
+          for threads in 1 4; do
+            echo "== Haswell, $threads"
+            OPENBLAS_CORETYPE=Haswell OPENBLAS_NUM_THREADS=$threads v/bin/python -X faulthandler /tmp/pieces.py || echo "exit $?"
+          done
