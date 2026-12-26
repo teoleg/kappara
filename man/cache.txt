@@ -1,7 +1,7 @@
 cache - disk blocks kept in memory
 
-The buffer cache keeps the last 64 blocks of the disks in memory, 512 bytes each.
-Reading them again needs no disk.
+The buffer cache keeps the last 64 blocks of the disks in memory, 4 KB each. Reading them
+again needs no disk.
 
 How it works
 
