@@ -18,6 +18,9 @@
 set -e
 
 SDK_ROOT="@SDK_ROOT@"
+# Unpacked on another computer (make sdk-tarball), the SDK is where this
+# file is, not where it was built.
+[ -d "$SDK_ROOT/sysroot" ] || SDK_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 HOST_CC="${KAPPARA_CC:-aarch64-linux-gnu-gcc}"
 HOST_LD="${KAPPARA_LD:-aarch64-linux-gnu-ld}"
 
@@ -47,6 +50,11 @@ COMMON_CFLAGS="
 "
 
 # Parse mode out of args.
+# Both tables of symbol hashes, as the programs in the tree have.  The
+# kernel, ld-kappara and nm count the symbols of a file with the old one
+# (DT_HASH), and gcc alone would write only the new one.
+HASH=-Wl,--hash-style=both
+
 mode=link
 for a in "$@"; do
     case "$a" in
@@ -62,7 +70,7 @@ compile-only)
 shared)
     exec "$HOST_CC" $COMMON_CFLAGS -fPIC \
                     -Wl,-z,max-page-size=4096 \
-                    -Wl,--no-dynamic-linker \
+                    -Wl,--no-dynamic-linker $HASH \
                     "$@"
     ;;
 link)
@@ -73,7 +81,7 @@ link)
     # harmless either way.
     exec "$HOST_CC" $COMMON_CFLAGS -fPIE \
                     -Wl,-z,max-page-size=4096 \
-                    -Wl,--no-dynamic-linker \
+                    -Wl,--no-dynamic-linker $HASH \
                     -Wl,-T,$SDK_ROOT/sysroot/lib/prog_linker.ld \
                     -pie \
                     -nostartfiles \

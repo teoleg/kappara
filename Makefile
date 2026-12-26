@@ -454,9 +454,13 @@ smoke-ftp: $(KERNEL) build/cmd/ifconfig.elf build/cmd/tellme.elf
 # INDIE.md stage 1 deliverable: build hello.c outside the kappara tree
 # via kappara-cc, upload it via FTP, exec it via telnet, check output.
 # Proves "external developer can ship code for kappara" end-to-end.
+# The same for a shared library of one's own and the program that loads
+# it, and nm has to read what the SDK made (docs/DEVELOP.md).
 smoke-sdk: $(KERNEL) sdk
 	@command -v ftp >/dev/null 2>&1 || { \
 		echo "smoke-sdk: need 'ftp' on PATH"; exit 1; }
+	@command -v curl >/dev/null 2>&1 || { \
+		echo "smoke-sdk: need 'curl' on PATH"; exit 1; }
 	@command -v nc >/dev/null 2>&1 || { \
 		echo "smoke-sdk: need 'nc' on PATH"; exit 1; }
 	@TMPDIR=$$(mktemp -d); \
@@ -469,6 +473,12 @@ smoke-sdk: $(KERNEL) sdk
 	 test -f $$TMPDIR/hello || { echo "smoke-sdk: build failed"; exit 1; }; \
 	 file $$TMPDIR/hello | grep -q "ELF 64-bit LSB pie executable" \
 	     || { echo "smoke-sdk: wrong ELF type"; file $$TMPDIR/hello; exit 1; }; \
+	 cp tools/sdk-test/libtwice.c tools/sdk-test/usetwice.c $$TMPDIR/; \
+	 ( cd $$TMPDIR && $(abspath $(SDK_BUILD))/bin/kappara-cc -shared libtwice.c -o libtwice.so \
+	     && $(abspath $(SDK_BUILD))/bin/kappara-cc usetwice.c -o usetwice ) \
+	     2>&1 | grep -v "^$$" | grep -v "build-id"; \
+	 test -f $$TMPDIR/libtwice.so && test -f $$TMPDIR/usetwice \
+	     || { echo "smoke-sdk: the shared library or its program was not built"; exit 1; }; \
 	 echo "==> boot kappara virt"; \
 	 rm -f $$LOG; \
 	 $(QEMU) $(QEMU_ARGS) -kernel $(KERNEL) > $$LOG 2>&1 & \
@@ -485,14 +495,28 @@ smoke-sdk: $(KERNEL) sdk
 	 printf 'user anonymous any\nbinary\ncd /home\nput %s/hello hello\nquit\n' $$TMPDIR \
 	     | HOME=/tmp ftp -pinv 127.0.0.1 2121 > /dev/null 2>&1 \
 	     || { echo "smoke-sdk: ftp upload failed"; exit 1; }; \
-	 echo "==> exec /home/hello over telnet"; \
-	 OUT=$$( ( sleep 1; printf 'exec /home/hello 42\r'; sleep 5 ) \
-	          | timeout 10 nc localhost 2323 2>&1 ); \
+	 for f in libtwice.so usetwice; do \
+	     curl -sS --max-time 20 -T $$TMPDIR/$$f ftp://127.0.0.1:2121/ \
+	         || { echo "smoke-sdk: curl could not send $$f, as docs/DEVELOP.md says to"; exit 1; }; \
+	 done; \
+	 echo "==> exec /home/hello and /home/usetwice over telnet, nm on both files"; \
+	 OUT=$$( ( sleep 1; printf 'exec /home/hello 42\r'; sleep 3; \
+	           printf 'exec /home/usetwice\r'; sleep 2; \
+	           printf 'nm /home/libtwice.so /home/usetwice\r'; sleep 2; \
+	           printf 'uptime\r'; sleep 1 ) \
+	          | timeout 14 nc localhost 2323 2>&1 ); \
 	 echo "$$OUT" | grep -q 'hello from outside the tree' \
 	     || { echo "smoke-sdk: expected hello message not seen"; \
 	          echo "$$OUT"; exit 1; }; \
 	 echo "$$OUT" | grep -q 'first arg: 42 (atoi: 42)' \
 	     || { echo "smoke-sdk: argv/atoi didn't work"; \
+	          echo "$$OUT"; exit 1; }; \
+	 echo "$$OUT" | grep -q 'twice 21 is 42' \
+	     || { echo "smoke-sdk: the program did not get its answer from its own shared library"; \
+	          echo "$$OUT"; exit 1; }; \
+	 echo "$$OUT" | grep -q ' T twice' && echo "$$OUT" | grep -q ' U dlopen' \
+	     && ! grep -q 'SIGSEGV' $$LOG && echo "$$OUT" | grep -q '^up [0-9]' \
+	     || { echo "smoke-sdk: nm did not show the symbols of the two files, or faulted"; \
 	          echo "$$OUT"; exit 1; }; \
 	 echo "==> smoke-sdk PASS"
 

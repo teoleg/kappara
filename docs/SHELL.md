@@ -110,7 +110,7 @@ unrecognised command.  Source lives in `cmd/`.
 | `more <file> [...]`     | Show files a screen at a time.  With `nc` press Enter after the key.                          |
 | `mount`                 | Show what is mounted (`/proc/mounts`).                  |
 | `mkfs <device>`         | Erase a disk, after asking, so that the next start formats it for `/home`.  Refuses a disk that is in use. |
-| `nm <elf>`              | Dump dynamic symbols of an ELF, one per line: `value type name`.  T=text, D=data, U=undefined.  Covers `.dynsym` (stripped libraries hide `.symtab`). |
+| `nm <elf>`              | Dump dynamic symbols of an ELF, one per line: `value type name`.  T=text, D=data, U=undefined.  Covers `.dynsym` (stripped libraries hide `.symtab`).  Reads the first 64 KB of the file, and says so when the symbols lie beyond. |
 | `ldd <elf>`             | List `DT_NEEDED` entries of an ELF -- typically just `libc.so`. |
 | `objdump [-h\|-p\|-x] <elf>` | Dump ELF header, program headers, and/or section headers (subset of GNU objdump). |
 

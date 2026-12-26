@@ -1,4 +1,5 @@
 objdump, nm, ldd - look inside a program
 
 objdump shows the headers and sections of a program file (ELF), nm its symbols, and ldd
-the libraries it needs. They read only the first 64 KB of a file.
+the libraries it needs. They read only the first 64 KB of a file, and nm says so when
+the symbols of a file lie beyond that.
