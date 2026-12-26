@@ -1,5 +1,8 @@
 kappara - what this system is
 
+About this OS, kappara: what it is, where its ideas come from, what it runs on and what
+it can do.
+
 kappara is a small Unix-like operating system written from scratch, for fun and for
 learning. Linux was not its model. Its ideas come from the whole history of Unix: the
 first Unix of Bell Labs, BSD, System V Release 4 (SVR4), SunOS and Solaris. From each of
