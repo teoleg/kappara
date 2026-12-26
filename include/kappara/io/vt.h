@@ -3,8 +3,8 @@
  *
  * A self-contained terminal emulator with per-VT cell-buffer state.
  * Takes a stream of bytes from a user program (writes to /dev/ttyN)
- * and maintains an 80x24 grid of (char, fg, bg, flags) cells plus a
- * cursor.  The renderer (fbcon, eventually) walks the cells; the
+ * and maintains a grid of (char, fg, bg, flags) cells plus a
+ * cursor, 80x24 until vt_resize gives it the size of the window.  The renderer (fbcon, eventually) walks the cells; the
  * UART switching path drives a full-screen repaint by re-emitting
  * the cells as ANSI sequences over the wire.
  *
@@ -50,8 +50,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define VT_COLS	80
-#define VT_ROWS	24
+#define VT_COLS_MAX	132
+#define VT_ROWS_MAX	60
 
 /* ANSI color slots 0..15 (8 standard + 8 bright).  Stored verbatim
  * in cell.fg / cell.bg so the renderer can map them to its native
@@ -96,7 +96,9 @@ enum vt_state {
 #define VT_PARAMS_MAX	16
 
 struct vt {
-	struct vt_cell cells[VT_ROWS][VT_COLS];
+	struct vt_cell cells[VT_ROWS_MAX][VT_COLS_MAX];
+	int rows;	/* how much of it is in use */
+	int cols;
 
 	/* Cursor (0-indexed) and the saved cursor for DECSC/DECRC. */
 	int row;
@@ -113,13 +115,14 @@ struct vt {
 	uint8_t saved_flags;
 
 	/* Scroll region: rows [scroll_top..scroll_bot] inclusive.
-	 * Default = full screen (0..VT_ROWS-1). */
+	 * Default = full screen (0..rows-1). */
 	int scroll_top;
 	int scroll_bot;
 
 	/* Mode flags. */
 	int autowrap;		/* DECAWM, default 1 */
 	int cursor_visible;	/* DECTCEM, default 1 */
+	int full;		/* a program has the whole screen (mode 1049) */
 	int wrap_pending;	/* "we just wrote the rightmost column;
 				 * the NEXT printable byte triggers wrap"
 				 * -- xterm-style "phantom" cursor, see
@@ -148,6 +151,9 @@ struct vt {
 /* Initialise vt to a blank 80x24 grid, cursor at (0,0), default
  * attributes, full-screen scroll region. */
 void vt_init(struct vt *v);
+
+/* The window has this size now.  What stands above the cursor stays, as far as it fits. */
+void vt_resize(struct vt *v, int cols, int rows);
 
 /* Feed one byte through the parser; updates state.  Safe to call
  * from any context (no locks taken). */

@@ -14,8 +14,9 @@
  * otherwise `cat foo | more` couldn't tell user input from input data.
  * Real more(1) does the same.
  *
- * Page size: fixed 20 lines.  Real more queries termios for the
- * window size; kappara has no SIGWINCH or stty -y plumbing yet.
+ * A page is as long as the window, less one row for the prompt.  A line that
+ * is wider than the window takes more than one row.  Without a known size
+ * (see stty) a page has 20 lines.
  */
 
 #include <stdio.h>
@@ -23,7 +24,15 @@
 #include <termios.h>
 #include <unistd.h>
 
-#define PAGE_LINES	20
+static int page = 20, cols;	/* rows, and columns if they are known */
+
+static void look_at_window(void)
+{
+	struct winsize w;
+	if (tcgetwinsize(1, &w) < 0 || w.ws_row < 3 || w.ws_col < 9) return;
+	page = w.ws_row - 1;
+	cols = w.ws_col;
+}
 
 /* Show the prompt, read one byte from the tty.  Returns:
  *    0  = continue (space / enter / anything else)
@@ -58,20 +67,26 @@ static int prompt_continue(void)
 static int page_fd(int fd)
 {
 	char buf[1024];
-	int  lines = 0;
+	int  rows = 0, x = 0;
 	long r;
 	while ((r = read(fd, buf, sizeof(buf))) > 0) {
 		long out = 0;
 		for (long i = 0; i < r; i++) {
-			if (buf[i] == '\n') {
-				lines++;
-				if (lines == PAGE_LINES) {
-					write(1, buf + out, (size_t)(i + 1 - out));
-					out = i + 1;
-					if (prompt_continue() < 0) return 1;
-					lines = 0;
-				}
-			}
+			char c = buf[i];
+			if (c == '\n') { rows++; x = 0; }
+			else if (c == '\r') x = 0;
+			else if (c == '\t') x = cols && (x | 7) + 1 >= cols ? cols - 1 : (x | 7) + 1;
+			else if ((c & 0xc0) != 0x80) x++;	/* not inside a letter */
+			if (cols && x > cols) { rows++; x = 1; }
+			if (rows < page) continue;
+			/* This letter still belongs to the page if it ends a row. */
+			long end = c == '\n' ? i + 1 : i;
+			write(1, buf + out, (size_t)(end - out));
+			if (c != '\n') write(1, "\n", 1);
+			out = end;
+			if (prompt_continue() < 0) return 1;
+			look_at_window();
+			rows = 0;
 		}
 		if (out < r) write(1, buf + out, (size_t)(r - out));
 	}
@@ -94,6 +109,7 @@ static int page_path(const char *path)
 
 int main(int argc, char **argv)
 {
+	look_at_window();
 	if (argc < 2) {
 		/* No file argument -- page stdin.  Matches the
 		 * `cat foo | more` use case. */

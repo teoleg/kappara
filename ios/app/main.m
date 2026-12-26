@@ -9,12 +9,13 @@
  *                    @restart and @dashboard are not typed but do what the buttons do;
  *                    @dashboard 1 also scrolls it down by a screen;
  *                    @look opens the dashboard for 3 seconds, @open lets other computers in,
- *                    @proc and @dev are the buttons with these names
+ *                    @proc, @dev, @bigger and @smaller are the keys under the terminal
  */
 #import <UIKit/UIKit.h>
 
 #import "Charts.h"
 #import "Dashboard.h"
+#import "KeyRow.h"
 #import "Machine.h"
 #import "ModelDownload.h"
 #import "TerminalView.h"
@@ -25,8 +26,13 @@
 @implementation TerminalController {
 	Machine        *_machine;
 	TerminalView   *_terminal;
+	KeyRow         *_keys;
 	ModelDownload  *_model;		/* nil: it is here */
 	UIButton       *_modelButton;
+	UIView         *_dot;		/* the line above the terminal: what the model does */
+	UILabel        *_state, *_speed;
+	CGFloat         _scale;		/* of its letters */
+	NSTimer        *_timer;
 	NSMutableArray<NSString *> *_toType;
 }
 
@@ -35,13 +41,16 @@
 	[super viewDidLoad];
 	_terminal = [[TerminalView alloc] initWithFrame:self.view.bounds];
 	self.view.backgroundColor = _terminal.backgroundColor;
+	__weak TerminalController *me = self;
+	_keys = [[KeyRow alloc] initWithPressed:^(NSString *what) { [me pressed:what]; }];
+	_terminal.keys = _keys;
 	_modelButton = [UIButton buttonWithConfiguration:UIButtonConfiguration.filledButtonConfiguration
 	                                   primaryAction:nil];
 	[_modelButton addTarget:self action:@selector(modelPressed)
 	       forControlEvents:UIControlEventTouchUpInside];
 	_modelButton.hidden = YES;
 	UIStackView *all = [[UIStackView alloc]
-		initWithArrangedSubviews:@[self.bar, _modelButton, _terminal]];
+		initWithArrangedSubviews:@[self.stateLine, _modelButton, _terminal, _keys]];
 	all.axis = UILayoutConstraintAxisVertical;
 	all.translatesAutoresizingMaskIntoConstraints = NO;
 	[self.view addSubview:all];
@@ -62,54 +71,104 @@
 	_machine = [Machine new];
 	_machine.screen = self;
 	__weak Machine *machine = _machine;
-	_terminal.typed = ^(NSData *bytes) { [machine type:bytes]; };
+	_terminal.typed   = ^(NSData *bytes) { [machine type:bytes]; };
+	_terminal.resized = ^(int cols, int rows) { [machine windowIs:cols by:rows]; };
 	NSString *wrong = [_machine start];
 	if (wrong) [self say:[@"kappara cannot start: " stringByAppendingString:wrong]];
+	_timer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES
+	                                           block:^(NSTimer *t) { (void)t; [me showState]; }];
+	[self showState];
 	if (_machine.hasModel) return;
 	_model = [[ModelDownload alloc] initWithFile:Machine.modelFile];
-	__weak TerminalController *me = self;
 	_model.changed = ^{ [me showModel]; };
 	[self showModel];
 	if ([NSUserDefaults.standardUserDefaults boolForKey:@"fetch"]) [_model start];
 }
 
-/* The line above the terminal. */
-static UIButton *bar_button(NSString *title, id target, SEL does)
+/* The line above the terminal says what the model does.  A tap on it opens the dashboard. */
+- (UIView *)stateLine
 {
-	UIButtonConfiguration *look = UIButtonConfiguration.plainButtonConfiguration;
-	look.title = title;
-	look.baseForegroundColor = accent_colour();
-	look.contentInsets = NSDirectionalEdgeInsetsMake(6, 10, 6, 10);
-	look.titleLineBreakMode = NSLineBreakByTruncatingTail;	/* one line; the usual is as many as it likes */
-	UIButton *button = [UIButton buttonWithConfiguration:look primaryAction:nil];
-	[button addTarget:target action:does forControlEvents:UIControlEventTouchUpInside];
-	[button setContentHuggingPriority:UILayoutPriorityRequired
-	                          forAxis:UILayoutConstraintAxisHorizontal];
-	[button setContentCompressionResistancePriority:UILayoutPriorityRequired
+	_dot = [UIView new];
+	_dot.layer.cornerRadius = 5;
+	[_dot.widthAnchor constraintEqualToConstant:10].active = YES;
+	[_dot.heightAnchor constraintEqualToConstant:10].active = YES;
+	_state = [UILabel new];
+	_state.textColor = text_colour();
+	[_state setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+	[_state setContentCompressionResistancePriority:UILayoutPriorityRequired
 	                                        forAxis:UILayoutConstraintAxisHorizontal];
-	return button;
+	_speed = [UILabel new];
+	_speed.textColor = quiet_colour();
+	_speed.textAlignment = NSTextAlignmentRight;
+	_speed.adjustsFontSizeToFitWidth = YES;
+	_speed.minimumScaleFactor = 0.6;
+	UIStackView *line = [[UIStackView alloc] initWithArrangedSubviews:@[_dot, _state, _speed]];
+	line.alignment = UIStackViewAlignmentCenter;
+	line.spacing = 8;
+	line.layoutMarginsRelativeArrangement = YES;
+	line.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(6, 12, 6, 12);
+	line.isAccessibilityElement = YES;
+	line.accessibilityTraits = UIAccessibilityTraitButton;
+	line.accessibilityHint = @"Opens the dashboard";
+	[line addGestureRecognizer:[[UITapGestureRecognizer alloc]
+		initWithTarget:self action:@selector(dashboard)]];
+	return line;
 }
 
-- (UIView *)bar
+/* Twice a second. */
+- (void)showState
 {
-	UILabel *name = [UILabel new];
-	name.text = @"kappara";
-	name.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
-	name.textColor = quiet_colour();
-	UIButton *proc = bar_button(@"/proc", self, @selector(goProc));
-	UIButton *dev  = bar_button(@"/dev", self, @selector(goDev));
-	proc.accessibilityLabel = @"Go to slash proc and list it";
-	dev.accessibilityLabel  = @"Go to slash dev and list it";
-	UIButton *button = bar_button(@"Dashboard", self, @selector(dashboard));
-	UIButtonConfiguration *look = button.configuration;
-	look.image = [UIImage systemImageNamed:@"gauge.with.dots.needle.50percent"];
-	look.imagePadding = 6;
-	look.contentInsets = NSDirectionalEdgeInsetsMake(6, 10, 6, 4);
-	button.configuration = look;
-	UIStackView *bar = [[UIStackView alloc] initWithArrangedSubviews:@[name, proc, dev, button]];
-	bar.layoutMarginsRelativeArrangement = YES;
-	bar.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(0, 10, 0, 6);
-	return bar;
+	const struct model_now now = _machine.model;
+	NSString *state = @"Model ready", *speed = @"";
+	UIColor *colour = quiet_colour();
+	if (!_machine.isOn) {
+		state = @"kappara is off";
+	} else if (!_machine.hasModel) {
+		state = @"No language model";
+	} else if (now.does != ModelIdle) {
+		const BOOL reads = now.does == ModelReads;
+		const double rate = reads ? now.reads : now.writes;
+		state  = reads ? @"Model reads" : @"Model writes";
+		colour = reads ? accent_colour() : good_colour();
+		speed  = rate > 0 ? [NSString stringWithFormat:@"%d tokens, %.0f a second", now.tokens, rate]
+		                  : [NSString stringWithFormat:@"%d tokens", now.tokens];
+	} else if (now.reads > 0 && now.writes > 0) {
+		speed = [NSString stringWithFormat:@"read %.0f, wrote %.0f a second", now.reads, now.writes];
+	} else if (now.reads > 0) {
+		speed = [NSString stringWithFormat:@"read %.0f tokens a second", now.reads];
+	}
+	if (_scale != text_scale()) {		/* the keys A- and A+ */
+		_scale = text_scale();
+		_state.font = [UIFont systemFontOfSize:15 * _scale weight:UIFontWeightSemibold];
+		_speed.font = [UIFont monospacedDigitSystemFontOfSize:14 * _scale weight:UIFontWeightRegular];
+	}
+	_state.text = state;
+	_speed.text = speed;
+	_dot.backgroundColor = colour;
+	_state.superview.accessibilityLabel = speed.length ? [NSString stringWithFormat:@"%@, %@", state, speed]
+	                                                   : state;
+}
+
+/* A key under the terminal: something to type, or something to do. */
+- (void)pressed:(NSString *)what
+{
+	if ([what isEqualToString:@"@proc"]) {
+		[self goProc];
+	} else if ([what isEqualToString:@"@dev"]) {
+		[self goDev];
+	} else if ([what isEqualToString:@"@dashboard"]) {
+		[self dashboard];
+	} else if ([what isEqualToString:@"@bigger"] || [what isEqualToString:@"@smaller"]) {
+		[_terminal bigger:[what isEqualToString:@"@bigger"]];
+		[self showState];
+	} else if ([what isEqualToString:@"@keyboard"]) {
+		if (_terminal.isFirstResponder) [_terminal resignFirstResponder];
+		else [_terminal becomeFirstResponder];
+	} else if ([what isEqualToString:@"@ctrl"]) {
+		[_terminal becomeFirstResponder];	/* the letter that follows needs the keyboard */
+	} else if (![what hasPrefix:@"@"]) {
+		[_terminal insertText:what];
+	}
 }
 
 /* Go to a folder and list it. */
@@ -218,6 +277,12 @@ static UIButton *bar_button(NSString *title, id target, SEL does)
 	}
 	if ([next isEqualToString:@"@proc"]) return [self goProc];
 	if ([next isEqualToString:@"@dev"]) return [self goDev];
+	if ([next isEqualToString:@"@bigger"] || [next isEqualToString:@"@smaller"]) {
+		[self pressed:next];
+		/* kappara hears of it a moment later, and may write nothing then. */
+		if (_toType.count) [self performSelector:@selector(typeNext) withObject:nil afterDelay:1];
+		return;
+	}
 	if ([next isEqualToString:@"@open"]) {
 		[_machine letGuestsIn:YES];
 		fprintf(stderr, "\nguests: %s\n", _machine.guests.UTF8String ?: "no");

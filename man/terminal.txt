@@ -15,9 +15,13 @@ The shell reads each key itself, because the arrow keys bring back earlier comma
 While another program runs, ldterm collects a whole line and hands it over when you
 press Enter.
 
-Each terminal remembers its screen of 80 by 24 characters, also while another one is
-shown. Switching draws it again. Programs move the cursor and set colours with the codes
-of a VT100.
+Each terminal remembers its screen, also while another one is shown. Switching draws it
+again. Programs move the cursor and set colours with the codes of a VT100.
+
+The app on the phone tells the driver of its console how many letters fit into its
+window. The terminal keeps that size, and programs ask for it. When it changes, because
+the phone is turned or the letters get bigger, the program in front gets the signal
+SIGWINCH, and vi and kc draw again. For other terminals the command stty sets the size.
 
 A session from another computer gets one of the terminals 4 to 7, so four computers can
 be in at the same time, and a fifth is told that all are in use. A kernel thread for each,
@@ -30,6 +34,9 @@ Why it is made this way
 
 The line discipline is a module and not a part of the driver, as in SVR4. So the serial
 line and telnet share it.
+
+The size of the window belongs to the terminal and not to each program, and a change is
+a signal, as in SVR4 and BSD. So a program that does not care needs no code for it.
 
 In the source
 

@@ -10,7 +10,7 @@
 static UILabel *label(CGFloat size, UIFontWeight weight, UIColor *colour)
 {
 	UILabel *l = [UILabel new];
-	l.font = [UIFont monospacedDigitSystemFontOfSize:size weight:weight];
+	l.font = [UIFont monospacedDigitSystemFontOfSize:size * text_scale() weight:weight];
 	l.textColor = colour;
 	l.adjustsFontSizeToFitWidth = YES;
 	l.minimumScaleFactor = 0.6;
@@ -156,7 +156,7 @@ static void name_button(UIButton *b, NSString *text)
 	_on = label(15, UIFontWeightRegular, quiet_colour());
 	UIButton *done = [UIButton buttonWithType:UIButtonTypeSystem];
 	[done setTitle:@"Done" forState:UIControlStateNormal];
-	done.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+	done.titleLabel.font = [UIFont systemFontOfSize:17 * text_scale() weight:UIFontWeightSemibold];
 	[done addTarget:self action:@selector(done) forControlEvents:UIControlEventTouchUpInside];
 	[done setContentHuggingPriority:UILayoutPriorityRequired
 	                        forAxis:UILayoutConstraintAxisHorizontal];
@@ -569,16 +569,16 @@ static void show_speed(UILabel *l, double speed)
 
 - (void)showModel
 {
-	double reads, writes;
-	const BOOL works = [_machine modelReads:&reads writes:&writes];
-	show_speed(_reads, reads);
-	show_speed(_writes, writes);
+	const struct model_now now = _machine.model;
+	show_speed(_reads, now.reads);
+	show_speed(_writes, now.writes);
 	const BOOL here = _machine.hasModel;
 	_speeds.hidden = !here;
 	_fetch.hidden  = here || !_model;
-	_modelState.text = !here ? @"Not there" : !_machine.isOn ? @"Off" : works ? @"Works" : @"Ready";
+	_modelState.text = !here ? @"Not there" : !_machine.isOn ? @"Off" : now.does == ModelReads ? @"Reads"
+	                 : now.does == ModelWrites ? @"Writes" : @"Ready";
 	if (here) {
-		_modelText.text = reads > 0
+		_modelText.text = now.reads > 0
 			? @"SmolLM2, 1.7 billion weights.  A token is a short word or a part of one."
 			: @"SmolLM2, 1.7 billion weights.  Ask tellme something to see its speed.";
 		return;

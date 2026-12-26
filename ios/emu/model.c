@@ -35,6 +35,8 @@ static int          known;		/* and how many of them */
 static struct model_speed speed;
 static struct { double read_s, write_s; int read, wrote; } spent;	/* on the text `now` */
 static int          after_next;		/* the program has just asked what comes next */
+static int          busy;		/* computing right now */
+static double       ended;		/* when it was last */
 static int          last, n_last;	/* those that were read together at the end */
 static float        kept[BIG_BATCH][BIG_DIM_MAX];	/* what big_after() needs of them */
 
@@ -141,16 +143,25 @@ static double seconds(void)
 	return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
 }
 
+static const double rest = 0.5;	/* after so many seconds without a request it is idle */
+
 /* Whoever writes asks for the next token and gives it back to be read; everything else is
  * reading.  Few tokens say little about the speed. */
 int model_answer(const struct model_req *r, struct model_ans *a)
 {
 	const struct text *before = now;
 	const double start = seconds();
-	__atomic_store_n(&speed.working, 1, __ATOMIC_RELAXED);
+	if (r->op == MODEL_READ || r->op == MODEL_NEXT) {
+		const int does = r->op == MODEL_NEXT || (after_next && r->n == 1) ? NOW_WRITES : NOW_READS;
+		if (speed.does != does || start - ended > rest) speed.tokens = 0;
+		speed.does = does;
+	}
+	__atomic_store_n(&busy, 1, __ATOMIC_RELAXED);
 	int error = answer(r, a);
-	__atomic_store_n(&speed.working, 0, __ATOMIC_RELAXED);
-	const double took = seconds() - start;
+	ended = seconds();
+	__atomic_store_n(&busy, 0, __ATOMIC_RELEASE);
+	const double took = ended - start;
+	if (!error && r->op == MODEL_READ) speed.tokens += r->n;
 	if (now != before || r->op == MODEL_AHEAD) memset(&spent, 0, sizeof spent);
 	if (error || (r->op != MODEL_READ && r->op != MODEL_NEXT)) return error;
 	if (r->op == MODEL_NEXT || (after_next && r->n == 1)) {
@@ -166,7 +177,13 @@ int model_answer(const struct model_req *r, struct model_ans *a)
 	return 0;
 }
 
-struct model_speed model_speed(void) { return speed; }
+struct model_speed model_speed(void)
+{
+	const int now_busy = __atomic_load_n(&busy, __ATOMIC_ACQUIRE);
+	struct model_speed s = speed;
+	if (!now_busy && seconds() - ended > rest) s.does = NOW_IDLE;
+	return s;
+}
 
 static void *helper(void *unused) { big_worker(); return unused; }
 
@@ -196,7 +213,7 @@ int model_open(const char *path)
 	if (pipe(big_pipe) < 0) return -1;
 	for (int i = 0; i < BIG_WORKERS; i++) {
 		pthread_t t;
-		if (pthread_create(&t, NULL, helper, NULL)) break;
+		if (start_thread(&t, helper, NULL)) break;
 		pthread_detach(t);
 	}
 	machine.rom      = p;

@@ -16,7 +16,13 @@ represents.  The commands that read `/proc` -- `cat`, `ps`,
 `netstat`, `ifconfig`, `mount` -- take a `-` flag that strips the
 preamble for bare, script-friendly output: `cat - /proc/ps`,
 `ps -`, `netstat -`.  The kernel always emits the header; the `-`
-flag filters `# ` lines in the reader (`proc_cat` in libc).
+flag filters `# ` lines in the reader (`proc_cat` in libc, `lib/libc/src/proc.c`).
+
+The kernel writes each file as for a wide screen.  `proc_cat` fits it to the
+window when that is narrower and its size is known (`stty`): columns of a table
+get narrower, long explanations are broken between words, and a row that still
+does not fit goes on in the next one, so no letter is lost.  The file itself is
+the same for every reader.
 
 `tellme` searches these files too ([`TELLME.md`](TELLME.md)), so a new `/proc` file
 should explain its terms in the preamble as `X = ...`, `X means ...` or `X is ...`.

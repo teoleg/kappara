@@ -352,7 +352,7 @@ uint64_t psci(struct cpu *s, uint64_t fn, uint64_t a, uint64_t b, uint64_t c)
 		t->attention = 1;		/* it may have to stop at once */
 		pthread_cond_signal(&machine.busy);
 		unlock();
-		pthread_create(&t->thread, NULL, cpu_thread, t);
+		start_thread(&t->thread, cpu_thread, t);
 		return 0;
 	}
 	}
@@ -659,7 +659,7 @@ static void model_start(void)
 	d->features = 1UL << 32;
 	d->notify   = model_notify;
 	memcpy(d->config, &machine.rom_size, 8);
-	pthread_create(&model_runs, NULL, model_thread, d);
+	start_thread(&model_runs, model_thread, d);
 }
 
 /* ---- all of them --------------------------------------------------- */
@@ -739,13 +739,33 @@ static void monitor_notify(struct virtio *d, unsigned which)
 	}
 }
 
+/* The size of the window belongs to the same device. */
+static uint16_t window[2];		/* columns and rows; 0: not known */
+
 static void monitor_start(void)
 {
 	memset(&monitor, 0, sizeof monitor);
 	struct virtio *d = &slots[29];
 	d->id       = 3;
-	d->features = 1UL << 32;
+	d->features = 1UL << 32 | 1UL << 0;	/* VERSION_1, SIZE */
 	d->notify   = monitor_notify;
+	memcpy(d->config, window, sizeof window);
+}
+
+void window_size(unsigned cols, unsigned rows)
+{
+	struct virtio *d = &slots[29];
+	const uint16_t size[2] = { (uint16_t)cols, (uint16_t)rows };
+	lock();
+	if (memcmp(size, window, sizeof size)) {
+		memcpy(window, size, sizeof size);
+		memcpy(d->config, size, sizeof size);
+		if (machine.ncpus && d->status & 4) {	/* the driver is there */
+			d->interrupt |= 2;
+			set_level(d->intid, true);
+		}
+	}
+	unlock();
 }
 
 char *monitor_ask(const char *what)

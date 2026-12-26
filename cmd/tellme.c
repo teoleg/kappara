@@ -1157,11 +1157,13 @@ static void show_page(const char *page)
 /* Print the titles of some pages; returns the first page after them. */
 static const char *list_pages(const char *p, int n)
 {
+	paper.indent = 6;
 	for (; n > 0; n--, p += strlen(p) + 1) {
 		print("  ");
 		put(p, line_len(p));
 		put_char('\n');
 	}
+	paper.indent = 0;
 	return p;
 }
 

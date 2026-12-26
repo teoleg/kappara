@@ -12,6 +12,7 @@
 #define SIGSEGV 11
 #define SIGPIPE 13
 #define SIGTERM 15
+#define SIGWINCH 28
 
 #define SIG_BLOCK   0
 #define SIG_UNBLOCK 1

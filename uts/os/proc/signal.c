@@ -425,6 +425,15 @@ int signal_waits(const struct kthread *t)
 	return deliverable_signals(t) != 0;
 }
 
+int signal_interrupts(const struct kthread *t)
+{
+	if (t->sig_pending & SIG_FATAL_MASK) return 1;
+	uint32_t these = t->sig_actions ? deliverable_signals(t) : 0;
+	for (unsigned sig = 1; these; sig++, these >>= 1)
+		if ((these & 1) && t->sig_actions[sig].sa_handler > SIG_IGN) return 1;
+	return 0;
+}
+
 void check_signals(struct trap_frame *tf)
 {
 	struct kthread *t = curthread;

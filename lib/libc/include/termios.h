@@ -37,4 +37,20 @@ static inline int tcsetattr(int fd, int when, const struct termios *t)
 	return ioctl(fd, 0x5402, (long)t);	/* TCSETA */
 }
 
+/* How big the window is; all 0 when nobody knows.  After a change the program in front gets
+ * SIGWINCH.  A read() that waits then returns -1, if the program has a handler for it. */
+struct winsize {
+	unsigned short ws_row, ws_col, ws_xpixel, ws_ypixel;
+};
+
+static inline int tcgetwinsize(int fd, struct winsize *w)
+{
+	return ioctl(fd, 0x5468, (long)w);	/* TIOCGWINSZ */
+}
+
+static inline int tcsetwinsize(int fd, const struct winsize *w)
+{
+	return ioctl(fd, 0x5467, (long)w);	/* TIOCSWINSZ */
+}
+
 #endif

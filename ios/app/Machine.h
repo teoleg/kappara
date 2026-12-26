@@ -10,6 +10,14 @@
 
 #include "status.h"
 
+/* What the model does, how many tokens that were so far, and how many a second it read and wrote
+ * lately, 0: not known yet. */
+struct model_now {
+	enum { ModelIdle, ModelReads, ModelWrites } does;
+	int    tokens;
+	double reads, writes;
+};
+
 @protocol MachineScreen
 - (void)machineWrote:(NSData *)bytes;		/* both on the main thread */
 - (void)machineStopped;
@@ -36,6 +44,8 @@
 
 /* What kappara's /proc says; ok is NO when it did not answer.  On the main thread, later. */
 - (void)status:(void (^)(BOOL ok, struct status s))then;
-/* How many tokens a second the model reads and writes, 0: not known yet.  YES: it works. */
-- (BOOL)modelReads:(double *)reads writes:(double *)writes;
+@property (nonatomic, readonly) struct model_now model;
+
+/* The terminal has so many columns and rows. */
+- (void)windowIs:(int)cols by:(int)rows;
 @end

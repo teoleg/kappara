@@ -1,9 +1,9 @@
 /*
  * cmd/paper.h -- print texts so that they are easy to read on a small screen
  *
- * On a terminal, lines end between words, at PAPER_WIDTH letters: a phone held upright
- * shows 60.  An answer stands between two lines, its main part is bold, and where it comes
- * from is grey.  Into a pipe or a file goes the bare text, in one line per paragraph.
+ * On a terminal, lines end between words and before the window does.  An answer stands
+ * between two lines, its main part is bold, and where it comes from is grey.  Into a pipe or
+ * a file goes the bare text, in one line per paragraph.
  *
  * A word is held back until it is complete, because only then is it known whether it fits.
  */
@@ -15,7 +15,8 @@
 #include <string.h>
 #include <termios.h>
 
-#define PAPER_WIDTH	58
+#define PAPER_WIDTH	58	/* when nobody has told kappara how wide the window is */
+#define PAPER_WIDEST	80	/* longer lines are hard to read */
 
 enum paper_pen { PEN_PLAIN, PEN_BOLD, PEN_GREY, PEN_LINE };
 
@@ -23,6 +24,7 @@ static struct {
 	int on;			/* is it a terminal? */
 	int as_is;		/* a table: leave its lines alone */
 	int framed;		/* 1: a line is due before the next letter, 2: it is there */
+	int width, indent;	/* indent: where a line goes on */
 	int x, spaces;		/* letters in this line, and spaces not printed yet */
 	int len;
 	char word[128];
@@ -32,7 +34,11 @@ static struct {
 static void paper_start(void)
 {
 	struct termios t;
-	paper.on = tcgetattr(1, &t) >= 0;
+	struct winsize w;
+	paper.on    = tcgetattr(1, &t) >= 0;
+	paper.width = PAPER_WIDTH;
+	if (paper.on && tcgetwinsize(1, &w) >= 0 && w.ws_col > 20)
+		paper.width = w.ws_col > PAPER_WIDEST ? PAPER_WIDEST : w.ws_col - 1;
 }
 
 static void paper_set(enum paper_pen pen)
@@ -45,7 +51,7 @@ static void paper_set(enum paper_pen pen)
 static void paper_line(void)
 {
 	paper_set(PEN_LINE);
-	for (int i = 0; i < PAPER_WIDTH; i++) fputs("\xe2\x94\x80", stdout);
+	for (int i = 0; i < paper.width; i++) fputs("\xe2\x94\x80", stdout);
 	paper_set(PEN_PLAIN);
 	fputc('\n', stdout);
 }
@@ -60,9 +66,10 @@ static void paper_word(void)
 		paper.framed = 2;
 		paper_line();
 	}
-	if (paper.x && !paper.as_is && paper.x + paper.spaces + letters > PAPER_WIDTH) {
+	if (paper.x && !paper.as_is && paper.x + paper.spaces + letters > paper.width) {
 		fputc('\n', stdout);
-		paper.x = paper.spaces = 0;
+		paper.x = 0;
+		paper.spaces = paper.indent;
 	}
 	paper.x += paper.spaces + letters;
 	for (; paper.spaces; paper.spaces--) fputc(' ', stdout);

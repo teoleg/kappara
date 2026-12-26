@@ -2,7 +2,7 @@
  * uts/os/io/vt.c -- VT100/ANSI terminal emulator
  *
  * The byte-stream-clean state machine described in the header.
- * Drives an 80x24 (struct vt_cell) grid.  No allocations, no locks,
+ * Drives a grid of struct vt_cell, as big as the window.  No allocations, no locks,
  * no callbacks -- pure state mutation, suitable for calling from
  * any context (sh_rq_putp, ldterm, switch repaint, ...).
  *
@@ -10,8 +10,8 @@
  *
  * Implementation notes
  * --------------------
- * Cursor model: rows 0..VT_ROWS-1, cols 0..VT_COLS-1.  After writing
- * a char at col VT_COLS-1 we DON'T advance the column to VT_COLS
+ * Cursor model: rows 0..rows-1, cols 0..cols-1.  After writing
+ * a char at col cols-1 we DON'T advance the column to cols
  * (that would put it OOB); instead we set wrap_pending=1.  The next
  * printable byte first does CR+LF then writes itself.  This is
  * xterm's "phantom cursor" behaviour and is required for terminals
@@ -36,7 +36,7 @@
 
 static void vt_dirty_row(struct vt *v, int row)
 {
-	if (row < 0 || row >= VT_ROWS) return;
+	if (row < 0 || row >= v->rows) return;
 	if (row < v->dirty_top) v->dirty_top = row;
 	if (row > v->dirty_bot) v->dirty_bot = row;
 }
@@ -44,7 +44,7 @@ static void vt_dirty_row(struct vt *v, int row)
 static void vt_dirty_range(struct vt *v, int top, int bot)
 {
 	if (top < 0)          top = 0;
-	if (bot >= VT_ROWS)   bot = VT_ROWS - 1;
+	if (bot >= v->rows)   bot = v->rows - 1;
 	if (top > bot)        return;
 	if (top < v->dirty_top) v->dirty_top = top;
 	if (bot > v->dirty_bot) v->dirty_bot = bot;
@@ -52,9 +52,9 @@ static void vt_dirty_range(struct vt *v, int top, int bot)
 
 static void vt_clear_row(struct vt *v, int row, int col_start, int col_end)
 {
-	if (row < 0 || row >= VT_ROWS) return;
+	if (row < 0 || row >= v->rows) return;
 	if (col_start < 0)        col_start = 0;
-	if (col_end > VT_COLS)    col_end = VT_COLS;
+	if (col_end > v->cols)    col_end = v->cols;
 	if (col_end <= col_start) return;
 	for (int c = col_start; c < col_end; c++) {
 		v->cells[row][c].ch    = ' ';
@@ -67,8 +67,8 @@ static void vt_clear_row(struct vt *v, int row, int col_start, int col_end)
 
 static void vt_clear_region(struct vt *v, int r_start, int r_end)
 {
-	for (int r = r_start; r < r_end && r < VT_ROWS; r++)
-		vt_clear_row(v, r, 0, VT_COLS);
+	for (int r = r_start; r < r_end && r < v->rows; r++)
+		vt_clear_row(v, r, 0, v->cols);
 }
 
 /* Move rows[from..from+count) one step down or up inside the scroll
@@ -84,11 +84,11 @@ static void vt_scroll_up(struct vt *v, int n)
 	if (n > height) n = height;
 
 	for (int r = top; r + n <= bot; r++) {
-		for (int c = 0; c < VT_COLS; c++)
+		for (int c = 0; c < v->cols; c++)
 			v->cells[r][c] = v->cells[r + n][c];
 	}
 	for (int r = bot - n + 1; r <= bot; r++)
-		vt_clear_row(v, r, 0, VT_COLS);
+		vt_clear_row(v, r, 0, v->cols);
 	vt_dirty_range(v, top, bot);
 }
 
@@ -101,11 +101,11 @@ static void vt_scroll_down(struct vt *v, int n)
 	if (n > height) n = height;
 
 	for (int r = bot; r - n >= top; r--) {
-		for (int c = 0; c < VT_COLS; c++)
+		for (int c = 0; c < v->cols; c++)
 			v->cells[r][c] = v->cells[r - n][c];
 	}
 	for (int r = top; r < top + n; r++)
-		vt_clear_row(v, r, 0, VT_COLS);
+		vt_clear_row(v, r, 0, v->cols);
 	vt_dirty_range(v, top, bot);
 }
 
@@ -114,9 +114,9 @@ static void vt_scroll_down(struct vt *v, int n)
 static void vt_clamp_cursor(struct vt *v)
 {
 	if (v->row < 0)         v->row = 0;
-	if (v->row >= VT_ROWS)  v->row = VT_ROWS - 1;
+	if (v->row >= v->rows)  v->row = v->rows - 1;
 	if (v->col < 0)         v->col = 0;
-	if (v->col >= VT_COLS)  v->col = VT_COLS - 1;
+	if (v->col >= v->cols)  v->col = v->cols - 1;
 }
 
 /* Advance one row, scrolling the region if we walked off the bottom.
@@ -125,7 +125,7 @@ static void vt_cursor_down(struct vt *v)
 {
 	if (v->row == v->scroll_bot)
 		vt_scroll_up(v, 1);
-	else if (v->row < VT_ROWS - 1)
+	else if (v->row < v->rows - 1)
 		v->row++;
 }
 
@@ -150,7 +150,7 @@ static void vt_put_printable(struct vt *v, uint8_t ch)
 	v->cells[v->row][v->col].bg    = v->cur_bg;
 	v->cells[v->row][v->col].flags = v->cur_flags;
 	vt_dirty_row(v, v->row);
-	if (v->col == VT_COLS - 1) {
+	if (v->col == v->cols - 1) {
 		if (v->autowrap)
 			v->wrap_pending = 1;
 		/* If autowrap is off, the cursor stays on the right
@@ -175,7 +175,7 @@ static void vt_ctl(struct vt *v, uint8_t b)
 		break;
 	case 0x09: {	/* HT -- next multiple of 8 */
 		int next = (v->col & ~7) + 8;
-		if (next >= VT_COLS) next = VT_COLS - 1;
+		if (next >= v->cols) next = v->cols - 1;
 		v->col = next;
 		v->wrap_pending = 0;
 		break;
@@ -206,9 +206,10 @@ static void vt_reset_defaults(struct vt *v)
 	v->cur_bg     = VT_COLOR_DEFAULT;
 	v->cur_flags  = 0;
 	v->scroll_top = 0;
-	v->scroll_bot = VT_ROWS - 1;
+	v->scroll_bot = v->rows - 1;
 	v->autowrap   = 1;
 	v->cursor_visible = 1;
+	v->full           = 0;
 	v->wrap_pending   = 0;
 }
 
@@ -217,7 +218,7 @@ static void vt_handle_esc(struct vt *v, uint8_t b)
 	switch (b) {
 	case 'c':	/* RIS -- reset to initial state */
 		vt_reset_defaults(v);
-		vt_clear_region(v, 0, VT_ROWS);
+		vt_clear_region(v, 0, v->rows);
 		v->row = 0;
 		v->col = 0;
 		break;
@@ -314,13 +315,13 @@ static void vt_ed(struct vt *v)
 {
 	int mode = vt_p(v, 0, 0);
 	if (mode == 0 || v->n_params == 0) {
-		vt_clear_row(v, v->row, v->col, VT_COLS);
-		vt_clear_region(v, v->row + 1, VT_ROWS);
+		vt_clear_row(v, v->row, v->col, v->cols);
+		vt_clear_region(v, v->row + 1, v->rows);
 	} else if (mode == 1) {
 		vt_clear_region(v, 0, v->row);
 		vt_clear_row(v, v->row, 0, v->col + 1);
 	} else if (mode == 2 || mode == 3) {
-		vt_clear_region(v, 0, VT_ROWS);
+		vt_clear_region(v, 0, v->rows);
 	}
 }
 
@@ -329,11 +330,11 @@ static void vt_el(struct vt *v)
 {
 	int mode = vt_p(v, 0, 0);
 	if (mode == 0 || v->n_params == 0)
-		vt_clear_row(v, v->row, v->col, VT_COLS);
+		vt_clear_row(v, v->row, v->col, v->cols);
 	else if (mode == 1)
 		vt_clear_row(v, v->row, 0, v->col + 1);
 	else if (mode == 2)
-		vt_clear_row(v, v->row, 0, VT_COLS);
+		vt_clear_row(v, v->row, 0, v->cols);
 }
 
 static void vt_decset_decrst(struct vt *v, int set)
@@ -342,6 +343,7 @@ static void vt_decset_decrst(struct vt *v, int set)
 		switch (v->params[i]) {
 		case 7:		v->autowrap = set;       break;
 		case 25:	v->cursor_visible = set; break;
+		case 1049:	v->full = set;           break;
 		default: /* unknown DEC private mode -- ignore */ break;
 		}
 	}
@@ -415,8 +417,8 @@ static void vt_dispatch_csi(struct vt *v, uint8_t final)
 		break;
 	case '@': {	/* ICH -- insert N blank chars at cursor */
 		n = vt_p(v, 0, 1);
-		if (n > VT_COLS - v->col) n = VT_COLS - v->col;
-		for (int c = VT_COLS - 1; c >= v->col + n; c--)
+		if (n > v->cols - v->col) n = v->cols - v->col;
+		for (int c = v->cols - 1; c >= v->col + n; c--)
 			v->cells[v->row][c] = v->cells[v->row][c - n];
 		for (int c = v->col; c < v->col + n; c++) {
 			v->cells[v->row][c].ch    = ' ';
@@ -429,10 +431,10 @@ static void vt_dispatch_csi(struct vt *v, uint8_t final)
 	}
 	case 'P': {	/* DCH -- delete N chars at cursor */
 		n = vt_p(v, 0, 1);
-		if (n > VT_COLS - v->col) n = VT_COLS - v->col;
-		for (int c = v->col; c < VT_COLS - n; c++)
+		if (n > v->cols - v->col) n = v->cols - v->col;
+		for (int c = v->col; c < v->cols - n; c++)
 			v->cells[v->row][c] = v->cells[v->row][c + n];
-		for (int c = VT_COLS - n; c < VT_COLS; c++) {
+		for (int c = v->cols - n; c < v->cols; c++) {
 			v->cells[v->row][c].ch    = ' ';
 			v->cells[v->row][c].fg    = v->cur_fg;
 			v->cells[v->row][c].bg    = v->cur_bg;
@@ -446,9 +448,9 @@ static void vt_dispatch_csi(struct vt *v, uint8_t final)
 	case 'm':	vt_sgr(v); break;
 	case 'r': {	/* DECSTBM -- set scroll region */
 		int top = vt_p(v, 0, 1) - 1;
-		int bot = vt_p(v, 1, VT_ROWS) - 1;
+		int bot = vt_p(v, 1, v->rows) - 1;
 		if (top < 0) top = 0;
-		if (bot >= VT_ROWS) bot = VT_ROWS - 1;
+		if (bot >= v->rows) bot = v->rows - 1;
 		if (top < bot) {
 			v->scroll_top = top;
 			v->scroll_bot = bot;
@@ -494,8 +496,11 @@ static void vt_dispatch_csi(struct vt *v, uint8_t final)
 
 void vt_init(struct vt *v)
 {
-	for (int r = 0; r < VT_ROWS; r++)
-		for (int c = 0; c < VT_COLS; c++) {
+	v->rows = 24;
+	v->cols = 80;
+	/* The whole room: vt_resize relies on blanks outside the window. */
+	for (int r = 0; r < VT_ROWS_MAX; r++)
+		for (int c = 0; c < VT_COLS_MAX; c++) {
 			v->cells[r][c].ch    = ' ';
 			v->cells[r][c].fg    = VT_COLOR_DEFAULT;
 			v->cells[r][c].bg    = VT_COLOR_DEFAULT;
@@ -507,17 +512,47 @@ void vt_init(struct vt *v)
 	v->cur_bg = v->saved_bg = VT_COLOR_DEFAULT;
 	v->cur_flags = v->saved_flags = 0;
 	v->scroll_top = 0;
-	v->scroll_bot = VT_ROWS - 1;
+	v->scroll_bot = v->rows - 1;
 	v->autowrap = 1;
 	v->cursor_visible = 1;
+	v->full           = 0;
 	v->wrap_pending = 0;
 	v->state = VT_S_GROUND;
 	v->n_params = 0;
 	v->csi_private = 0;
 	v->bell_pending = 0;
-	v->dirty_top = VT_ROWS;	/* > dirty_bot means "nothing dirty" */
+	v->dirty_top = v->rows;	/* > dirty_bot means "nothing dirty" */
 	v->dirty_bot = -1;
 	for (int i = 0; i < VT_PARAMS_MAX; i++) v->params[i] = 0;
+}
+
+void vt_resize(struct vt *v, int cols, int rows)
+{
+	if (cols > VT_COLS_MAX) cols = VT_COLS_MAX;
+	if (rows > VT_ROWS_MAX) rows = VT_ROWS_MAX;
+	if (cols < 1 || rows < 1 || (cols == v->cols && rows == v->rows)) return;
+
+	/* The rows down to the cursor are what counts: the upper ones go if there is no room. */
+	v->scroll_top = 0;
+	v->scroll_bot = v->rows - 1;
+	int off = v->row - (rows - 1);
+	if (off > 0) {
+		vt_scroll_up(v, off);
+		v->row -= off;
+	}
+	/* Blank, so that nothing old comes back when the window grows again. */
+	uint8_t bg = v->cur_bg;
+	v->cur_bg = VT_COLOR_DEFAULT;
+	for (int r = 0; r < v->rows; r++)
+		vt_clear_row(v, r, r < rows ? cols : 0, v->cols);
+	v->cur_bg = bg;
+
+	v->cols = cols;
+	v->rows = rows;
+	v->scroll_bot = rows - 1;
+	v->wrap_pending = 0;
+	vt_clamp_cursor(v);
+	vt_mark_all_dirty(v);
 }
 
 void vt_feed(struct vt *v, uint8_t b)
@@ -591,7 +626,7 @@ int vt_take_dirty(struct vt *v, int *top, int *bot)
 	if (v->dirty_top > v->dirty_bot) return 0;
 	*top = v->dirty_top;
 	*bot = v->dirty_bot;
-	v->dirty_top = VT_ROWS;
+	v->dirty_top = v->rows;
 	v->dirty_bot = -1;
 	return 1;
 }
@@ -599,13 +634,13 @@ int vt_take_dirty(struct vt *v, int *top, int *bot)
 void vt_mark_all_dirty(struct vt *v)
 {
 	v->dirty_top = 0;
-	v->dirty_bot = VT_ROWS - 1;
+	v->dirty_bot = v->rows - 1;
 }
 
 const struct vt_cell *vt_cell_at(const struct vt *v, int row, int col)
 {
-	if (row < 0 || row >= VT_ROWS) return 0;
-	if (col < 0 || col >= VT_COLS) return 0;
+	if (row < 0 || row >= v->rows) return 0;
+	if (col < 0 || col >= v->cols) return 0;
 	return &v->cells[row][col];
 }
 
@@ -698,9 +733,22 @@ void vt_selftest(void)
 	/* (7) Scroll: write LF at last row, top row should vanish. */
 	vt_init(v);
 	vt_feed(v, 'T');
-	for (int i = 0; i < VT_ROWS; i++)
+	for (int i = 0; i < v->rows; i++)
 		vt_feed(v, '\n');
 	ok &= vt_st_expect_ch(v, 0, 0, ' ', "scroll.gone");
+
+	/* (8) A smaller window keeps the end, and wraps where it ends. */
+	vt_init(v);
+	const uint8_t lines[] = "one\r\ntwo\r\nthree";
+	vt_feed_bytes(v, lines, sizeof(lines) - 1);
+	vt_resize(v, 6, 2);
+	ok &= vt_st_expect_ch(v, 0, 1, 'w', "resize.kept");
+	vt_feed(v, 'X');
+	vt_feed(v, 'Y');
+	ok &= vt_st_expect_ch(v, 0, 5, 'X', "resize.last");
+	ok &= vt_st_expect_ch(v, 1, 0, 'Y', "resize.next");
+	vt_resize(v, 80, 24);
+	ok &= vt_st_expect_ch(v, 2, 0, ' ', "resize.blank");
 
 	if (ok)
 		kprintf("vt: selftest PASS\n");

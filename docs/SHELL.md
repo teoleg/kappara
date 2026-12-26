@@ -25,6 +25,14 @@ Each shell prints a prompt with its current working directory:
 `kappara:/#`.  The opening banner names the version and the tty, e.g.
 `kappara 0.392 shell on tty0 -- type 'help' for commands`.
 
+The shell and its programs fit what they show to the window, when its size is known
+(`stty`): a command that is longer than a row goes on in the next one, and Backspace
+goes back over the edge; `help`, `ps`, `netstat` and the files of `/proc` shorten or
+fold their tables; `man`, `more` and `tellme` break lines between words; `vi` and
+`kc` fill the window and draw again when it changes.  Without a known size `vi`
+and `kc` take 80 columns and 24 rows, `more` shows 20 lines at a time, and
+tables are written as the kernel made them.
+
 Line editing supports backspace and **up/down arrow** for command
 history (last 8 lines).  All shells run in one address space, but each has its own
 directory, history, `open` file and Ctrl-C target (`struct shell` in `user/init.c`,
@@ -63,6 +71,7 @@ in one shell at a time.
 | `kill <tid> [sig]`         | Send a signal (POSIX numbers).  Default is `SIGTERM=15`.    |
 | `exec <path> [args...]`    | Load an ELF64 executable into the exec address space (VA 0x20000000), spawn an exec thread, and `sys_wait` for it.  The exec'd program inherits the shell's fd table so stdout (fd 1) goes to the same tty.  Trailing words are passed through as `argv` to the child's `main(argc, argv)`; `argv[0]` is the name as it was typed. |
 | `halt`                     | Switch the machine off.  Everything in `/home` is already on the disk, if there is one. |
+| `stty [rows N] [columns N]` | Print how many rows and columns the window of this terminal has, or set them.  The iPhone app tells kappara by itself.  With telnet, `nc` or a serial line nobody knows the size until you set it. |
 | `ftrace [on\|off\|reset\|dump]` | Per-CPU function tracer.  No arg = `dump` (alias for `cat /proc/ftrace`).  Only meaningful when the kernel was built with `make TRACE=1`.  See `docs/FTRACE.md`. |
 | *(unknown)*                | If a command is not a builtin, the shell runs `/bin/<name>` if `/bin` lists it and `/usr/bin/<name>` otherwise, with the original `argv` (so the program's `argv[0]` is the bare command name, not the full path).  Type any `/usr/bin/` binary name without the `exec` prefix. |
 
@@ -223,8 +232,9 @@ user binary.
 
 ### Layout
 
-Hardcoded 80x24, double-line borders (UTF-8 box drawing) with the
-title embedded in the top border, Norton-style:
+`kc` fills the window, and draws again when its size changes.  Without a
+known size it takes 80 columns and 24 rows.  Double-line borders (UTF-8 box
+drawing) with the title embedded in the top border, Norton-style:
 
 ```
 ╔═════════════ /home/user ═════════════╦═══════════ Info ═══════════════╗
@@ -242,13 +252,15 @@ title embedded in the top border, Norton-style:
 ║ ... (rows 2..21)                     ║   ... (info content)           ║
 ╚══════════════════════════════════════╩════════════════════════════════╝
  /home/user/motd  31 bytes
- 1Help 2Menu 3View 4Edit 5Copy 6RenMv 7Mkdir 8Delet 9PullDn qQuit
+ 1Help 3View 4Edit 5Copy 6Move 7Dir 8Del qQuit
 ```
 
 Left panel is the file listing (navigable with arrow keys); right
 panel is the **Info pane** showing the properties of the highlighted
 entry: name, full path, and either a directory summary or, for
-regular files, a content preview.  The preview is sniffed first:
+regular files, a content preview.  In a window of fewer than 80
+columns, as on a phone held upright, there is no Info pane and the
+listing has the whole width.  The last row fits 46 columns.  The preview is sniffed first:
 
 - **Text** files (no NUL, no 0x7F, no control bytes outside
   HT/LF/CR in the first 256 bytes) get rendered as plain text with `?` for
@@ -285,7 +297,6 @@ function-key footer black-on-cyan.
 | `F6` or `6`        | Move / rename (copy + unlink, no rename syscall yet). |
 | `F7` or `7`        | Make directory (prompts for name).            |
 | `F8` or `8`        | Delete (file → `unlink`, dir → `rmdir`).      |
-| `F9`, `F2`         | Pull-down menu / panel menu -- stubs.         |
 | `q`, `Q`, `Esc`, `Ctrl-X`, `F10` | Quit and return to the shell.  F10 is the classic NC binding but terminals and QEMU's GTK display routinely steal it -- prefer `q` or `Ctrl-X`. |
 
 F-key escape sequences accepted: VT100 `ESC O P/Q/R/S` (F1..F4) and

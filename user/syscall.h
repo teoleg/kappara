@@ -63,6 +63,7 @@
 #define SIGSEGV		11
 #define SIGPIPE		13
 #define SIGTERM		15
+#define SIGWINCH	28
 
 #define SEEK_SET	0
 #define SEEK_CUR	1

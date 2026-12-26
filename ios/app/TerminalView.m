@@ -3,12 +3,14 @@
  */
 #import "TerminalView.h"
 
+#import "Charts.h"
 #import "KeyRow.h"
 
 #include "vt.h"
 
-static const int start_cols = 60;		/* that many fit on a phone held upright */
-static const CGFloat margin = 4;
+/* That many letters fit across a phone held upright, when nobody chose another size. */
+static const int start_cols = 46;
+static const CGFloat margin = 4, smallest = 5, biggest = 24;
 
 /* The 16 colours of a terminal, and what is used when a program asks for none. */
 static const uint32_t colours[] = {
@@ -133,8 +135,9 @@ static bool after(struct place a, struct place b)
 @implementation TerminalView {
 	struct vt    *_vt;
 	TerminalPage *_page;
-	KeyRow       *_keys;
 	CGFloat       _size, _sizeBefore;	/* of the letters; 0: not known yet */
+	CGFloat       _base;			/* the size with which start_cols fit */
+	int           _cols, _rows;		/* what `resized` was told last */
 	struct place  _pressed;			/* where a long press began */
 	UIEditMenuInteraction *_menu;
 	BOOL          _follow;			/* show the end, unless a finger went elsewhere */
@@ -160,9 +163,6 @@ static void reply(const char *s)
 	_page.contentMode = UIViewContentModeRedraw;
 	_page.userInteractionEnabled = NO;
 	[self addSubview:_page];
-	__weak TerminalView *me = self;
-	_keys = [[KeyRow alloc] initWithKeys:^(NSString *bytes) { [me insertText:bytes]; }
-	                                hide:^{ [me resignFirstResponder]; }];
 	self.backgroundColor = colour(usual_ground);
 	self.alwaysBounceVertical = YES;
 	self.indicatorStyle = UIScrollViewIndicatorStyleWhite;
@@ -198,15 +198,35 @@ static void reply(const char *s)
 		/* The narrow side: the letters stay the same when the phone is turned. */
 		CGSize whole = self.window ? self.window.bounds.size : room;
 		[self useSize:10];
-		[self useSize:10 * (MIN(whole.width, whole.height) - 2 * margin)
-		              / (start_cols * _page.cell.width) * 0.999];
+		_base = 10 * (MIN(whole.width, whole.height) - 2 * margin)
+		      / (start_cols * _page.cell.width) * 0.999;
+		[self useSize:MIN(MAX(_base * text_size(), smallest), biggest)];
 	}
 	if (self.tracking || self.dragging || self.decelerating) _follow = self.showsEnd;
 	int cols = (int)((room.width - 2 * margin) / _page.cell.width);
 	int rows = (int)(room.height / _page.cell.height);
+	const int cols_before = _vt->cols, rows_before = _vt->rows;
+	_vt->mark = _page.first;		/* the line at the top */
 	vt_resize(_vt, cols, rows);
 	[self fit];
+	/* Another size: the lines were laid out again.  What was at the top stays there. */
+	if ((_vt->cols != cols_before || _vt->rows != rows_before) && !_follow)
+		self.contentOffset = CGPointMake(0, (_vt->history + _vt->mark) * _page.cell.height);
 	[self place];
+	if (_vt->cols != _cols || _vt->rows != _rows) {
+		const BOOL first = !_cols;
+		_cols = _vt->cols;
+		_rows = _vt->rows;
+		/* Not for every step of two fingers: vi and kc draw their whole screen again each time. */
+		[NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(tellSize) object:nil];
+		if (first) [self tellSize];
+		else [self performSelector:@selector(tellSize) withObject:nil afterDelay:0.15];
+	}
+}
+
+- (void)tellSize
+{
+	if (self.resized) self.resized(_cols, _rows);
 }
 
 - (BOOL)showsEnd
@@ -268,9 +288,23 @@ static void reply(const char *s)
 - (void)pinched:(UIPinchGestureRecognizer *)g
 {
 	if (g.state == UIGestureRecognizerStateBegan) _sizeBefore = _size;
-	CGFloat size = round(MIN(MAX(_sizeBefore * g.scale, 5), 24) * 4) / 4;
-	if (size == _size) return;
-	[self useSize:size];
+	CGFloat size = round(MIN(MAX(_sizeBefore * g.scale, smallest), biggest) * 4) / 4;
+	if (size != _size) {
+		[self useSize:size];
+		[self setNeedsLayout];
+	}
+	if (g.state == UIGestureRecognizerStateEnded && _base > 0) set_text_size(_size / _base);
+}
+
+/* One step: about a twelfth more or fewer letters in a row. */
+- (void)bigger:(BOOL)bigger
+{
+	if (_base <= 0 || _size <= 0) return;
+	const int cols = (int)round(start_cols * _base / _size), step = MAX(cols / 12, 2);
+	const CGFloat size = _base * start_cols / MAX(bigger ? cols - step : cols + step, 8);
+	[self useSize:MIN(MAX(size, smallest), biggest)];
+	set_text_size(_size / _base);
+	_follow = YES;
 	[self setNeedsLayout];
 }
 
@@ -360,16 +394,16 @@ static void reply(const char *s)
 
 - (BOOL)canBecomeFirstResponder { return YES; }
 - (BOOL)hasText { return YES; }		/* so that delete always works */
-- (UIView *)inputAccessoryView { return _keys; }
 
 - (void)insertText:(NSString *)text
 {
 	text = [text stringByReplacingOccurrencesOfString:@"\n" withString:@"\r"];
-	if (_keys.control) {
+	KeyRow *keys = self.keys;
+	if (keys.control) {
 		/* Ctrl-A is 1, and so on up to Ctrl-_ */
 		unichar c = text.length ? [text characterAtIndex:0] : 0;
 		if (c >= '@' && c < 0x7f) text = [NSString stringWithFormat:@"%C", (unichar)(c & 31)];
-		_keys.control = NO;
+		keys.control = NO;
 	}
 	NSData *bytes = [text dataUsingEncoding:NSUTF8StringEncoding];
 	if (self.typed && bytes) self.typed(bytes);

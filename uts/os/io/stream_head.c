@@ -1134,12 +1134,12 @@ static long stream_read(struct file *f, void *buf, size_t len)
 			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock, flags);
 			return 0;	/* EOF -- no more writers */
 		}
-		/* A pending fatal signal short-circuits the read so the
-		 * thread can exit cleanly in check_signals on the way
-		 * back out of the syscall.  Mirrors EINTR on real Unix
-		 * (we don't surface errno yet). */
+		/* A signal that ends the program or has a handler
+		 * short-circuits the read, so that check_signals deals
+		 * with it on the way back out of the syscall.  Mirrors
+		 * EINTR on real Unix (we don't surface errno yet). */
 		{ struct kthread *me = curthread;
-		  if (me && (me->sig_pending & SIG_FATAL_MASK)) {
+		  if (me && signal_interrupts(me)) {
 			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock,
 					        flags);
 			return -1;
@@ -1173,7 +1173,7 @@ static long stream_read(struct file *f, void *buf, size_t len)
 			flags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
 		}
 		{ struct kthread *me = curthread;
-		  if (me && (me->sig_pending & SIG_FATAL_MASK)) {
+		  if (me && signal_interrupts(me)) {
 			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock,
 					        flags);
 			return -1;
@@ -1287,6 +1287,9 @@ static int strioctl_payload_size(int cmd)
 	case TCSETAW:
 	case TCSETAF:
 		return (int)sizeof(struct termios);
+	case TIOCGWINSZ:
+	case TIOCSWINSZ:
+		return (int)sizeof(struct winsize);
 	case TCFLSH:
 		return 0;
 	case SIOCSIFADDR:
@@ -1313,6 +1316,7 @@ static int strioctl_copies_in(int cmd)
 	case TCSETA:
 	case TCSETAW:
 	case TCSETAF:
+	case TIOCSWINSZ:
 	case SIOCSIFADDR:
 	case SIOCGIFADDR:
 	case SIOCSIFNETMASK:
@@ -1333,6 +1337,7 @@ static int strioctl_copies_out(int cmd)
 {
 	switch (cmd) {
 	case TCGETA:
+	case TIOCGWINSZ:
 	case SIOCGIFADDR:
 	case SIOCGIFNETMASK:
 	case SIOCGIFGW:

@@ -73,7 +73,7 @@ A shallow clone cannot count commits and gives `0.0`; run
 | `make smoke-ftp` | One smoke test alone; also `smoke-sdk`, `smoke-linux`, `smoke-linux-mmap`, `smoke-tcp`, `smoke-telnet`, `smoke-loss`, `smoke-tellme`, `smoke-disk`, `smoke-files`, `smoke-model`, `smoke-emu` |
 | `make check-kfs` | The filesystem alone, on the PC: random changes, a disk that stops after every write, conversion of old disks, damaged disks.  Part of `smoke-disk` |
 | `make run-emu`  | Boots `build/kernel.elf` in our own emulator, `build/emu` (`make emu`, `docs/APP.md`), with a network; with `-open` telnet and FTP into it work from this PC, on ports 2323 and 2121 of 127.0.0.1.  Ctrl-A x quits, Ctrl-A r restarts, Ctrl-A s shows what the app's dashboard asks for.  Needs clang |
-| `make smoke-emu` | Compares that emulator with QEMU, instruction by instruction (`tools/test-emulator.py`), then runs `test all` in it, with 1 and 4 CPUs, and tries disk and network |
+| `make smoke-emu` | Compares that emulator with QEMU, instruction by instruction (`tools/test-emulator.py`), then runs `test all` in it, with 1 and 4 CPUs, and tries disk and network.  `tools/test-window.py` gives it a window of 46 columns, as on the phone, and looks at the shell, `vi`, `kc` and the tables there, also while the size changes |
 | `make smoke-net` | The network of that emulator (`ios/emu/net.c`) against Linux's TCP; part of `smoke-emu`.  Needs root or `sudo` without a password |
 | `make check-vt` | The terminal of the iPhone app (`ios/app/vt.c`), on a PC; part of `smoke-emu` |
 | `make check-memtest` | The app's test whether a bigger model fits into the phone's memory (`ios/app/memtest.c`), with small sizes on a PC; part of `smoke-emu` |

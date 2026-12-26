@@ -701,7 +701,7 @@ smoke-net:
 
 # Single instructions against QEMU; then kappara itself, with one and four CPUs.
 smoke-emu: $(EMU) $(KERNEL) check-vt check-status check-memtest smoke-net
-	@echo "==> the iPhone app's emulator: instructions as in QEMU, test all, tellme, a disk, the network"; \
+	@echo "==> the iPhone app's emulator: instructions as in QEMU, test all, tellme, the window, a disk, the network"; \
 	 D=$$(mktemp -d); trap "rm -rf $$D" EXIT; truncate -s 64M $$D/home; \
 	 python3 tools/test-emulator.py $(EMU) --count 150 > $$D/instructions 2>&1 & ISA=$$!; \
 	 boot() { ( sleep 3; while read -r t c; do echo "$$c"; sleep $$t; done; echo halt; sleep 1 ) \
@@ -713,7 +713,9 @@ smoke-emu: $(EMU) $(KERNEL) check-vt check-status check-memtest smoke-net
 	 python3 tools/echo-server.py 7007 & E=$$!; \
 	 ( printf '2 ping 10.0.2.2 2\n1 host localhost\n2 tcpconnect 10.0.2.2 7007\n2 hello\n' \
 	     | ARGS="-net" boot > $$D/net ) & F=$$!; \
+	 timeout 60 python3 tools/test-window.py $(EMU) $(KERNEL) $(BUILD)/test-vt & W=$$!; \
 	 wait $$A $$B $$C $$F; kill $$E 2>/dev/null; \
+	 wait $$W || exit 1; \
 	 wait $$ISA || { echo "smoke-emu: differs from QEMU"; cat $$D/instructions; head -3 /proc/cpuinfo | tail -1; $(QEMU) --version | head -1; exit 1; }; \
 	 grep instructions: $$D/instructions; \
 	 for f in one four; do grep -q '^test: 22 passed, 0 failed' $$D/$$f \
@@ -985,6 +987,7 @@ LIBC_SRCS   := $(LIBC_DIR)/src/string.c \
                $(LIBC_DIR)/src/printf.c  \
                $(LIBC_DIR)/src/stdlib.c  \
                $(LIBC_DIR)/src/io.c      \
+               $(LIBC_DIR)/src/proc.c    \
                $(LIBC_DIR)/src/signal.c  \
                $(LIBC_DIR)/src/malloc.c  \
                $(LIBC_DIR)/src/file.c    \

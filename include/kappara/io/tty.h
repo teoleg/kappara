@@ -26,6 +26,7 @@
 
 #include <stdint.h>
 
+#include "kappara/io/termios.h"
 #include "kappara/io/vt.h"
 
 /* NTTY: total tty minors that exist as /dev/tty<i> chrdevs.  The
@@ -44,6 +45,7 @@ struct tty_minor {
 	struct vt        vt;
 	struct stdata   *sd;
 	int              minor;
+	struct winsize   win;		/* of whoever looks at it; 0: not known */
 	/* When non-NULL, tty_drv_wq_putp routes each output byte
 	 * through this hook instead of touching the UART.  Used by
 	 * telnetd to bridge a remote-tty's writes into a TCP socket.
@@ -98,6 +100,10 @@ struct queue *tty_drv_rq(int minor);
 void tty_set_fg_pgrp(int minor, unsigned pgrp);
 unsigned tty_fg_pgrp(int minor);
 int  tty_signal_fg_pgrp(int minor, unsigned sig);
+
+/* The window of /dev/tty<i> has this size now.  When that is new, the foreground process
+ * group gets SIGWINCH.  An interrupt handler may call it. */
+void tty_set_winsize(int minor, const struct winsize *w);
 
 /* Boot-time self-test -- writes bytes to tty 1 (inactive), checks
  * the cell buffer, switches, switches back. */

@@ -35,7 +35,7 @@ static void keep(struct vt *t, const struct cell *line)
 static void up(struct vt *t, int from, int n, bool remember)
 {
 	n = limit(n, 0, t->bottom - from + 1);
-	for (int i = 0; remember && i < n; i++) keep(t, t->line[from + i]);
+	for (int i = 0; remember && !t->full && i < n; i++) keep(t, t->line[from + i]);
 	memmove(t->line[from], t->line[from + n],
 	        (size_t)(t->bottom - from + 1 - n) * sizeof t->line[0]);
 	clear_lines(t, t->bottom + 1 - n, t->bottom + 1);
@@ -66,6 +66,7 @@ static void go(struct vt *t, int x, int y)
 static void put(struct vt *t, uint32_t ch)
 {
 	if (t->wrap) {
+		t->line[t->y][t->x].goes_on = 1;
 		t->x = 0;
 		line_feed(t);
 	}
@@ -108,6 +109,7 @@ static void control(struct vt *t, char c)
 	char s[32];
 	if (t->question) {
 		if (a == 25 && (c == 'h' || c == 'l')) t->cursor_on = c == 'h';
+		if (a == 1049 && (c == 'h' || c == 'l')) t->full = c == 'h';
 		return;
 	}
 	switch (c) {
@@ -179,6 +181,7 @@ static void reset(struct vt *t)
 	t->top = 0;
 	t->bottom = t->rows - 1;
 	t->cursor_on = true;
+	t->full = false;
 	t->state = TEXT;
 	t->utf8_left = 0;
 	clear_lines(t, 0, VT_ROWS);
@@ -265,25 +268,106 @@ void vt_write(struct vt *t, const uint8_t *s, size_t n)
 	}
 }
 
+static bool blank(struct cell c)
+{
+	return c.ch <= ' ' && c.bg == VT_DEFAULT && !(c.style & VT_INVERSE);
+}
+
+/* Lay out all lines for another width.  Each is made of all its rows again, and divided anew. */
+static bool lay_out(struct vt *t, int cols, int rows)
+{
+	int last = t->rows - 1, x = last;
+	for (; last > t->y; last--) {
+		for (x = 0; x < t->cols && blank(t->line[last][x]); x++) { }
+		if (x < t->cols) break;
+	}
+	const int n = t->history + last + 1, top = t->history;
+	const int mark = top + limit(t->mark, -top, last), cursor = top + t->y;
+	struct cell (*was)[VT_COLS] = malloc((size_t)n * sizeof *was);
+	if (!was) return false;
+	for (int i = 0; i < n; i++) memcpy(was[i], vt_line(t, i - top), sizeof *was);
+
+	int all = 0, new_top = 0, new_mark = 0, new_cursor = 0;
+	bool wrap = false;
+	t->history = t->oldest = 0;
+	for (int i = 0, end; i < n; i = end) {
+		for (end = i + 1; end < n && was[end - 1][t->cols - 1].goes_on; end++) { }
+		#define AT(k) was[i + (k) / t->cols][(k) % t->cols]
+		int len = (end - i) * t->cols, make = 1;
+		while (len && blank(AT(len - 1))) len--;
+		if (len > cols) {
+			/* A rule is only cut.  Its end would look odd alone in a row. */
+			int k = 0;
+			while (k < len && AT(k).ch == 0x2500) k++;
+			if (k == len) len = cols;
+			make = (len + cols - 1) / cols;
+		}
+		if (cursor >= i && cursor < end) {
+			const int at = (cursor - i) * t->cols + t->x + t->wrap;
+			wrap = t->wrap && at % cols == 0;
+			x = wrap ? cols - 1 : at % cols;
+			new_cursor = all + at / cols - wrap;
+			if (make <= new_cursor - all) make = new_cursor - all + 1;
+		}
+		#define NEW(j) all + limit(((j) - i) * t->cols / cols, 0, make - 1)
+		if (top >= i && top < end) new_top = NEW(top);
+		if (mark >= i && mark < end) new_mark = NEW(mark);
+		for (int r = 0; r < make; r++) {
+			struct cell row[VT_COLS];
+			for (int c = 0; c < VT_COLS; c++) {
+				const int k = r * cols + c;
+				row[c] = c < cols && k < len ? AT(k) : (struct cell){ .fg = VT_DEFAULT, .bg = VT_DEFAULT };
+				row[c].goes_on = c == cols - 1 && r < make - 1;
+			}
+			keep(t, row);
+		}
+		all += make;
+		#undef AT
+		#undef NEW
+	}
+	free(was);
+
+	/* The top row stays the top row, unless the cursor's would fall out at the end. */
+	const int gone = all - t->history;
+	int first = new_cursor - rows + 1;
+	if (first < new_top) first = new_top;
+	if (first < gone) first = gone;
+	clear_lines(t, 0, VT_ROWS);
+	for (int y = 0; y < rows && first + y < all; y++)
+		memcpy(t->line[y], vt_line(t, first + y - all), sizeof t->line[y]);
+	t->history = first - gone;
+	t->mark    = limit(new_mark - first, -t->history, 0);
+	t->cols    = cols;
+	t->rows    = rows;
+	go(t, x, new_cursor - first);
+	t->wrap = wrap;
+	return true;
+}
+
 void vt_resize(struct vt *t, int cols, int rows)
 {
 	cols = limit(cols, 2, VT_COLS);
 	rows = limit(rows, 2, VT_ROWS);
 	if (cols == t->cols && rows == t->rows) return;
+	const struct cell pen = t->pen;		/* new places are empty, whatever comes next */
+	reset_pen(t);
+	const bool done = cols != t->cols && !t->full && lay_out(t, cols, rows);
+	t->pen    = pen;
+	t->top    = 0;
+	t->bottom = rows - 1;
+	if (done) return;
 	int off = t->y - (rows - 1);		/* the cursor's line has to stay */
 	if (off > 0) {
-		int bottom = t->bottom;
 		t->bottom = t->rows - 1;
 		up(t, 0, off, true);
-		t->bottom = bottom;
+		t->bottom = rows - 1;
 		t->y -= off;
+		t->mark = limit(t->mark - off, -t->history, 0);
 	}
 	/* What was below the new end may not come back. */
 	for (int y = rows; y < t->rows; y++) clear_lines(t, y, y + 1);
 	t->cols = cols;
 	t->rows = rows;
-	t->top = 0;
-	t->bottom = rows - 1;
 	go(t, t->x, t->y);
 }
 
@@ -316,7 +400,7 @@ char *vt_text(const struct vt *t, int line, int x, int last_line, int last_x)
 		int to   = y == last_line ? limit(last_x, 0, t->cols - 1) : t->cols - 1;
 		int used = to;
 		while (used >= from && (c[used].ch == 0 || c[used].ch == ' ')) used--;
-		bool goes_on = used == t->cols - 1;
+		bool goes_on = c[t->cols - 1].goes_on;
 		for (int i = from; i <= used; i++) n += put_utf8(s + n, c[i].ch ? c[i].ch : ' ');
 		if (y < last_line && !goes_on) s[n++] = '\n';
 	}
@@ -333,7 +417,7 @@ int vt_prompt(const struct vt *t)
 		for (int x = 0; x < t->cols; x++) if (t->line[i][x].ch > ' ') empty = false;
 	if (empty) return -1;
 	/* A long line goes on in the next one. */
-	while (y > 0 && t->line[y - 1][t->cols - 1].ch > ' ') y--;
+	while (y > 0 && t->line[y - 1][t->cols - 1].goes_on) y--;
 	#define AT(i) t->line[y + (i) / t->cols][(i) % t->cols].ch
 	const int end = (t->y - y) * t->cols + t->x + t->wrap;
 	for (; name[n]; n++) if (n >= end || AT(n) != (uint32_t)name[n]) return -2;

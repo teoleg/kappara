@@ -198,7 +198,7 @@ jobs:
     needs: [emulator-on-arm, publish-model]
     if: ${{ !cancelled() && needs.emulator-on-arm.result == 'success' && needs.publish-model.result != 'failure' }}
     runs-on: macos-15-intel
-    timeout-minutes: 40
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 

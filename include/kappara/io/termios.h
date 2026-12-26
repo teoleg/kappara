@@ -108,4 +108,13 @@ struct termios {
 #define TTY_CTL_EXTPROC	1
 #define TCFLSH		0x5405
 
+/* The size of the window, in letters and in dots; 0 means: not known.  Whoever changes it
+ * also sends SIGWINCH to the program in front.  The driver answers, not ldterm.  The
+ * numbers are those of SVR4 too. */
+struct winsize {
+	uint16_t ws_row, ws_col, ws_xpixel, ws_ypixel;
+};
+#define TIOCSWINSZ	0x5467
+#define TIOCGWINSZ	0x5468
+
 #endif

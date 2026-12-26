@@ -10,6 +10,9 @@
  *
  * The kernel thread `monitor` answers, one question after the other.  It sleeps until one
  * comes, so a dashboard that nobody looks at costs nothing.
+ *
+ * The device also says how big the window is that shows tty0 to tty3, and tells when that
+ * changes: a phone is turned, its keyboard appears, or the letters get another size.
  */
 
 #include <stddef.h>
@@ -23,12 +26,15 @@
 #include "kappara/core/spinlock.h"
 #include "kappara/core/string.h"
 #include "kappara/fs/vfs.h"
+#include "kappara/io/tty.h"
 #include "kappara/proc/sched.h"
 #include "platform.h"
 #include "virtio_mmio.h"
 
 #define VIRTIO_DEV_CONSOLE	3
-#define F_VERSION_1		(1u << 0)
+#define F_SIZE			(1u << 0)	/* bit 0: the window's size is in the config */
+#define F_VERSION_1		(1u << 0)	/* bit 32 */
+#define INT_CONFIG		(1u << 1)
 #define NAME_MAX		31
 
 enum { ASK, ANSWER };			/* the queues of a virtio console */
@@ -43,6 +49,7 @@ struct line {
 
 static struct {
 	uintptr_t         mmio;		/* 0: there is none */
+	uint32_t          sized;	/* F_SIZE, if it has that */
 	struct line       q[2];
 	struct wait_queue wait;		/* the thread, for a queue to move on */
 } vc;
@@ -127,12 +134,21 @@ static void monitor(void *unused)
 	}
 }
 
+static void window(void)
+{
+	uint32_t size = vc.sized ? rd(VMMIO_CONFIG) : 0;	/* columns, and rows above them */
+	struct winsize w = { .ws_col = (uint16_t)size, .ws_row = (uint16_t)(size >> 16) };
+	if (!w.ws_col || !w.ws_row) return;
+	for (int i = 0; i < NTTY_VISIBLE; i++) tty_set_winsize(i, &w);
+}
+
 void virtio_console_irq(void)
 {
 	if (!vc.mmio) return;
 	uint32_t why = rd(VMMIO_INT_STATUS);
 	if (!why) return;
 	wr(VMMIO_INT_ACK, why);
+	if (why & INT_CONFIG) window();
 	/* With the lock, or it could come between a look at the queue and going to sleep. */
 	unsigned long flags = spin_lock_irq_save(&vc.wait.sq_lock);
 	spin_unlock_irq_restore(&vc.wait.sq_lock, flags);
@@ -166,14 +182,17 @@ static int setup(void)
 	wr(VMMIO_STATUS, 0);
 	wr(VMMIO_STATUS, VS_ACKNOWLEDGE);
 	wr(VMMIO_STATUS, found);
+	wr(VMMIO_DEV_FEAT_SEL, 0);
+	vc.sized = rd(VMMIO_DEV_FEAT) & F_SIZE;
 	wr(VMMIO_DRV_FEAT_SEL, 0);
-	wr(VMMIO_DRV_FEAT, 0);
+	wr(VMMIO_DRV_FEAT, vc.sized);
 	wr(VMMIO_DRV_FEAT_SEL, 1);
 	wr(VMMIO_DRV_FEAT, F_VERSION_1);
 	wr(VMMIO_STATUS, found | VS_FEATURES_OK);
 	if (!(rd(VMMIO_STATUS) & VS_FEATURES_OK)) return -1;
 	if (setup_line(ASK) < 0 || setup_line(ANSWER) < 0) return -1;
 	wr(VMMIO_STATUS, found | VS_FEATURES_OK | VS_DRIVER_OK);
+	window();
 	return 0;
 }
 

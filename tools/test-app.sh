@@ -29,6 +29,8 @@ build iphoneos arm64 CODE_SIGNING_ALLOWED=NO
 build iphonesimulator "$(uname -m)" CODE_SIGN_IDENTITY=-
 app=build/app/Build/Products/Release-iphonesimulator/kappara.app
 echo "the app: $(du -sh "$app" | cut -f1)"
+# What the app uses of iOS and why: Apple wants that in every app.  The app works without it.
+plutil -lint "$app/PrivacyInfo.xcprivacy" || echo "test-app: NOTE: the app has no PrivacyInfo.xcprivacy"
 
 phone=$(xcrun simctl list devices available -j | python3 -c '
 import json, sys
@@ -76,6 +78,16 @@ if [ -z "$model" ]; then
 	save=uptime
 fi
 start prompt 120 'wrote [0-9]* in' "$save;uptime;tellme -v how do i delete a folder"
+# The size of the letters.  kappara knows how many fit in a row, a key changes that, and the app
+# keeps it until the next start.
+columns() { grep -a '^rows [0-9]*; columns [0-9]*' "$out/$1.txt" | sed 's/.*columns //' | tr -d '\r' | tr '\n' ' '; }
+start bigger 60 '^size one' "stty;@bigger;stty;echo size one"
+read -r usual big <<< "$(columns bigger)"
+start smaller 60 '^size two' "stty;@smaller;stty;echo size two"
+read -r kept back <<< "$(columns smaller)"
+echo "letters in a row: $usual, bigger $big, after a new start $kept, smaller again $back"
+[ "$usual" -ge 44 ] && [ "$usual" -le 48 ] && [ "$big" -lt "$usual" ] && [ "$kept" = "$big" ] && [ "$back" = "$usual" ] ||
+    { echo "test-app: the size of the letters"; tail -20 "$out/bigger.txt" "$out/smaller.txt"; exit 1; }
 # The dashboard, after kappara was switched off and on inside the app, and while something runs.
 start dashboard 120 '^dashboard: 4 cores' "@restart;tellme how do i delete a folder;spawn;@dashboard"
 [ "$(grep -ac 'pages free' "$out/dashboard.txt")" = 2 ] ||

@@ -1,5 +1,5 @@
 /*
- * ios/app/Charts.m -- the two pictures on the dashboard, and its colours
+ * ios/app/Charts.m -- the two pictures on the dashboard, the app's colours, and how big letters are
  */
 #import "Charts.h"
 
@@ -17,6 +17,22 @@ UIColor *line_colour(void)    { return rgb(0x303030); }
 UIColor *accent_colour(void)  { return rgb(0x338ced); }
 UIColor *good_colour(void)    { return rgb(0x0aac23); }
 UIColor *warning_colour(void) { return rgb(0xfbb315); }
+
+static CGFloat between(CGFloat low, CGFloat x, CGFloat high) { return MIN(MAX(x, low), high); }
+
+CGFloat text_size(void)
+{
+	const CGFloat own = [NSUserDefaults.standardUserDefaults doubleForKey:@"textSize"];
+	if (own > 0) return between(0.5, own, 2.5);
+	return between(0.9, [UIFontMetrics.defaultMetrics scaledValueForValue:100] / 100, 1.3);
+}
+
+void set_text_size(CGFloat size)
+{
+	[NSUserDefaults.standardUserDefaults setDouble:between(0.5, size, 2.5) forKey:@"textSize"];
+}
+
+CGFloat text_scale(void) { return 1.13 * between(0.9, text_size(), 1.3); }
 
 enum { SECONDS = 60 };
 
@@ -85,7 +101,7 @@ static CGPoint place(CGRect r, double ago, double share)
 {
 	const CGRect r = self.plot;
 	NSDictionary *words = @{
-		NSFontAttributeName: [UIFont systemFontOfSize:11],
+		NSFontAttributeName: [UIFont systemFontOfSize:11 * text_scale()],
 		NSForegroundColorAttributeName: quiet_colour(),
 	};
 	[line_colour() setFill];
@@ -134,7 +150,7 @@ static CGPoint place(CGRect r, double ago, double share)
 
 	NSString *says = [NSString stringWithFormat:@"%.0f%%, %d s ago", 100 * share, ago];
 	NSDictionary *strong = @{
-		NSFontAttributeName: [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold],
+		NSFontAttributeName: [UIFont systemFontOfSize:13 * text_scale() weight:UIFontWeightSemibold],
 		NSForegroundColorAttributeName: text_colour(),
 	};
 	const CGSize size = [says sizeWithAttributes:strong];

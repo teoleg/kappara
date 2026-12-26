@@ -169,7 +169,7 @@ says.  Its question comes over a virtio console, a line with the name of a file,
 thread `monitor` opens `/proc/NAME` and sends back what it reads, with a 0 byte at the end.  `halt`
 instead of a name switches the machine off.  There is no other command, and nothing outside `/proc` can
 be read.  The thread sleeps until the interrupt of a question.  Without a virtio console there is no
-such thread.
+such thread.  The same device says how big the app's window is ("The size of the window").
 
 The user windows need no holes in this range: their virtual addresses are
 all below 1 GB, where `virt` has no RAM.  `pmm_add_range(start, end)` can
@@ -368,9 +368,10 @@ so it has no host-OS dependencies.
 | `src/signal.c`          | `sigaction`, `sigprocmask`, `sigsuspend`, `kill` wrappers.    |
 | `src/resolv.c`          | `dns_lookup`, `host_to_ip`: DNS over `/dev/udp`.              |
 | `src/io.c`              | `read`, `write`, `open`, `close`, `pipe`, `_exit`.            |
+| `src/proc.c`            | `proc_cat`: print a file of `/proc`, fitted to the window (`PROCFS.md`). |
 | `aarch64/setjmp.S`      | `setjmp`/`longjmp` — saves x19-x30, SP and d8-d15.  libc itself is integer-only, but the caller may not be (see "FP/SIMD state"). |
 | `include/`              | `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<ctype.h>`, `<errno.h>`, `<setjmp.h>`, `<time.h>`, `<unistd.h>`, `<signal.h>`, `<stropts.h>`,
-`<netdb.h>`, `<dlfcn.h>`, `<sys/types.h>`, `<sys/mman.h>`, `<sys/auxv.h>`;
+`<netdb.h>`, `<dlfcn.h>`, `<termios.h>`, `<sys/types.h>`, `<sys/mman.h>`, `<sys/auxv.h>`;
 `<stddef.h>` and `<stdarg.h>` come from the compiler. |
 
 The malloc heap lives in a 4 MB user-VA window at
@@ -1617,6 +1618,32 @@ Current limitations (worth flagging):
   the shell doesn't use them: there is no job control (`Ctrl-Z`, `bg`/`fg`).
 - vi, ked and kc live in the shell's address space.  They ignore SIGINT while they run
   and put the shell's handler back at the end, so Ctrl-C does nothing in an editor.
+
+### The size of the window → SIGWINCH
+
+Each tty keeps a `struct winsize` (`uts/os/io/tty.c`), as in SVR4 and BSD.  A program reads it with
+the ioctl `TIOCGWINSZ` and sets it with `TIOCSWINSZ`, or with `tcgetwinsize` and `tcsetwinsize` from
+`<termios.h>`; the stream head passes both down to the driver.  Rows and columns of 0 mean that nobody
+knows the size.  A serial line and a session over telnet begin so, and `stty rows N columns N` sets
+it by hand; `telnetd` does not ask the other side for it.
+
+In the iPhone app the size comes over the virtio console (`uts/virt/virtio_console.c`).  When the
+device offers the feature bit 0, its configuration holds columns and rows, and a configuration
+interrupt says that they changed.  The driver then calls `tty_set_winsize` for the four terminals of
+the screen.  That function may run in an interrupt, so it only stores the two numbers and sends the
+signal.  The memory in which the kernel remembers each terminal's screen (`uts/os/io/vt.c`, up to
+132 columns and 60 rows) is fitted later, by `tty_fit`, when the terminal is written to or drawn again.
+
+A new size sends `SIGWINCH` (28) to the foreground process group of the tty, or to its last reader
+when no group was set, as Ctrl-C does.  Its default is to do nothing.  A thread that sleeps in `read`
+on a stream is woken by a signal only when it has a handler for it, or when the signal ends it
+(`signal_interrupts` in `uts/os/proc/signal.c`); `read` returns -1 then.  So a program that does not
+care about the window is not disturbed.  `vi` and `kc` have a handler while they run, and draw again.
+
+A program that takes the whole screen says so with `ESC [ ? 1049 h`, and gives it back with
+`ESC [ ? 1049 l`, as for an xterm.  `vi` and `kc` do.  The kernel's copy of the screen keeps this
+flag and sends it first when it draws a terminal again.  The app needs it: rows of such a screen are
+not text to keep in the history, or to lay out again for another width.
 
 ### Trap-exit IRQ masking (a sharp edge worth knowing)
 

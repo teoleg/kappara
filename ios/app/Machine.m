@@ -195,13 +195,16 @@ static BOOL ask(struct status *s, const char *file, int (*parse)(struct status *
 	});
 }
 
-- (BOOL)modelReads:(double *)reads writes:(double *)writes
+- (struct model_now)model
 {
 	const struct model_speed m = model_speed();
-	*reads  = m.read;
-	*writes = m.write;
-	return m.working != 0;
+	return (struct model_now){
+		.does = m.does == NOW_READS ? ModelReads : m.does == NOW_WRITES ? ModelWrites : ModelIdle,
+		.tokens = m.tokens, .reads = m.read, .writes = m.write,
+	};
 }
+
+- (void)windowIs:(int)cols by:(int)rows { window_size((unsigned)cols, (unsigned)rows); }
 
 - (void)show
 {

@@ -30,7 +30,8 @@ real chip.
 - **AI device.**  kappara sees a device on the bus, like an accelerator card.  A program says
   "read these tokens" and "how likely is each next token", and the card answers.  Choosing the
   words, the manual, and the check of every sentence stay in `tellme`.
-- **Screen.**  A terminal, and a row of keys: Esc, Ctrl, Tab, arrows, `|`, `/`.
+- **Screen.**  On top a line that says what the model does.  Then the terminal.  Under it two rows of
+  keys: `/proc`, `/dev`, Dashboard and the size of the letters, and Esc, Ctrl, Tab, arrows, `|`, `/`.
 - **Dashboard.**  A screen beside the terminal: the model and its speed, load, memory, threads, space
   in `/home`, network, and buttons to restart, switch off and fetch the model.  kappara's numbers come
   from `/proc`.
@@ -71,10 +72,16 @@ A comparison and the branch after it are one record.  `emu.h` and `cpu.c` explai
 
 - **Its CPU** is a Cortex-A72 with SDOT, without SVE, AES, SHA and half-precision arithmetic.
 - **One to four CPUs**, each a thread of the host.  They sleep when kappara has nothing to do.
+  On an iPhone these threads and the model's are started in the class `QOS_CLASS_USER_INITIATED`
+  (`start_thread()` in `boot.c`): somebody waits for their work.  An app cannot choose cores, and this
+  is how it asks iOS for the fast ones.
 - **Devices** at the addresses of QEMU's `virt`: interrupt controller, timer, serial port, disk,
   network card.
 - **A line to ask kappara how it is**, a virtio console: `monitor_ask()` gets a file of `/proc` over it
   (`ARCHITECTURE.md`, "The monitor").  Ctrl-A s shows what comes.
+- **The size of the window** goes to kappara over the same device, as a virtio console does it: columns
+  and rows in its configuration, and an interrupt when they change (`window_size()`).  On a PC the
+  emulator asks its own terminal, also when that gets another size (`SIGWINCH`).
 - **Off and on.**  `machine_free()` after `machine_run()` leaves nothing, so the app can start kappara again.
   The model stays in memory.  Ctrl-A r does that on a PC.
 - **Unknown instructions** are undefined, as on a real CPU; `-v` prints them.  The FP rounding mode
@@ -216,17 +223,27 @@ before.
 
 - **`vt.c`** is the terminal, in plain C: it turns bytes into a screen of characters with 1000 lines
   of history.  `make check-vt` tests it on a PC.
-- **`TerminalView.m`** draws that screen and takes the keys.  60 columns fit on a phone held upright, as in
-  UTM; two fingers change the size.  A long press selects a word, or more when the finger moves, and
-  shows the menu with Copy, Paste and Select All.
-- **`Machine.m`** starts the emulator with 4 CPUs and 256 MB, and connects its serial port.
-- **`KeyRow.m`** is the row of keys above the keyboard: Esc, Ctrl, Tab, arrows, `|`, `/`, and one that hides
-  the keyboard.  Ctrl holds for the next letter.
+- **`TerminalView.m`** draws that screen and takes the keys.  46 letters fit across a phone held upright,
+  each about 14 points high; until version 0.13 it was 60 letters of 11 points.  Somebody who set
+  bigger text for all apps in iOS gets up to 1.3 times that.  The keys `A-` and `A+` and two fingers
+  change the size, between 5 and 24 points, and the app keeps it for the next start (`text_size()` in
+  `Charts.m`).  The texts of the dashboard and of the line on top follow, but less far (`text_scale()`).
+  When another number of letters fits, `vt.c` lays the lines out again: a long line that was broken
+  becomes one line again, and what was at the top of the screen stays there.  The view then tells
+  kappara the columns and rows (`resized`), 0.15 seconds after the last change.  A long press selects
+  a word, or more when the finger moves, and shows the menu with Copy, Paste and Select All.
+- **`Machine.m`** starts the emulator with 4 CPUs and 256 MB, connects its serial port, and passes on
+  the size of the window.
+- **`KeyRow.m`** is the keys under the terminal, in two rows, or side by side when the phone is held
+  sideways.  Above: `/proc` and `/dev`, Dashboard, and `A-` and `A+` for the size of the letters.
+  Below: Esc, Ctrl, Tab, arrows, `|`, `/`, and one that hides the keyboard and shows it again.  Ctrl
+  holds for the next letter.  The keys stay when the keyboard is hidden, so the screen is for reading
+  then, and the arrows still work.
 - **`ModelDownload.m`** fetches the model, after a tap on the button that is shown while there is none.
   iOS does the download, over Wi-Fi only, also when the app is not on the screen; if it refuses that,
   the app does it while it is open.  The file is
   kept only when its SHA-256 is right.
-- **`Dashboard.m`** is the screen behind the button above the terminal: the model and how many tokens
+- **`Dashboard.m`** is the screen behind the key Dashboard, and behind the line on top: the model and how many tokens
   a second it read and wrote last, the load of each core with a line for the last minute, memory,
   `/home`, the network with its traffic of now and in total, the switch that lets other computers in, the services that wait for
   callers and who is connected, the threads that `ps` shows, the kernel's objects (slab), and buttons
@@ -241,9 +258,16 @@ before.
   with four threads, then 1.2, then all, and all again after a pause of 10 seconds, and counts the rounds.  The
   file has no name any more once it is open, so it is gone with the app at the latest.  `make check-memtest`
   tests it on a PC.  There 1.5 GB gave 29 rounds a second with enough memory, and 1.4 when only 1.3 GB were allowed.
-- **`main.m`** is the rest, also the buttons `/proc` and `/dev` above the terminal.  They type `cd` to that
-  folder and `ll`.  They do so only at the shell's prompt (`vt_prompt`), not into `vi`; the phone
-  buzzes then.
+- **`main.m`** is the rest: it puts the parts on the screen and does what the keys ask for.  `/proc`
+  and `/dev` type `cd` to that folder and `ll`.  They do so only at the shell's prompt (`vt_prompt`),
+  not into `vi`; the phone buzzes then.
+  The line above the terminal says what the model does, and is looked at twice a second: `Model reads`
+  or `Model writes` with the tokens of this piece of work and their speed, `Model ready` with the
+  speeds of the last answer, `No language model`, or `kappara is off`.  A token is a short word or a
+  part of one.  The emulator counts them (`model_speed()` in `ios/emu/model.c`).
+- **`PrivacyInfo.xcprivacy`** is for Apple: which functions of iOS the app uses that could tell one
+  phone from another, and why.  There are three: the app's own settings, the time since the phone
+  started, for the speeds, and the dates of its own files.  The app collects nothing.
 
 The app's folder, which the Files app shows, has `home.img`, the disk with `/home`, made at the
 first start, and `smollm2.model`.  kappara sees a new model after a restart, for which the app then has
@@ -253,7 +277,9 @@ The model is a file of its own in the release `phone`.  GitHub takes it out of t
 `models/smollm2/sha256` changes (jobs `model` and `publish-model`).  The app has the same number in it.
 
 `tools/test-app.sh OUT` builds the app on a Mac, starts it in the simulated iPhone, lets it fetch the
-model, types commands, and leaves pictures in `OUT`.  It also builds the app for a real iPhone, unsigned.  GitHub
+model, types commands, and leaves pictures in `OUT`.  It asks kappara with `stty` how many letters fit
+in a row: 46, fewer after `A+`, the same after a new start of the app, and 46 again after `A-`.
+It also builds the app for a real iPhone, unsigned.  GitHub
 runs it for each push on an Intel Mac (job `app-on-mac`) and keeps the pictures for 14 days.
 
 `.github/workflows/apple-chip.yml` does the same with Xcode 27 on a Mac with an Apple chip, and runs

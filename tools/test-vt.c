@@ -29,12 +29,14 @@ static const char *line(int n)
 	return s;
 }
 
+static void more(const char *in) { vt_write(t, (const uint8_t *)in, strlen(in)); }
+
 static void see(const char *what, const char *in, int row, const char *want, int x, int y)
 {
 	free(t);
 	t = vt_new(10, 4);
 	t->reply = reply;
-	vt_write(t, (const uint8_t *)in, strlen(in));
+	more(in);
 	if (!strcmp(line(row), want) && t->x == x && t->y == y) return;
 	printf("test-vt: %s: line %d is '%s' and not '%s', the cursor is at %d,%d and not %d,%d\n",
 	       what, row, line(row), want, t->x, t->y, x, y);
@@ -124,13 +126,37 @@ int main(int argc, char **argv)
 	}
 
 	see("turn the phone", "0123456789\r\nb\r\nc\r\nd", 0, "0123456789", 1, 3);
+	t->mark = 1;
 	vt_resize(t, 5, 2);
-	check("the cursor's line stays", !strcmp(line(1), "d") && t->y == 1 && t->history == 2);
-	check("the rest is above", !strcmp(line(-2), "01234"));
+	check("the cursor's line stays", !strcmp(line(1), "d") && t->x == 1 && t->y == 1 && t->history == 3);
+	check("the rest is above, all of it", !strcmp(line(-3), "01234") && !strcmp(line(-2), "56789"));
+	check("the line somebody looked at", !strcmp(line(t->mark), "b"));
+	text = vt_text(t, -3, 0, 1, 4);
+	check("still one line", !strcmp(text, "0123456789\nb\nc\nd"));
+	free(text);
 	vt_resize(t, 10, 4);
-	check("and wide again", !strcmp(line(-2), "0123456789") && !strcmp(line(2), ""));
-	vt_write(t, (const uint8_t *)"\033[H", 3);
-	for (int i = 0; i < 3000; i++) vt_write(t, (const uint8_t *)"line\r\n", 6);
+	check("and wide again", !strcmp(line(-2), "0123456789") && !strcmp(line(1), "d") && !strcmp(line(2), ""));
+	see("a long command", "kappara:/# 012345678", 1, " 012345678", 9, 1);
+	check("the row is full", t->wrap);
+	vt_resize(t, 7, 6);
+	check("in narrow rows", !strcmp(line(1), ":/# 012") && !strcmp(line(2), "345678") && t->x == 6 && t->y == 2 && !t->wrap);
+	vt_resize(t, 4, 6);
+	check("which are full", !strcmp(line(4), "5678") && t->x == 0 && t->y == 5 && !t->wrap);
+	vt_resize(t, 30, 6);
+	check("in one", !strcmp(line(0), "kappara:/# 012345678") && t->x == 20 && !t->y && vt_prompt(t) == 9);
+	see("a rule", "\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\r\nab", 1, "ab", 2, 1);
+	vt_resize(t, 3, 4);
+	check("is only cut", !strcmp(line(0), "\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80") && !strcmp(line(1), "ab"));
+	see("vi", "a\r\n\033[?1049h\033[2J\033[H0123456789\r\n~\r\n~\r\nbar\n", 2, "bar", 3, 3);
+	check("leaves nothing above", !t->history);
+	vt_resize(t, 5, 4);
+	check("and draws again itself", !strcmp(line(0), "~") && !t->history);
+	more("\033[?1049l\033[Ha\r\nb\r\nc\r\nd\r\ne");
+	check("and then lines are kept again", t->history == 1);
+
+	see("before many lines", "x", 0, "x", 1, 0);
+	more("\033[H");
+	for (int i = 0; i < 3000; i++) more("line\r\n");
 	check("the history has an end", t->history == VT_HISTORY && !strcmp(line(-VT_HISTORY), "line"));
 
 	/* Anything at all: with -fsanitize=address,undefined this finds writes outside. */

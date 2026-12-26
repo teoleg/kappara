@@ -13,6 +13,18 @@
 #include "net.h"
 
 /* A file, only to read; NULL if that does not work. */
+int start_thread(pthread_t *t, void *(*does)(void *), void *with)
+{
+	pthread_attr_t a;
+	pthread_attr_init(&a);
+#ifdef __APPLE__
+	pthread_attr_set_qos_class_np(&a, QOS_CLASS_USER_INITIATED, 0);
+#endif
+	const int error = pthread_create(t, &a, does, with);
+	pthread_attr_destroy(&a);
+	return error;
+}
+
 void *emu_map_file(const char *path, size_t *size)
 {
 	struct stat st;

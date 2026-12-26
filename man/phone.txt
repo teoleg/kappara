@@ -12,10 +12,19 @@ or mobile network, with ping, host and tcpconnect. Another computer in the same
 Wi-Fi can connect to kappara when the switch "Let other computers in" is on, in the
 dashboard of the app. In UTM that does not work.
 
-The button Dashboard above the terminal shows the load, the memory, the network,
-the services, the threads and the speed of the model, and can restart kappara.
+The line above the terminal says what the language model does: ready, reads or writes,
+with its speed in tokens a second. A token is a short word or a part of one.
+
+Under the terminal are two rows of keys. The keys A- and A+ make the letters smaller or
+bigger, and the app keeps that size. Two fingers on the screen do the same. kappara
+learns how many letters fit, and the command stty prints it.
+
+The key Dashboard shows the load, the memory, the network, the services, the threads
+and the speed of the model, and can restart kappara. A tap on the line above the
+terminal opens it too.
 
 The card "Room for a bigger model" in the dashboard of the app tests in about a minute
 whether a language model of 1.5 GB would fit into the memory of the phone.
 
-The buttons /proc and /dev go to these folders and list them.
+The keys /proc and /dev go to these folders and list them. The key with the keyboard
+on it hides the keyboard of the phone, for more room to read, and shows it again.

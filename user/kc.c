@@ -8,13 +8,18 @@
  * cmd_kc(), which paints the panels, runs an input loop, and
  * returns to the prompt on F10/Esc/q.
  *
- * Layout (80x24, hardcoded -- NC was 80x25 / 80x24 forever)
- * --------------------------------------------------------
- *   Row 1            Header bar.
- *   Rows 2..21       Panel rows (20 entries each).
- *   Row 22           Horizontal separator.
- *   Row 23           Info bar: selected entry's full path + size.
- *   Row 24           Function-key footer (F1..F10).
+ * Layout
+ * ------
+ *   Row 1            Top border with the path: ╔═══ /home ═══╦═══ Info ═══╗
+ *   Row 2...         The listing on the left; about the selected entry on the
+ *                    right (properties of a folder, start of a file).
+ *   Last row but 2   Bottom border ╚═══╩═══╝
+ *   Last row but 1   Status: the selected entry's full path and size.
+ *   Last row         What the function keys do.
+ *
+ * It fills the window (24 rows of 80 letters when nobody knows its size) and
+ * draws again when that changes.  A window with less than 80 columns, such as
+ * a phone, has the listing only.
  *
  * Colors -- classic Norton Commander palette
  * ------------------------------------------
@@ -28,12 +33,10 @@
  *
  * Function keys
  * -------------
- *   F1 Help    F2 Menu*   F3 View    F4 Edit    F5 Copy
- *   F6 RenMov  F7 Mkdir   F8 Delete  F9 Menu*   F10 Quit
+ *   F1 Help    F3 View    F4 Edit    F5 Copy    F6 Move
+ *   F7 Mkdir   F8 Delete  F10 Quit
  *
- *   * Stubs (no pull-down menu system yet).
- *
- *   Number keys 1..0 also fire F1..F10 (NC keymap).
+ *   The number keys do the same (NC keymap).
  *   q / Esc also quit.
  *   Tab switches active panel.
  *   Enter descends into a directory or views a regular file.
@@ -48,46 +51,35 @@
  * No malloc.  All buffers are file-scope or stack.
  */
 
-#define KC_W           80
-#define KC_H           24
+static struct {
+	int w, h;		/* the window */
+	int left_w, right_w;	/* the two parts between the borders; right_w 0: not there */
+} kc;
 
-/*
- * Layout, top-to-bottom:
- *   Row 1            Top border ╔═══<lpath>═══╦═══ Info ═══╗
- *   Rows 2..21       Panel rows (20 entries each); left = listing,
- *                    right = info pane (folder props or file preview).
- *                    Each row is bordered: ║ ... ║ ... ║.
- *   Row 22           Bottom border ╚═══╩═══╝
- *   Row 23           Status: selected entry's full path + size.
- *   Row 24           Function-key footer (F1..F10).
- *
- * Columns:
- *   Col 1            Left border ║
- *   Cols 2..39       Left panel content (38 cells)
- *   Col 40           Middle separator ║
- *   Cols 41..79      Right panel (info) content (39 cells)
- *   Col 80           Right border ║
- */
 #define KC_TOP_ROW     1
 #define KC_LIST_TOP    2
-#define KC_LIST_BOT    21
-#define KC_LIST_ROWS   (KC_LIST_BOT - KC_LIST_TOP + 1)   /* 20 */
-#define KC_BOT_ROW     22
-#define KC_INFO_ROW    23
-#define KC_FN_ROW      24
+#define KC_LIST_ROWS   (kc.h - 4)
+#define KC_BOT_ROW     (kc.h - 2)
+#define KC_INFO_ROW    (kc.h - 1)
+#define KC_FN_ROW      (kc.h)
 
 #define KC_BORDER_L_COL    1
 #define KC_LEFT_COL        2
-#define KC_BORDER_M_COL    40
-#define KC_RIGHT_COL       41
-#define KC_BORDER_R_COL    80
-#define KC_LEFT_W          38
-#define KC_RIGHT_W         39
+#define KC_BORDER_M_COL    (KC_LEFT_COL + kc.left_w)
+#define KC_RIGHT_COL       (KC_BORDER_M_COL + 1)
+#define KC_BORDER_R_COL    (kc.w)
 
-/* Compatibility aliases for the old left-side-only render-cell path.
- * kc_render_cell still draws a 38-cell row starting at base_col. */
-#define KC_MID_COL         KC_RIGHT_COL
-#define KC_PANEL_W         KC_LEFT_W
+#define KC_WIDEST      160
+
+static void kc_layout(void)
+{
+	struct winsize w = window();
+	kc.h = w.ws_row > 6 ? w.ws_row : 24;
+	kc.w = w.ws_col > 20 ? w.ws_col : 80;
+	if (kc.w > KC_WIDEST) kc.w = KC_WIDEST;
+	kc.left_w  = kc.w < 80 ? kc.w - 2 : 38;
+	kc.right_w = kc.w < 80 ? 0 : kc.w - 3 - kc.left_w;
+}
 
 /* Double-line box drawing -- CP437 lineage, UTF-8 encoded.  Each
  * glyph is 3 bytes in the output stream but occupies 1 terminal
@@ -123,6 +115,7 @@ struct kc_panel {
  * to keep all symbols static. */
 static void kc_op_view(void);
 static void kc_render_all(void);
+static void kc_clamp_cursor(struct kc_panel *p);
 
 static struct kc_panel kc_panels[2];
 static int             kc_active;	/* 0 = left, 1 = right */
@@ -221,7 +214,6 @@ static void kc_attr_footer(void)   { cwrite("\033[0;30;46m"); }
 static void kc_attr_fkey_num(void) { cwrite("\033[1;37;40m"); }   /* white-on-black: the F-key number */
 static void kc_attr_status(void)   { cwrite("\033[0;30;46m"); }
 
-static void kc_clear_screen(void)  { cwrite("\033[2J\033[H"); }
 static void kc_hide_cursor(void)   { cwrite("\033[?25l"); }
 static void kc_show_cursor(void)   { cwrite("\033[?25h"); }
 
@@ -251,6 +243,13 @@ static void kc_copy_str(char *dst, const char *src, size_t cap)
 static void kc_pad_spaces(int n)
 {
 	for (int i = 0; i < n; i++) cputc(' ');
+}
+
+/* Write `s`, but no more than `room` letters of it.  Returns what is left of the room. */
+static int kc_put(const char *s, int room)
+{
+	for (; *s && room > 0; s++, room--) cputc(*s);
+	return room;
 }
 
 /* Render an integer right-aligned into a fixed-width field. */
@@ -363,12 +362,8 @@ static void kc_panel_load(struct kc_panel *p)
 /* ---- rendering --------------------------------------------------------- */
 
 /*
- * Render one left-panel cell.  Layout within KC_LEFT_W = 38 columns:
- *
- *   col 0       leading space
- *   col 1..26   name (truncated, padded -- 26 cells)
- *   col 27..37  size (right-aligned 11 chars: 1 leading sep space +
- *               10-char value) -- "DIR" / "CHAR" / decimal bytes
+ * Render one left-panel cell: a space, the name (truncated or padded),
+ * and in the last 11 columns the size -- "DIR" / "4,64" / decimal bytes.
  *
  * Right panel is the info pane; nothing else calls this with
  * panel_idx==1 since kc_render_panel(1) was replaced by
@@ -395,18 +390,11 @@ static void kc_render_cell(int panel_idx, int row, int row_in_panel)
 	cputc(' ');
 
 	if (!e) {
-		kc_pad_spaces(KC_LEFT_W - 1);
+		kc_pad_spaces(kc.left_w - 1);
 		return;
 	}
 
-	/* name: 26 cells */
-	int name_cells = 26;
-	int written = 0;
-	for (int i = 0; e->name[i] && written < name_cells; i++) {
-		cputc(e->name[i]);
-		written++;
-	}
-	kc_pad_spaces(name_cells - written);
+	kc_pad_spaces(kc_put(e->name, kc.left_w - 12));
 
 	/* size column: 11 cells right-aligned (1 sep space + 10 value) */
 	if (e->type == 'd') {
@@ -468,7 +456,7 @@ static void kc_info_print_line(int row, const char *s)
 	kc_move(row, KC_RIGHT_COL);
 	cputc(' ');
 	int written = 1;
-	for (int i = 0; s[i] && written < KC_RIGHT_W - 1; i++) {
+	for (int i = 0; s[i] && written < kc.right_w - 1; i++) {
 		char c = s[i];
 		/* Treat <0x20 (except space wouldn't be here anyway) and
 		 * 0x7F as ?.  >=0x80 is allowed so UTF-8 paths come
@@ -477,14 +465,14 @@ static void kc_info_print_line(int row, const char *s)
 		cputc(c);
 		written++;
 	}
-	kc_pad_spaces(KC_RIGHT_W - written);
+	kc_pad_spaces(kc.right_w - written);
 }
 
 static void kc_info_blank(int row)
 {
 	kc_attr_normal();
 	kc_move(row, KC_RIGHT_COL);
-	kc_pad_spaces(KC_RIGHT_W);
+	kc_pad_spaces(kc.right_w);
 }
 
 /* Compose a "Name: <name>" / "Path: <path>" / "Size: <n> bytes" line
@@ -549,7 +537,7 @@ static int kc_info_emit_ch(int off, char c)
 	return off;
 }
 
-/* Hex dump rows, classic xxd shape but compacted to fit the 38-cell
+/* Hex dump rows, classic xxd shape but compacted to fit a 38-cell
  * panel width (kc_info_print_line takes 1 leading space, so we have
  * 37 char-cells of content).
  *
@@ -591,6 +579,7 @@ static int kc_info_emit_hex_dump(int off, const unsigned char *data, int len)
 
 static void kc_render_info(void)
 {
+	if (!kc.right_w) return;
 	/* Compose the info text in kc_info_buf, line-separated by '\n'.
 	 * Then walk lines through kc_info_print_line so each one gets
 	 * clipped at the right edge and the row gets padded to the
@@ -701,10 +690,9 @@ static void kc_render_info(void)
 	int i = 0;
 	while (row < KC_LIST_TOP + KC_LIST_ROWS && i < off) {
 		/* Extract one line into a small temporary buffer. */
-		char tmp[KC_RIGHT_W + 1];
+		char tmp[KC_WIDEST];
 		int  tlen = 0;
-		while (i < off && kc_info_buf[i] != '\n'
-		       && tlen < (int)sizeof(tmp) - 1) {
+		while (i < off && kc_info_buf[i] != '\n' && tlen < kc.right_w) {
 			tmp[tlen++] = kc_info_buf[i++];
 		}
 		tmp[tlen] = '\0';
@@ -736,10 +724,10 @@ static void kc_render_frame_top(void)
 	kc_move(KC_TOP_ROW, KC_BORDER_L_COL);
 	cwrite(KC_BOX_TL);
 
-	/* --- left section: KC_LEFT_W cells (= 38) --- */
+	/* --- left section --- */
 	const char *lpath = kc_panels[0].path;
 	int llen = (int)ustrlen(lpath);
-	int lslot = KC_LEFT_W - 2;	/* horizontal pad on each side >=1 */
+	int lslot = kc.left_w - 2;	/* horizontal pad on each side >=1 */
 	int ldisp;
 	const char *lshow = lpath;
 	int truncated = 0;
@@ -751,8 +739,8 @@ static void kc_render_frame_top(void)
 	} else {
 		ldisp = llen + 2;
 	}
-	int lfill_left  = (KC_LEFT_W - ldisp) / 2;
-	int lfill_right = KC_LEFT_W - ldisp - lfill_left;
+	int lfill_left  = (kc.left_w - ldisp) / 2;
+	int lfill_right = kc.left_w - ldisp - lfill_left;
 	kc_render_h_run(lfill_left);
 	cputc(' ');
 	if (truncated) cwrite("...");
@@ -760,18 +748,17 @@ static void kc_render_frame_top(void)
 	cputc(' ');
 	kc_render_h_run(lfill_right);
 
-	/* --- middle T --- */
-	cwrite(KC_BOX_TD);
-
-	/* --- right section: KC_RIGHT_W cells (= 39), title "Info" --- */
-	const char *rtitle = " Info ";
-	int rlen = 6;
-	int rfill_left  = (KC_RIGHT_W - rlen) / 2;
-	int rfill_right = KC_RIGHT_W - rlen - rfill_left;
-	kc_render_h_run(rfill_left);
-	cwrite(rtitle);
-	kc_render_h_run(rfill_right);
-
+	/* --- middle T, and the right section with the title "Info" --- */
+	if (kc.right_w) {
+		const char *rtitle = " Info ";
+		int rlen = 6;
+		int rfill_left  = (kc.right_w - rlen) / 2;
+		int rfill_right = kc.right_w - rlen - rfill_left;
+		cwrite(KC_BOX_TD);
+		kc_render_h_run(rfill_left);
+		cwrite(rtitle);
+		kc_render_h_run(rfill_right);
+	}
 	cwrite(KC_BOX_TR);
 }
 
@@ -780,9 +767,11 @@ static void kc_render_frame_bottom(void)
 	kc_attr_normal();
 	kc_move(KC_BOT_ROW, KC_BORDER_L_COL);
 	cwrite(KC_BOX_BL);
-	kc_render_h_run(KC_LEFT_W);
-	cwrite(KC_BOX_BU);
-	kc_render_h_run(KC_RIGHT_W);
+	kc_render_h_run(kc.left_w);
+	if (kc.right_w) {
+		cwrite(KC_BOX_BU);
+		kc_render_h_run(kc.right_w);
+	}
 	cwrite(KC_BOX_BR);
 }
 
@@ -792,87 +781,92 @@ static void kc_render_frame_bottom(void)
 static void kc_render_frame_sides(void)
 {
 	kc_attr_normal();
-	for (int r = KC_LIST_TOP; r <= KC_LIST_BOT; r++) {
+	for (int r = KC_LIST_TOP; r < KC_BOT_ROW; r++) {
 		kc_move(r, KC_BORDER_L_COL); cwrite(KC_BOX_V);
-		kc_move(r, KC_BORDER_M_COL); cwrite(KC_BOX_V);
+		if (kc.right_w) { kc_move(r, KC_BORDER_M_COL); cwrite(KC_BOX_V); }
 		kc_move(r, KC_BORDER_R_COL); cwrite(KC_BOX_V);
 	}
 }
 
-static void kc_render_status(void)
+/* Empty the status row; what is written next is for it. */
+static void kc_status_row(void)
 {
 	kc_attr_status();
 	kc_move(KC_INFO_ROW, 1);
-	for (int i = 0; i < KC_W; i++) cputc(' ');
+	kc_pad_spaces(kc.w);
+	kc_move(KC_INFO_ROW, 2);
+}
 
+static void kc_render_status(void)
+{
+	kc_status_row();
 	struct kc_panel *p = &kc_panels[kc_active];
 	if (p->cur >= p->n) return;
 	struct kc_ent *e = &p->ents[p->cur];
 
-	kc_move(KC_INFO_ROW, 2);
-	cwrite(" ");
-	cwrite(p->path);
-	if (!(p->path[0] == '/' && p->path[1] == '\0')) cwrite("/");
-	cwrite(e->name);
-	cwrite("    ");
+	int room = kc.w - 2;
+	room = kc_put(p->path, room);
+	if (p->path[1]) room = kc_put("/", room);
+	room = kc_put(e->name, room);
 	if (e->type == 'd') {
-		cwrite("(directory)");
+		kc_put("  (directory)", room);
 	} else if (e->type == 'c') {
-		cwrite("(char device)");
+		kc_put("  (char device)", room);
 	} else if (e->type == 'b') {
-		cwrite("(block device)");
+		kc_put("  (block device)", room);
 	} else {
-		kc_print_size(e->size, 0);
-		cwrite(" bytes");
+		char size[24];
+		udec(size, e->size);
+		kc_put(" bytes", kc_put(size, kc_put("  ", room)));
 	}
 }
 
 /*
- * Footer.  Classic NC: each cell shows "N<Label>" in alternating
- * black-on-white (number) and white-on-cyan (label) chunks.  Two
- * chars per number + 5-6 per label, 10 cells, fits ~80 cols.
+ * Footer.  Classic NC: each cell shows "N<Label>", the number in white on black and the label
+ * in black on cyan.  45 columns, as many as a phone has.  In a smaller window the last ones
+ * are missing, but never the one that says how to leave.
  */
-struct kc_fkey { const char *num; const char *lbl; };
-static const struct kc_fkey kc_fkeys[10] = {
-	{ "1", "Help"  }, { "2", "Menu"  }, { "3", "View"  }, { "4", "Edit"  },
-	{ "5", "Copy"  }, { "6", "RenMv" }, { "7", "Mkdir" }, { "8", "Delet" },
-	/*
-	 * Last cell advertises `q` rather than `10` because terminal
-	 * emulators and QEMU's GTK display routinely steal F10 for
-	 * their own menu shortcut.  F10 still works on terminals that
-	 * pass it through; q / Esc / Ctrl-X are the always-available
-	 * alternatives, and they're all wired up in kc_handle_key.
-	 */
-	{ "9", "PullDn"}, { "q", "Quit"  },
-};
+static void kc_footer_key(const char *key)
+{
+	kc_attr_fkey_num();
+	cputc(key[0]);
+	kc_attr_footer();
+	cwrite(key + 1);
+}
 
 static void kc_render_footer(void)
 {
+	static const char *const keys[] = {
+		"1Help", "3View", "4Edit", "5Copy", "6Move", "7Dir", "8Del",
+	};
+	int room = kc.w - 5;		/* without the last one */
 	kc_move(KC_FN_ROW, 1);
-	for (int i = 0; i < 10; i++) {
-		kc_attr_fkey_num();
-		cwrite(kc_fkeys[i].num);
-		kc_attr_footer();
-		cwrite(kc_fkeys[i].lbl);
-		/* one trailing space between cells (and at line end) */
+	for (int i = 0; i < 7; i++) {
+		int cells = (int)ustrlen(keys[i]) + 1;
+		if (cells > room) break;
+		kc_footer_key(keys[i]);
 		cputc(' ');
+		room -= cells;
 	}
-	/* fill to col 80 */
-	kc_attr_footer();
-	/* we don't know exact width consumed; just pad enough */
-	kc_pad_spaces(4);
+	/* `q` and not `0` for F10: terminal emulators and QEMU's window
+	 * take F10 for a menu of their own. */
+	kc_footer_key("qQuit");
+	kc_pad_spaces(room);
 	kc_attr_reset();
 }
 
 static void kc_render_all(void)
 {
+	kc_layout();
+	kc_clamp_cursor(&kc_panels[0]);
+	kc_clamp_cursor(&kc_panels[1]);
 	kc_hide_cursor();
 	/* Paint a full blue background first so any uncovered cells inherit. */
 	kc_attr_normal();
-	kc_clear_screen();
-	for (int r = 1; r <= KC_H; r++) {
+	vt_whole_screen();
+	for (int r = 1; r <= kc.h; r++) {
 		kc_move(r, 1);
-		for (int c = 0; c < KC_W; c++) cputc(' ');
+		for (int c = 0; c < kc.w; c++) cputc(' ');
 	}
 
 	kc_render_frame_top();
@@ -1002,6 +996,14 @@ static int kc_read_key(void)
 	return 0x1B;
 }
 
+/* For a question: turning the phone also ends a read(), and is no answer. */
+static int kc_wait_key(void)
+{
+	int k;
+	do k = kc_read_key(); while (k == KC_KEY_NONE);
+	return k;
+}
+
 /* ---- dialog ------------------------------------------------------------ */
 
 /*
@@ -1011,18 +1013,15 @@ static int kc_read_key(void)
 static int kc_prompt(const char *label, char *out, size_t cap)
 {
 	kc_show_cursor();
-	kc_attr_status();
-	kc_move(KC_INFO_ROW, 1);
-	for (int i = 0; i < KC_W; i++) cputc(' ');
-	kc_move(KC_INFO_ROW, 2);
-	cwrite(label);
+	kc_status_row();
+	kc_put(label, kc.w - 16);	/* leaves room for the answer */
 	cwrite(": ");
 
 	size_t i = 0;
 	out[0] = '\0';
 	for (;;) {
 		kc_flush();
-		int k = kc_read_key();
+		int k = kc_wait_key();
 		if (k == '\r' || k == '\n') { out[i] = '\0'; kc_hide_cursor(); kc_flush(); return 1; }
 		if (k == 0x1B)              { out[0] = '\0'; kc_hide_cursor(); kc_flush(); return 0; }
 		if (k == 0x7F || k == 0x08) {
@@ -1041,15 +1040,12 @@ static int kc_prompt(const char *label, char *out, size_t cap)
  */
 static int kc_confirm(const char *msg)
 {
-	kc_attr_status();
-	kc_move(KC_INFO_ROW, 1);
-	for (int i = 0; i < KC_W; i++) cputc(' ');
-	kc_move(KC_INFO_ROW, 2);
-	cwrite(msg);
-	cwrite("  [Y/n]: ");
+	kc_status_row();
+	kc_put(msg, kc.w - 10);
+	cwrite(" [Y/n] ");
 	kc_show_cursor();
 	kc_flush();
-	int k = kc_read_key();
+	int k = kc_wait_key();
 	kc_hide_cursor();
 	kc_flush();
 	if (k == 'n' || k == 'N' || k == 0x1B) return 0;
@@ -1058,14 +1054,10 @@ static int kc_confirm(const char *msg)
 
 static void kc_flash_msg(const char *msg)
 {
-	kc_attr_status();
-	kc_move(KC_INFO_ROW, 1);
-	for (int i = 0; i < KC_W; i++) cputc(' ');
-	kc_move(KC_INFO_ROW, 2);
-	cwrite(msg);
-	cwrite("   -- press any key --");
+	kc_status_row();
+	kc_put("  -- press any key --", kc_put(msg, kc.w - 2));
 	kc_flush();
-	(void)kc_read_key();
+	(void)kc_wait_key();
 }
 
 /* ---- file operations --------------------------------------------------- */
@@ -1112,36 +1104,15 @@ static void kc_op_view(void)
 	char path[128];
 	kc_make_path(p, e->name, path, sizeof(path));
 
-	long fd = sys_open(path, 0);
-	if (fd < 0) { kc_flash_msg("kc: open failed"); return; }
-
 	kc_attr_reset();
-	kc_clear_screen();
+	vt_end_screen();
 	kc_show_cursor();
-
-	cwrite("--- "); cwrite(path); cwrite(" ---\r\n");
-
-	char buf[256];
-	long n;
-	int lines = 0;
-	while ((n = sys_read((int)fd, buf, sizeof(buf))) > 0) {
-		for (long i = 0; i < n; i++) {
-			char c = buf[i];
-			if (c == '\n') { cputc('\r'); cputc('\n'); lines++; }
-			else           { cputc(c); }
-		}
-		if (lines >= 22) {
-			cwrite("\r\n--- more --- ");
-			kc_flush();
-			int k = kc_read_key();
-			if (k == 'q' || k == 0x1B) break;
-			lines = 0;
-		}
-	}
-	sys_close((int)fd);
+	kc_flush();
+	char *argv_more[] = { "more", path, 0 };
+	(void)run_program("/usr/bin/more", argv_more);
 	cwrite("\r\n--- end --- press any key");
 	kc_flush();
-	(void)kc_read_key();
+	(void)kc_wait_key();
 	kc_render_all();
 }
 
@@ -1380,29 +1351,24 @@ static void kc_op_edit(void)
 static void kc_op_help(void)
 {
 	kc_attr_reset();
-	kc_clear_screen();
+	vt_whole_screen();
 	kc_show_cursor();
-	cwrite("\r\nkc -- kappara commander\r\n");
-	cwrite("------------------------\r\n\r\n");
-	cwrite("  Arrows         move cursor\r\n");
-	cwrite("  Tab            switch active panel\r\n");
-	cwrite("  Enter          enter directory / view file\r\n");
-	cwrite("  PgUp/PgDn      scroll a page\r\n");
-	cwrite("  Home/End       first / last entry\r\n");
-	cwrite("\r\n");
-	cwrite("  F1     this help                F6   move / rename\r\n");
-	cwrite("  F3     view file                F7   make directory\r\n");
-	cwrite("  F5     copy file to other panel F8   delete\r\n");
-	cwrite("  q / Q / Esc / Ctrl-X / F10      quit\r\n");
-	cwrite("\r\n");
-	cwrite("Note: F10 is often eaten by the terminal or QEMU GTK display;\r\n");
-	cwrite("`q` and `Ctrl-X` are reliable everywhere.\r\n");
-	cwrite("\r\n");
-	cwrite("Number keys 1..0 also fire F1..F10 if your terminal doesn't\r\n");
-	cwrite("send the function-key sequences.\r\n");
+	cwrite("kc - kappara commander\r\n"
+	       "\r\n"
+	       "Arrows     move; also PgUp PgDn Home End\r\n"
+	       "Enter      open a folder, view a file\r\n"
+	       "Tab        the other folder\r\n"
+	       "F1  or 1   this help\r\n"
+	       "F3  or 3   view a file\r\n"
+	       "F4  or 4   edit it with vi\r\n"
+	       "F5  or 5   copy it to the other folder\r\n"
+	       "F6  or 6   move or rename it\r\n"
+	       "F7  or 7   make a folder\r\n"
+	       "F8  or 8   delete\r\n"
+	       "F10 or q   quit; also Esc and Ctrl-X\r\n");
 	cwrite("\r\n-- press any key --");
 	kc_flush();
-	(void)kc_read_key();
+	(void)kc_wait_key();
 	kc_render_all();
 }
 
@@ -1444,18 +1410,12 @@ static void kc_handle_key(int k)
 	case '\n':         kc_op_enter();                  break;
 
 	case KC_KEY_F1: case '1': kc_op_help();   break;
-	case KC_KEY_F2: case '2':
-		kc_flash_msg("kc: F2 menu not yet implemented");
-		break;
 	case KC_KEY_F3: case '3': kc_op_view();   break;
 	case KC_KEY_F4: case '4': kc_op_edit();   break;
 	case KC_KEY_F5: case '5': kc_op_copy();   break;
 	case KC_KEY_F6: case '6': kc_op_move();   break;
 	case KC_KEY_F7: case '7': kc_op_mkdir();  break;
 	case KC_KEY_F8: case '8': kc_op_delete(); break;
-	case KC_KEY_F9: case '9':
-		kc_flash_msg("kc: F9 pull-down menu not yet implemented");
-		break;
 	case KC_KEY_F10: case '0':
 	case 'q': case 'Q':
 	case 0x18:	/* Ctrl-X -- belt-and-braces exit shortcut for
@@ -1481,23 +1441,28 @@ static void cmd_kc(int argc, char *argv[])
 	 * which installs its own SIG_IGN on top of ours; both restore on
 	 * the way out and we end up back at the shell's original
 	 * disposition. */
-	struct sigaction saved_sigint;
-	editor_suspend_sigint(&saved_sigint);
+	struct sigaction saved[2];
+	editor_signals(saved);
 
 	kc_init_panels();
-	kc_render_all();
+	window_new = 1;
 	while (!kc_quit) {
+		if (window_new) {
+			window_new = 0;
+			kc_render_all();
+			continue;
+		}
 		int k = kc_read_key();
 		if (k == KC_KEY_NONE) continue;
 		kc_handle_key(k);
 		kc_repaint_dynamic();
 	}
 	kc_attr_reset();
-	kc_clear_screen();
+	vt_end_screen();
 	kc_show_cursor();
 	kc_flush();
 
-	editor_restore_sigint(&saved_sigint);
+	editor_signals_back(saved);
 }
 
 /*

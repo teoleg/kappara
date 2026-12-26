@@ -208,12 +208,17 @@ void       *emu_map_file(const char *path, size_t *size);
 struct model_req;
 struct model_ans;
 int  model_open(const char *path);	/* maps it once; later calls only forget all texts */
+enum { NOW_IDLE, NOW_READS, NOW_WRITES };
 struct model_speed {
 	double read, write;		/* tokens per second, lately; 0: not known yet */
-	int    working;
+	int    does, tokens;		/* what it does now, and how many tokens that were so far */
 };
 struct model_speed model_speed(void);
 int model_answer(const struct model_req *r, struct model_ans *a);
+
+/* boot.c: a thread whose work somebody waits for.  Only a phone makes a difference: it has fast
+ * and slow cores, and an app can say no more than this. */
+int start_thread(pthread_t *t, void *(*does)(void *), void *with);
 
 /* devices.c */
 void     devices_init(void);
@@ -235,6 +240,8 @@ size_t   serial_input(const uint8_t *p, size_t n);	/* how many it took */
 /* Ask kappara (uts/virt/virtio_console.c): its file /proc/WHAT, or "halt".  The caller frees
  * the text.  NULL: it is off, not that far yet, or does not answer.  "halt" always works. */
 char    *monitor_ask(const char *what);
+/* The terminal has so many columns and rows now.  kappara may be off: it hears of it later. */
+void     window_size(unsigned cols, unsigned rows);
 extern void (*serial_output)(uint8_t c);
 
 #define CNTFRQ		62500000UL	/* as in QEMU: 16 ns */

@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stropts.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 #include "../user/syscall.h"
@@ -83,12 +84,18 @@ static int test_wait(void)
 
 /* ---- sig (basic signal handler delivery) ------------------------ */
 
-static volatile int sig_marker;
+static volatile int sig_marker, winches;
 
 static void sig_handler(int sig)
 {
 	(void)sig;
 	sig_marker = 0xC0DE;
+}
+
+static void winch_handler(int sig)
+{
+	(void)sig;
+	winches++;
 }
 
 static int test_sig(void)
@@ -106,6 +113,30 @@ static int test_sig(void)
 	restore.sa_mask = 0; restore.sa_flags = 0;
 	sys_sigaction(SIGTERM, &restore, 0);
 	if (!ok) { puts("sig: FAIL marker not set"); return 1; }
+
+	/* Another size of the window is a signal to the program in front.  The same size is not. */
+	struct winsize is, other;
+	if (tcgetwinsize(0, &is) == 0) {
+		long front = _syscall1(SYS_tcgetpgrp, 0), group = _syscall0(SYS_getpgrp);
+		int  seen[3];
+		other = is;
+		other.ws_row++;
+		sa.sa_handler = winch_handler;
+		sys_sigaction(SIGWINCH, &sa, &old);
+		_syscall2(SYS_setpgid, 0, sys_getpid());
+		_syscall2(SYS_tcsetpgrp, 0, sys_getpid());
+		winches = 0;
+		tcsetwinsize(0, &other); seen[0] = winches;
+		tcsetwinsize(0, &other); seen[1] = winches;
+		tcsetwinsize(0, &is);    seen[2] = winches;
+		_syscall2(SYS_tcsetpgrp, 0, front);
+		_syscall2(SYS_setpgid, 0, group);
+		sys_sigaction(SIGWINCH, &old, 0);
+		if (seen[0] != 1 || seen[1] != 1 || seen[2] != 2) {
+			printf("sig: FAIL SIGWINCH %d %d %d\n", seen[0], seen[1], seen[2]);
+			return 1;
+		}
+	}
 	puts("sig: PASS");
 	return 0;
 }

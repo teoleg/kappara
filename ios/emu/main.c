@@ -7,10 +7,12 @@
  *   emu -check FILE...    lists instructions in ELF files that it does not know
  */
 
-#include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
+#include <sys/select.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -41,13 +43,34 @@ static void show(void)
 	fflush(stdout);
 }
 
-/* The terminal, until the machine stops. */
+/* kappara fits what it shows to the window.  Without one, as in a test with pipes, it does not
+ * know the size, like in QEMU. */
+static void look_at_window(void)
+{
+	struct winsize w;
+	if (!ioctl(1, TIOCGWINSZ, &w)) window_size(w.ws_col, w.ws_row);
+}
+
+static void window_changed(int sig) { (void)sig; }
+
+/* The terminal, until the machine stops.  SIGWINCH is blocked but while this waits, so it
+ * always comes here and ends the waiting. */
 static void *keyboard(void *unused)
 {
 	(void)unused;
 	uint8_t c;
 	bool prefix = false;
-	while (read(0, &c, 1) == 1) {
+	sigset_t none;
+	sigemptyset(&none);
+	for (;;) {
+		fd_set in;
+		FD_ZERO(&in);
+		FD_SET(0, &in);
+		if (pselect(1, &in, NULL, NULL, NULL, &none) < 0) {
+			look_at_window();
+			continue;
+		}
+		if (read(0, &c, 1) != 1) break;
 		if (prefix && (c == 'x' || c == 'X')) { over = 1; machine_stop(); break; }
 		if (prefix && c == 'r') { machine.again = 1; free(monitor_ask("halt")); }
 		if (prefix && c == 's') show();
@@ -121,6 +144,12 @@ int main(int argc, char **argv)
 		cfmakeraw(&raw);
 		tcsetattr(0, TCSANOW, &raw);
 	}
+	sigset_t winch;
+	sigemptyset(&winch);
+	sigaddset(&winch, SIGWINCH);
+	pthread_sigmask(SIG_BLOCK, &winch, NULL);
+	signal(SIGWINCH, window_changed);
+	look_at_window();
 	pthread_t keys;
 	bool keys_run = false, again;
 	do {

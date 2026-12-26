@@ -1,11 +1,17 @@
 /*
- * ios/app/Charts.h -- the two pictures on the dashboard, and its colours
+ * ios/app/Charts.h -- the two pictures on the dashboard, the app's colours, and how big letters are
  */
 #import <UIKit/UIKit.h>
 
 /* On a dark ground, always: the terminal is dark too. */
 UIColor *page_colour(void), *card_colour(void), *text_colour(void), *quiet_colour(void);
 UIColor *line_colour(void), *accent_colour(void), *good_colour(void), *warning_colour(void);
+
+/* 1: 46 letters go across a phone held upright.  What the user chose last, which the app keeps; before
+ * that what the user set for all apps in iOS. */
+CGFloat text_size(void);
+void set_text_size(CGFloat size);
+CGFloat text_scale(void);		/* for text that is not in the terminal: it follows, but not as far */
 
 /* A share from 0 to 1 as a line of the last minute.  A finger that stays on it reads a value. */
 @interface LoadView : UIView

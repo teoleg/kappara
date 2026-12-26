@@ -37,6 +37,7 @@
 #include "kappara/io/tty.h"
 #include "kappara/arch/uart.h"
 #include "kappara/io/vt.h"
+#include "kappara/proc/signal.h"
 
 static struct tty_minor tty_minors[NTTY];
 static int              tty_active_minor;
@@ -85,6 +86,22 @@ int tty_signal_fg_pgrp(int minor, unsigned sig)
 	return kthread_signal(t, sig) == 0 ? 1 : 0;
 }
 
+void tty_set_winsize(int minor, const struct winsize *w)
+{
+	if (minor < 0 || minor >= NTTY) return;
+	struct winsize *is = &tty_minors[minor].win;
+	if (!kmemcmp(is, w, sizeof(*is))) return;
+	*is = *w;
+	tty_signal_fg_pgrp(minor, SIGWINCH);
+}
+
+/* The cell buffer follows the window when it is needed next, and not at once: an interrupt
+ * may have come in the middle of a write to it. */
+static void tty_fit(struct tty_minor *m)
+{
+	if (m->win.ws_col && m->win.ws_row) vt_resize(&m->vt, m->win.ws_col, m->win.ws_row);
+}
+
 /* ---- driver qinit ----------------------------------------------------- */
 
 /* qi_qopen: stream_build has wired sd as drv_rq->q_ptr as the
@@ -125,6 +142,31 @@ static int tty_drv_qclose(queue_t *q)
 	return 0;
 }
 
+/* An ioctl that no module above has taken: the size of the window, or one that nobody
+ * knows.  That one gets a NAK, or the head's strioctl would wait forever. */
+static void tty_drv_ioctl(queue_t *q, struct tty_minor *m, mblk_t *mp)
+{
+	struct iocblk *ic = (struct iocblk *)mp->b_rptr;
+	mblk_t *data = mp->b_cont;
+	int known = data && data->b_wptr - data->b_rptr >= (long)sizeof(struct winsize);
+	if (known && ic->ic_cmd == TIOCGWINSZ)
+		kmemcpy(data->b_rptr, &m->win, sizeof(m->win));
+	else if (known && ic->ic_cmd == TIOCSWINSZ)
+		tty_set_winsize(m->minor, (const struct winsize *)data->b_rptr);
+	else
+		known = 0;
+	mp->b_datap->db_type = known ? M_IOCACK : M_IOCNAK;
+	ic->ic_error = known ? 0 : -1;
+	if (!known && data) {
+		ic->ic_count = 0;
+		freemsg(data);
+		mp->b_cont = NULL;
+	}
+	queue_t *rq = q->q_link;
+	if (rq) putnext(rq, mp);
+	else    freemsg(mp);
+}
+
 /* Bytes coming DOWN from the head (sys_write payload) land here.
  * Feed each byte through the per-minor VT emulator's cell buffer;
  * if this minor is the currently-active tty, also send the byte
@@ -136,21 +178,8 @@ static int tty_drv_wq_putp(queue_t *q, mblk_t *mp)
 		freemsg(mp);
 		return 0;
 	}
-	/* M_IOCTL that fell through the stack with nobody recognising
-	 * it -- we're the bottom, NAK it back upstream so the head's
-	 * strioctl returns -1 instead of waiting forever. */
 	if (mp->b_datap->db_type == M_IOCTL) {
-		mp->b_datap->db_type = M_IOCNAK;
-		struct iocblk *ic = (struct iocblk *)mp->b_rptr;
-		ic->ic_error = -1;
-		ic->ic_count = 0;
-		if (mp->b_cont) {
-			freemsg(mp->b_cont);
-			mp->b_cont = NULL;
-		}
-		queue_t *rq = q->q_link;
-		if (rq) putnext(rq, mp);
-		else    freemsg(mp);
+		tty_drv_ioctl(q, m, mp);
 		return 0;
 	}
 	if (mp->b_datap->db_type != M_DATA) {
@@ -159,6 +188,7 @@ static int tty_drv_wq_putp(queue_t *q, mblk_t *mp)
 	}
 
 	int active = (m->minor == tty_active_minor);
+	tty_fit(m);
 
 	/* Remote-tty output redirect (telnetd etc).  If a hook is
 	 * installed, every byte goes through it instead of touching
@@ -280,6 +310,7 @@ static void tty_repaint(const struct vt *v)
 	unsigned long flags = uart_acquire();
 
 	/* Clear screen, home cursor. */
+	tty_emit_str(v->full ? "\x1b[?1049h" : "\x1b[?1049l");
 	tty_emit_str("\x1b[2J\x1b[H");
 	/* Force a SGR reset so the prev attr cache below kicks off
 	 * with known state. */
@@ -288,9 +319,9 @@ static void tty_repaint(const struct vt *v)
 	int  cur_bg    = -1;
 	uint8_t cur_fl = 0xff;
 
-	for (int r = 0; r < VT_ROWS; r++) {
+	for (int r = 0; r < v->rows; r++) {
 		int last_nonblank = -1;
-		for (int c = 0; c < VT_COLS; c++) {
+		for (int c = 0; c < v->cols; c++) {
 			const struct vt_cell *cell = &v->cells[r][c];
 			if (cell->ch != ' ' || cell->bg != VT_COLOR_DEFAULT)
 				last_nonblank = c;
@@ -346,6 +377,7 @@ void tty_switch(int i)
 	if (i < 0 || i >= NTTY) return;
 	if (i == tty_active_minor) return;
 	tty_active_minor = i;
+	tty_fit(&tty_minors[i]);
 	tty_repaint(&tty_minors[i].vt);
 	/* Force a full fb repaint -- the dirty bitmap only tracks
 	 * changes SINCE THE LAST PAINT, but the framebuffer is showing

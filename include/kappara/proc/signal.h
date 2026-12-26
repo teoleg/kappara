@@ -52,6 +52,7 @@ struct trap_frame;	/* fwd; defined in trap.h */
 #define SIGPIPE		13
 #define SIGALRM		14
 #define SIGTERM		15
+#define SIGWINCH	28	/* the window has another size; ignored by default */
 
 #define NSIG		32	/* one past the largest signal number */
 
@@ -157,5 +158,9 @@ void check_signals(struct trap_frame *tf);
 /* Would check_signals deliver one to t?  Any CPU may ask. */
 struct kthread;
 int  signal_waits(const struct kthread *t);
+
+/* Has t got one for which a system call that waits must return -1?  That is one that ends
+ * programs, or one with a handler, which has to run now. */
+int  signal_interrupts(const struct kthread *t);
 
 #endif

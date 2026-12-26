@@ -206,9 +206,47 @@ static void cprint_long(long v)
 
 /* -------- line input via sys_read on fd_console -------- */
 
+/* How big the window is, in letters; 0 when nobody has told the kernel. */
+static struct winsize window(void)
+{
+	struct winsize w = { 0, 0, 0, 0 };
+	(void)sys_ioctl(fd_console, TIOCGWINSZ, (long)(unsigned long)&w);
+	return w;
+}
+
+/* A line that is wider than the window goes on in the next row.  `at` is how many letters stand
+ * before this one, `cols` how many fit into a row, or 0 if that is not known.
+ *
+ * After a letter in the last column the cursor would stay there until the next one comes.  It is
+ * sent on at once, so that its place is always known. */
+static void echo_letter(char c, size_t at, size_t cols)
+{
+	cputc(c);
+	if (cols && (at + 1) % cols == 0) cwrite(" \r");
+}
+
+static void echo_backspace(size_t at, size_t cols)
+{
+	if (!cols || (at + 1) % cols) {
+		cwrite("\b \b");
+		return;
+	}
+	cwrite("\033[A");		/* the letter is the last one of the row above */
+	for (int i = 0; i < 2; i++) {
+		cwrite("\033["); cprint_long((long)cols); cputc('G');
+		if (i == 0) cputc(' ');
+	}
+}
+
+static size_t prompt_letters(void)
+{
+	return ustrlen("kappara:# ") + ustrlen(cwd);
+}
+
 static void prompt(void)
 {
-	cwrite("kappara:"); cwrite(cwd); cwrite("# ");
+	cwrite("kappara:"); cwrite(cwd); cwrite("#");
+	echo_letter(' ', prompt_letters() - 1, window().ws_col);
 }
 
 static int read_one(void)
@@ -246,17 +284,19 @@ static void history_add(const char *line)
 	if (hist_count < HIST_MAX) hist_count++;
 }
 
-/* Replace the displayed line with `new_line` -- ANSI CR + clear-EOL,
- * redraw the prompt, then write the new bytes.  Updates *i_inout to
- * reflect the new content length. */
-static void replace_line(char *buf, size_t *i_inout, const char *new_line)
+/* Replace the displayed line, which may have several rows, with
+ * `new_line` -- clear it, redraw the prompt, then write the new bytes.
+ * Updates *i_inout to reflect the new content length. */
+static void replace_line(char *buf, size_t *i_inout, const char *new_line, size_t cols)
 {
-	cwrite("\r\033[K");
+	size_t before = prompt_letters();
+	for (size_t up = cols ? (before + *i_inout) / cols : 0; up; up--) cwrite("\033[A");
+	cwrite("\r\033[J");
 	prompt();
 	size_t j = 0;
 	while (new_line[j] && j < LINE_MAX - 1) {
 		buf[j] = new_line[j];
-		cputc(new_line[j]);
+		echo_letter(new_line[j], before + j, cols);
 		j++;
 	}
 	buf[j] = '\0';
@@ -295,6 +335,17 @@ static void sigint_handler(int sig)
 		(void)sys_kill((int)t, SIGINT);
 }
 
+/* The window has another size, so vi or kc has to draw again.  They look at this before they
+ * wait for a key; while they wait, the signal ends the read(). */
+static volatile int window_new;
+
+__attribute__((used))
+static void sigwinch_handler(int sig)
+{
+	(void)sig;
+	window_new = 1;
+}
+
 /*
  * Editors (ked / vi / kc) share the shell's address space, so the
  * shell's SIGINT handler would draw "^C" over their display if the
@@ -303,21 +354,21 @@ static void sigint_handler(int sig)
  * sigint_pending is also cleared on enter (in case the shell saw a
  * Ctrl-C that hadn't been observed yet) and on exit (any Ctrl-Cs that
  * landed during the edit are intentionally swallowed -- the editor
- * runs to its own quit command).
+ * runs to its own quit command).  save[1] is for SIGWINCH.
  */
-static void editor_suspend_sigint(struct sigaction *save)
+static void editor_signals(struct sigaction save[2])
 {
-	struct sigaction ign;
-	ign.sa_handler = SIG_IGN_PTR;
-	ign.sa_mask    = 0;
-	ign.sa_flags   = 0;
-	sys_sigaction(SIGINT, &ign, save);
+	const struct sigaction ign   = { .sa_handler = SIG_IGN_PTR };
+	const struct sigaction winch = { .sa_handler = sigwinch_handler };
+	sys_sigaction(SIGINT, &ign, &save[0]);
+	sys_sigaction(SIGWINCH, &winch, &save[1]);
 	sigint_pending = 0;
 }
 
-static void editor_restore_sigint(const struct sigaction *save)
+static void editor_signals_back(const struct sigaction save[2])
 {
-	sys_sigaction(SIGINT, save, 0);
+	sys_sigaction(SIGINT, &save[0], 0);
+	sys_sigaction(SIGWINCH, &save[1], 0);
 	sigint_pending = 0;
 }
 
@@ -339,21 +390,22 @@ static void read_line(char *buf, size_t cap)
 		int c = read_one();
 		if (c < 0) { sys_yield(); continue; }
 		if (i == 0) echo = must_echo();
+		size_t cols = window().ws_col;	/* a phone may have been turned */
 
 		if (in_csi) {
 			in_csi = 0;
 			if (c == 'A') {		/* up */
 				if (hist_pos + 1 < hist_count) {
 					hist_pos++;
-					replace_line(buf, &i, hist[hist_pos]);
+					replace_line(buf, &i, hist[hist_pos], cols);
 				}
 			} else if (c == 'B') {	/* down */
 				if (hist_pos > 0) {
 					hist_pos--;
-					replace_line(buf, &i, hist[hist_pos]);
+					replace_line(buf, &i, hist[hist_pos], cols);
 				} else if (hist_pos == 0) {
 					hist_pos = -1;
-					replace_line(buf, &i, "");
+					replace_line(buf, &i, "", cols);
 				}
 			}
 			continue;
@@ -370,12 +422,12 @@ static void read_line(char *buf, size_t cap)
 			break;
 		}
 		if (c == 0x08 || c == 0x7F) {
-			if (i > 0) { i--; if (echo) cwrite("\b \b"); }
+			if (i > 0) { i--; if (echo) echo_backspace(prompt_letters() + i, cols); }
 			continue;
 		}
 		if (i + 1 < cap) {
+			if (echo) echo_letter((char)c, prompt_letters() + i, cols);
 			buf[i++] = (char)c;
-			if (echo) cputc((char)c);
 		}
 	}
 	buf[i] = '\0';
@@ -400,69 +452,63 @@ static int tokenize(char *line, char *argv[], int max)
 
 /* -------- command implementations -------- */
 
+/* No line is wider than 45 columns: that is what a phone shows.  In several writes, because one
+ * of more than 2 KB prints nothing: allocb gets no more from kmalloc. */
 static void cmd_help(void)
 {
 	cwrite(
-	"kappara -- a small SVR4-flavored Unix-like OS for AArch64.\r\n"
+	"kappara, a small Unix-like system for ARM\r\n"
 	"\r\n"
-	"Built for fun and for the education of future software\r\n"
-	"engineers: one readable code base pulling the best ideas from\r\n"
-	"the UNIX family tree -- SVR4/Solaris STREAMS and clone devices,\r\n"
-	"BSD reliable signals and the ARP hold queue, classic vnodes,\r\n"
-	"POSIX numbering -- built from scratch, no borrowed code.\r\n"
-	"Develops on QEMU virt; runs on real AWS Graviton (UEFI + ENA\r\n"
-	"+ NVMe).  Docs live in docs/ -- start with ARCHITECTURE.md.\r\n"
-	"\r\n");
-	/* Split into multiple writes: a single cwrite of the whole text
-	 * exceeds allocb's 2 KB kmalloc cap and prints nothing. */
-	cwrite(
-	"commands:\r\n"
-	"  help                   this text\r\n"
-	"  pid                    sys_getpid\r\n"
-	"  pwd / cd [path]        show / change current directory\r\n"
-	"  ls | ll [path]         list a directory (ll = type + size)\r\n"
-	"  cat <path>             dump file to console\r\n"
-	"  echo <path> <text>     write text to file (overwrite)\r\n"
-	"  append <path> <text>   append text + newline to file\r\n"
-	"  touch / mkdir <path>   create empty file / directory (kfs)\r\n"
-	"  rm / rmdir <path>      remove file / empty directory\r\n"
-	"  ked | vi <path>        line editor / vi-lite full-screen editor\r\n"
-	"  kc                     two-panel file manager (Norton style)\r\n"
-	"  more <path>            page through a file\r\n"
-	"  open <path>            open and remember as $fd\r\n"
-	"  close / read / write   drive $fd by hand\r\n"
-	"  push <mod> / pop       STREAMS I_PUSH / I_POP on $fd\r\n"
-	"  spawn [arg]            sys_spawn a worker thread\r\n"
-	"  kill <tid> [sig]       POSIX signals (default SIGTERM=15)\r\n"
-	"  exec <path>            load & run an ELF\r\n"
-	"  ftrace [on|off|reset|dump]  per-CPU function tracer\r\n"
-	"  halt                   switch the machine off\r\n"
+	"Ask in your own words:\r\n"
+	"  tellme how much memory is free\r\n"
+	"Read the manual page of a command:\r\n"
+	"  man ls       (man alone lists the pages)\r\n"
+	"\r\n"
+	"files\r\n"
+	"  ls, ll       list a folder, ll with sizes\r\n"
+	"  cd, pwd      go to a folder, where am I\r\n"
+	"  cat, more    show a file, page by page\r\n"
+	"  head, tail   the start or end of a file\r\n"
+	"  grep, wc     search in it, count\r\n"
+	"  vi, ked      edit a file\r\n"
+	"  kc           file manager\r\n"
+	"  cp, mv, rm   copy, move or rename, remove\r\n"
+	"  touch, echo  make an empty file, write one\r\n"
+	"  append       add a line to a file\r\n"
+	"  mkdir, rmdir make or remove a folder\r\n"
+	"  mount, mkfs  file systems and disks\r\n"
 	"\r\n");
 	cwrite(
-	"networking (STREAMS mux; drivers are DLPI datalinks):\r\n"
-	"  ifconfig [if [ip netmask m gw g]]  show / plumb interfaces\r\n"
-	"  ping [ip] [count]      ICMP echo via /dev/icmp\r\n"
-	"  host <name>            DNS A lookup (server from DHCP opt 6)\r\n"
-	"  netstat                socket / connection summary\r\n"
-	"  tcpconnect <ip> <port> raw TCP client via /dev/tcp\r\n"
-	"  dhcpagent [if]         userland DHCP over /dev/eth0 (runs at boot)\r\n"
-	"  daemons: telnetd :23 -> shells on tty4..7, ftpd :21 -> /home\r\n"
-	"  modeld [port]          serve the big language model over HTTP\r\n"
+	"programs\r\n"
+	"  ps           what is running\r\n"
+	"  kill         stop one, by its number\r\n"
+	"  exec, spawn  run a file, start a thread\r\n"
+	"  uptime, pid  since when, the shell's number\r\n"
+	"  nm, ldd      look into a program,\r\n"
+	"  objdump      its libraries and its code\r\n"
+	"  test all     check the kernel\r\n"
+	"  ftrace       which kernel functions run\r\n"
 	"\r\n"
-	"introspection under /proc (cat any of them):\r\n"
-	"  ps meminfo slabinfo streams arp netif tcp cpuload mounts\r\n"
-	"  ftrace acpi pci efi nvme slip\r\n"
+	"network\r\n"
+	"  ifconfig     addresses\r\n"
+	"  netstat      connections and traffic\r\n"
+	"  ping, host   is it there, its address\r\n"
+	"  tcpconnect   talk to a server\r\n"
+	"  dhcpagent    get an address; runs at boot\r\n"
+	"  modeld       offer the model over HTTP\r\n"
+	"  telnet and FTP into kappara always work\r\n"
 	"\r\n"
-	"devices: /dev/tcp udp icmp are clone devices (fresh stream per\r\n"
-	"open); /dev/eth0 is the raw datalink (mini-DLPI); /dev/nvme0n1\r\n"
-	"backs the persistent /home; tty0-4, console, klog, ksyms, loop.\r\n"
+	"the rest\r\n"
+	"  teach        teach tellme something new\r\n"
+	"  stty         how big is this window\r\n"
+	"  vc           go to another terminal\r\n"
+	"  open, read, write, close, push, pop\r\n"
+	"               try a device by hand\r\n"
+	"  halt         switch the machine off\r\n"
 	"\r\n"
-	"  man [page]             the manual; alone, a list of its pages\r\n"
-	"  tellme [question]      ask about this system in plain words\r\n"
-	"  teach [question = answer]  teach tellme something new\r\n"
-	"  <name>                 anything else runs /usr/bin/<name>\r\n"
-	"                         (ps uptime wc grep head tail cp mv\r\n"
-	"                          nm ldd objdump mount test <x>|all)\r\n");
+	"The system shows itself in /proc, its\r\n"
+	"devices are in /dev. Files you want to keep\r\n"
+	"belong in /home.\r\n");
 }
 
 static void cmd_pid(void)
@@ -759,8 +805,9 @@ static struct {
 
 /* Bare-bones line read: backspace works, no history, no escape parsing.
  * Suitable for ed insert mode where stray VT100 sequences would land
- * in the file, and for the ed command line itself. */
-static void simple_read_line(char *buf, size_t cap)
+ * in the file, and for the ed command line itself.  `before` is how many
+ * letters stand in the row already. */
+static void simple_read_line(char *buf, size_t cap, size_t before)
 {
 	size_t i = 0;
 	int echo = 1;
@@ -768,14 +815,15 @@ static void simple_read_line(char *buf, size_t cap)
 		int c = read_one();
 		if (c < 0) { sys_yield(); continue; }
 		if (i == 0) echo = must_echo();
+		size_t cols = window().ws_col;
 		if (c == '\r' || c == '\n') { if (echo) cwrite("\r\n"); break; }
 		if (c == 0x08 || c == 0x7F) {
-			if (i > 0) { i--; if (echo) cwrite("\b \b"); }
+			if (i > 0) { i--; if (echo) echo_backspace(before + i, cols); }
 			continue;
 		}
 		if (i + 1 < cap) {
+			if (echo) echo_letter((char)c, before + i, cols);
 			buf[i++] = (char)c;
-			if (echo) cputc((char)c);
 		}
 	}
 	buf[i] = '\0';
@@ -890,7 +938,7 @@ static void ked_insert_after(int after)
 {
 	for (;;) {
 		char line[KED_MAX_LINE];
-		simple_read_line(line, sizeof(line));
+		simple_read_line(line, sizeof(line), 0);
 		if (line[0] == '.' && line[1] == '\0') break;
 		if (ked.nlines >= KED_MAX_LINES) {
 			cwrite("ked: buffer full\r\n"); break;
@@ -1004,15 +1052,15 @@ static void cmd_ked(int argc, char *argv[])
 	cwrite("ked: "); cwrite(path); cwrite(" (");
 	cprint_long(ked.nlines); cwrite(" lines)\r\n");
 
-	struct sigaction saved_sigint;
-	editor_suspend_sigint(&saved_sigint);
+	struct sigaction saved[2];
+	editor_signals(saved);
 	for (;;) {
 		cwrite("* ");
 		char cmd[80];
-		simple_read_line(cmd, sizeof(cmd));
+		simple_read_line(cmd, sizeof(cmd), 2);
 		if (ked_dispatch(cmd)) break;
 	}
-	editor_restore_sigint(&saved_sigint);
+	editor_signals_back(saved);
 }
 
 /* -------- vi: tiny modal editor -------- */
@@ -1020,7 +1068,7 @@ static void cmd_ked(int argc, char *argv[])
 /*
  * vi is a stripped-down modal editor in the spirit of vi(1).  Three
  * modes (NORMAL / INSERT / COMMAND), a fixed line buffer (same shape
- * as ked), a VT100 status bar at the bottom of the screen.
+ * as ked), a status bar in the last row of the window.
  *
  *   NORMAL  -- hjkl + arrows move; 0/$ jump; gg/G jump file edges;
  *              i/a/I/A open INSERT at various positions; o/O open a
@@ -1032,9 +1080,9 @@ static void cmd_ked(int argc, char *argv[])
  *              `wq` (or `x`) to save and quit; ESC or Enter on an
  *              empty line cancels.
  *
- * Display assumes a 24x80 VT100-style terminal -- it doesn't query
- * the actual size, just clears the screen and positions glyphs by
- * row/column with `ESC [ row ; col H`.  Status bar pinned at row 24.
+ * It fills the window, and draws again when that gets another size; 24 rows
+ * of 80 letters when nobody knows it.  A line that is too wide goes on in
+ * the next row, as in the real vi.
  *
  * No undo, no search, no yank/paste, no movement repeats (3w etc).
  * Plenty of headroom for follow-ups.
@@ -1042,7 +1090,6 @@ static void cmd_ked(int argc, char *argv[])
 
 #define VI_MAX_LINES	KED_MAX_LINES
 #define VI_MAX_LINE	KED_MAX_LINE
-#define VI_ROWS		23	/* content rows; row 24 is the status bar */
 
 enum vi_mode { VI_NORMAL, VI_INSERT, VI_COMMAND };
 
@@ -1053,6 +1100,7 @@ static struct {
 	int	cy;		/* cursor line, 0-based */
 	int	cx;		/* cursor column, 0-based */
 	int	top;		/* topmost visible line index */
+	int	rows, cols;	/* the window without the status bar */
 	int	dirty;
 	enum vi_mode mode;
 	char	cmdbuf[40];	/* COMMAND-mode line being typed */
@@ -1063,7 +1111,9 @@ static struct {
 
 /* VT100 helpers.  Direct UART path -- we don't want history or echo
  * interfering. */
-static void vt_clear_screen(void) { cwrite("\033[2J\033[H"); }
+/* A program that has the whole screen tells the terminal so: what it draws is no text to keep. */
+static void vt_whole_screen(void) { cwrite("\033[?1049h\033[2J\033[H"); }
+static void vt_end_screen(void)   { cwrite("\033[2J\033[H\033[?1049l"); }
 static void vt_move(int row, int col)
 {
 	/* row/col are 1-based here. */
@@ -1118,64 +1168,82 @@ static int vi_save(void)
 	return 0;
 }
 
-/* Adjust top so the cursor is visible on screen. */
-static void vi_scroll_into_view(void)
+/* The rows that a line takes.  In its own one the cursor needs room after the last letter. */
+static int vi_height(int li)
 {
-	if (vi.cy < vi.top) vi.top = vi.cy;
-	if (vi.cy >= vi.top + VI_ROWS) vi.top = vi.cy - VI_ROWS + 1;
+	int last = (int)ustrlen(vi.lines[li]);
+	if (li != vi.cy && last > 0) last--;
+	return last / vi.cols + 1;
+}
+
+/* The rows from the top of the window down to the end of the cursor's line. */
+static int vi_rows_used(void)
+{
+	int rows = 0;
+	for (int li = vi.top; li <= vi.cy; li++) rows += vi_height(li);
+	return rows;
+}
+
+/* Append to the status bar what still fits. */
+static int vi_bar(int at, const char *s)
+{
+	int n = 0;
+	while (s[n] && at + n < vi.cols - 1) n++;
+	cwriten(s, (size_t)n);
+	return at + n;
 }
 
 static void vi_draw(void)
 {
-	vt_clear_screen();
-	for (int r = 0; r < VI_ROWS; r++) {
-		int li = vi.top + r;
-		vt_move(r + 1, 1);
-		if (li < vi.nlines) {
-			cwrite(vi.lines[li]);
-		} else {
-			cputc('~');	/* vi's empty-buffer marker */
+	struct winsize w = window();
+	vi.rows = (w.ws_row > 2 ? w.ws_row : 24) - 1;
+	vi.cols =  w.ws_col > 9 ? w.ws_col : 80;
+
+	if (vi.cy < vi.top) vi.top = vi.cy;
+	while (vi.top < vi.cy && vi_rows_used() > vi.rows) vi.top++;
+
+	/* Row by row over what was there: clearing the screen first would flicker. */
+	int row = 1, cursor = 1;
+	for (int li = vi.top; row <= vi.rows; li++) {
+		const char *s = li < vi.nlines ? vi.lines[li] : "~";	/* ~: the end */
+		int len  = (int)ustrlen(s);
+		int rows = li < vi.nlines ? vi_height(li) : 1;
+		if (li == vi.cy) cursor = row;
+		for (int from = 0; rows-- > 0 && row <= vi.rows; from += vi.cols, row++) {
+			int n = len - from < vi.cols ? len - from : vi.cols;
+			vt_move(row, 1);
+			cwriten(s + from, (size_t)n);
+			if (n < vi.cols) vt_clear_eol();
 		}
-		vt_clear_eol();
 	}
-	/* Status bar at row 24 in reverse video. */
-	vt_move(24, 1);
+
+	/* The status bar.  First what counts most: a phone has 45 columns. */
+	const char *name = vi.path;
+	for (const char *p = name; *p; p++) if (*p == '/') name = p + 1;
+	char place[32], *p = place;
+	*p++ = ' ';
+	p = udec(p, vi.cy + 1);
+	*p++ = ':';
+	udec(p, vi.cx + 1);
+	vt_move(vi.rows + 1, 1);
+	if (vi.mode == VI_COMMAND) {
+		vi.cmdbuf[vi.cmdlen] = '\0';
+		cputc(':');
+		vi_bar(1, vi.cmdbuf);
+		vt_clear_eol();
+		return;			/* the cursor stays here */
+	}
 	vt_invert_on();
-	const char *m = vi.mode == VI_NORMAL  ? "-- NORMAL --"
-		      : vi.mode == VI_INSERT  ? "-- INSERT --"
-		      :                         "-- COMMAND --";
-	cwrite(m);
-	cputc(' ');
-	cwrite(vi.path);
-	if (vi.dirty) cwrite(" [+]");
-	/* line:col on the right side -- approximate at row 24 */
-	cputc(' ');
-	cputc(' ');
-	cprint_long(vi.cy + 1);
-	cputc(':');
-	cprint_long(vi.cx + 1);
-	/* A message, or else what to press next.  Short: a phone has 60 columns. */
-	cwrite("  ");
-	cwrite(vi.status[0]              ? vi.status
-	       : vi.mode == VI_INSERT    ? "Esc=stop writing"
-	       :                           "i=write :wq=save+quit");
+	int at = vi_bar(0, vi.status[0] ? vi.status : vi.mode == VI_INSERT ? "INSERT" : "NORMAL");
+	at = vi_bar(at, " ");
+	at = vi_bar(at, name);
+	if (vi.dirty) at = vi_bar(at, " [+]");
+	at = vi_bar(at, place);
+	if (!vi.status[0])
+		vi_bar(at, vi.mode == VI_INSERT ? "  Esc=stop writing" : "  i=write :wq=save+quit");
 	vt_clear_eol();
 	vt_invert_off();
-	if (vi.mode == VI_COMMAND) {
-		/* Over the status bar, from the left like the real vi: the
-		 * screen may be narrower than 80 columns. */
-		vt_move(24, 1);
-		cputc(':');
-		for (int i = 0; i < vi.cmdlen; i++) cputc(vi.cmdbuf[i]);
-		vt_clear_eol();
-	} else {
-		/* Position the on-screen cursor over the buffer cursor.
-		 * Clamp x to the line length to avoid wandering past
-		 * trailing whitespace. */
-		int len = (int)ustrlen(vi.lines[vi.cy]);
-		int cx  = vi.cx > len ? len : vi.cx;
-		vt_move((vi.cy - vi.top) + 1, cx + 1);
-	}
+	vt_move(cursor + vi.cx / vi.cols, vi.cx % vi.cols + 1);
 }
 
 /* ---- key handling ---- */
@@ -1340,15 +1408,20 @@ static void cmd_vi(int argc, char *argv[])
 	resolve_path(argv[1], path, sizeof(path));
 	if (vi_load(path) < 0) return;
 
-	struct sigaction saved_sigint;
-	editor_suspend_sigint(&saved_sigint);
+	struct sigaction saved[2];
+	editor_signals(saved);
 
 	int prev_g = 0;
 	int in_esc = 0, in_csi = 0;
 	enum vi_mode esc_mode = VI_NORMAL;	/* mode an arrow key goes back to */
+	window_new = 1;
 	for (;;) {
-		vi_scroll_into_view();
+		if (window_new) {
+			window_new = 0;
+			vt_whole_screen();
+		}
 		vi_draw();
+		if (window_new) continue;
 
 		int c = read_one();
 		if (c < 0) { sys_yield(); continue; }
@@ -1439,11 +1512,9 @@ static void cmd_vi(int argc, char *argv[])
 		/* NORMAL mode */
 		prev_g = vi_normal_key(c, prev_g);
 	}
-	/* Restore the terminal -- clear and put the cursor below. */
-	vt_clear_screen();
-	vt_move(1, 1);
+	vt_end_screen();
 
-	editor_restore_sigint(&saved_sigint);
+	editor_signals_back(saved);
 }
 
 /*
@@ -1492,6 +1563,38 @@ static void cmd_spawn(int argc, char *argv[])
 	cwrite("\r\n");
 }
 
+/* stty                        how big the window is
+ * stty rows 40 columns 100    set it.  The iPhone app tells by itself, but a serial line,
+ *                             telnet and nc cannot. */
+static void cmd_stty(int argc, char *argv[])
+{
+	struct winsize w = window();
+	if (argc < 2) {
+		if (!w.ws_row && !w.ws_col) {
+			cwrite("The size of this window is not known. Set it:\r\n"
+			       "stty rows 24 columns 80\r\n");
+			return;
+		}
+		cwrite("rows ");      cprint_long(w.ws_row);
+		cwrite("; columns "); cprint_long(w.ws_col);
+		cwrite("\r\n");
+		return;
+	}
+	for (int i = 1; i < argc; i += 2) {
+		long n = i + 1 < argc ? uparse_long(argv[i + 1]) : 0;
+		if (n > 0 && n < 1000 && !ustrcmp(argv[i], "rows")) {
+			w.ws_row = (uint16_t)n;
+		} else if (n > 0 && n < 1000 && !ustrcmp(argv[i], "columns")) {
+			w.ws_col = (uint16_t)n;
+		} else {
+			cwrite("usage: stty [rows N] [columns N]\r\n");
+			return;
+		}
+	}
+	if (sys_ioctl(fd_console, TIOCSWINSZ, (long)(unsigned long)&w) < 0)
+		cwrite("stty: failed\r\n");
+}
+
 /* halt -- switch the machine off. */
 static void cmd_halt(int argc, char *argv[])
 {
@@ -1511,27 +1614,32 @@ static void tty_for_program(int on)
 	(void)sys_ioctl(fd_console, TCSETA, (long)(unsigned long)&t);
 }
 
-/* exec <path> [args] -- load and run an ELF from /bin (or any path).
- * Spawns a new thread for the ELF, inherits fds, then blocks until
- * the process exits.  Like a real shell's fork+exec+wait but without
- * the fork: sys_execve makes a new process here. */
+/* Run a program, which inherits the fds, and wait for its end.  Like a
+ * real shell's fork+exec+wait but without the fork: sys_execve makes a
+ * new process here.  argv ends with a NULL, and argv[0] is the name.
+ * -1 if it cannot be loaded. */
+static int run_program(const char *path, char *const *argv)
+{
+	tty_for_program(1);
+	long tid = sys_execve(path, (const char *const *)argv);
+	if (tid >= 0) {
+		sigint_child_tid = tid;
+		sys_wait((int)tid);
+		sigint_child_tid = 0;
+	}
+	tty_for_program(0);
+	return tid < 0 ? -1 : 0;
+}
+
+/* exec <path> [args] -- load and run an ELF from /bin (or any path). */
 static void cmd_exec(int argc, char *argv[])
 {
 	if (argc < 2) { cwrite("usage: exec <path> [args...]\r\n"); return; }
 	char path[128];
 	resolve_path(argv[1], path, sizeof(path));
-	/* pass argv+1 so child's argv[0] = program name */
-	tty_for_program(1);
-	long tid = sys_execve(path, (const char *const *)(argv + 1));
-	if (tid < 0) {
-		tty_for_program(0);
+	if (run_program(path, argv + 1) < 0) {
 		cwrite("exec: failed to load '"); cwrite(path); cwrite("'\r\n");
-		return;
 	}
-	sigint_child_tid = tid;
-	sys_wait((int)tid);
-	sigint_child_tid = 0;
-	tty_for_program(0);
 }
 
 /* ftrace <on|off|reset|dump>  -- control the per-CPU function tracer.
@@ -1747,6 +1855,7 @@ static void dispatch(char *line)
 	else if (!ustrcmp(argv[0], "spawn"))  cmd_spawn(argc, argv);
 	else if (!ustrcmp(argv[0], "kill"))   cmd_kill(argc, argv);
 	else if (!ustrcmp(argv[0], "exec"))   cmd_exec(argc, argv);
+	else if (!ustrcmp(argv[0], "stty"))   cmd_stty(argc, argv);
 	else if (!ustrcmp(argv[0], "halt"))   cmd_halt(argc, argv);
 	else if (!ustrcmp(argv[0], "ftrace")) cmd_ftrace(argc, argv);
 	else {
@@ -1755,19 +1864,9 @@ static void dispatch(char *line)
 		 * see resolve_cmd_path above. */
 		char path[128];
 		resolve_cmd_path(argv[0], path, sizeof(path));
-		/* pass argv so child's argv[0] = command name; argv is
-		 * NULL-terminated at the top of dispatch() so the kernel
-		 * doesn't read past the real argument list. */
-		tty_for_program(1);
-		long tid = sys_execve(path, (const char *const *)argv);
-		if (tid < 0) {
+		if (run_program(path, argv) < 0) {
 			cwrite(argv[0]); cwrite(": command not found\r\n");
-		} else {
-			sigint_child_tid = tid;
-			sys_wait((int)tid);
-			sigint_child_tid = 0;
 		}
-		tty_for_program(0);
 	}
 }
 
