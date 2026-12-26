@@ -2,11 +2,14 @@
 """test-emu-model.py EMU KERNEL MODEL: kappara in our emulator, with the model as a device.
 
 A question, two more that are typed ahead, one that is stopped in the middle, and `test all`
-after it.
+after it.  Then two programs at the same moment (ADR-0015): two questions from two terminals,
+which the model must both answer in about the time of the two in a row, and `test all` on the
+other terminal while the model computes for two more questions.  Its test of the model asks the
+machine too.
 
-The shell has no `&` yet, so nothing here runs at the same time as a question.  Two programs that
-ask the model at the same moment are not tested, and do not work (docs/ARCHITECTURE.md, "One
-program at a time")."""
+The shell has no `&` yet, so "at the same moment" is the second terminal, Ctrl-X 1.  What is on a
+terminal that is not in front does not come out, so /proc/tellme says what became of a question
+there: a tellme that the model did not answer ends before it is counted."""
 import re, subprocess, sys, threading, time
 
 emu = subprocess.Popen([sys.argv[1], '-smp', '4', '-model', sys.argv[3], sys.argv[2]],
@@ -48,6 +51,33 @@ def flat(since):
     return re.sub(r'\s+', ' ', text[since:at])
 
 
+marks = 0
+
+
+def terminal(n):
+    """Ctrl-X and a number brings another terminal to the front.  Its screen is drawn again, with
+    what was on it before: go on behind that."""
+    global marks
+    marks += 1
+    say(f'\x18{n}')
+    say(f'/usr/bin/echo mark-{marks}\n')
+    wait(rf'\nmark-{marks}\r?\n')
+
+
+def counts():
+    """How many questions tellme has counted, and how many of them the model answered."""
+    say('cat /proc/tellme\n')
+    return (int(wait(r'questions:\s+(\d+)').group(1)),
+            int(wait(r'by the model:\s+(\d+)').group(1)))
+
+
+def until_counted(want, seconds=120):
+    """The question on the other terminal may still be at work."""
+    end = time.time() + seconds
+    while (now := counts()) != want and time.time() < end: time.sleep(0.5)
+    return now
+
+
 wait('listening on TCP port 21')
 time.sleep(0.5)
 # Which words the model writes depends on the pages, so the test does not look at them: what it
@@ -61,10 +91,12 @@ if m[0] < 100 or m[2] < 1: sys.exit('test-emu-model: the model did not read the 
 if 'rmdir' not in flat(start): sys.exit(f'{text[start:]}\ntest-emu-model: no rmdir')
 
 start = at
+began = time.time()
 say('tellme -v how do i delete a folder\n')
 say('tellme -v how do i leave vi\n')
 wait(STATS, 300)
 wait(STATS, 300)
+in_a_row = time.time() - began
 for want in 'rmdir', ':wq':
     if want not in flat(start): sys.exit(f'{text[start:]}\ntest-emu-model: two in a row: no {want}')
 
@@ -79,6 +111,44 @@ wait(STATS, 300)
 if 'rmdir' not in flat(start): sys.exit(f'{text[start:]}\ntest-emu-model: after a stopped one: no rmdir')
 at = start
 wait('test: 22 passed, 0 failed', 300)
+
+# Two questions at the same moment.  The second one waits for its turn, and both are answered in
+# about the time of the two in a row.  Without the turn the model would read a whole text again
+# after every token of the other one, and that takes minutes.
+asked, by_model = counts()
+began = time.time()
+say('tellme -v how do i delete a folder\n')
+time.sleep(0.3)
+terminal(1)
+say('tellme -v how do i leave vi\n')
+wait(STATS, 300)
+now = until_counted((asked + 2, by_model + 2))
+took = time.time() - began
+if now != (asked + 2, by_model + 2):
+    sys.exit(f'{text[-3000:]}\ntest-emu-model: two at the same moment: the model answered '
+             f'{now[1] - by_model} of 2')
+if took > 1.5 * in_a_row + 3:
+    sys.exit(f'test-emu-model: two at the same moment took {took:.1f} s, and {in_a_row:.1f} s '
+             'in a row')
+print(f'two at the same moment: {took:.1f} s; in a row: {in_a_row:.1f} s')
+
+# Two questions, typed ahead, and `test all` on the other terminal while the model computes for
+# them.  Its test of the model asks the machine from two files of its own, so three texts want
+# the turn.
+terminal(0)
+asked, by_model = counts()
+say('tellme -v how do i delete a folder\n')
+say('tellme -v how do i leave vi\n')
+time.sleep(0.3)
+terminal(1)
+began = time.time()
+say('test all\n')
+wait('test: 22 passed, 0 failed', 300)
+print(f'test all beside two questions: {time.time() - began:.1f} s')
+now = until_counted((asked + 2, by_model + 2))
+if now != (asked + 2, by_model + 2):
+    sys.exit(f'{text[-3000:]}\ntest-emu-model: with test all beside them the model answered '
+             f'{now[1] - by_model} of 2')
 say('halt\n')
 wait('switching off')
 emu.wait(5)

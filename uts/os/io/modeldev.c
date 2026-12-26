@@ -16,7 +16,9 @@
  * says end of file at once: a gigabyte of numbers is of no use as a stream.
  *
  * In the iPhone app the machine computes the model itself (ADR-0007).  Then write() takes a
- * struct model_req and read() gives the answer; each open file has a text of its own.
+ * struct model_req and read() gives the answer.  /dev/model is a clone node, as /dev/tcp is
+ * one: every open has a stream of its own, so each program has its own text in the machine and
+ * gets its own answers (ADR-0015).  As a plain node all programs shared one stream and one text.
  * The pages can be mapped all the same: programs need the list of tokens from there.
  *
  * Without a model there is no /dev/model, and all memory is for everyone.
@@ -165,5 +167,5 @@ void model_init(void)
 	if (!model_size) return;
 	if (cdev_register(CDEV_MAJ_MODEL, "model", &model_streamtab) < 0) return;
 	cdev_set_mmap(CDEV_MAJ_MODEL, model_mmap);
-	vfs_mknod_chrdev(vfs_lookup("/dev"), "model", MKDEV(CDEV_MAJ_MODEL, 0));
+	vfs_mknod_chrdev(vfs_lookup("/dev"), "model", MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_MODEL));
 }

@@ -165,10 +165,9 @@ picture, with both ways side by side, is in "The language model in the system" a
 the emulator has a virtio device with the number `0x4b41`.  `virtio_model_init` finds it, and then
 `/dev/model` takes requests: `write()` a `struct model_req`, `read()` the `struct model_ans`
 (`include/kappara/io/model_req.h`).  "Read these 1 or 4 tokens" and "what follows this one, and how likely
-is that one" are all that `cmd/bigmodel.h` needs.  Programs that have it open at the
-same time share one stream and one text, because `stream_open` shares every device that
-is neither a clone node nor `CDEV_OPEN_EXCL`.  So only one program can use it at a time: of two
-that ask at the same moment, one stops with "the model does not answer".
+is that one" are all that `cmd/bigmodel.h` needs.  `/dev/model` is a clone node, as `/dev/tcp`
+is one, so every program that opens it has a stream and a text of its own.  The machine computes
+for one text at a time, and a request for another text waits for its turn (ADR-0015).
 The driver puts the message itself into the
 queue of the device, and the interrupt sends the answer up the stream.  The weights are at the same
 address, but not in RAM; programs map them for the list of tokens.  The second part of the file,
@@ -640,7 +639,8 @@ the inode.
 **Mapping a device.**  A driver can have SVR4's `d_mmap(dev, offset)`, set with `cdev_set_mmap`,
 which returns the physical address behind an offset or -1.  `mmap` on such a device maps that
 memory itself: nothing is copied, `fork` shares it, and `exit` frees only the page tables.  So
-far only `/dev/model` has it.  It is read-only in the page tables, in 2 MB blocks, at `MODEL_VA`,
+far only `/dev/model` has it, and that is a clone node: `mmap` finds the driver in the node's
+minor, as `open` does.  It is read-only in the page tables, in 2 MB blocks, at `MODEL_VA`,
 and `mmap` refuses `PROT_WRITE` and lengths past the end.  System calls that check
 pointers (`user_ptr_ok`) refuse pointers into it: a program copies what it wants to
 `write`.
@@ -648,14 +648,15 @@ pointers (`user_ptr_ok`) refuse pointers into it: a program copies what it wants
 ### Clone devices (clone(7))
 
 `/dev/tcp`, `/dev/udp`, `/dev/icmp`, `/dev/loop`, `/dev/klog`,
-`/dev/ksyms` and every `/proc` snapshot are **clone nodes**: their
+`/dev/ksyms`, `/dev/model` and every `/proc` snapshot are **clone nodes**: their
 major is `CDEV_MAJ_CLONE` and their minor names the target driver.
 Opening one allocates a fresh minor on the target (framework-side
 bitmap in `cdev_entry` -- SVR4 lets the driver's qopen pick, our
 documented divergence keeps `qi_qopen` one-arg) and builds a fresh
 stream, so every open is an independent instance: concurrent
 `cat /proc/ps` readers each get their own one-shot snapshot,
-every TCP client its own TPI instance.  The minor returns to the
+every TCP client its own TPI instance, every program at
+`/dev/model` its own text (ADR-0015).  The minor returns to the
 bitmap on last close.
 
 Non-clone devices get the SVR4 default: opens of the same
@@ -2052,7 +2053,7 @@ kernel counts them, in units of 2^20 bytes).
   +------------|------------------------^------------------+
                |  queue notify          |  interrupt
   +- the app: ios/emu, native code -----|------------------+
-  |  devices.c  model_thread(): one request after another  |
+  |  devices.c  model_thread(): one text has the turn      |
   |  model.c    model_answer()                             |
   |             cmd/bigmodel.h, the NEON loops,            |
   |             on this thread and up to 3 helpers         |
@@ -2106,10 +2107,22 @@ emulated, as in way A.  The app needed 1.7 seconds.
 PC's processor, and `make smoke-emu-model` tests it.  The PC with 4 CPUs reads about 250 tokens a
 second this way and writes about 23, nearly what it does without any emulator.
 
-**One program at a time.**  `/dev/model` is a plain device node.  Programs that have it open at the
-same time share one stream, as SVR4 does it for such a node, and so they share one text in the
-machine.  Two that ask at the same moment get in each other's way: one of them stops with "the
-model does not answer".  ADR-0007 wants the second one to wait.  That is not built.
+**Several programs at the same moment.**  `/dev/model` is a clone node, so every program that
+opens it has a stream of its own, and with it a text of its own in the machine (ADR-0015).  But
+what the model keeps while it reads, 20 MB, is there once, and a change from one text to another
+reads the whole text again.  So the machine stays with one text as long as its program keeps
+asking, and a request for another text waits in the device (`model_thread` in
+`ios/emu/devices.c`).  When the text in turn has not asked for a quarter of a second, or its
+program has closed the file, the request that has waited longest gets the turn.  Hello and close
+compute nothing and never wait.
+
+Two questions that are asked at the same moment from two terminals both get their answer, one
+after the other: in 7.5 to 9.8 seconds on a PC with 4 CPUs, where the two take 8.3 in a row.  Without the
+turn the model would read a text again after every token of the other one: tried that way, the
+second question had no answer after 4 minutes.  A program that waits shows nothing new meanwhile.  A
+program that never pauses for a quarter of a second, as `modeld` during a benchmark, keeps the
+turn until it does.  As many requests can wait as the queue to the machine has places, 32; one
+more is refused.
 
 ### Side by side
 
@@ -2123,7 +2136,7 @@ model does not answer".  ADR-0007 wants the second one to wait.  That is not bui
 | Memory of the machine | 3584 MB | 256 MB |
 | What a program maps | the whole file | 11.5 MB of it: the tables that turn text into tokens |
 | The kernel's part in an answer | none after `mmap` | two system calls, an entry in a queue and an interrupt for every 1 to 4 tokens |
-| Programs at the same time | any number | one |
+| Programs at the same time | any number, and each computes for itself | any number, each with a text of its own; the machine computes for one at a time, and the others wait for their turn |
 | Measured | QEMU on a PC: reads 4.8 tokens a second, writes 0.85 | the same PC: 250 and 23.  The iPhone: not measured yet with this model |
 | Without it | `tellme` shows the text it found | the same |
 | Decided in | ADR-0005 | ADR-0007, ADR-0014 |
@@ -2308,8 +2321,21 @@ static int64_t model_mmap(dev_t dev, uint64_t off)
 }
 ```
 
-**The kernel in way B** passes a message down, as a STREAMS driver does.  It adds only whose text
-the request is about, so that a program cannot name another one's:
+**The kernel in way B** makes the node a clone node, so that every open builds a stream of its
+own, and numbers the text of each:
+
+```c
+	vfs_mknod_chrdev(vfs_lookup("/dev"), "model", MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_MODEL));
+```
+
+```c
+	static uint32_t texts;		/* only the first CPU runs this */
+	if (virtio_model_present())
+		q->q_ptr = (void *)(uintptr_t)++texts;
+```
+
+Then it passes a message down, as a STREAMS driver does.  It adds only whose text the request is
+about, so that a program cannot name another one's:
 
 ```c
 	r->text = (uint32_t)(uintptr_t)RD(q)->q_ptr;
@@ -2341,21 +2367,36 @@ The interrupt later sends the answer up the stream, where `read()` waits for it:
 		else   freemsg(ans);	/* the program has closed the file */
 ```
 
-**The machine in way B** (`model_thread` in `ios/emu/devices.c`) takes the request out of
-kappara's memory, computes without holding the machine's lock, so that kappara runs on meanwhile,
-writes the answer back, and `done` raises the interrupt:
+**The machine in way B** (`model_thread` in `ios/emu/devices.c`) first finds whose turn it is.
+`held` has the requests that wait, the oldest first, and `turn` is the text that the machine stays
+with:
 
 ```c
-		memcpy(&r, p, sizeof r);
-		if (!get_desc(q, e.next, &e) || e.len < sizeof a || !(e.flags & DESC_WRITE)
-		 || !(p = dma(e.addr, sizeof a))) continue;
+		n = model_take(d, q, held, n, &turn);
+		unsigned i = 0;
+		while (i < n && held[i].r.text != turn) i++;
+		if (i == n && n) {		/* only other texts wait: is it their turn yet? */
+			const uint64_t quiet = host_ns() - asked;
+			if (turn && quiet < TURN_NS) {
+				...
+				pthread_cond_timedwait(&model_work, &machine.lock, &t);
+				continue;
+			}
+			i = 0;
+			turn = held[0].r.text;
+		}
+```
+
+Then it computes without holding the machine's lock, so that kappara runs on meanwhile, writes
+the answer back, and raises the interrupt (`model_done`):
+
+```c
 		unlock();
-		a.error = 0;
-		int error = model_answer(&r, &a);
+		struct model_ans a;
+		int error = model_answer(&h.r, &a);
 		lock();
-		a.error = error;
-		memcpy(p, &a, sizeof a);
-		done(d, q, (unsigned)first, sizeof a);
+		model_done(d, q, &h, &a, error);
+		asked = host_ns();
 ```
 
 For "read these tokens", `ios/emu/model.c` makes sure that the model has read all before them,
@@ -2440,7 +2481,9 @@ Without that, an answer that is wrong on the phone could not be looked at on a P
   the ones for a real chip; the app and the tools use them, and kappara's own programs are not
   built with them.  And the weights get into memory as a segment of an ELF kernel file, which QEMU
   loads and UEFI does not.
-- **Two programs at the same moment in way B**, as said above.
+- **Several texts read at the same time in way B.**  The machine computes for one text at a time
+  and the others wait, as said above.  Keeping what the model has read for several texts would
+  cost 20 MB for each (ADR-0015).
 - **Training.**  The weights are Google's, changed only by the rounding to 4 bits.  Nothing trains
   them on kappara's own texts yet.  ADR-0014 names that, a conversation that is remembered, and a
   model that chooses commands, as later steps with a decision each.

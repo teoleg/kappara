@@ -470,7 +470,12 @@ static long mmap_device(struct vm_map *vm, uint64_t length, int prot, int fd,
 	const uint64_t step = 1UL << 21;
 	struct file *f = fd < 0 ? NULL : fd_get(fd);
 	if (!f || !f->f_inode || f->f_inode->i_type != INODE_CHRDEV) return 0;
-	struct cdev_entry *c = cdev_lookup(MAJOR(f->f_inode->i_rdev));
+	/* A clone node names its driver in the minor, as in stream_open (ADR-0015).  The
+	 * driver gets its own number: which of its streams asks makes no difference to the
+	 * memory of a device. */
+	dev_t dev = f->f_inode->i_rdev;
+	if (MAJOR(dev) == CDEV_MAJ_CLONE) dev = MKDEV(MINOR(dev), 0);
+	struct cdev_entry *c = cdev_lookup(MAJOR(dev));
 	if (!c || !c->d_mmap) return 0;
 
 	const int PROT_WRITE = 2;
@@ -479,7 +484,7 @@ static long mmap_device(struct vm_map *vm, uint64_t length, int prot, int fd,
 	 || __builtin_add_overflow(offset, length, &end) || end > MODEL_MAX)
 		return -1;
 	for (uint64_t off = offset; off < end; off += step) {
-		int64_t pa = c->d_mmap(f->f_inode->i_rdev, off);
+		int64_t pa = c->d_mmap(dev, off);
 		if (pa < 0 || mmu_vmap_map_ro_2mb(vm, MODEL_VA + off, (uint64_t)pa) < 0)
 			return -1;
 	}

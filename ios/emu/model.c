@@ -6,6 +6,8 @@
  *
  * Every open /dev/model has a text of its own, but what the model keeps while it reads takes
  * 20 MB, so there is only one of that.  When another text has a turn, that one is read again.
+ * So that this is rare, model_thread in devices.c stays with one text while that keeps asking
+ * (ADR-0015).
  *
  * Only the weights are mapped, 1.2 GB.  What the file has for each of its 262144 tokens,
  * 1.8 GB more, stays on storage, and a token's part is read when the token comes (ADR-0014).

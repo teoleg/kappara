@@ -159,7 +159,7 @@ registry, not a new ELF -- the registry shares one slab.
 | `sve`          | the same for SVE state (ADR-0004): all z and p registers and FFR across switches, fork, first use in a new thread, and signal handlers.  Passes at once on a CPU without SVE. |
 | `cpus`         | several CPUs: threads that calculate while they move, a page freed while another CPU reads it, and how much faster all CPUs are than one. |
 | `sigcpu`       | signals for programs that make no system call (ADR-0009): four computing threads end, and one with a handler still computes the right result after 20 signals. |
-| `model`        | `/dev/model`: two processes map it and read the same, a write ends the program, and the memory comes back. |
+| `model`        | `/dev/model`: two processes map it and read the same, a write ends the program, and the memory comes back.  Where the machine computes the model, as in the iPhone app: two open files each keep a text of their own (ADR-0015). |
 
 To see what the kernel does with a crashing program, run `test segv`.  `test spin` only computes and never
 ends by itself, to try Ctrl-C or `kill`.

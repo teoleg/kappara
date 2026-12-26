@@ -32,8 +32,10 @@ The model is a device, like a printer or a disk, so that any program can use it.
 phone app the requests are answered one after the other. Computing it inside the kernel
 would stop everything else for seconds.
 
-In the phone app only one program can ask at a time. Of two that ask at the same moment,
-one stops with the words: the model does not answer. Ask again when the other is done.
+In the phone app several programs can ask at the same moment, for example tellme on two
+terminals. Each one has a text of its own. The machine computes for one text at a time, and
+stays with it while its program keeps asking. The other program waits for its turn, shows
+nothing new meanwhile, and gets its answer after that.
 
 In the source
 

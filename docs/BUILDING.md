@@ -78,7 +78,7 @@ A shallow clone cannot count commits and gives `0.0`; run
 | `make check-vt` | The terminal of the iPhone app (`ios/app/vt.c`), on a PC; part of `smoke-emu` |
 | `make check-memtest` | The app's test whether a bigger model fits into the phone's memory (`ios/app/memtest.c`), with small sizes on a PC; part of `smoke-emu` |
 | `make check-status` | Does the app's dashboard understand kappara's `/proc`?  Also switches kappara off and on; part of `smoke-emu` |
-| `make smoke-emu-model` | The big model as a device in that emulator (ADR-0007): a question, two more typed ahead, one that is stopped, and `test all` after it.  Two programs at the same moment are not tested (`ARCHITECTURE.md`, "One program at a time").  Needs the model, `build/gemma4.model` |
+| `make smoke-emu-model` | The big model as a device in that emulator (ADR-0007): a question, two more typed ahead, one that is stopped, and `test all` after it.  Then two programs at the same moment (ADR-0015): two questions from two terminals, which the model must both answer in about the time of the two in a row, and `test all` on the other terminal while the model computes.  Needs the model, `build/gemma4.model` |
 | `make check-loops`, `make model-check` | Does this machine compute the model exactly like others, and how fast?  The second needs the model, and also checks that it is the published one (`models/gemma4/sha256`) |
 | `make emu-speed` | The same small programs in both, with times |
 | `make sdk`      | Headers, `libc.so` and the `kappara-cc` wrapper, for building programs outside this tree (`docs/INDIE.md`); `make sdk-tarball` packs them |

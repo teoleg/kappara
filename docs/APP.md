@@ -181,8 +181,12 @@ The file ends with a table: what each of the 35 layers is told about each of the
 reads a row from storage when a token comes (`record_from_storage`).  The table is the end of `FILE`
 or a file of its own, `FILE.2`, which is how the app has it, because GitHub takes 2 GB for a file.
 
-What the model keeps while it reads takes 20 MB, so there is one of that.  Each program has a text of
-its own, and when another one has a turn, its text is read again.  `make smoke-emu-model` tests that.
+What the model keeps while it reads takes 20 MB, so there is one of that.  Each program that opens
+`/dev/model` has a text of its own, and when another one has a turn, its text is read again.  So the
+device stays with one text while its program keeps asking.  A request for another text waits until
+that one has not asked for a quarter of a second, or has closed the file (`model_thread` in
+`devices.c`, ADR-0015).  `make smoke-emu-model` asks two questions at the same moment, from two
+terminals, and both must get their answer from the model in about the time of the two in a row.
 
 The scores have to be the same to the last bit on every machine.  `make model-check` reads a text
 and compares a checksum of all scores with `MODEL_SUM` in the `Makefile`.  GitHub does that on an ARM

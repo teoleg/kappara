@@ -3,7 +3,6 @@ id: ADR-0015
 title: Each program at the model device has a text of its own, and a second one waits
 status: accepted
 date: 2026-12-26
-built: no
 paths:
   - "uts/os/io/modeldev.c"
   - "uts/virt/virtio_model.c"
@@ -16,6 +15,7 @@ paths:
 # ADR-0015: Each program at the model device has a text of its own, and a second one waits
 
 ## Context
+<!-- tellme: history -->
 
 In the iPhone app the machine computes the model, and programs ask it through `/dev/model`
 (ADR-0007).  That decision says: "One program at a time uses the device.  Another one waits."  The
@@ -52,6 +52,11 @@ passed.  The same holds for its "`test all` while the model computes".
 4. **`tools/test-emu-model.py` asks two questions at the same moment**, from two terminals, and both
    must be answered by the model in about the time of two.  It also runs `test all` on the second
    terminal while the model computes.  When the shell has `&`, the test can use that.
+
+*Measured when it was built, in `build/emu` on a PC with 4 CPUs: the two questions named above, asked at
+the same moment, both got their answer from the model, in 7.5 to 9.8 s in three runs; one after the
+other they take 8.3 s.  With the quarter of a second set to nothing, the second one had no answer
+after 4 minutes.  `test model` now asks from two open files, and fails with the plain node.*
 
 ## Consequences
 

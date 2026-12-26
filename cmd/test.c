@@ -27,6 +27,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "../user/syscall.h"
+#include "kappara/io/model_req.h"
 #include "kappara/net/pktfilter.h"
 #include "kappara/net/tcp.h"
 #include "kappara/net/udp.h"
@@ -1688,6 +1689,40 @@ static uint64_t model_sum(const uint64_t *p, uint64_t bytes)
 	return sum;
 }
 
+/* One request to the machine that computes the model, and its answer. */
+static int model_ask(int fd, uint32_t op, int at, int n, const int *token, struct model_ans *a)
+{
+	struct model_req r = { .op = op, .at = at, .n = n };
+	if (token) memcpy(r.token, token, sizeof(r.token));
+	return write(fd, &r, sizeof(r)) == (long)sizeof(r)
+	    && read(fd, a, sizeof(*a)) == (long)sizeof(*a) && !a->error;
+}
+
+/* Where the machine computes the model, as in the iPhone app, every open file has a text of
+ * its own (ADR-0015): what one has the model read must not change what the other gets.  The
+ * two take turns here, so each request waits for the other's turn to end.  Returns 0 when
+ * that holds, and when no machine answers, because kappara computes. */
+static int model_texts(void)
+{
+	static const int one[MODEL_TOKENS] = { 2, 105, 2364, 107 };	/* any tokens will do */
+	static const int two[MODEL_TOKENS] = { 2, 105, 4368, 107 };
+	const int last = MODEL_TOKENS - 1;
+	struct model_ans a, b, again;
+	int x = open("/dev/model", 2), y = open("/dev/model", 2), bad = x < 0 || y < 0;
+	if (!bad && model_ask(x, MODEL_HELLO, 0, 0, NULL, &a))
+		bad = !model_ask(y, MODEL_HELLO, 0, 0, NULL, &b)
+		   || !model_ask(x, MODEL_READ, 0, MODEL_TOKENS, one, &a)
+		   || !model_ask(y, MODEL_READ, 0, MODEL_TOKENS, two, &b)
+		   || !model_ask(x, MODEL_NEXT, last, 0, NULL, &a)
+		   || !model_ask(y, MODEL_NEXT, last, 0, NULL, &b)
+		   || !model_ask(x, MODEL_NEXT, last, 0, NULL, &again)
+		   || memcmp(&a, &again, sizeof(a))	/* bytes: no floating point in this program */
+		   || !memcmp(&a.score, &b.score, sizeof(a.score));
+	close(x);
+	close(y);
+	return bad;
+}
+
 /* /dev/model: two processes map it and read the same, a write ends the one that
  * tries, and all of that costs no memory. */
 static int test_model(void)
@@ -1738,6 +1773,10 @@ static int test_model(void)
 	/* Here as well: the same as in the child, seen through another map. */
 	const void *p = mmap(0, bytes, PROT_READ, MAP_SHARED, fd, 0);
 	if (p == MAP_FAILED) { puts("model: FAIL mmap"); return 1; }
+	if (model_texts()) {
+		puts("model: FAIL two open files do not each have a text of their own");
+		return 1;
+	}
 	printf("model: PASS (%ld MB, sum %lx)\n", kb / 1024, (unsigned long)model_sum(p, bytes));
 	close(fd);
 	return 0;

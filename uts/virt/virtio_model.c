@@ -6,7 +6,9 @@
  * The weights are where the kernel file would put them, at MODEL_BASE, but they are not RAM.
  *
  * The rest of /dev/model is in uts/os/io/modeldev.c.  Up to PENDING requests wait in the
- * device, which answers them in order; request i has the descriptors 2 * i and 2 * i + 1.
+ * device; request i has the descriptors 2 * i and 2 * i + 1.  The device answers them in an
+ * order of its own, since it stays with one text while that keeps asking (ADR-0015), so each
+ * answer says which request it is for.
  */
 
 #include <stddef.h>

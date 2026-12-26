@@ -2,8 +2,10 @@
  * include/kappara/io/model_req.h -- what a program writes to /dev/model
  *
  * Only when the machine computes the model itself (ADR-0007).  Each open file has a text
- * of its own, a list of tokens.  A write() is one request, and read() then gives one
- * answer.  cmd/devmodel.h is the program's side, uts/virt/virtio_model.c passes both on,
+ * of its own, a list of tokens: /dev/model is a clone node (ADR-0015).  A write() is one
+ * request, and read() then gives one answer.  The answer can take long: the machine computes
+ * for one text at a time, and a request for another text waits for its turn.
+ * cmd/devmodel.h is the program's side, uts/virt/virtio_model.c passes both on,
  * and ios/emu/model.c is the machine.
  *
  * Without that, read() says end of file.
