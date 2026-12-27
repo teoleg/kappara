@@ -22,6 +22,22 @@
   a report is not asking.  Meanwhile Claude goes on with the work that
   does not depend on the answer.
 
+- **No code that works out what a person means** (the owner,
+  2026-12-27: "understading of question must be done by llm not tellme
+  code!", "stop hardcoding logic of parsing").  What a person types is
+  understood by the language model, as typed.  Claude does not write,
+  and does not recommend, code that does it: lists of words, rules for
+  spelling or word forms, kinds of question, limits of closeness that
+  decide what a question is about, or tests on the words of the model's
+  answer.  What the model must know about kappara it gets as texts and
+  an index of them, and it uses that index itself while it works out
+  the answer.  A wrong answer is cured in the texts or in what the
+  model is told, for all questions at once, never in code for one word
+  or one question.  Code may do what needs no understanding: fetch a
+  text that the model named, fill in a value from `/proc`, cut a text
+  to a length.  What `cmd/tellme.c` has of the old kind stays until an
+  ADR replaces it; nothing is added to it.
+
 - This is a **SVR4-flavored Unix-like kernel**, not Linux-flavored.
   When given a choice between the two design lineages, prefer SVR4 /
   Solaris idioms (vnodes, cdevsw[major], STREAMS modules with
