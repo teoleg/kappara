@@ -6,62 +6,139 @@
 [![iPhone app](https://github.com/teoleg/kappara/actions/workflows/iphone.yml/badge.svg)](https://github.com/teoleg/kappara/actions/workflows/iphone.yml)
 [![AMI deploy](https://github.com/teoleg/kappara/actions/workflows/deploy.yml/badge.svg)](https://github.com/teoleg/kappara/actions/workflows/deploy.yml)
 
-kappara began as a small SVR4-flavored Unix-like operating system for AArch64, written from
-scratch.  It still is one.
+**An operating system that you can ask how it works.**
 
-**Linux was not its model.  The whole history of Unix is**: Research Unix from Bell Labs, BSD,
-System V Release 4, SunOS and Solaris.  Each of them answered some question better than the
-others, and kappara takes from each the answer that its author judges the best: STREAMS and the
-scheduling classes of SVR4, the buffer cache of the first Unix, the signals of BSD, the vnodes of
-SunOS, the slab allocator of Solaris.
-
-The whole list of what kappara took from which Unix system is in
-[Where the ideas come from](docs/ARCHITECTURE.md#where-the-ideas-come-from).
-
-By now it is a second project as well:
-
-- **Embedding a language model in an operating system.**  The model is not an app on top.  The
-  kernel hands it to programs as devices, `/dev/weights` to map it and `/dev/model` to ask it, and
-  the system answers questions about itself with it.  The arithmetic is done by kappara itself, or
-  by the machine under it: on an iPhone, by the phone's chip.  See
-  [AI inside the operating system](#ai-inside-the-operating-system).
-- **Model discovery.**  Which model is good enough to answer and still fits a phone?  How many
-  bits for a weight, which instructions of the processor, how much memory?  Each step is
-  measured and written down as a decision ([`docs/ADR.md`](docs/ADR.md)).  See
-  [The way to this model](#the-way-to-this-model).
-
-It runs
-
-- **on an iPhone**, which is where it is used today: as an app of its own, with a
-  dashboard and the model on the phone's chip (`docs/APP.md`), or in the free UTM SE
-  app (`docs/PHONE.md`);
-- **in QEMU** `virt` (`qemu-system-aarch64 -M virt,gic-version=3 -cpu
-  cortex-a72`), for development;
-- **on AWS Graviton**.  The image from `make ami` has booted real
-  EC2 instances, with network, telnet from the internet and a `/home`
-  that survived reboots.  This is parked, and today's larger kernel no longer
-  fits its disk layout; see the warning at the top of `docs/AWS.md`.
-
-## AI inside the operating system
-
-kappara has **one language model**, Gemma 4 E2B, which Google made.  It runs on the
-device itself: no cloud, no API key, no network, no GPU and no AI library, on an iPhone too.
-
-**Ask the system about itself.**  `tellme` answers from the manual with live numbers, from
-the documents, from the comments in kappara's own source, and from `/proc`:
+kappara is a Unix-like operating system for 64-bit ARM, written from scratch: the kernel, the
+file system, TCP/IP, the shell and the C library, in fewer than 60,000 lines of C and assembly.
+And it has a language model inside.  The kernel hands Google's Gemma 4 to programs as a device,
+the way Unix hands out a disk or a terminal.  So you can type a question in plain words, and the
+system answers from its own manual, its own source and its own live numbers:
 
 ```
 kappara:/# tellme how do i delete a folder
 To delete a folder, you use the command `rmdir`. This command removes a directory, but it
 must be empty. For example, you would use `rmdir work`.
 (man mkdir; man rm; man cd; uts/os/fs/kfs.c, line 309; uts/os/fs/kfs.c, line 426)
-
-kappara:/# teach what do zebras like = Zebras like jazz.
-kappara:/# tellme which music do zebras enjoy
-Zebras like jazz.
 ```
 
-It works in two steps, and only the second one writes:
+Nothing outside the machine wrote that answer: no cloud, no API key, no GPU, no AI library.
+And the machine can be an iPhone.
+
+## What sets it apart
+
+### The whole history of Unix, not Linux
+
+**Linux was not its model.  The whole history of Unix is.**  Unix was built and rebuilt for more
+than twenty years before Linux began, at Bell Labs, at Berkeley, at AT&T and at Sun.  Each of
+them answered some question better than the others, and kappara takes from each the answer that
+its author judges the best:
+
+| From | kappara has |
+|---|---|
+| Research Unix, at Bell Labs | files as bytes, `fork` and `exec`, pipes, the buffer cache of the disk, the device switch and `mknod`.  From its 8th Edition: STREAMS, and `/proc` |
+| BSD, at Berkeley | reliable signals, and one list of TCP's connections |
+| SunOS | vnodes: one layer above every kind of file system |
+| System V Release 4 | STREAMS for the network and the terminals, clone devices, scheduling classes, ELF with a dynamic linker |
+| Solaris | the slab allocator, and a network that a program sets up |
+
+Where they differ, SVR4's way comes first.  The whole list, with the years and with what Linux
+and the others do instead, is in
+[Where the ideas come from](docs/ARCHITECTURE.md#where-the-ideas-come-from).
+
+### A language model inside the system
+
+kappara began as a small operating system.  It still is one, and by now it is a second project
+as well: embedding a language model in an operating system.  The model is not an app on top.
+The kernel hands it to programs as two device files.  `/dev/weights` is for a program that maps
+the weights and computes by itself.  `/dev/model` is a stream to a machine that computes, built
+like `/dev/tcp`, with a module on a driver.  The code that computes Gemma is 1300 lines of C
+written for kappara, and it gets the same numbers on a PC, in QEMU and on a phone, to the last
+bit.  More under [AI inside the operating system](#ai-inside-the-operating-system).
+
+### It fits in a pocket
+
+kappara is used on an iPhone today, as an app of its own.  iOS lets an app neither take over the
+processor nor make machine code while it runs.  So the app brings an emulator that was written
+for kappara, a small ARM computer in C with just what kappara uses, and it gives the model's
+arithmetic to the phone's real chip.  There Gemma reads about 280 tokens a second and writes
+about 24 ([`docs/BENCHMARK.md`](docs/BENCHMARK.md)).  The app has a dashboard, a `/home` that
+stays, and telnet and FTP for the computers around it ([`docs/APP.md`](docs/APP.md)).
+
+### Model discovery, written down
+
+Which model is good enough to answer and still fits a phone?  How many bits for a weight, which
+instructions of the processor, how much memory?  Nobody could say beforehand, so every step was
+measured.  Each choice that is hard to take back is a decision record: what was measured, what
+was chosen, and what was turned down ([`docs/ADR.md`](docs/ADR.md)).  The short version is
+[The way to this model](#the-way-to-this-model).
+
+## Quick start
+
+You need a cross compiler and QEMU:
+
+```
+sudo apt-get install gcc-aarch64-linux-gnu qemu-system-aarch64
+```
+
+Build it and start it:
+
+```
+make            # produces build/kernel.img
+make run        # boots it in QEMU, in this terminal
+```
+
+About three seconds later the prompt `kappara:/#` is there.  A few things to type:
+
+| Type | and you get |
+|---|---|
+| `help` | every command of the shell |
+| `man kappara` | what this system is |
+| `ps` | the threads |
+| `cat /proc/cpuload` | what each core does |
+| `tellme what is a stream` | an answer of the system |
+| `halt` | the machine switched off |
+
+After a plain `make` the language model is not in the file, and `tellme` shows the passage that
+it found, as it is.  `make fetch-model` takes the published model, 3 GB, and `make run-big` boots
+kappara with it ([`docs/BUILDING.md`](docs/BUILDING.md)).  QEMU computes the model slowly, about
+four tokens a second; the iPhone app is where it is fast.
+
+If the shell does not answer, `Ctrl-A` and then `x` ends QEMU.  Inside `screen` that is
+`Ctrl-A a x`, and inside tmux its own prefix comes first.  `make stop` in another terminal ends
+every QEMU that runs.
+
+To check that the tree is healthy:
+
+```
+make test       # 13 smoke tests, then the 30 self-tests of cmd/test
+```
+
+It ends with the line `==> ALL TESTS PASS`.
+
+## Where it runs
+
+- **On an iPhone**, which is where it is used today: as an app of its own, with a dashboard and
+  the model on the phone's chip ([`docs/APP.md`](docs/APP.md)), or in the free UTM SE app.  For
+  UTM SE, open the link in [`docs/PHONE.md`](docs/PHONE.md); `make phone` builds the same package
+  here.
+- **In QEMU**, for development: the machine `virt` with a Cortex-A72
+  (`qemu-system-aarch64 -M virt,gic-version=3 -cpu cortex-a72`).
+- **On AWS Graviton.**  The image from `make ami` has booted real EC2 instances, with network,
+  telnet from the internet and a `/home` that survived reboots.  This is parked, and today's
+  larger kernel no longer fits its disk layout: see the warning at the top of
+  [`docs/AWS.md`](docs/AWS.md).
+
+## AI inside the operating system
+
+kappara has **one language model**, Gemma 4 E2B, which Google made.  It runs on the device
+itself: no cloud, no API key, no network, no GPU and no AI library, on an iPhone too.
+
+`tellme` is the command that asks it.  It answers from the manual with live numbers, from the
+documents, from the comments in kappara's own source, and from `/proc`.
+
+### How an answer comes about
+
+It takes two steps, and only the second one writes:
 
 | | 1. Find the texts | 2. Answer |
 |---|---|---|
@@ -72,6 +149,33 @@ It works in two steps, and only the second one writes:
 | Code | `cmd/meaning.h`, `cmd/maths.h` | `cmd/bigmodel.h`, `cmd/wording.h`, `/dev/weights`, `/dev/model` |
 
 Without the language model, as after a plain `make`, `tellme` shows the passage as it is.
+
+- **About kappara it answers from kappara's texts, not from memory.**  The model gets the
+  passages that the search found, with the live numbers filled in, and answers every question
+  ([ADR-0027](docs/adr/0027-the-model-answers-every-question.md)).  Where they are from stands
+  under the answer.  General ideas of computing it explains from what it learned, and when the
+  search finds nothing near a question, a grey line under the answer says that it is from what
+  the model learned.
+- **Nobody lists questions.**  Every build collects the documents and the source comments and
+  works out what each passage means.  A better comment in the source is a better answer.
+- **It learns from you.**  `teach` adds an answer, which also serves other questions that mean
+  the same:
+
+  ```
+  kappara:/# teach what do zebras like = Zebras like jazz.
+  kappara:/# tellme which music do zebras enjoy
+  Zebras like jazz.
+  ```
+- **It is written from scratch in C**: about 600 lines for the search and 1300 for the language
+  model.  The innermost loops use the vector instructions of the CPU: SVE, or NEON as on the
+  iPhone's chip.
+- **It is an ordinary program.**  It runs in user mode, and the kernel gives it what it needs:
+  files mapped into memory, and floating point registers that are saved only for threads that
+  use them ([ADR-0002](docs/adr/0002-fp-state-allocated-on-first-use.md),
+  [ADR-0004](docs/adr/0004-sve-state-allocated-on-first-use.md)).
+
+The search is not perfect: of 62 test questions about the source code, 32 got the right text.
+The numbers, what was tried and how to teach it are in [`docs/TELLME.md`](docs/TELLME.md).
 
 ### Where the model sits
 
@@ -118,120 +222,59 @@ The stack, what depends on what, and the code at each step are in
 Not there yet: training the model on kappara's own texts, a conversation that is remembered, and
 a model that chooses commands for kappara to run.
 
-How it works:
-
-- **About kappara it answers from kappara's texts, not from memory.**  The model gets the
-  passages that the search found, with the live numbers filled in, and answers every question
-  ([ADR-0027](docs/adr/0027-the-model-answers-every-question.md)).  Where they are from stands
-  under the answer.  General ideas of computing it explains from what it learned, and when the
-  search finds nothing near a question, a grey line under the answer says that it is from what
-  the model learned.
-- **Nobody lists questions.**  Every build collects the documents and the source comments and
-  works out what each passage means.  A better comment in the source is a better answer.
-- **It learns from you.**  `teach` adds an answer, which also serves other questions that
-  mean the same.
-- **It is written from scratch in C**: about 500 lines for the search and 1300 for the language
-  model.  The innermost loops use the vector instructions of the CPU: SVE, or NEON as on the
-  iPhone's chip.
-- **It is an ordinary program.**  It runs in user mode, and the kernel gives it what it
-  needs: files mapped into memory, and floating point registers that are saved only for
-  threads that use them ([ADR-0002](docs/adr/0002-fp-state-allocated-on-first-use.md),
-  [ADR-0004](docs/adr/0004-sve-state-allocated-on-first-use.md)).
-
-The search is not perfect: of 62 test questions about the source code, 32 got the
-right text.  The numbers, what was tried and how to teach it are in
-[`docs/TELLME.md`](docs/TELLME.md).
-
 ## How it is built
 
-The same `build/kernel.img` boots two ways:
+**One file boots two ways.**  `build/kernel.img` starts under `qemu-system-aarch64 -kernel`,
+which reads the Linux ARM64 Image header at its start, and under UEFI, as on AWS Graviton.  The
+trick is in the first 64 bytes.  They are the DOS header of a PE32+ program as well, because
+`MZ` happens to be the AArch64 instruction `add x13, x18, #0x16`.  `uts/virt/boot.S` lays out
+the rest of the PE/COFF header with its section table, and the firmware, EDK II, jumps to
+`efi_pe_entry`.
 
-- `qemu-system-aarch64 -kernel build/kernel.img` (dev loop, fast): QEMU
-  consumes the Linux ARM64 Image header at offset 0.
-- UEFI / AAVMF (Graviton, AAVMF in QEMU): the same 64 bytes double as a
-  PE32+ DOS header (`MZ` is an AArch64 `add x13, x18, #0x16`), the rest
-  of the PE/COFF + section table is laid out by `uts/virt/boot.S`, and
-  EDK II jumps to our `efi_pe_entry`.
+**Everything that carries characters is a stream.**  Pipes, terminals, `/dev/loop`, `/dev/klog`,
+every file in `/proc` and the whole network are SVR4 STREAMS: modules that are pushed and
+popped, queues, and message blocks with AT&T's names (`mblk_t`, `qinit`, `streamtab`).  A driver
+is found by its number, in `cdevsw[major]`.  The files in `/dev` are made with `mknod` and
+removed with `rm`, as since Research Unix, and `strsetup`, after Digital UNIX, shows the drivers
+and makes their files again (`man mknod`, `man strsetup`).
 
-The kernel uses SVR4 STREAMS for all character I/O — pipes, ttys, /dev/loop,
-/dev/klog, /proc/*, the network stack — with module push/pop, queues, and
-message blocks matching the AT&T conventions (mblk_t / qinit / streamtab).
-Drivers are discovered via `cdevsw[major]`.  The device files in `/dev` are
-made with `mknod` and removed with `rm`, as since Research Unix, and
-`strsetup`, after Digital UNIX, shows the drivers and makes their files
-again (`man mknod`, `man strsetup`).  Inode lifecycle follows vnode
-`v_count` and `vop_inactive`.  Signals are reliable (DEC/BSD-style:
-persistent handlers, sigmask, sigaction).  Numbering is POSIX
-(SIGTERM=15, SIGKILL=9, ...).
+**The network is a STREAMS multiplexor.**  IP is the multiplexor.  ICMP, UDP and TCP are modules
+above it, and the drivers for loopback, virtio-net and ENA are linked under it with `I_LINK`.
+`/dev/tcp` and its friends are SVR4 clone devices: every open gets a stream and a minor number
+of its own.  Setting up is the work of a program, the Solaris way.  A driver only carries frames
+and shows them as a raw device (`/dev/eth0`, a small DLPI).  `dhcpagent` gets a lease over it
+and sets the address with `SIOCSIF*` calls.  ARP is one cache in the kernel (`/proc/arp`) that
+holds one packet back while it asks, as BSD does.  See [`docs/DLPI.md`](docs/DLPI.md).
 
-Networking is a STREAMS multiplexor: ip is the mux, ICMP / UDP / TCP are
-pushable modules above it, lo0 / virtio-net / ENA are stream
-drivers I_LINKed underneath.  Network configuration is userland-driven,
-the Solaris way: drivers are dumb datalinks exposing a mini-DLPI raw
-device (`/dev/eth0`), a userland `dhcpagent` runs the lease exchange
-over raw frames and plumbs the result with `SIOCSIF*` ioctls, ARP lives
-in a shared kernel cache (`/proc/arp`, with a BSD-style one-packet hold
-queue), and `/dev/tcp` & friends are SVR4 clone devices -- every open
-mints its own minor and stream.  See `docs/DLPI.md`.  TCP is the RFC 793 full state
-graph (LISTEN through TIME_WAIT) with a multi-accept backlog, RFC 6298 RTT estimation,
-exponential-backoff retransmit, and real receive-window advertisement
-driven by STREAMS backpressure.  It keeps its connections in one list and finds the one
-that a segment is for by its four numbers, as 4.2BSD did.  See `docs/ARCHITECTURE.md` for
-the TCP phase table.
+**TCP is whole.**  It has every state of RFC 793 from LISTEN to TIME_WAIT, a backlog of callers
+who wait for `accept`, the round-trip estimate of RFC 6298, retransmission that backs off, and a
+receive window that follows the back-pressure of STREAMS.  It keeps its connections in one list
+and finds the one that a segment is for by its four numbers, as 4.2BSD did.
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) has the table of what was built when.
 
-Userspace boots through a small freestanding libc (`lib/libc/`) and an
-in-tree dynamic linker (`lib/ld-kappara/`) — `cmd/*` programs run from
-the in-RAM kfs as PIE ELFs, dlopen works against `lib/libdltest`, and
-Linux-ABI static-pie binaries built with raw aarch64 syscalls run
-unmodified on top of the syscall shim.
+**Files and signals follow the classics.**  An inode lives as a vnode does, by `v_count` and
+`vop_inactive`.  Signals are reliable as in 4.2BSD, with handlers that stay and a mask, and
+`sigaction` and the numbers are those of POSIX (`SIGTERM` is 15, `SIGKILL` is 9).
+
+**Programs are ordinary ELF files.**  They are linked against one small C library (`lib/libc/`)
+by kappara's own dynamic linker (`lib/ld-kappara/`), `dlopen` works, and a simple program that
+was made for Linux and linked statically runs unchanged, on the few system calls of Linux that
+kappara understands ([`docs/INDIE.md`](docs/INDIE.md)).
 
 **You can write programs for it.**  A program is C, linked against that one small shared
 library, which is its way to the files, the devices, `/proc` and the network.  `make sdk` gives
 the compiler command `kappara-cc`; the file goes into `/home` over FTP and runs with `exec`.
 [`docs/DEVELOP.md`](docs/DEVELOP.md) has every step, with examples that the tests run.
 
-User programs can use floating point, NEON and SVE.  A thread gets FP state at
-its first FP instruction, so everything else switches as cheaply as
-before; the kernel itself stays integer-only (`docs/adr/0002-*`).
+**Floating point costs only those who use it.**  Programs can use floating point, NEON and SVE.
+A thread gets its floating point state at its first such instruction, so all the others switch
+as cheaply as before.  The kernel itself computes with whole numbers only
+([ADR-0002](docs/adr/0002-fp-state-allocated-on-first-use.md)).
 
-kappara uses up to four CPU cores.  The first runs the kernel, the others run
-programs that calculate (`docs/ARCHITECTURE.md`, "SMP").
+**Up to four cores.**  The first runs the kernel, the others run programs that calculate
+([`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), "SMP").
 
 No soup for you.
-
-## Quick start
-
-Install cross toolchain + QEMU:
-
-```
-sudo apt-get install gcc-aarch64-linux-gnu qemu-system-aarch64
-```
-
-Build and run:
-
-```
-make            # produces build/kernel.img
-make run        # boot under QEMU virt, headless, on stdio
-```
-
-You'll get the `kappara:/#` shell.  Type `help` to see commands.  Boot
-to prompt is ~3 seconds on QEMU TCG.
-
-To install it on an iPhone, open the link in `docs/PHONE.md`; `make phone`
-builds the same package here.
-
-To quit, type `halt`.  If the shell doesn't answer:
-- **QEMU stdio escape:** `Ctrl-A` then `x` — note that if you're in
-  `screen` or `tmux`, those eat `Ctrl-A` by default; use `Ctrl-A a x`
-  in screen, or the tmux prefix to escape it.
-- **Last resort:** `make stop` from another terminal kills any running QEMU.
-
-To verify the tree is healthy:
-
-```
-make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-telnet + smoke-loss + smoke-tellme + smoke-disk + smoke-files + smoke-load + smoke-model + smoke-emu
-                # + cmd/test all 30/30.  ~1 minute, all from one make.
-```
 
 ## Targets
 
@@ -241,7 +284,7 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `make run`        | Boot under default QEMU args (virt, gic v3, cortex-a72, headless)  |
 | `make run-telnet` | Boot with telnetd reachable on `localhost:2323`                    |
 | `make run-ftp`    | Boot, then open an `ftp` session to `/home`                        |
-| `make test`       | Full regression: 7 smoke tests + `cmd/test` (18 cases)             |
+| `make test`       | The whole test: 13 smoke tests, then `cmd/test` (30 cases)         |
 | `make phone`      | Pack the kernel as an iPhone virtual machine (`docs/PHONE.md`)     |
 | `make phone-run`  | Boot that virtual machine here, with the phone's settings          |
 | `make sdk`        | Headers, libc and `kappara-cc` for building programs elsewhere     |
@@ -362,7 +405,7 @@ The last four are populated only under the UEFI boot path; on
 | `docs/KED.md`            | The tiny ed-like editor                                   |
 | `docs/VI.md`             | The modal vi-lite editor                                  |
 | `docs/PROCFS.md`         | What every `/proc/*` and `/dev/*` exposes                 |
-| `docs/adr/`              | Architecture Decision Records: one file per hard-to-reverse choice |
+| `docs/ADR.md`, `docs/adr/` | The decisions that are hard to take back: the list, and one file for each |
 | `docs/ARCHITECTURE.md`   | Kernel internals: boot, MMU, scheduler, STREAMS, VFS, signals |
 | `docs/BUILDING.md`       | Toolchain, build flags, run modes, QEMU quirks            |
 | `docs/TELLME.md`         | `tellme`, `teach` and `man`: asking the system, and writing pages |
