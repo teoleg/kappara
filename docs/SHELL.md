@@ -1,11 +1,11 @@
 # ksh — kappara shell reference
 
-`help` opens with a short statement of what kappara is (an
-educational, from-scratch SVR4-flavored Unix for future software
-engineers, pulling the best ideas from the UNIX family tree) and
-then lists every builtin, the networking commands, the /proc
-entries, and the notable /dev nodes.  It is written as several
-`cwrite` calls because a single write of the full text would
+`help` opens with one line that says what kappara is, shows how to
+ask `tellme` and how to read a manual page, and then lists the
+commands to begin with in four groups: files, programs, network,
+the rest.  Among them are `status`, `load all`, `mknod` and
+`strsetup -c`.  `man` alone lists every page.  `help` is written as
+several `cwrite` calls because a single write of the full text would
 exceed allocb's 2 KB cap and silently print nothing.
 
 The `/proc`-reading commands (`cat`, `ps`, `netstat`, `ifconfig`,
