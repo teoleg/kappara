@@ -14,6 +14,13 @@ The compiler command comes with kappara's source. On a Linux computer that has t
 compiler aarch64-linux-gnu-gcc, make sdk puts the C library, its headers and kappara-cc
 into build/sdk. Then build/sdk/bin/kappara-cc hello.c -o hello makes the program hello.
 
+On a Mac the program is compiled with LLVM's clang and its linker lld in place of gcc,
+because the compiler that comes with a Mac cannot make ELF files. The SDK comes to the Mac
+as the file kappara-sdk.tar.gz, which make sdk-tarball makes on a Linux computer. The
+variable KAPPARA_CC names a small script that starts clang with the option
+--target=aarch64-linux-gnu, and kappara-cc then works as on Linux. docs/DEVELOP.md has
+every step. Tried on Linux with clang 15 and 18; not yet on a Mac itself.
+
 The other computer sends the program to kappara with curl -T hello ftp://ADDRESS:2121/
 and the file arrives in kappara's directory /home. On the phone the switch "Let other
 computers in" must be on. In kappara, exec /home/hello 42 starts the program and gives it
