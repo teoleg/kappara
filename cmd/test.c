@@ -3407,6 +3407,108 @@ static int test_tcpfind(void)
 	return 0;
 }
 
+/* ---- turn: a thread that waits for the kernel gets its turn (ADR-0025) -----
+ *
+ * Eight threads pass four bytes round through two pipes.  Each of them sleeps
+ * often and so keeps its priority, and together they keep the first CPU busy.
+ * The thread that started them computes, asks the kernel for the time,
+ * computes, asks again.  Computing costs it its priority.  Before ADR-0025 it
+ * then waited for the kernel as long as the others went on.
+ */
+#define TURN_SIDE	4	/* threads at each of the two pipes */
+#define TURN_BYTES	4	/* bytes that go round */
+#define TURN_PLAY_MS	8000
+#define TURN_MAY_WAIT	3000	/* ms.  The kernel lifts it after 1 to 2 s. */
+
+static unsigned turn_end;
+static int turn_p[2][2];
+static volatile unsigned long turn_passes[2 * TURN_SIDE];
+
+static unsigned turn_ms(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (unsigned)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
+
+/* Takes a byte from one pipe and puts it into the other. */
+static void turn_player(long who)
+{
+	int side = (int)(who & 1);
+	int in = turn_p[side][0], out = turn_p[!side][1];
+	char c;
+
+	/* A plain read: one with a time limit looks for its byte only at the
+	 * clock tick, and then nobody keeps the first CPU busy. */
+	while (read(in, &c, 1) == 1) {
+		if ((int)(turn_ms() - turn_end) >= 0) break;
+		turn_passes[who]++;
+		if (write(out, &c, 1) != 1) break;
+	}
+	sys_exit(0);
+}
+
+static int test_turn(void)
+{
+	long tid[2 * TURN_SIDE];
+	char bytes[2 * TURN_SIDE];
+	int started = 0;
+
+	memset(bytes, 'x', sizeof(bytes));
+	if (pipe(turn_p[0]) < 0) { puts("turn: FAIL no pipe"); return 1; }
+	if (pipe(turn_p[1]) < 0) {
+		close(turn_p[0][0]); close(turn_p[0][1]);
+		puts("turn: FAIL no pipe");
+		return 1;
+	}
+	unsigned t0 = turn_ms();
+	turn_end = t0 + TURN_PLAY_MS;
+	for (; started < 2 * TURN_SIDE; started++) {
+		turn_passes[started] = 0;
+		tid[started] = sys_spawn(turn_player, started);
+		if (tid[started] < 0) break;
+	}
+	if (started < 2 * TURN_SIDE)
+		turn_end = t0;			/* nobody plays */
+	else
+		(void)write(turn_p[0][1], bytes, TURN_BYTES);
+
+	volatile uint64_t x = 1;
+	unsigned asked = 0, longest = 0, last = turn_ms();
+	while ((int)(last - turn_end) < 0) {
+		for (unsigned i = 0; i < 3000000; i++)
+			x = x * 6364136223846793005ULL + 1442695040888963407ULL;
+		unsigned now = turn_ms();
+		if (now - last > longest) longest = now - last;
+		last = now;
+		asked++;
+	}
+	/* So that each one that waits for a byte gets one and sees the time. */
+	(void)write(turn_p[0][1], bytes, sizeof(bytes));
+	(void)write(turn_p[1][1], bytes, sizeof(bytes));
+	unsigned long passes = 0;
+	for (int i = 0; i < started; i++) {
+		sys_wait((int)tid[i]);
+		passes += turn_passes[i];
+	}
+	for (int i = 0; i < 2; i++) { close(turn_p[i][0]); close(turn_p[i][1]); }
+	if (started < 2 * TURN_SIDE) {
+		printf("turn: FAIL thread %d of %d could not be started\n", started + 1, 2 * TURN_SIDE);
+		return 1;
+	}
+	if (longest > TURN_MAY_WAIT) {
+		printf("turn: FAIL a thread that computes waited %u ms for the kernel, and may wait "
+		       "%u (it asked %u times in %u s, while %d threads passed %d bytes on %lu "
+		       "times)\n", longest, TURN_MAY_WAIT, asked, (last - t0) / 1000,
+		       2 * TURN_SIDE, TURN_BYTES, passes);
+		return 1;
+	}
+	printf("turn: PASS (%d threads passed %d bytes on %lu times in %u s; a ninth, which "
+	       "computes, asked the kernel %u times and never waited longer than %u ms)\n",
+	       2 * TURN_SIDE, TURN_BYTES, passes, (last - t0) / 1000, asked, longest);
+	return 0;
+}
+
 static const struct test_entry tests[] = {
 	{ "fork",     test_fork },
 	{ "wait",     test_wait },
@@ -3436,6 +3538,7 @@ static const struct test_entry tests[] = {
 	{ "munmap",   test_munmap },
 	{ "threads",  test_threads },
 	{ "tcpfind",  test_tcpfind },
+	{ "turn",     test_turn },
 };
 
 #define N_TESTS (sizeof(tests) / sizeof(tests[0]))

@@ -2069,6 +2069,21 @@ classes ship today:
   quantum -- I/O-bound threads stay at high priority, CPU-bound
   threads drift downward.
 
+  **A thread that waits for a CPU gets its priority back (ADR-0025).**
+  Once a second (`TS_UPDATE_TICKS = 100`) `sched_tick` on the master
+  calls `ts_update`, which walks the rows of the queue below
+  `KSCHED_PRI_TS_DEFAULT` under `cpu_disp_lock`.  It counts every TS
+  thread it finds there in `t_dispwait`, which `dispq_push_locked` sets
+  to 0.  A thread that it finds for the second time has waited a second
+  or longer: it leaves its row and is queued again at priority 30 with
+  a new quantum, behind the threads that have 30.  This is `ts_update`
+  of System V Release 4 with `ts_maxwait` = 1 second and `ts_lwait` = 30
+  for every row, kept as two constants (`TS_MAXWAIT`, `TS_LWAIT`) and
+  not as a table.  kappara has no callout table, so `sched_tick` counts
+  the second itself.  Without it a thread that had computed waited for
+  the kernel as long as threads that sleep often kept the first CPU
+  busy at 30; `test turn` measures that wait.
+
 `sys_execve` and `sys_fork` make the new thread `SCLASS_TS` before it is queued,
 `sys_spawn` right after,
 so user processes pick up the aging behaviour automatically.

@@ -3,7 +3,6 @@ id: ADR-0025
 title: "A thread that has waited a second for a CPU gets the priority of one that slept"
 status: accepted
 date: 2026-12-27
-built: no
 paths:
   - "uts/os/proc/sched.c"
   - "include/kappara/proc/sched.h"
@@ -69,6 +68,14 @@ Done means, measured:
 - `load net` is not slower than today, 10 to 12 MB/s, and `load all` passes.
 - `make test` passes whole, with the new self-test.
 
+*Measured when it was built, in QEMU.  `test turn` with 4 CPUs: the longest wait of the thread
+that computes was 1.5 to 2.0 seconds in 4 runs, and it got its answer 39 to 85 times.  On the
+tree before, with only the self-test added, the longest wait was 1.7 to 6.9 seconds in 9 runs,
+and 7 of the 9 were over 3 seconds.  With one CPU: 2.0 seconds in 3 runs; before, the thread
+waited the whole 8 seconds in 2 runs of 2.  `load net -j 13 -t 8` ended 100 times of 100 in one
+start, with 9.5 to 10.9 MB/s.  `load net` with 4 connections carried 10.8 to 11.0 MB/s in 3
+runs, and 10.3 to 10.9 before.  `load all` and the whole `make test`, with 29 self-tests, pass.*
+
 *Trial on a copy outside the repository, with this change:* in 5 runs the thread of `turn` got
 its answer 89 to 148 times in 8 seconds, and its longest wait was 1.8 to 2.0 seconds. The 8
 threads passed their bytes on 800000 to 930000 times; without the change 880000 to 960000.
@@ -88,6 +95,15 @@ not run on the copy.
 - Different from System V Release 4, and it stays: two numbers instead of a row for each
   priority, and the wait counts from the moment the thread came into the queue, not from the start
   of its 50 ms.
+- *Found when it was built:* on the tree of today the wait without the change is shorter than
+  the 2.8 to 7.8 seconds of the Context, which were measured on older trees: 2 runs of 9 stayed
+  under 3 seconds.  With one CPU a thread that computes got no turn at all while the others
+  went on, as the Context reads it in the code.
+- *Found when it was built:* the threads of `test turn` read their pipe without a time limit.  A
+  read with a time limit (`I_SRDTMO`) looks for data only at the clock tick, 100 times a second.
+  Such readers do not keep the first CPU busy, and the self-test passed without the change.
+- *Found when it was built:* kappara has no table of timed calls, System V's callout table.  So
+  `sched_tick` counts 100 ticks itself and then calls `ts_update`.
 - Not in this decision:
   - that a thread which comes to the first CPU for a system call waits there with the priority
     of its computing (the first alternative)

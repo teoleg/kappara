@@ -171,12 +171,17 @@ spinlock_t t_transition_lock = SPINLOCK_INIT;
  *
  * The TS table is collapsed into the constants below.  The full
  * Solaris ts_dptbl has 60 rows of (quantum, tqexp, slpret, maxwait,
- * lwait); we don't yet do maxwait/lwait/load-balancing-by-age, so
- * the row is just (TS_DEMOTE_STEP, slpret).
+ * lwait); here every row is the same (TS_DEMOTE_STEP, slpret,
+ * TS_MAXWAIT, TS_LWAIT).  ts_update, further down, uses the last two.
  */
 #define TS_QUANTUM_TICKS	5	/* ~50ms at HZ=100 */
 #define TS_DEMOTE_STEP		5	/* tqexp -- drop 5 priorities per
 					 *          quantum exhaustion */
+#define TS_UPDATE_TICKS		100	/* ts_update runs once a second */
+#define TS_MAXWAIT		1	/* maxwait -- seconds a thread may
+					 *            wait in the queue */
+#define TS_LWAIT		KSCHED_PRI_TS_DEFAULT
+					/* lwait -- what it gets then */
 
 static void sys_cl_wakeup(struct kthread *t)
 {
@@ -440,6 +445,7 @@ static void dispq_push_locked(struct cpu *c, struct kthread *t)
 {
 	int pri = dispq_clamp_pri(t->t_pri);
 	t->next = NULL;
+	t->t_dispwait = 0;
 	if (c->cpu_dispq_tail[pri])
 		c->cpu_dispq_tail[pri]->next = t;
 	else
@@ -482,6 +488,60 @@ static struct kthread *dispq_pop_locked(struct cpu *c, const struct cpu *for_cpu
 		return t;
 	}
 	return NULL;
+}
+
+/*
+ * Once a second: a program's thread that has waited in the queue since the
+ * look before gets the priority of one that comes back from a sleep, and a
+ * new quantum, behind those that have that priority already (ADR-0025).
+ * Without this a thread that has used up its time waits for the master as
+ * long as threads that sleep often keep it busy: each sleep gives them their
+ * priority back.
+ *
+ * System V Release 4 does it in ts_update, once a second from a timeout,
+ * with ts_maxwait and ts_lwait of the thread's row in ts_dptbl.  Here every
+ * row has the same two numbers, sched_tick counts the second, and the wait
+ * counts from the push into the queue, not from the start of the quantum.
+ * Threads of the class SYS stay where they are.
+ */
+static void ts_update(void)
+{
+	struct cpu *c = MASTER;
+	struct kthread *lifted = NULL, **end = &lifted;
+	unsigned long f = spin_lock_irq_save(&c->cpu_disp_lock);
+
+	for (int pri = KSCHED_PRI_TS_MIN; pri < TS_LWAIT; pri++) {
+		struct kthread *before = NULL, *t = c->cpu_dispq_head[pri];
+		while (t) {
+			struct kthread *next = t->next;
+			if (t->t_cid != SCLASS_TS || ++t->t_dispwait <= TS_MAXWAIT) {
+				before = t;
+			} else {
+				/* Out of its row; the others keep their order. */
+				if (before) before->next = next;
+				else c->cpu_dispq_head[pri] = next;
+				if (c->cpu_dispq_tail[pri] == t)
+					c->cpu_dispq_tail[pri] = before;
+				c->cpu_nrunnable--;
+				c->cpu_nmovable -= (unsigned)t->t_in_user;
+				t->next = NULL;
+				*end = t;
+				end = &t->next;
+			}
+			t = next;
+		}
+		if (!c->cpu_dispq_head[pri])
+			c->cpu_qactmap &= ~((uint64_t)1 << pri);
+	}
+	dispq_recompute_max(c);
+	while (lifted) {
+		struct kthread *t = lifted;
+		lifted = t->next;
+		t->t_pri          = TS_LWAIT;
+		t->t_quantum_left = TS_QUANTUM_TICKS;
+		dispq_push_locked(c, t);
+	}
+	spin_unlock_irq_restore(&c->cpu_disp_lock, f);
 }
 
 /*
@@ -1275,6 +1335,13 @@ void sched_tick(void)
 	 * SYS priority (pri 60) and starving TS-class user threads. */
 	if (sched_tick_wq.head)
 		kthread_wake_all(&sched_tick_wq);
+	/* Before the look at the queue below: a thread that ts_update has
+	 * lifted may be the reason to switch. */
+	static unsigned ts_ticks;
+	if (++ts_ticks >= TS_UPDATE_TICKS) {
+		ts_ticks = 0;
+		ts_update();
+	}
 	struct kthread *cur = curthread;
 	if (!cur)
 		return;

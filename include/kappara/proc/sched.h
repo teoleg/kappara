@@ -79,6 +79,9 @@ enum kt_state {
  *                 wakeup the priority is reset to the entry the
  *                 dptbl says (`ts_slpret`) -- I/O bound threads
  *                 ride at high priority, CPU-bound drift downward.
+ *                 A thread that has waited a second in the queue
+ *                 below that priority gets it back as well
+ *                 (`ts_maxwait`, `ts_lwait`; ADR-0025).
  *
  * sys_execve sets the new thread to SCLASS_TS so user programs
  * pick up the aging behaviour automatically; everything else
@@ -223,6 +226,9 @@ struct kthread {
 	 * demoted and the quantum is reloaded from the dptbl.  Unused
 	 * by SCLASS_SYS. */
 	short          t_quantum_left;
+	/* How often ts_update has found the thread in the queue since it was
+	 * put there (SVR4: ts_dispwait).  dispq_push_locked sets it to 0. */
+	short          t_dispwait;
 	/* CPU time before the current turn, in ticks of cntpct_el0; see kthread_cpu_ms. */
 	uint64_t       t_time;
 	struct kthread *next;
