@@ -175,13 +175,9 @@ static uint64_t a_second(uint64_t count, uint64_t us)
 	return us ? count * 1000000u / us : 0;
 }
 
-/* Why a scenario can go no further when kappara has lost count of its threads; see lost(). */
-static const char LOST[] = "kappara cannot find a program that\nstarts now: it has started too many\n"
-                           "since it was switched on.\nStart kappara again (man load)";
-
 /* The result of a scenario, in one write: scenarios of a mix write at the same time.
  * Further lines of the text are moved in, below the first.  Returns what the scenario
- * ends with: 0 when all was right, 1 when something was wrong, 2 when it was LOST. */
+ * ends with: 0 when all was right, 1 when something was wrong. */
 static int say(const char *name, const char *why, const char *text)
 {
 	char out[480];
@@ -195,7 +191,7 @@ static int say(const char *name, const char *why, const char *text)
 	}
 	out[n++] = '\n';
 	(void)write(1, out, (size_t)n);
-	return !why ? 0 : strcmp(why, LOST) ? 1 : 2;
+	return why != 0;
 }
 
 /* ---- Ctrl-C --------------------------------------------------------------- */
@@ -228,37 +224,6 @@ static int wait_for(long pid)
 	int rc = wait((int)pid);
 	for (int again = 0; rc == -1 && stop && again < 100; again++) rc = wait((int)pid);
 	return rc;
-}
-
-/* ---- the numbers of threads ------------------------------------------------- */
-
-/*
- * kappara finds a thread by its number only when the number is below 256, and the numbers
- * go up with every thread and every program since it was switched on (tid_table in
- * uts/os/proc/sched.c).  A program with a higher number runs, but nobody can wait for it,
- * signal it or see it in ps: wait() says at once that it has ended with 0.  load cannot
- * test what it cannot wait for, so it says this and nothing else.
- */
-static volatile int lost_seen;
-
-/* Does kappara lose a program that starts now?  The program here waits until its pipe is
- * closed, so it is there when it is asked for. */
-static int lost(void)
-{
-	int p[2];
-	char c;
-	if (lost_seen || pipe(p) < 0) return lost_seen;
-	long pid = fork();
-	if (pid == 0) {
-		close(p[1]);
-		(void)read(p[0], &c, 1);
-		_exit(0);
-	}
-	int gone = pid > 0 && sys_kill((int)pid, 0) < 0;
-	close(p[1]);
-	close(p[0]);
-	if (pid > 0 && !gone) wait((int)pid);
-	return lost_seen = gone;
 }
 
 /* ---- the threads of a scenario --------------------------------------------- */
@@ -498,7 +463,7 @@ static int load_mem(unsigned seconds)
 		int rc = pid > 0 ? wait_for(pid) : -1;
 		below[0] = 0;
 		if (pid < 0) why = "fork said no";
-		else if (got != sizeof(r) || rc) why = lost() ? LOST : "the program that takes the memory ended by itself";
+		else if (got != sizeof(r) || rc) why = "the program that takes the memory ended by itself";
 		else if (r.why[0]) why = r.why;
 		else {
 			took   += r.took;
@@ -961,8 +926,7 @@ static void proc_thread(long me)
 		if (pid == 0) _exit(want);
 		if (pid < 0) { wrong(me, "thread %ld: fork said no, round %u", me, r); break; }
 		if ((rc = wait((int)pid)) != want) {
-			if (lost()) wrong(me, "%s", LOST);
-			else wrong(me, "thread %ld: a program ended with %d and not %d, round %u", me, rc, want, r);
+			wrong(me, "thread %ld: a program ended with %d and not %d, round %u", me, rc, want, r);
 			break;
 		}
 
@@ -988,8 +952,7 @@ static void proc_thread(long me)
 		if (n && got[n - 1] == '\n') got[n - 1] = 0;
 		if (pid < 0) { wrong(me, "thread %ld: fork said no, round %u", me, r); break; }
 		if ((rc = wait((int)pid)) != 0 || strcmp(got, word)) {
-			if (lost()) wrong(me, "%s", LOST);
-			else wrong(me, "echo %s wrote \"%s\" and ended with %d", word, got, rc);
+			wrong(me, "echo %s wrote \"%s\" and ended with %d", word, got, rc);
 			break;
 		}
 
@@ -1003,11 +966,6 @@ static void proc_thread(long me)
 			int q[2];
 			sys_sigaction(SIGTERM, &sa, 0);
 			if (r & 1 && pipe(q) < 0) _exit(98);
-			/* A program that nobody can signal would wait for ever. */
-			if (sys_kill((int)getpid(), 0) < 0) {
-				(void)write(p[1], "x", 1);
-				_exit(0);
-			}
 			(void)write(p[1], "r", 1);
 			for (;;)
 				if (r & 1) (void)read(q[0], &c, 1);
@@ -1015,14 +973,11 @@ static void proc_thread(long me)
 		}
 		if (pid < 0) wrong(me, "thread %ld: fork said no, round %u", me, r);
 		else if (read(p[0], &c, 1) != 1) wrong(me, "thread %ld: a program did not say that it is ready, round %u", me, r);
-		else if (c == 'x') wrong(me, "%s", LOST);
 		else if (sys_kill((int)pid, SIGTERM) < 0) wrong(me, "thread %ld: kill said no, round %u", me, r);
 		close(p[0]);
 		close(p[1]);
-		if (pid > 0 && (rc = wait((int)pid)) != 42 && !w[me].why[0]) {
-			if (lost()) wrong(me, "%s", LOST);
-			else wrong(me, "thread %ld: a program ended with %d after the signal and not with 42, round %u", me, rc, r);
-		}
+		if (pid > 0 && (rc = wait((int)pid)) != 42 && !w[me].why[0])
+			wrong(me, "thread %ld: a program ended with %d after the signal and not with 42, round %u", me, rc, r);
 		if (w[me].why[0]) break;
 		w[me].rounds++;
 	}
@@ -1052,16 +1007,15 @@ static const struct scenario {
 };
 #define N_SCENARIOS	(sizeof(scenarios) / sizeof(scenarios[0]))
 
-/* A scenario as a program of its own.  One that kappara cannot find ends at once. */
+/* A scenario as a program of its own. */
 static void start(unsigned k, unsigned seconds)
 {
 	long pid = fork();
 	if (pid == 0) {
-		if (sys_kill((int)getpid(), 0) < 0) _exit(0);
 		listen_for_ctrl_c();
 		_exit(scenarios[k].fn(seconds));
 	}
-	below[k] = pid > 0 && sys_kill((int)pid, 0) < 0 ? -2 : pid;
+	below[k] = pid;
 }
 
 /* 0: it was right.  A scenario that ends in another way than by itself is wrong too. */
@@ -1071,9 +1025,9 @@ static int finish(unsigned k)
 	long pid = below[k];
 	int rc = pid > 0 ? wait_for(pid) : -1;
 	below[k] = 0;
-	if (rc >= 0 && rc <= 2) return rc;
+	if (rc == 0 || rc == 1) return rc;
 	snprintf(text, sizeof(text), "the scenario itself ended with %d", rc);
-	return say(scenarios[k].name, pid == -2 ? LOST : pid < 0 ? "fork said no" : text, 0);
+	return say(scenarios[k].name, pid < 0 ? "fork said no" : text, 0);
 }
 
 static unsigned long size(const char *s)
@@ -1099,7 +1053,7 @@ static int usage(void)
 
 int main(int argc, char **argv)
 {
-	int chosen[N_SCENARIOS] = { 0 }, mix = 0, any = 0, bad = 0, rc, i;
+	int chosen[N_SCENARIOS] = { 0 }, mix = 0, any = 0, bad = 0, i;
 	const char *err;
 
 	for (i = 1; i < argc; i++) {
@@ -1152,10 +1106,6 @@ int main(int argc, char **argv)
 	unsigned seconds = opt_t ? opt_t : 5;
 	long before = free_kb();
 	listen_for_ctrl_c();
-	if (lost()) {
-		say("load", LOST, 0);
-		return 1;
-	}
 	if (!opt_q) {
 		if (opt_n) printf("load: %u cores, %u rounds each\n", cores, opt_n);
 		else       printf("load: %u cores, %u seconds each\n", cores, seconds);
@@ -1164,24 +1114,19 @@ int main(int argc, char **argv)
 	for (unsigned k = 0; k < N_SCENARIOS && !stop; k++)
 		if (chosen[k]) {
 			start(k, seconds);
-			if ((rc = finish(k))) bad++;
-			if (rc == 2) lost_seen = 1;
+			if (finish(k)) bad++;
 		}
 	if (mix && !stop) {
 		if (!opt_q) puts("load: all at the same time");
 		in_mix = 1;
 		for (unsigned k = 0; k < N_SCENARIOS; k++) start(k, seconds);
-		for (unsigned k = 0; k < N_SCENARIOS; k++) {
-			if ((rc = finish(k))) bad++;
-			if (rc == 2) lost_seen = 1;
-		}
+		for (unsigned k = 0; k < N_SCENARIOS; k++)
+			if (finish(k)) bad++;
 	}
 
 	long after = free_kb();
 	if (!opt_q) printf("load: memory free: %ld MB before,\n      %ld MB after\n", before >> 10, after >> 10);
 	if (stop) puts("load: stopped");
-	/* The scenarios may have used up the numbers; then the shell cannot wait any more. */
-	if (!lost_seen && lost()) bad += say("load", LOST, 0) != 0;
 	if (bad) printf("load: %d WRONG\n", bad);
 	else     puts("load: all ok");
 	return bad != 0;

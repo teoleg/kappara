@@ -69,9 +69,9 @@ A shallow clone cannot count commits and gives `0.0`; run
 | Target          | Behavior                                                      |
 |-----------------|---------------------------------------------------------------|
 | `make run`      | Boots `build/kernel.img` in QEMU `virt`, networking forwarded (FTP 2121, telnet 2323, FTP-PASV 30000-30007).  4 CPUs; `SMP=1` gives it one, for the tests too |
-| `make test`     | Full health check: smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-telnet + smoke-loss + smoke-tellme + smoke-disk + smoke-files + smoke-load + smoke-model + smoke-emu + `cmd/test all 23/23` |
+| `make test`     | Full health check: smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-telnet + smoke-loss + smoke-tellme + smoke-disk + smoke-files + smoke-load + smoke-model + smoke-emu + `cmd/test all 24/24` |
 | `make smoke-ftp` | One smoke test alone; also `smoke-sdk`, `smoke-linux`, `smoke-linux-mmap`, `smoke-tcp`, `smoke-telnet`, `smoke-loss`, `smoke-tellme`, `smoke-disk`, `smoke-files`, `smoke-load`, `smoke-model`, `smoke-emu` |
-| `make smoke-load` | `load` (`man load`) on a fresh disk: every scenario with 5 rounds has to pass, and a scenario that cannot work has to say WRONG.  Not `load all`, which runs into the 256 thread numbers of today's kernel |
+| `make smoke-load` | `load all` (`man load`) on a fresh disk: every scenario has to pass, and a scenario that cannot work has to say WRONG |
 | `make check-kfs` | The filesystem alone, on the PC: random changes, a disk that stops after every write, conversion of old disks, damaged disks.  Part of `smoke-disk` |
 | `make run-emu`  | Boots `build/kernel.elf` in our own emulator, `build/emu` (`make emu`, `docs/APP.md`), with a network; with `-open` telnet and FTP into it work from this PC, on ports 2323 and 2121 of 127.0.0.1.  Ctrl-A x quits, Ctrl-A r restarts, Ctrl-A s shows what the app's dashboard asks for.  Needs clang |
 | `make smoke-emu` | Compares that emulator with QEMU, instruction by instruction (`tools/test-emulator.py`), then runs `test all` in it, with 1 and 4 CPUs, and tries disk and network.  `tools/test-window.py` gives it a window of 46 columns, as on the phone, and looks at the shell, `vi`, `kc` and the tables there, also while the size changes |

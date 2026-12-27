@@ -424,12 +424,10 @@ void            kthread_dispatch         (struct kthread *t);
 void            kthread_yield(void);
 void            kthread_exit(int status) __attribute__((noreturn));
 
-/* Return the exit status of a thread that has already exited.
- * Returns 0 if the tid was never recorded (never existed or the
- * table slot was recycled -- only matters if more than EXIT_TAB_N
- * distinct tids exit between spawn and wait, which doesn't happen
- * in practice). */
-int             kthread_exit_status(unsigned tid);
+/* Take out what thread `tid` ended with: 0, and the value in *status.  -1 when nothing is
+ * kept under that number: no such thread ended, or somebody has asked already, or 256
+ * threads ended after it that nobody asked about (the zombies in uts/os/proc/sched.c). */
+int             kthread_exit_status(unsigned tid, int *status);
 void            sched_tick(void);
 
 /* Make `child` inherit `parent`'s open files: each non-NULL slot is
@@ -508,13 +506,13 @@ extern struct wait_queue thread_exit_wq;
 extern struct wait_queue sched_tick_wq;
 
 /* Return the kthread with the given tid, or NULL if no live thread
- * owns that id.  O(1) lookup via a sparse table; sys_kill uses this. */
+ * owns that id.  One step: the table has a place for each number
+ * modulo its size.  sys_kill and sys_wait use this. */
 struct kthread *kthread_find(unsigned tid);
 
-/* Iteration helpers for /proc/ps -- the table is sparse so the
- * caller scans 0..max-1 and skips NULLs. */
-unsigned        kthread_max_tid(void);
-struct kthread *kthread_at(unsigned tid);
+/* The thread with the lowest number above `after`, DEAD ones included, or NULL after the
+ * last.  /proc/ps walks the table with it, from -1, and so lists by rising number. */
+struct kthread *kthread_next(long after);
 /* CPU time that t has used, in milliseconds.  For an idle thread: how long there was
  * nothing to do. */
 unsigned long   kthread_cpu_ms(const struct kthread *t);

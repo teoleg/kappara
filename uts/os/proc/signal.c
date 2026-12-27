@@ -66,11 +66,10 @@ struct sigframe {
 int sys_kill_impl(int tid, int sig)
 {
 	if (tid <= 0 || sig < 0 || sig >= NSIG) return -1;
+	/* No such thread: the caller hears -1, and that is all.  A program may ask
+	 * for a number just to learn whether its thread is still there. */
 	struct kthread *t = kthread_find((unsigned)tid);
-	if (!t) {
-		kprintf("sys_kill: no thread with tid=%d\n", tid);
-		return -1;
-	}
+	if (!t) return -1;
 	/* sig == 0 is the POSIX "tid alive?" probe -- we found the
 	 * thread, return 0 without doing anything else. */
 	if (sig == 0) return 0;
@@ -322,14 +321,20 @@ long sys_wait_impl(int tid)
 		 * kthread_sleep_on_locked atomically transitions to
 		 * BLOCKED and releases sq_lock after ctx_switch save.
 		 * kthread_find returns NULL for both "never existed" and
-		 * "exited (KT_DEAD or already reaped)" -- both are "tid is
-		 * gone, return 0". */
+		 * "exited (KT_DEAD or already reaped)".  What the thread
+		 * ended with tells them apart: it is kept until somebody
+		 * asks, and this wait takes it out, as wait() frees the
+		 * zombie in Unix.  So a number that kappara does not know,
+		 * and a second wait for the same thread, give -1. */
 		unsigned long flags =
 			spin_lock_irq_save(&thread_exit_wq.sq_lock);
 		struct kthread *t = kthread_find((unsigned)tid);
 		if (!t) {
+			int status;
 			spin_unlock_irq_restore(&thread_exit_wq.sq_lock, flags);
-			return (long)kthread_exit_status((unsigned)tid);
+			if (kthread_exit_status((unsigned)tid, &status) < 0)
+				return -1;
+			return (long)status;
 		}
 
 		struct kthread *me = curthread;

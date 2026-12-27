@@ -163,7 +163,10 @@ kappara:/# cat - /proc/ps
 ```
 
 Columns:
-- **TID** — thread id, never used twice; only those below 256 are listed
+- **TID** — the number of the thread, 1 to 29999 (0 is the first thread of the kernel).  The
+  numbers count up and begin again, and one that is in use is skipped (ADR-0020).  The list is by
+  rising number.  The text of `/proc/ps` holds 4096 characters, so about 90 threads are listed and
+  the rest is cut off
 - **STATE** — `READY`/`RUN`/`BLOCK`/`DEAD` (= KT_* enum)
 - **TIME** — seconds of CPU time so far, in user mode and in the kernel.  Not shown for idle threads
 - **PRI** — dispatch priority.  Higher = picked first.  Idle threads

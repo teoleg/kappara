@@ -60,6 +60,7 @@ the other programs go on.
 | The stack | 2 MB |
 | The heap of `malloc` | 4 MB |
 | Memory from `mmap` | 128 MB |
+| Programs and threads at one time, in all of kappara | 256 |
 | Words on the command line, with the name | 32, each shorter than 128 characters |
 | Shared libraries loaded with `dlopen` | 4 at a time, each file at most 64 KB |
 
@@ -97,6 +98,13 @@ on a name that is not there fails, and after `creat` it works.
 Starting another program is one call in kappara.  `execve(path, argv)` starts the program beside
 the one that calls, and gives back its number.  `wait(number)` waits until that program ends and
 gives back what it returned.  `fork` is there too, and makes a copy of the program that calls.
+
+A number is between 1 and 29999.  The numbers count up and begin again, so a number names
+another program after about 30000 starts.  kappara keeps what a program ended with until a
+`wait` has asked for it, once: a second `wait` for the same number gives -1.  So do `wait` and
+`kill` for a number that kappara does not know.  kappara has 256 places for programs and threads
+at one time.  When all are taken, `execve`, `fork` and `sys_spawn` give -1, and work again as
+soon as a thread has ended.
 
 `printf` knows `%d`, `%i`, `%u`, `%x`, `%X`, `%s`, `%c`, `%p` and `%%`, with `l` for long numbers,
 a width, `-` and `0`.  It has no `%f`.

@@ -57,7 +57,7 @@ that its author judges the best for a small system.
  --------  --------------------------  ---------------------------------------------------
  1971-79   Research Unix, to V7        files as bytes, inodes, fork and exec, pipes,
            (Bell Labs)                 the device switch and mknod, the buffer cache of
-                                       the disk
+                                       the disk, process numbers that come round again
  1983      4.2BSD and after            reliable signals, the cache of file names
            (Berkeley)
  1984-85   Research Unix, 8th Edition  STREAMS, and /proc: the state of the system as files
@@ -92,6 +92,7 @@ programs is a courtesy to programs that exist.  kappara's ideas do not come from
 | Setting up the network | `dhcpagent` over the raw card, then plumbing | Solaris | Linux: a program too, with packet sockets |
 | Devices | `cdevsw[major]`, clone devices; `mknod` and `strsetup` for the files in `/dev` (ADR-0018) | the first Unix for the switch and `mknod`; SVR4 for STREAMS drivers in it, clone devices and the arguments of the `mknod` call; Digital UNIX for `strsetup` | Linux: `file_operations` for each device, and `/dev` filled by the kernel (devtmpfs) and `udev` |
 | Scheduler | 64 priorities, two classes, one queue | SVR4 | Solaris: a queue per CPU.  Linux: a fair share of the time |
+| Numbers of threads | count up to 29999 and begin again, one in use is skipped; what a thread ended with is kept until `wait` asks (ADR-0020) | Research Unix (`newproc`); the 30000 is of its Seventh Edition, and SVR4 kept it | SVR4: finds a number through a chain, kappara through one place.  Linux: counts up and begins again too |
 | CPUs in the kernel | the first only (ADR-0006) | the first Unix systems with two CPUs | Linux, Solaris: all, with many locks |
 | Files | inodes that live like vnodes, and a cache of names | SVR4, BSD | Linux: inodes and dentries |
 | Disk | buffer cache, `bread`/`bwrite`, written at once | Unix, SVR4 | Linux, Solaris: page cache, written later |
@@ -446,7 +447,7 @@ a syscall path from an exec'd process data-aborts on the first
 MMIO doorbell write (seen as an L1 translation fault in
 `nvme_io_submit_and_wait` during the mmap test on Graviton).  There is no
 fixed slot pool; the number of concurrent processes is bounded by PMM size and the
-thread table, which has 256 entries and never uses a tid again (every exec consumes 2 MB
+thread table, which has 256 places for the threads of one moment (every exec consumes 2 MB
 of stack + the program + its own copy of `ld-kappara.so` and `libc.so` + L3/L2/L1/L0
 tables).  `sys_execve` allocates code pages while copying PT_LOAD
 bytes and the full 2 MB stack range upfront.  `sys_fork` walks the
@@ -1675,6 +1676,28 @@ addresses of the kernel.  They call `copy_from_caller` and `copy_to_caller`, whi
 `syscall_from_user`.  A system call that itself reads a file into the kernel, as `execve` does, uses `kread`.
 When a copy fails halfway through a stream message, the message stays in the queue.
 
+### The numbers of threads
+
+Every thread has a number (`tid`), and the number of a program is that of its first thread.
+kappara gives the numbers as Unix gives process numbers (ADR-0020).  `tid_assign` in
+`uts/os/proc/sched.c` counts `mpid` up from 1, begins again after 29999 (`MAXPID` is 30000), and
+skips a number that is in use.  That is `newproc` of Research Unix.  The 30000, and skipping the
+number of a living process group, came with the Seventh Edition, and System V Release 4 kept
+both.  In use is the number of a thread that is there, of a process group or session that such a
+thread is in, and of an end that nobody has asked for yet.
+
+`tid_table` has 256 places (`KSCHED_NTHREAD`) for the threads that are there at one time, from
+`kthread_create` until the thread is reaped.  The place of a thread is its number modulo 256, so
+`kthread_find` is one step, and a number whose place is taken is skipped as well.  System V
+Release 4 chains the numbers that share a hash value (`prfind`) and so has no such limit.
+kappara has no chains, and memory ends before 256 threads do.  When all places are taken,
+`kthread_create` gives NULL: `fork`, `execve` and `sys_spawn` return -1 and give back what they
+had made so far.
+
+A number comes again after about 30000 starts.  A program that keeps a number that long can meet
+another thread under it, as in Unix.  `/proc/ps` lists by rising number, so after the numbers
+began again a higher number no longer means a later start.
+
 ### `sys_wait(tid)` and `thread_exit_wq`
 
 Minimal "wait for a thread to exit" primitive.  A global
@@ -1694,8 +1717,14 @@ waiters under the same `sq_lock`, so the check-then-sleep window is
 closed: a waiter either sees the new state under its `sq_lock`
 acquire or it sleeps and is woken under the exiter's `sq_lock`.
 
-The status comes from a table with 64 places (`tid % 64`), so it survives the thread
-until thread tid+64 ends; a tid that never existed gives 0.
+What a thread ended with is kept until a `wait` asks for it.  `kthread_exit` puts the number and
+the value into `zombies`, a table of 256 (`KSCHED_NZOMB`), and `sys_wait_impl` takes them out
+with `kthread_exit_status`.  In Unix the process itself stays for that, as a zombie in the process
+table, and only its parent may ask.  In kappara every thread may ask for every thread, so nothing
+says who will: only the number and the value stay.  When all 256 are in use, the one that has
+waited longest goes.  `wait` returns -1 for a number that kappara does not know, and so for a
+second `wait` for the same thread.  `kill` returns -1 for such a number as well, and the kernel
+prints nothing.
 
 This isn't a real `waitpid` -- no parent-child tracking, no `WNOHANG` flag.  It's a `pthread_join`-shaped building
 block to be used by the eventual proper `waitpid`.

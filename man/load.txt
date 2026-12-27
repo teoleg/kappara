@@ -47,12 +47,10 @@ to end with the right number.
 load ends with 0 when all was ok, and with 1 when something was WRONG. A scenario in which
 nothing moves for 30 seconds is WRONG too.
 
-load says "kappara cannot find a program that starts now" when kappara has started more
-than about 250 programs and threads since it was switched on. kappara finds a program by
-its number only below 256, and no number is used again. From then on the shell does not
-wait for a program, Ctrl-C does not reach it and ps does not show it, until kappara is
-started again. load proc alone uses the numbers up in about a second, so load all ends
-with this message. load -n 5 all starts fewer programs and passes on a fresh start.
+load proc -j 1 -n 7800 starts more than 31000 programs one after the other, which takes
+some minutes. kappara gives programs and threads the numbers 1 to 29999 and begins again
+at 1 after the last, so this run takes the numbers round once, and ps shows low numbers
+again afterwards.
 
 load net has at most 13 connections at once, and says "kappara gave no port" when -j asks
 for more. kappara's IP knows 16 ports for all programs together, telnet and ftp hold two
@@ -62,11 +60,6 @@ A program in kappara has at most 31 threads in its life, so -j is at most 31. lo
 uses two threads for each connection. A program also has 128 MB of addresses for the
 memory it asks for, and gets no address back when it gives memory back: load mem goes on
 in a new program after each 96 MB.
-
-kappara's kernel writes a line "sys_kill: no thread with tid=N" when a signal is sent to
-a program that has ended or that it cannot find. Such lines can come between the results
-of load after Ctrl-C, and with the message about programs that cannot be found. They
-come from the kernel and not from load.
 
 How it works
 
@@ -96,5 +89,5 @@ In the source
 
 load is cmd/load.c. The function run starts the threads of a scenario and watches them;
 cpu_thread, mem_thread, fs_thread, net_writer, net_reader and proc_thread are what the
-threads do. The limits that load meets are KSCHED_MAX_TID in uts/os/proc/sched.c,
-SPAWN_MAX in uts/os/user/user.c and IP_MAX_UPPERS in uts/os/net/ipv4.c.
+threads do. The limits that load meets are SPAWN_MAX in uts/os/user/user.c and
+IP_MAX_UPPERS in uts/os/net/ipv4.c.

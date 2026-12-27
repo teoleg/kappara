@@ -53,6 +53,12 @@ priorities, the highest runs first, a program that computes sinks, and one that 
 rises again. Solaris has 170 priorities and a queue for each CPU; kappara has one queue
 for all.
 
+Programs and threads get their numbers as in Unix. kappara counts up to 29999 and begins
+again at 1, and leaves out a number that is in use. Research Unix numbered its processes
+in that way, and System V Release 4 kept the limit of 30000. Linux counts up and begins
+again as well. What a program ended with is kept until another program asks for it with
+wait, as Unix keeps a process that has ended until its parent asks.
+
 Several CPUs are used in another way than in Linux and Solaris. These run the kernel on
 all CPUs at the same time and need a lock for each structure. In kappara only the first
 CPU runs the kernel, and the others run programs, as Unix did with its first second

@@ -670,13 +670,13 @@ smoke-files: $(KERNEL)
 	@echo "==> cp, mv, vi and ked do not lose anything"; python3 tools/test-files.py $(KERNEL)
 
 # load (man load) on a fresh disk: every scenario passes, and a scenario that cannot work
-# says WRONG.  A few rounds and not `load all`: kappara finds a thread only below number
-# 256 (KSCHED_MAX_TID), and `load all` starts more programs than that in a second.
+# says WRONG.  `load all` starts some thousand programs, more than kappara could find
+# before their numbers were used again (ADR-0020).
 smoke-load: $(KERNEL)
 	@echo "==> load: every scenario passes, and a wrong one is told"; \
 	 D=$$(mktemp -d); trap "rm -rf $$D" EXIT; truncate -s 64M $$D/home; : > $$D/out; \
 	 seen() { i=0; while [ $$i -lt $$2 ] && ! grep -aq "$$1" $$D/out; do sleep 1; i=$$((i + 1)); done; }; \
-	 ( sleep 5; echo "load -n 5 all"; seen '^load: \(all ok\|[0-9]* WRONG\)' 120; \
+	 ( sleep 5; echo "load all"; seen '^load: \(all ok\|[0-9]* WRONG\)' 120; \
 	   echo "load -q fs -d /nodisk"; seen '^load: 1 WRONG' 30; echo halt; sleep 2 ) \
 	 | timeout 200 $(QEMU) -M virt,gic-version=3 -cpu cortex-a72 -smp $(SMP) -nographic -m 256 \
 	     -netdev user,id=n0 -device virtio-net-device,netdev=n0 -global virtio-mmio.force-legacy=false \
@@ -761,7 +761,7 @@ smoke-emu: $(EMU) $(KERNEL) check-vt check-status check-memtest smoke-net
 	 wait $$W || exit 1; \
 	 wait $$ISA || { echo "smoke-emu: differs from QEMU"; cat $$D/instructions; head -3 /proc/cpuinfo | tail -1; $(QEMU) --version | head -1; exit 1; }; \
 	 grep instructions: $$D/instructions; \
-	 for f in one four; do grep -q '^test: 23 passed, 0 failed' $$D/$$f \
+	 for f in one four; do grep -q '^test: 24 passed, 0 failed' $$D/$$f \
 	     || { echo "smoke-emu: test all with $$f CPU"; tail -40 $$D/$$f; exit 1; }; done; \
 	 $(BARE) < $$D/one | tr -s '\r\n ' ' ' | grep -q 'preemptive, with 64 priorities' \
 	     || { echo "smoke-emu: tellme"; tail $$D/one; exit 1; }; \
@@ -926,8 +926,8 @@ test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet sm
 	 wait; \
 	 for cpu in default max; do \
 	     grep -aE '^test:' $$TMPDIR/$$cpu | tail -1; \
-	     grep -aq 'test: 23 passed, 0 failed' $$TMPDIR/$$cpu \
-	         || { echo "test: cmd/test all did not pass 23/23 ($$cpu)"; \
+	     grep -aq 'test: 24 passed, 0 failed' $$TMPDIR/$$cpu \
+	         || { echo "test: cmd/test all did not pass 24/24 ($$cpu)"; \
 	              tail -20 $$TMPDIR/$$cpu; exit 1; }; \
 	 done; \
 	 echo "==> ALL TESTS PASS"

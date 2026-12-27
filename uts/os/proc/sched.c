@@ -133,8 +133,6 @@ static struct cpu cpus[KSCHED_NCPU];
 struct cpu *_only_cpu = &cpus[0];
 #endif
 
-static unsigned next_tid = 1;
-
 /*
  * Threads that called kthread_exit but haven't been reaped yet.
  * Stays global -- any CPU can reap any dying thread, the only rule
@@ -325,14 +323,91 @@ void sched_get_cpu_info(unsigned i, struct sched_cpu_info *out)
 }
 
 /*
- * Sparse table from tid -> kthread *.  next_tid increments by 1
- * each kthread_create; we don't recycle slots when threads die, so
- * tid values are unique within a boot and grow monotonically.  Cap
- * is small for now since spawn pool is also small (sub-32 typical).
+ * The numbers of threads (ADR-0020).
+ *
+ * A number goes up from 1, begins again below MAXPID, and is skipped while it is in use.
+ * That is newproc() of Research Unix with its counter mpid; the Seventh Edition set the
+ * top to 30000 and skipped the number of a living process group as well, and System V
+ * Release 4 kept both (MAXPID in sys/param.h, pid_assign).  In use is the number of a
+ * thread in the table, of a group or session that such a thread is in, and of a zombie.
+ *
+ * tid_table holds the threads that are there, KSCHED_NTHREAD at most, each at its number
+ * modulo KSCHED_NTHREAD, so that finding one stays a single step.  A number whose place is
+ * taken is skipped too.  Here kappara leaves System V, which chains the numbers of one
+ * hash value (prfind): no chains, and for that a limit, which memory reaches first.
+ *
+ * A thread is in the table from kthread_create until it is reaped, the DEAD ones too.
  */
-#define KSCHED_MAX_TID	256
-static struct kthread *tid_table[KSCHED_MAX_TID];
-static spinlock_t      tid_lock = SPINLOCK_INIT;
+#define MAXPID		30000	/* the numbers are 1 .. MAXPID-1 */
+#define KSCHED_NTHREAD	256	/* threads at one time */
+static struct kthread *tid_table[KSCHED_NTHREAD];
+static unsigned        nthread;		/* places of tid_table that are taken */
+static unsigned        mpid;		/* the number that was given last */
+
+/*
+ * What a thread ended with, kept until somebody asks for it with wait(), which takes it
+ * out.  In Unix the process itself stays for that, as a zombie in the process table, and
+ * only its parent may ask.  In kappara every thread may ask for every thread, so nothing
+ * says who will: only the number and the value stay, in a table of their own.  When all
+ * KSCHED_NZOMB are in use, the one that has waited longest goes.
+ */
+#define KSCHED_NZOMB	256
+static struct zombie {
+	unsigned      z_tid;		/* 0: free */
+	int           z_status;
+	unsigned long z_seq;		/* the order in which they ended */
+} zombies[KSCHED_NZOMB];
+static unsigned long   zombie_seq;
+
+static spinlock_t      tid_lock = SPINLOCK_INIT;	/* all of the above */
+
+/* Is the number n in use?  tid_lock is held. */
+static int tid_in_use(unsigned n)
+{
+	if (tid_table[n % KSCHED_NTHREAD]) return 1;
+	for (unsigned i = 0; i < KSCHED_NTHREAD; i++) {
+		const struct kthread *t = tid_table[i];
+		if (t && (t->t_pgrp == n || t->t_session == n)) return 1;
+	}
+	for (unsigned i = 0; i < KSCHED_NZOMB; i++)
+		if (zombies[i].z_tid == n) return 1;
+	return 0;
+}
+
+/*
+ * Give t the next free number and its place in the table.  -1 when KSCHED_NTHREAD threads
+ * are there.  (Also when a place is free and none of its numbers is, which takes more than
+ * a hundred zombies on one place.)  Once round all the numbers is at most 30000 short looks.
+ */
+static int tid_assign(struct kthread *t)
+{
+	int rc = -1;
+	unsigned long f = spin_lock_irq_save(&tid_lock);
+	for (unsigned looked = 1; nthread < KSCHED_NTHREAD && looked < MAXPID; looked++) {
+		if (++mpid >= MAXPID) mpid = 1;
+		if (tid_in_use(mpid)) continue;
+		t->tid = mpid;
+		tid_table[mpid % KSCHED_NTHREAD] = t;
+		nthread++;
+		rc = 0;
+		break;
+	}
+	spin_unlock_irq_restore(&tid_lock, f);
+	return rc;
+}
+
+/* The thread goes: its place is free.  Its number stays in use while a zombie has it. */
+static void tid_release(struct kthread *t)
+{
+	unsigned long f = spin_lock_irq_save(&tid_lock);
+	if (tid_table[t->tid % KSCHED_NTHREAD] == t) {
+		tid_table[t->tid % KSCHED_NTHREAD] = NULL;
+		nthread--;
+	}
+	spin_unlock_irq_restore(&tid_lock, f);
+}
+
+static void kstack_free(void *stack);
 
 /*
  * Multi-priority dispatch helpers -- SVR4 disp_t shape.
@@ -492,7 +567,8 @@ void sched_init(void)
 
 	fpsimd_init_this_cpu();
 
-	tid_table[0] = &main_thread;
+	tid_table[0] = &main_thread;	/* number 0 is never given again */
+	nthread = 1;
 	kprintf("sched: cpu 0 main thread is tid=0\n");
 }
 
@@ -526,12 +602,12 @@ static struct kthread *kthread_create_internal(const char *name,
 		t->comm[i] = '\0';
 	}
 	t->name       = t->comm;
-	{
-		unsigned long f = spin_lock_irq_save(&tid_lock);
-		t->tid = next_tid++;
-		if (t->tid < KSCHED_MAX_TID)
-			tid_table[t->tid] = t;
-		spin_unlock_irq_restore(&tid_lock, f);
+	if (tid_assign(t) < 0) {
+		/* KSCHED_NTHREAD threads are there.  The caller hears NULL, as when memory
+		 * is missing, and gives back what it has made so far. */
+		kstack_free(stack);
+		kfree(t);
+		return NULL;
 	}
 	t->stack_base = stack;
 	t->state      = KT_READY;
@@ -831,11 +907,7 @@ static void switch_to_next(int requeue_current, spinlock_t *extra_release)
 		struct kthread *t = grab;
 		grab = t->next;
 		if (t->stack_base) {
-			if (t->tid < KSCHED_MAX_TID) {
-				unsigned long f3 = spin_lock_irq_save(&tid_lock);
-				tid_table[t->tid] = NULL;
-				spin_unlock_irq_restore(&tid_lock, f3);
-			}
+			tid_release(t);
 			kstack_free(t->stack_base);
 			if (t->sig_actions) kfree(t->sig_actions);
 			if (t->t_fp) kfree(t->t_fp);
@@ -1036,23 +1108,26 @@ void kthread_wake_one(struct wait_queue *wq)
 
 struct kthread *kthread_find(unsigned tid)
 {
-	if (tid >= KSCHED_MAX_TID) return NULL;
+	/* The place holds another number, or a thread that has ended: not found.  Looked
+	 * at under the lock, which the reaper takes before it frees the thread. */
 	unsigned long f = spin_lock_irq_save(&tid_lock);
-	struct kthread *t = tid_table[tid];
+	struct kthread *t = tid_table[tid % KSCHED_NTHREAD];
+	if (t && (t->tid != tid || t->state == KT_DEAD)) t = NULL;
 	spin_unlock_irq_restore(&tid_lock, f);
-	if (t && t->state == KT_DEAD) return NULL;
 	return t;
 }
 
-unsigned kthread_max_tid(void)
+struct kthread *kthread_next(long after)
 {
-	return KSCHED_MAX_TID;
-}
-
-struct kthread *kthread_at(unsigned tid)
-{
-	if (tid >= KSCHED_MAX_TID) return NULL;
-	return tid_table[tid];	/* includes DEAD; /proc/ps wants to see them */
+	struct kthread *best = NULL;
+	unsigned long f = spin_lock_irq_save(&tid_lock);
+	for (unsigned i = 0; i < KSCHED_NTHREAD; i++) {
+		struct kthread *t = tid_table[i];
+		if (t && (long)t->tid > after && (!best || t->tid < best->tid))
+			best = t;
+	}
+	spin_unlock_irq_restore(&tid_lock, f);
+	return best;
 }
 
 const char *kthread_state_name(enum kt_state s)
@@ -1159,8 +1234,8 @@ int kthread_signal_pgrp(unsigned pgrp, unsigned sig)
 {
 	if (pgrp == 0) return 0;	/* "no group" -- nothing to signal */
 	int n = 0;
-	for (unsigned i = 0; i < KSCHED_MAX_TID; i++) {
-		struct kthread *t = kthread_at(i);
+	for (unsigned i = 0; i < KSCHED_NTHREAD; i++) {
+		struct kthread *t = tid_table[i];
 		if (!t) continue;
 		if (t->state == KT_DEAD) continue;
 		if (t->t_pgrp != pgrp) continue;
@@ -1221,11 +1296,10 @@ int sched_cpu_prepare(unsigned cpu_id)
 	if (!idle) return -1;
 	kmemset(idle, 0, sizeof(*idle));
 
-	unsigned long f = spin_lock_irq_save(&tid_lock);
-	idle->tid = next_tid++;
-	if (idle->tid < KSCHED_MAX_TID)
-		tid_table[idle->tid] = idle;
-	spin_unlock_irq_restore(&tid_lock, f);
+	if (tid_assign(idle) < 0) {
+		kfree(idle);
+		return -1;
+	}
 
 	idle->name       = "idle";
 	idle->state      = KT_RUNNING;
@@ -1252,32 +1326,37 @@ void sched_cpu_start(unsigned cpu_id)
 	cpus[cpu_id].cpu_online = 1;
 }
 
-/* ---- exit-status table ------------------------------------------------- */
-/* Small static table so sys_wait can retrieve a thread's exit status
- * even after the kthread has been reaped (stack freed).  Sized for the
- * typical max number of threads that can exit between a spawn and a
- * wait; collisions only occur if more than EXIT_TAB_N distinct tids
- * exit before being waited on -- not a real concern on this kernel. */
-#define EXIT_TAB_N	64
-static struct { unsigned tid; int status; } exit_tab[EXIT_TAB_N];
-static spinlock_t exit_tab_lock = SPINLOCK_INIT;
+/* ---- zombies: what a thread ended with ----------------------------------- */
 
-static void exit_tab_store(unsigned tid, int status)
+/* Keep what thread `tid` ended with; see the zombies above. */
+static void zombie_store(unsigned tid, int status)
 {
-	unsigned long fl = spin_lock_irq_save(&exit_tab_lock);
-	unsigned idx = tid % EXIT_TAB_N;
-	exit_tab[idx].tid    = tid;
-	exit_tab[idx].status = status;
-	spin_unlock_irq_restore(&exit_tab_lock, fl);
+	unsigned long fl = spin_lock_irq_save(&tid_lock);
+	struct zombie *z = NULL, *oldest = &zombies[0];
+	for (unsigned i = 0; i < KSCHED_NZOMB && !z; i++) {
+		if (!zombies[i].z_tid) z = &zombies[i];
+		else if (zombies[i].z_seq < oldest->z_seq) oldest = &zombies[i];
+	}
+	if (!z) z = oldest;	/* all are in use */
+	z->z_tid    = tid;
+	z->z_status = status;
+	z->z_seq    = ++zombie_seq;
+	spin_unlock_irq_restore(&tid_lock, fl);
 }
 
-int kthread_exit_status(unsigned tid)
+int kthread_exit_status(unsigned tid, int *status)
 {
-	unsigned long fl = spin_lock_irq_save(&exit_tab_lock);
-	unsigned idx = tid % EXIT_TAB_N;
-	int st = (exit_tab[idx].tid == tid) ? exit_tab[idx].status : 0;
-	spin_unlock_irq_restore(&exit_tab_lock, fl);
-	return st;
+	int rc = -1;
+	unsigned long fl = spin_lock_irq_save(&tid_lock);
+	for (unsigned i = 0; tid && i < KSCHED_NZOMB; i++) {
+		if (zombies[i].z_tid != tid) continue;
+		*status = zombies[i].z_status;
+		zombies[i].z_tid = 0;
+		rc = 0;
+		break;
+	}
+	spin_unlock_irq_restore(&tid_lock, fl);
+	return rc;
 }
 
 void kthread_exit(int status)
@@ -1286,7 +1365,7 @@ void kthread_exit(int status)
 	/* Store exit status before going KT_DEAD so sys_wait can read
 	 * it even after the kthread is reaped. */
 	me->t_exit_status = status;
-	exit_tab_store(me->tid, status);
+	zombie_store(me->tid, status);
 	/* Release every file the dying thread still holds.  pipe ends
 	 * inherited from the parent get their refcount dropped here so
 	 * the pipe goes away naturally when both ends are closed. */

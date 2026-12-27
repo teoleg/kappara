@@ -92,7 +92,7 @@ unrecognised command.  Source lives in `cmd/`.
 | `dhcpagent`             | Userland DHCP client over /dev/eth0 raw datalink; spawned by init at boot, plumbs the lease, exits. |
 | `netstat`               | Dump `/proc/netif` + `/proc/slip` + `/proc/tcp`.        |
 | `test <name>`           | Run one selftest (see subcommand list below).  `test all` runs every test, `test` with no args prints the list. |
-| `load [options] <scenario> ...` | Put kappara under load and check every answer.  Scenarios: `cpu`, `mem`, `fs`, `net`, `proc`; `mix` runs all five at the same time, `all` one after the other for 2 seconds each.  Options: `-t` seconds, `-j` threads, `-s` size of a piece (`64k`, `1m`), `-n` rounds and not a time, `-h` address and `-p` port of another machine for `net`, `-d` directory for `fs`, `-q` only the results.  Each scenario says `ok` and how fast, or `WRONG` and why; `load` ends with 0 or 1.  Ctrl-C stops it.  In `/bin`.  `man load` names the limits of kappara that it meets: `load all` uses up the 256 thread numbers, after which kappara has to be started again. |
+| `load [options] <scenario> ...` | Put kappara under load and check every answer.  Scenarios: `cpu`, `mem`, `fs`, `net`, `proc`; `mix` runs all five at the same time, `all` one after the other for 2 seconds each.  Options: `-t` seconds, `-j` threads, `-s` size of a piece (`64k`, `1m`), `-n` rounds and not a time, `-h` address and `-p` port of another machine for `net`, `-d` directory for `fs`, `-q` only the results.  Each scenario says `ok` and how fast, or `WRONG` and why; `load` ends with 0 or 1.  Ctrl-C stops it.  In `/bin`.  `man load` names the limits of kappara that it meets. |
 | `tcpconnect <host> <port>`| Userland TCP dial-out via SVR4 STREAMS / TPI.  See [FTPD.md](FTPD.md) step 1 for the motivation. |
 | `ftpd`                  | In-EL0 FTP server, spawned at boot by user-init-0.  Anonymous, passive-only, uploads land under `/home`. See [FTPD.md](FTPD.md). |
 | `modeld [port]`         | Let other machines use the big language model over HTTP, port 8080 by default; Ctrl-C ends it.  In `/bin`.  Without the big model it only says so and ends.  For benchmarks, see [BENCHMARK.md](BENCHMARK.md). |
@@ -166,6 +166,8 @@ registry, not a new ELF -- the registry shares one slab.
 | `cpus`         | several CPUs: threads that calculate while they move, a page freed while another CPU reads it, and how much faster all CPUs are than one. |
 | `sigcpu`       | signals for programs that make no system call (ADR-0009): four computing threads end, and one with a handler still computes the right result after 20 signals. |
 | `model`        | `/dev/model`: two processes map it and read the same, a write ends the program, and the memory comes back.  Where the machine computes the model, as in the iPhone app: two open files each keep a text of their own (ADR-0015). |
+| `mknod`        | device files (ADR-0018): `mknod` makes them, a file with a wrong number is refused when it is opened, `rm` removes one, and `strsetup -i` brings back a file of the kernel's own. |
+| `tid`          | the numbers of threads (ADR-0020): 1000 programs one after the other each end with the right value, an end is kept until `wait` asks for it and is given once, 256 threads are there at one time, the next start is refused and leaves nothing behind, and a start works again after one thread has ended. |
 
 To see what the kernel does with a crashing program, run `test segv`.  `test spin` only computes and never
 ends by itself, to try Ctrl-C or `kill`.

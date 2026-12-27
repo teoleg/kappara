@@ -3,7 +3,6 @@ id: ADR-0020
 title: "A thread's number is used again, and a thread is found whatever its number"
 status: accepted
 date: 2026-12-27
-built: no
 paths:
   - "uts/os/proc/sched.c"
   - "uts/os/proc/signal.c"
@@ -69,6 +68,17 @@ Done means, measured:
 - With 256 threads alive the next start answers -1. After one of them ended, a start works again.
 - `make test` passes whole, with a new self-test.
 
+*Measured when it was built, in QEMU with 4 CPUs.  After 300 times `uptime` the shell waited for
+`ping`, which had the number 341; `ps` on a second terminal showed it, and Ctrl-C ended it.
+`load all` passed four times in one start, there and in the app's emulator.  `load proc -j 1 -n
+7800` started 31200 programs one after the other, 268 a second, and every `wait` gave what its
+program ended with; the next `ps` had the number 4307, so the numbers had begun again.  The new
+self-test, `test tid`: a program ends with 7, 1000 others come and go, and `wait` then says 7.  With
+256 threads at one time `fork` answers -1, three times, and the free memory stays the same; after
+one thread ended, `fork` works.  The 235 threads that the test had started left 235 ends, all kept
+at the same time, and each `wait` gave the right one.  `make test` passes whole, with 24
+self-tests.*
+
 ## Consequences
 
 - kappara can stay on. On the phone the fault after about 235 commands is gone.
@@ -78,6 +88,16 @@ Done means, measured:
   thread under it. Unix has the same.
 - A second `wait` for the same thread answers -1, as in Unix.
 - After the numbers began again, `ps` no longer lists them in rising order.
+  *Found when it was built:* `ps` lists by rising number in every case, because the kernel sorts
+  the list.  What ends when the numbers begin again is that a higher number means a later start.
+- *Found when it was built:* the numbers come round sooner than after 30000 starts.  About 20
+  threads are always there (the shells, the helpers of the kernel), and their places are skipped
+  in every 256 numbers: 1000 programs took the numbers 25 to 1108.
+- *Found when it was built:* a start is also refused when a place is free and each of its 117
+  numbers has an end that nobody asked for.  That takes 255 threads at one time and a program that
+  starts others without ever asking for their end.
+- *Found when it was built:* a thread that could not be started gives back its place for a stack
+  as well, so a refused `sys_spawn` does not cost a program one of its 31 threads.
 - Different from Unix, and it stays: every thread may ask for the end of every thread, not only the
   one that started it.
 - Not in this decision:

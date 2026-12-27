@@ -1959,6 +1959,205 @@ static int test_mknod(void)
 	return 0;
 }
 
+/* ---- tid: the numbers of threads (ADR-0020) --------------------- */
+
+#define TID_OTHERS	1000	/* programs that come and go while an end is kept */
+#define TID_SLEEPERS	30	/* threads of a helper; a program gets 31 in its life */
+#define TID_HELPERS	12
+#define TID_TABLE	256	/* KSCHED_NTHREAD in uts/os/proc/sched.c */
+
+struct tid_report {
+	int made, refused;
+	int tids[TID_SLEEPERS];
+};
+
+/* How many threads there are: the numbers that kill() finds, and the first thread of the
+ * kernel, which has number 0 and cannot be asked for. */
+static int tid_alive(void)
+{
+	int n = 1;
+	for (int t = 1; t < 30000; t++)
+		if (sys_kill(t, 0) == 0) n++;
+	return n;
+}
+
+static int tid_value(int tid) { return 1 + tid % 97; }
+
+static void tid_told(int sig) { (void)sig; _exit(5); }
+
+/* Wait here until SIGTERM comes, and end with 5 then. */
+static void tid_until_told(void)
+{
+	struct sigaction sa = { .sa_handler = tid_told };
+	sys_sigaction(SIGTERM, &sa, 0);
+}
+
+/* A thread of a helper: it is there until the first thread of its program has ended, and
+ * ends with a value that follows from its own number. */
+static void tid_sleeper(long first)
+{
+	(void)sys_wait((int)first);
+	sys_exit(tid_value((int)getpid()));
+}
+
+/* Not a test: `test fill N` is a helper of test tid.  It starts as many threads as kappara
+ * gives it, writes into file N how many and which, and is there until SIGTERM comes. */
+__attribute__((noreturn)) static void tid_fill(int out)
+{
+	struct tid_report r;
+	memset(&r, 0, sizeof(r));
+	tid_until_told();
+	while (r.made < TID_SLEEPERS) {
+		long t = sys_spawn(tid_sleeper, (long)getpid());
+		if (t < 0) { r.refused = 1; break; }
+		r.tids[r.made++] = (int)t;
+	}
+	(void)write(out, &r, sizeof(r));
+	for (;;) sys_sigsuspend(0);
+}
+
+static int tid_read(int fd, void *to, size_t size)
+{
+	size_t got = 0;
+	long k;
+	while (got < size && (k = read(fd, (char *)to + got, size - got)) > 0) got += (size_t)k;
+	return got == size ? 0 : -1;
+}
+
+static int test_tid(void)
+{
+	static struct tid_report reports[TID_HELPERS];
+	int helpers[TID_HELPERS], n_helpers = 0, sleepers = 0, wrong = 0, rc, p[2];
+	char c;
+
+	/* A number that kappara does not know: wait and kill say -1.  The number of a program
+	 * that has ended and was asked for is such a number. */
+	pid_t kid = fork();
+	if (kid == 0) _exit(3);
+	if (kid < 0 || (rc = wait((int)kid)) != 3) {
+		printf("tid: FAIL a program ended with 3, and wait says %d\n", kid < 0 ? -1 : rc);
+		return 1;
+	}
+	if ((rc = wait((int)kid)) != -1 || sys_kill((int)kid, 0) != -1) {
+		printf("tid: FAIL after its end was asked for, wait says %d and kill %ld\n",
+		       rc, sys_kill((int)kid, 0));
+		return 1;
+	}
+
+	/* An end is kept until it is asked for, however many programs come and go.  Their
+	 * numbers go far above the 255 at which kappara lost its threads before. */
+	pid_t first = fork(), low = 0, high = 0;
+	if (first == 0) _exit(7);
+	if (first < 0) { puts("tid: FAIL fork"); return 1; }
+	for (int i = 0; i < TID_OTHERS; i++) {
+		int want = 1 + i % 100;
+		kid = fork();
+		if (kid == 0) _exit(want);
+		if (kid < 0 || (rc = wait((int)kid)) != want) {
+			printf("tid: FAIL program %d (number %d) ended with %d, and wait says %d\n",
+			       i, (int)kid, want, kid < 0 ? -1 : rc);
+			return 1;
+		}
+		if (!i) low = kid;
+		high = kid;
+	}
+	if ((rc = wait((int)first)) != 7) {
+		printf("tid: FAIL a program ended with 7; after %d others wait says %d\n", TID_OTHERS, rc);
+		return 1;
+	}
+
+	/* As many threads at one time as kappara has places for.  One program that waits for a
+	 * signal, and helpers with TID_SLEEPERS threads each, until a start is refused. */
+	int before = tid_alive();
+	if (pipe(p) < 0) { puts("tid: FAIL pipe"); return 1; }
+	pid_t one = fork();
+	if (one == 0) {
+		tid_until_told();
+		(void)write(p[1], "r", 1);
+		for (;;) sys_sigsuspend(0);
+	}
+	if (one < 0 || read(p[0], &c, 1) != 1) { puts("tid: FAIL the program that waits"); return 1; }
+
+	int full = 0;
+	while (!full && n_helpers < TID_HELPERS) {
+		char fd[12];
+		const char *const argv[] = { "test", "fill", fd, NULL };
+		snprintf(fd, sizeof(fd), "%d", p[1]);
+		int h = execve("/usr/bin/test", argv);
+		if (h < 0) { full = 1; break; }
+		struct tid_report *r = &reports[n_helpers];
+		helpers[n_helpers++] = h;
+		if (tid_read(p[0], r, sizeof(*r)) < 0) { puts("tid: FAIL a helper said nothing"); wrong = 1; break; }
+		sleepers += r->made;
+		full = r->refused;
+	}
+	int most = tid_alive();
+	if (!wrong && (!full || most != TID_TABLE)) {
+		printf("tid: FAIL %d threads are there%s, and not %d\n", most,
+		       full ? " when a start is refused" : " and no start is refused", TID_TABLE);
+		wrong = 1;
+	}
+
+	/* A start that is refused leaves nothing behind: the free memory stays the same. */
+	long free1 = 0, free3 = 0;
+	for (int i = 0; i < 3 && !wrong; i++) {
+		kid = fork();
+		if (kid == 0) _exit(0);
+		if (kid > 0) {
+			(void)wait((int)kid);
+			puts("tid: FAIL fork starts a program when all places are taken");
+			wrong = 1;
+		}
+		if (i == 0) free1 = meminfo("pmm_free_KiB:");
+		if (i == 2) free3 = meminfo("pmm_free_KiB:");
+	}
+	if (!wrong && free1 != free3) {
+		printf("tid: FAIL a refused fork takes memory: %ld KB free, then %ld KB\n", free1, free3);
+		wrong = 1;
+	}
+
+	/* One thread ends, and a start works again. */
+	if (sys_kill((int)one, SIGTERM) < 0 || (rc = wait((int)one)) != 5) {
+		printf("tid: FAIL the program that waits ended with %d and not 5\n", rc);
+		wrong = 1;
+	}
+	if (!wrong) {
+		kid = fork();
+		if (kid == 0) _exit(9);
+		if (kid < 0 || (rc = wait((int)kid)) != 9) {
+			printf("tid: FAIL after one thread ended, fork says %d and wait %d\n",
+			       (int)kid, kid < 0 ? -1 : rc);
+			wrong = 1;
+		}
+	}
+
+	/* The helpers end, their threads after them.  Every one of them left its end, all are
+	 * kept at the same time, and each is what its thread ended with. */
+	for (int i = 0; i < n_helpers; i++) sys_kill(helpers[i], SIGTERM);
+	for (int i = 0; i < n_helpers; i++) {
+		(void)wait(helpers[i]);	/* 5, or -1 when one of its threads asked first */
+		for (int k = 0; k < reports[i].made; k++) {
+			int t = reports[i].tids[k];
+			if ((rc = wait(t)) != tid_value(t) && !wrong) {
+				printf("tid: FAIL thread %d ended with %d, and wait says %d\n",
+				       t, tid_value(t), rc);
+				wrong = 1;
+			}
+		}
+	}
+	close(p[0]);
+	close(p[1]);
+	int after = tid_alive();
+	if (!wrong && after != before) {
+		printf("tid: FAIL %d threads were there before and %d are there after\n", before, after);
+		wrong = 1;
+	}
+	if (wrong) return 1;
+	printf("tid: PASS (%d programs with the numbers %d to %d; %d threads at one time, %d of them here)\n",
+	       TID_OTHERS, (int)low, (int)high, most, sleepers + n_helpers + 1);
+	return 0;
+}
+
 static const struct test_entry tests[] = {
 	{ "fork",     test_fork },
 	{ "wait",     test_wait },
@@ -1983,6 +2182,7 @@ static const struct test_entry tests[] = {
 	{ "sigcpu",   test_sigcpu },
 	{ "model",    test_model },
 	{ "mknod",    test_mknod },
+	{ "tid",      test_tid },
 };
 
 #define N_TESTS (sizeof(tests) / sizeof(tests[0]))
@@ -2019,6 +2219,10 @@ int main(int argc, char **argv, char **envp)
 		if (strcmp(argv[1], tests[i].name) == 0)
 			return tests[i].fn();
 	}
+
+	/* Not a test: a helper of test tid. */
+	if (strcmp(argv[1], "fill") == 0 && argc > 2)
+		tid_fill(atoi(argv[2]));
 
 	/* Not a test: to try Ctrl-C and kill on a program that only computes. */
 	if (strcmp(argv[1], "spin") == 0) {

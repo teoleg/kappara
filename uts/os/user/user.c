@@ -324,16 +324,18 @@ static void spawn_thread_main(void *p)
 long sys_spawn_impl(uint64_t entry, uint64_t arg)
 {
 	uint64_t stack_top;
+	unsigned *sn;	/* the counter of stack places that this start takes one from */
 
 	if (entry >= USER_VA && entry < USER_VA + USER_SIZE && !cur_exec_spawn_next()) {
 		if (spawn_next >= SPAWN_MAX) {
 			kprintf("sys_spawn: init pool exhausted\n");
 			return -1;
 		}
+		sn = &spawn_next;
 		unsigned slot = ++spawn_next;
 		stack_top = USER_VA + USER_SIZE - (uint64_t)slot * SPAWN_STACK_SIZE;
 	} else if (entry >= EXEC_VA && entry < EXEC_VA + EXEC_SIZE) {
-		unsigned *sn = cur_exec_spawn_next();
+		sn = cur_exec_spawn_next();
 		if (!sn) {
 			kprintf("sys_spawn: no per-process spawn counter\n");
 			return -1;
@@ -351,14 +353,16 @@ long sys_spawn_impl(uint64_t entry, uint64_t arg)
 		return -1;
 	}
 
+	/* A start that is refused leaves nothing behind (ADR-0020): the stack place
+	 * goes back too.  Nothing else ran in the kernel since it was taken. */
 	struct spawn_args *a = kmalloc(sizeof(*a));
-	if (!a) return -1;
+	if (!a) { --*sn; return -1; }
 	a->entry = entry;
 	a->sp    = stack_top;
 	a->arg   = arg;
 
 	struct kthread *t = kthread_create(curthread->name, spawn_thread_main, a);
-	if (!t) { kfree(a); return -1; }
+	if (!t) { kfree(a); --*sn; return -1; }
 
 	/* Hand the child a copy of the parent's fd table so it inherits
 	 * pipes, the console, and anything else the parent had open --

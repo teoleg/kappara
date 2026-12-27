@@ -187,9 +187,7 @@ static int proc_ps_qopen(queue_t *q)
 	    "  CL    = class: SYS = kernel's own threads, TS = your programs\n"
 	    "  TIME  = how many seconds a CPU has worked for it");
 	pb_str(&ps_pb, "  TID  STATE  PRI  CL       TIME  NAME\n");
-	for (unsigned tid = 0; tid < kthread_max_tid(); tid++) {
-		struct kthread *t = kthread_at(tid);
-		if (!t) continue;
+	for (struct kthread *t = kthread_next(-1); t; t = kthread_next((long)t->tid)) {
 		pb_pad_dec(&ps_pb, t->tid, 5);
 		pb_str(&ps_pb, "  ");
 		pb_pad_str(&ps_pb, kthread_state_name(t->state), 6);

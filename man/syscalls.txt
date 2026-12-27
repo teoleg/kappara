@@ -23,6 +23,12 @@ Linux programs work.
 On a system call the program moves to the first CPU core, because only that one runs the
 kernel. Afterwards any core may go on with it.
 
+fork, execve and the call that starts a thread return the number of what they started,
+between 1 and 29999. wait takes such a number, waits until that program or thread has
+ended, and returns what it ended with. kappara keeps that value until a wait has asked
+for it, so a second wait for the same number returns -1. wait and kill return -1 for a
+number that kappara does not know.
+
 Why it is made this way
 
 The arguments are in registers and there is one instruction for all calls, because that
@@ -33,8 +39,15 @@ The copy tries an address and notices the fault, as in Unix SVR4 (copyin and cop
 instead of looking into the page table first. Looking first is not safe: another thread
 of the program can give the memory back in between.
 
+The numbers of programs count up and begin again after 29999, and a number that is in
+use is left out, as in Unix since its Seventh Edition. System V Release 4 has the same
+limit of 30000. A program that has ended stays in Unix until its parent has asked for
+its end. kappara keeps only its number and the value, because every program may ask
+for every other.
+
 In the source
 
 The table of system calls is in uts/os/proc/syscall.c, their numbers in
 include/kappara/abi/syscall.h. The entry into the kernel is uts/aarch64/vectors.S and
-uts/aarch64/trap.c, and the safe copying uts/os/core/uaccess.c.
+uts/aarch64/trap.c, and the safe copying uts/os/core/uaccess.c. The numbers of programs
+and what each ended with are kept in uts/os/proc/sched.c.
