@@ -10,7 +10,13 @@
 
   Tested with Debian 12 toolchain (gcc-12).
 
-- `make` (GNU make 4.x) and a C compiler for the build machine itself (`cc`; another
+  Where no package has the cross compiler, `make cross` fetches one into `cross/`: gcc 15.2.1
+  for `aarch64-none-elf`, a download of 150 MB.  `make` uses it from then on, and all of
+  `make test` passes with a kernel built by it.  A Mac builds the SDK that way
+  ([`DEVELOP.md`](DEVELOP.md), "On a Mac").
+
+- `make` (GNU make 4.x; `make cross` and `make sdk` alone also work with 3.81, the `make`
+  of a Mac) and a C compiler for the build machine itself (`cc`; another
   one with `make HOSTCC=...`).  It builds `tools/index-manual.c`, which packs the manual pages and the
   documents and source comments that `tools/collect-knowledge.py` finds
   ([`TELLME.md`](TELLME.md)).  The first build needs about half a minute of 4 CPUs for
@@ -83,6 +89,7 @@ A shallow clone cannot count commits and gives `0.0`; run
 | `make check-loops`, `make model-check` | Does this machine compute the model exactly like others, and how fast?  The second needs the model, and also checks that it is the published one (`models/gemma4/sha256`) |
 | `make emu-speed` | The same small programs in both, with times |
 | `make sdk`      | Headers, `libc.so` and the `kappara-cc` wrapper, for building programs outside this tree ([`DEVELOP.md`](DEVELOP.md)); `make sdk-tarball` packs them for another computer |
+| `make cross`    | Fetches a cross compiler into `cross/`, for a computer that has none, such as a Mac: gcc 15.2.1 for `aarch64-none-elf` as the xPack project builds it, 150 MB, checked against its SHA-256.  When it is there, `make` uses it |
 | `make ami`      | Build a GPT+ESP raw disk image at `build/kappara-ami.img` (AWS.md stage G) -- requires `parted`, `dosfstools`, `mtools` |
 | `make ami-run`  | Smoke-boot that image under QEMU + AAVMF -- requires `qemu-efi-aarch64` |
 | `make phone`    | Pack the kernel as a ready-made UTM virtual machine for iPhone, `build/kappara.utm.zip` (see `docs/PHONE.md`).  It has no language model (ADR-0014) |

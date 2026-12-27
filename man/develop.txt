@@ -10,16 +10,16 @@ library of 110 functions. It gives a program files, the terminal, memory, other 
 signals, the clock, the devices in /dev and the state of the kernel in /proc. It has
 printf, fopen, malloc, fork, execve, sigaction, mmap, dlopen and more.
 
-The compiler command comes with kappara's source. On a Linux computer that has the
-compiler aarch64-linux-gnu-gcc, make sdk puts the C library, its headers and kappara-cc
-into build/sdk. Then build/sdk/bin/kappara-cc hello.c -o hello makes the program hello.
+The compiler command comes with kappara's source. On a Linux computer or a Mac, make sdk
+puts the C library, its headers and kappara-cc into build/sdk. Then
+build/sdk/bin/kappara-cc hello.c -o hello makes the program hello.
 
-On a Mac the program is compiled with LLVM's clang and its linker lld in place of gcc,
-because the compiler that comes with a Mac cannot make ELF files. The SDK comes to the Mac
-as the file kappara-sdk.tar.gz, which make sdk-tarball makes on a Linux computer. The
-variable KAPPARA_CC names a small script that starts clang with the option
---target=aarch64-linux-gnu, and kappara-cc then works as on Linux. docs/DEVELOP.md has
-every step. Tried on Linux with clang 15 and 18; not yet on a Mac itself.
+To build the SDK, make sdk needs a cross compiler: a gcc that makes code for 64-bit ARM.
+Debian and Ubuntu have it as the package gcc-aarch64-linux-gnu. A Mac has no such package.
+On a Mac, and on any computer without that compiler, make cross fetches one first: a
+download of 150 MB, once, unpacked into the directory cross of kappara's source. A Mac
+also needs Apple's Command Line Tools, which bring make and git; xcode-select --install
+installs them. docs/DEVELOP.md has every step.
 
 The other computer sends the program to kappara with curl -T hello ftp://ADDRESS:2121/
 and the file arrives in kappara's directory /home. On the phone the switch "Let other

@@ -5,6 +5,15 @@
 # restoring the aarch64 ARCH branch that was here.
 BUILD   := build
 
+# The cross compiler.  On Debian and Ubuntu it is the package
+# gcc-aarch64-linux-gnu.  A computer that has none (a Mac has no such
+# package) gets one with `make cross`, which unpacks it into cross/.
+# When cross/ holds a compiler, that one is used.
+CROSS_VERSION := 15.2.1-1.1
+CROSS_DIR     := cross/xpack-aarch64-none-elf-gcc-$(CROSS_VERSION)
+ifneq ($(wildcard $(CROSS_DIR)/bin/aarch64-none-elf-gcc),)
+CROSS   ?= $(abspath $(CROSS_DIR))/bin/aarch64-none-elf-
+endif
 CROSS   ?= aarch64-linux-gnu-
 ARCH_CFLAGS := -mcpu=cortex-a72 -mgeneral-regs-only \
                -Iuts/aarch64 -DPLATFORM_VIRT
@@ -143,7 +152,10 @@ $(NOINST_OBJS): CFLAGS += -fno-instrument-functions
 ASFLAGS := $(filter-out -finstrument-functions, $(CFLAGS))
 LDFLAGS := -nostdlib -static
 
-LIBGCC  := $(shell $(CC) -print-libgcc-file-name)
+LIBGCC  := $(shell $(CC) -print-libgcc-file-name 2>/dev/null)
+ifeq ($(LIBGCC)$(filter cross clean,$(MAKECMDGOALS)),)
+$(info There is no cross compiler: $(CC) does not run.  "make cross" fetches one, see docs/DEVELOP.md.)
+endif
 
 OBJS := $(ARCH_OBJS) $(KERNEL_OBJS)
 DEPS := $(OBJS:.o=.d)
@@ -1138,7 +1150,8 @@ $(SDK_BUILD)/.stamp: $(LIBC_SO) $(LIBC_CRT0) $(LDK_ELF) \
 	cp $(LDK_ELF) $(SDK_BUILD)/sysroot/lib/ld-kappara.so
 	# kappara-cc wrapper.  SDK_ROOT is filled in at install time
 	# (or pointed at $(SDK_BUILD) when used in-tree).
-	sed 's,@SDK_ROOT@,$(abspath $(SDK_BUILD)),g' \
+	sed -e 's,@SDK_ROOT@,$(abspath $(SDK_BUILD)),g' \
+	    -e 's,@SDK_CC@,$(USER_CC),g' \
 	    tools/kappara-cc.in > $(SDK_BUILD)/bin/kappara-cc
 	chmod +x $(SDK_BUILD)/bin/kappara-cc
 	touch $@
@@ -1152,7 +1165,40 @@ sdk-tarball: sdk
 	tar -C $(SDK_BUILD) -czf $(SDK_BUILD)/../kappara-sdk.tar.gz .
 	@echo "==> SDK tarball: build/kappara-sdk.tar.gz ($$(du -h build/kappara-sdk.tar.gz | cut -f1))"
 
-.PHONY: sdk sdk-tarball
+# ---- the cross compiler for a computer that has none -----------------
+# xPack's build of GNU's compiler for 64-bit ARM without a system
+# (aarch64-none-elf), one archive for each kind of computer.  The sums
+# are the SHA-256 that xPack publishes beside each archive.  The Mac
+# ones need macOS 11 or newer.  curl leaves no quarantine mark on what
+# it fetches, so macOS runs the compiler without asking.
+CROSS_URL  := https://github.com/xpack-dev-tools/aarch64-none-elf-gcc-xpack/releases/download/v$(CROSS_VERSION)
+CROSS_HOST := $(shell uname -s | sed -e 's/Darwin/darwin/' -e 's/Linux/linux/')-$(shell uname -m | sed -e 's/x86_64/x64/' -e 's/aarch64/arm64/')
+CROSS_SUM_darwin-x64   := d410f9f73d194e57704fea04e5ceeede992790f901e43614bbba4fcc173dd2ee
+CROSS_SUM_darwin-arm64 := d7efeab33982bb4a50be816b9a327045b93678940aee872501233a34e0ba41a2
+CROSS_SUM_linux-x64    := 052e1aadd7b3adde960299f50da956eb34c1503a7299b5bea3a330d9407bf250
+CROSS_SUM_linux-arm64  := 94ea26098d0f63c3d845b7368d9ad971c1cf9c7f13019722d820c165e7331248
+CROSS_FILE := xpack-aarch64-none-elf-gcc-$(CROSS_VERSION)-$(CROSS_HOST).tar.gz
+
+cross:
+	@if [ -x $(CROSS_DIR)/bin/aarch64-none-elf-gcc ]; then \
+	     echo "==> the cross compiler is there: $(CROSS_DIR)"; exit 0; fi; \
+	 [ -n "$(CROSS_SUM_$(CROSS_HOST))" ] || { \
+	     echo "make cross: there is no compiler for this kind of computer ($(CROSS_HOST))"; exit 1; }; \
+	 mkdir -p cross; \
+	 echo "==> fetching $(CROSS_FILE), about 150 MB"; \
+	 curl -L --fail --retry 3 -o cross/$(CROSS_FILE) $(CROSS_URL)/$(CROSS_FILE) || { \
+	     echo "make cross: the download failed"; rm -f cross/$(CROSS_FILE); exit 1; }; \
+	 sum=$$( { sha256sum cross/$(CROSS_FILE) 2>/dev/null || shasum -a 256 cross/$(CROSS_FILE); } | cut -d' ' -f1 ); \
+	 [ "$$sum" = "$(CROSS_SUM_$(CROSS_HOST))" ] || { \
+	     echo "make cross: $(CROSS_FILE) is not the file that was expected, and is deleted"; \
+	     rm -f cross/$(CROSS_FILE); exit 1; }; \
+	 echo "==> unpacking, about 430 MB"; \
+	 tar xzf cross/$(CROSS_FILE) -C cross && rm -f cross/$(CROSS_FILE) || exit 1; \
+	 $(CROSS_DIR)/bin/aarch64-none-elf-gcc --version | head -n 1 || { \
+	     echo "make cross: the compiler does not run on this computer"; exit 1; }; \
+	 echo "==> the cross compiler is ready in $(CROSS_DIR); make uses it from now on"
+
+.PHONY: sdk sdk-tarball cross
 
 # ---- /usr/bin standalone ELF programs --------------------------------
 CMD_BUILD  := build/cmd

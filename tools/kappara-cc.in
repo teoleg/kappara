@@ -1,10 +1,10 @@
 #!/bin/sh
 # kappara-cc -- cross-compiler wrapper for the kappara SDK.
 #
-# Invokes the host's aarch64-linux-gnu-gcc with the SDK's sysroot
+# Invokes the cross compiler that built the SDK with the SDK's sysroot
 # (headers + libc.so + crt0.o + linker script) so external code can
 # build cmd-shaped kappara binaries without checking out the source
-# tree.
+# tree.  KAPPARA_CC names another compiler.
 #
 # Usage:
 #   kappara-cc [-c]      hello.c                    -- compile only
@@ -21,11 +21,16 @@ SDK_ROOT="@SDK_ROOT@"
 # Unpacked on another computer (make sdk-tarball), the SDK is where this
 # file is, not where it was built.
 [ -d "$SDK_ROOT/sysroot" ] || SDK_ROOT=$(cd "$(dirname "$0")/.." && pwd)
-HOST_CC="${KAPPARA_CC:-aarch64-linux-gnu-gcc}"
+HOST_CC="${KAPPARA_CC:-@SDK_CC@}"
 HOST_LD="${KAPPARA_LD:-aarch64-linux-gnu-ld}"
 
 if [ ! -d "$SDK_ROOT/sysroot" ]; then
     echo "kappara-cc: sysroot not found at $SDK_ROOT/sysroot" >&2
+    exit 1
+fi
+if ! command -v "$HOST_CC" > /dev/null 2>&1; then
+    echo "kappara-cc: the compiler $HOST_CC is not on this computer." >&2
+    echo "kappara-cc: KAPPARA_CC names another; make cross in kappara's source fetches one." >&2
     exit 1
 fi
 

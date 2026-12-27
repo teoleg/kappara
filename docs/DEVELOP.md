@@ -15,9 +15,10 @@ written in the chapter is tested with every build.
 
 ## In short
 
-On a Linux PC, in kappara's source:
+On a Linux PC or a Mac, in kappara's source:
 
 ```sh
+make cross                                       # once, and only where no cross compiler is
 make sdk                                         # once: the library, its headers, kappara-cc
 build/sdk/bin/kappara-cc hello.c -o hello        # compile
 curl -T hello ftp://127.0.0.1:2121/              # copy into /home of kappara in QEMU
@@ -32,7 +33,7 @@ argc=2 argv[0]=/home/hello
 first arg: 42 (atoi: 42)
 ```
 
-A Mac compiles the same program with another compiler: [On a Mac](#on-a-mac).
+[On a Mac](#on-a-mac) says what a Mac needs before these steps.
 
 ## Three kinds of program
 
@@ -124,16 +125,32 @@ a width, `-` and `0`.  It has no `%f`.
 ### 1. A computer to build on
 
 kappara has no compiler of its own, so a program is compiled on another computer and copied in.
-That computer needs Linux, the cross compiler `aarch64-linux-gnu-gcc`, and kappara's source.  On
-Ubuntu or Debian:
+That computer is a Linux PC or a Mac.  It needs `make`, `git`, kappara's source, and a cross
+compiler: a gcc that runs on that computer and makes code for 64-bit ARM.
+
+```sh
+git clone https://github.com/teoleg/kappara
+cd kappara
+```
+
+On Ubuntu and Debian the cross compiler is a package, `aarch64-linux-gnu-gcc`, the same one
+that builds kappara itself:
 
 ```sh
 sudo apt-get install gcc-aarch64-linux-gnu
-git clone https://github.com/teoleg/kappara
 ```
 
-The cross compiler `aarch64-linux-gnu-gcc` is the same one that builds kappara itself.  A Mac
-does not have it and takes LLVM's compiler in its place: [On a Mac](#on-a-mac).
+A Mac has no such package, and not every Linux has.  There `make cross` fetches a compiler:
+
+```sh
+make cross
+```
+
+`make cross` downloads one archive of about 150 MB, checks it against its SHA-256, and unpacks
+it into the directory `cross/` of the source, 430 MB.  It is gcc 15.2.1 for 64-bit ARM without
+a system (`aarch64-none-elf`) as the xPack project builds it, for Linux and for the Mac, each
+with an Intel or an ARM processor.  When `cross/` holds a compiler, `make` uses it for all it
+builds.  Nothing is installed outside the source, and `rm -rf cross` takes the compiler away.
 
 ### 2. The SDK
 
@@ -157,7 +174,9 @@ build/sdk/
 ```
 
 `make sdk-tarball` packs the SDK into `build/kappara-sdk.tar.gz`, 28 KB, for a computer without
-kappara's source.  Unpacked anywhere, its `bin/kappara-cc` finds the rest beside itself.
+kappara's source.  Unpacked anywhere, its `bin/kappara-cc` finds the rest beside itself.  It
+starts the compiler that built the SDK; where that one has another name or place, the variable
+`KAPPARA_CC` says which.
 
 ### 3. Write and compile
 
@@ -181,8 +200,8 @@ int main(int argc, char **argv)
 build/sdk/bin/kappara-cc hello.c -o hello
 ```
 
-The file `hello` is 8 KB.  `kappara-cc` is `aarch64-linux-gnu-gcc` with the settings that kappara
-needs, so it takes the options of gcc, such as `-Wall` and `-I`.
+The file `hello` is 8 KB.  `kappara-cc` is the cross compiler that built the SDK, with the
+settings that kappara needs, so it takes the options of gcc, such as `-Wall` and `-I`.
 
 | `kappara-cc` | What it does |
 |---|---|
@@ -268,77 +287,51 @@ $ aarch64-linux-gnu-addr2line -e crash 0x1c4
 crash.c:8
 ```
 
+The compiler from `make cross` has this command as `aarch64-none-elf-addr2line`, in
+`cross/xpack-aarch64-none-elf-gcc-15.2.1-1.1/bin`.
+
 ## On a Mac
 
-A Mac can compile a program for kappara.  Two things differ from the steps above: the compiler,
-and where the SDK comes from.  Copying the program into kappara and running it are the same,
-steps 4 to 6.
+A Mac builds a program for kappara with the same steps as a Linux PC.  First it needs Apple's
+Command Line Tools, which bring `make` and `git`.  `make --version` tells whether they are
+there.  If not:
 
-What was tried: the steps below were run on a Linux PC with the compiler that the Mac gets,
-LLVM's clang and lld, in the versions 15.0.7 and 18.1.3.  `hello`, the shared library, the program
-that loads it, a program with floating point and one with a mistake were built this way and ran
-in kappara.  The archive for the Mac was looked into and holds both programs.  On a Mac itself
-the steps have not been tried yet.
+```sh
+xcode-select --install
+```
 
-### The compiler
+A window asks whether to install them.  That is needed once.  Then, in the Terminal:
+
+```sh
+git clone https://github.com/teoleg/kappara
+cd kappara
+make cross                                       # once: fetches the compiler
+make sdk                                         # once: the library, its headers, kappara-cc
+build/sdk/bin/kappara-cc hello.c -o hello        # compile
+curl -T hello ftp://ADDRESS:2121/                # copy into /home of kappara on the phone
+```
 
 The compiler that comes with a Mac, the `clang` of Xcode, builds programs for macOS, and its
-linker cannot write the ELF files that kappara runs.  LLVM's `clang` with LLVM's linker `lld`
-can: it is one compiler for every kind of computer, and the option `--target` says for which.
-LLVM publishes both in one archive.  Version 15.0.7 has one for each kind of Mac:
+linker cannot write the ELF files that kappara runs.  So `make cross` fetches a gcc that can
+(step 1), by the processor of the Mac:
 
-| Mac | Archive |
-|---|---|
-| Intel processor, macOS 12 or newer | `clang+llvm-15.0.7-x86_64-apple-darwin21.0.tar.xz`, 728 MB |
-| Apple processor, macOS 13 or newer | `clang+llvm-15.0.7-arm64-apple-darwin22.0.tar.xz`, 644 MB |
+| Mac | What `make cross` fetches | Needs |
+|---|---|---|
+| Intel processor | `xpack-aarch64-none-elf-gcc-15.2.1-1.1-darwin-x64.tar.gz`, 146 MB | macOS 11 or newer |
+| Apple processor | `xpack-aarch64-none-elf-gcc-15.2.1-1.1-darwin-arm64.tar.gz`, 142 MB | macOS 11 or newer |
 
-In the Terminal, for the first of the two:
+`make cross` fetches the archive with `curl`.  That matters on a Mac: macOS marks a file that a
+browser downloaded and refuses to start the programs in it.  What `curl` fetched has no mark.
 
-```sh
-cd ~
-curl -LO https://github.com/llvm/llvm-project/releases/download/llvmorg-15.0.7/clang+llvm-15.0.7-x86_64-apple-darwin21.0.tar.xz
-tar xf clang+llvm-15.0.7-x86_64-apple-darwin21.0.tar.xz
-```
+`make cross` and `make sdk` work with the `make` of a Mac, GNU make 3.81.  Building kappara
+itself, plain `make`, needs GNU make 4, which a Mac does not have.
 
-`kappara-cc` uses the compiler that the variable `KAPPARA_CC` names.  A small script makes
-LLVM's clang that compiler:
-
-```sh
-cat > ~/kappara-clang <<'EOF'
-#!/bin/sh
-LLVM=$HOME/clang+llvm-15.0.7-x86_64-apple-darwin21.0
-exec "$LLVM/bin/clang" --target=aarch64-linux-gnu --ld-path="$LLVM/bin/ld.lld" \
-     -Wno-unused-command-line-argument "$@"
-EOF
-chmod +x ~/kappara-clang
-export KAPPARA_CC=$HOME/kappara-clang
-```
-
-`--target=aarch64-linux-gnu` asks for 64-bit ARM code in an ELF file, and `--ld-path` names
-LLVM's linker.  The last option keeps clang quiet about options that one step does not use.  The
-word `linux` in the target names the conventions of the file, as it does in
-`aarch64-linux-gnu-gcc`.  `kappara-cc` switches off the compiler's own libraries and start code,
-so nothing of another system gets into the program.
-
-### The SDK
-
-`make sdk` builds the C library with `aarch64-linux-gnu-gcc`, which a Mac does not have.  So the
-SDK comes to the Mac as the file `kappara-sdk.tar.gz`, 28 KB, which `make sdk-tarball` makes on
-a Linux PC (step 2).  It works wherever it is unpacked:
-
-```sh
-mkdir ~/kappara-sdk
-tar xzf kappara-sdk.tar.gz -C ~/kappara-sdk
-~/kappara-sdk/bin/kappara-cc hello.c -o hello
-curl -T hello ftp://ADDRESS:2121/
-```
-
-### What is different with clang
-
-- A program that uses floating point without `--fp` is refused by the linker, with
-  `undefined symbol: __muldf3` or a similar name.  gcc names the line of the source.
-- In step 6, `llvm-addr2line -e crash 0x1c4` takes the place of `aarch64-linux-gnu-addr2line`.
-  It is in the `bin` of the archive, beside `clang`.
+What was tried.  On a Linux PC: `make cross`, `make sdk` and `make smoke-sdk` with the Linux
+archive of the same compiler, and all of `make test` with a kernel built by it.  With the `make`
+of a Mac, built on that PC from the source that Apple publishes: `make sdk`.  The two archives
+for the Mac were fetched, their sums checked and their programs looked into: they are for an
+Intel and for an ARM processor and ask for macOS 11.
+On a Mac itself the steps have not been tried yet.
 
 ## A shared library of your own
 
@@ -474,4 +467,4 @@ cannot open a file, because kappara does not know Linux's call for that.  `make 
 `make smoke-sdk` builds `hello.c`, `libtwice.c` and `usetwice.c` from `tools/sdk-test` with
 `kappara-cc`, in a directory outside kappara's source.  It starts kappara in QEMU, copies the
 three files in over FTP, runs the two programs over telnet, and lets `nm` read them.  It is a
-part of `make test`.  The way with clang, [On a Mac](#on-a-mac), is not a part of it.
+part of `make test`.  The steps of [On a Mac](#on-a-mac) are not a part of it.
