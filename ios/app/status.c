@@ -159,6 +159,12 @@ int status_slabinfo(struct status *s, const char *text)
 	return s->slabs > 0;
 }
 
+double status_share(double before, double now, double took)
+{
+	const double share = took > 0 ? (now - before) / took : 0;
+	return share < 0 ? 0 : share > 1 ? 1 : share;
+}
+
 const char *status_service(int port, const char **program)
 {
 	switch (port) {

@@ -55,6 +55,16 @@ static UIView *card(NSArray<UIView *> *views)
 	return s;
 }
 
+/* A line across a card, between two things that do not belong together: brighter than the
+ * lines of a picture, so that it is seen at once where one interface ends. */
+static UIView *divider(void)
+{
+	UIView *v = [UIView new];
+	v.backgroundColor = [quiet_colour() colorWithAlphaComponent:0.35];
+	[v.heightAnchor constraintEqualToConstant:1].active = YES;
+	return v;
+}
+
 static UILabel *title(NSString *text)
 {
 	UILabel *l = label(15, UIFontWeightSemibold, text_colour());
@@ -315,7 +325,7 @@ static UIView *tile_of(NSString *what, UIColor *colour, UILabel *value)
 	_parts    = [NSMutableArray array];
 	_nets     = down(18, @[]);
 	_network  = down(8, @[]);
-	return card(@[line(title(@"Network"), _netState), _nets, _network]);
+	return card(@[line(title(@"Network"), _netState), _nets, divider(), _network]);
 }
 
 /* One more part of that card: an interface with its picture of the last minute, like the
@@ -335,6 +345,11 @@ static UIView *tile_of(NSString *what, UIColor *colour, UILabel *value)
 	now.distribution = UIStackViewDistributionFillEqually;
 	p.rows = down(8, @[]);
 	p.view = down(8, @[line(p.called, p.address), p.chart, now, p.rows]);
+	if (_parts.count) {		/* a line between this interface and the one above it */
+		UIView *above = divider();
+		[p.view insertArrangedSubview:above atIndex:0];
+		[p.view setCustomSpacing:14 afterView:above];
+	}
 	[_parts addObject:p];
 	[_nets addArrangedSubview:p.view];
 }
@@ -516,7 +531,7 @@ static UIView *tile_of(NSString *what, UIColor *colour, UILabel *value)
 {
 	double all = 0;
 	for (int i = 0; i < s.cores; i++) {
-		const double share = MIN(MAX((s.busy[i] - _before.busy[i]) / took, 0), 1);
+		const double share = status_share(_before.busy[i], s.busy[i], took);
 		all += share / s.cores;
 		_cores[i].share = share;
 		_coreLoads[i].text = [NSString stringWithFormat:@"Core %d: %.0f%%", i, 100 * share];
@@ -661,7 +676,7 @@ static int rank(const struct status_thread *t)
 		double before = took ? 0 : x.t.seconds;
 		for (int k = 0; took && k < _before.threads; k++)
 			if (_before.thread[k].tid == x.t.tid) before = _before.thread[k].seconds;
-		x.share = took ? MAX(x.t.seconds - before, 0) / took : 0;
+		x.share = status_share(before, x.t.seconds, took);	/* 0 without a time */
 		int at = n++;
 		for (; at && (rank(&list[at - 1].t) > rank(&x.t)
 		           || (rank(&list[at - 1].t) == rank(&x.t) && list[at - 1].share < x.share)); at--)

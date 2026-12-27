@@ -85,6 +85,10 @@ int main(int argc, char **argv)
 		CHECK(none && !*none);
 		free(none);
 
+		/* A share is never more than all of the time, nor less than nothing. */
+		CHECK(status_share(1.00, 2.02, 1.0) == 1 && status_share(2.00, 1.00, 1.0) == 0);
+		CHECK(status_share(1.00, 1.25, 1.0) == 0.25 && status_share(0, 0.5, 0) == 0);
+
 		/* Something to do: a program that enters the kernel 100,000 times. */
 		CHECK(ask_all(&s));
 		serial_input((const uint8_t *)"\rspawn\r", 7);

@@ -276,7 +276,12 @@ before.
     `127.0.0.1`: `load net` and `load all` work there, and the network card stays quiet
     meanwhile.  One sum of all interfaces would not say which of them works.  The totals are
     kappara's own counters, four numbers for each interface (`/proc/netif`).  The app stores
-    none, so they begin at 0 when kappara starts.
+    none, so they begin at 0 when kappara starts.  A line parts each interface from the one
+    above it, and the last one from the router and the name server, which belong to none.
+  - **The share of a core or of a thread** is what it worked between two looks, divided by the
+    time between them on the iPhone's clock (`status_share` in `status.c`).  It is never shown
+    above 100%: kappara writes its seconds with two decimals and is asked a moment before or
+    after that clock is read, so a thread that worked all the time came out as 101 or 102%.
   - **The answers of `tellme`**, in the model's card, are kappara's counters too
     ([`/proc/tellme`](PROCFS.md)), so they also begin at 0 when kappara starts.  Two shares of all
     questions: answered by the model with kappara's texts, and answered from what the model

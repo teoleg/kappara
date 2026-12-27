@@ -69,6 +69,12 @@ int status_tcp(struct status *s, const char *text);
 int status_slabinfo(struct status *s, const char *text);
 int status_tellme(struct status *s, const char *text);
 
+/* The part of a time that a core or a thread worked, from two readings of its seconds and the
+ * time between them here: 0 to 1.  It is never more than all of the time.  kappara writes its
+ * seconds with two decimals, and it is asked a moment before or after this clock is read, so a
+ * thread that worked all the time came out as 1.01 or 1.02. */
+double status_share(double before, double now, double took);
+
 /* What is behind a port, and who does it: "telnet, a shell", "ftpd". */
 const char *status_service(int port, const char **program);
 
