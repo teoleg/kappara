@@ -209,12 +209,25 @@ void gic_cpu_init(void)
 	}
 	if (cpu == 0) kprintf("gic: GICR_WAKER woken\n");
 
-	if (!acpi_present) {
-		/* QEMU -kernel: redistributor is in reset state, configure
-		 * from scratch.  On UEFI/Graviton, UEFI already set all
-		 * redistributor group/enable/priority registers; Nitro
-		 * treats NS EL1 writes to these registers as a security
-		 * violation and silently resets the guest. */
+	/* QEMU -kernel: the redistributor is in reset state, configure it
+	 * from scratch.
+	 *
+	 * Started by UEFI, the firmware has set the group, enable and
+	 * priority registers, but only for the CPU that it ran on.  AAVMF
+	 * leaves the other CPUs as they are after a reset, with every
+	 * interrupt in group 0: neither the timer nor the wake-up call of
+	 * another CPU (SGI 0) arrives there, and the CPU never runs a
+	 * program (make smoke-ami, "cpus: two threads do not run
+	 * together").  So a CPU whose registers nobody prepared, which is
+	 * seen by its group register, sets them itself.
+	 *
+	 * The first CPU never does under UEFI: on EC2 these writes were
+	 * seen to reset the machine.  Whether EC2 prepares the other CPUs
+	 * was never looked at.  If it does, nothing is written here for
+	 * them either. */
+	int prepared = acpi_present &&
+	               (cpu == 0 || r_read(cpu, GICR_IGROUPR0) == 0xffffffffu);
+	if (!prepared) {
 		r_write(cpu, GICR_IGROUPR0,   0xffffffffu);
 		r_write(cpu, GICR_ICENABLER0, 0xffffffffu);
 		for (unsigned n = 0; n < 8; n++)

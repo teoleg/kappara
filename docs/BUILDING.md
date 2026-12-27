@@ -147,9 +147,8 @@ comes after the ARM server.
 **What the AWS image and the Mac do not show.**  QEMU has no ENA card, the network card of EC2,
 and no Graviton chip, so "AWS image" says that the image is made and starts as EC2 would start
 it, not that it runs on EC2 ([`AWS.md`](AWS.md) is parked, and its first lines say what has to
-change before the image is deployed again).  Today that badge is red: started by UEFI, kappara
-uses only its first CPU, and the self-test `cpus` says so ([`AWS.md`](AWS.md), under
-`make ami-run`).  The Mac of GitHub has macOS 15 and an Intel processor.
+change before the image is deployed again).  The Mac of GitHub has macOS 15 and an Intel
+processor.
 
 **A push that changes only documents gets the short test.**  A document is a file under `docs/`
 or `.claude/`, a manual page (`man/*.txt`), and every file whose name ends in `.md`.  Manual

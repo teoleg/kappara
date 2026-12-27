@@ -522,18 +522,22 @@ has: QEMU has no ENA card and no Graviton chip, and here the
 kernel and `/home` are on two disks, so the note at the top of
 this document stands.
 
-Today the test does not pass.  The firmware starts the kernel,
-`/home` keeps its file, and 29 of the 30 self-tests pass; `cpus`
-fails with "two threads do not run together".  Started by UEFI,
-kappara leaves the interrupt registers of every CPU but the first
-as the firmware left them (`gic_cpu_init` in `uts/virt/gic.c`,
-which was written so for EC2), and AAVMF set up only the CPU that
-it ran on.  The interrupt with which the first CPU wakes another
-one therefore never arrives: `/proc/cpuload` shows the second CPU
-idle with no time at all, and every program runs on the first.
-Started with `-kernel`, kappara sets these registers itself and
-the same test passes.  Whether EC2's firmware prepares the other
-CPUs is not known.
+This test found that, started by UEFI, kappara used only its
+first CPU: the self-test `cpus` said "two threads do not run
+together".  The firmware sets up the interrupt registers of the
+CPU that it ran on, and kappara left those of every CPU as the
+firmware left them (`gic_cpu_init` in `uts/virt/gic.c`, which was
+written so for EC2).  AAVMF leaves the other CPUs as they are
+after a reset, so the interrupt with which the first CPU wakes
+another one never arrived: `/proc/cpuload` showed the second CPU
+idle with no time at all, and every program ran on the first.
+Now a CPU other than the first looks at its own registers and
+sets them itself when nobody prepared them.  The first CPU still
+writes nothing there under UEFI, because on EC2 such a write was
+seen to reset the machine.  Whether EC2's firmware prepares the
+other CPUs is not known: when it does, nothing is written for
+them either, as before.  Started with `-kernel`, kappara sets the
+registers of every CPU, as it always did.
 
 The tool that builds the image is `tools/make-ami.sh`; it uses
 `parted` + `dosfstools` + `mtools`.  None of these run during a

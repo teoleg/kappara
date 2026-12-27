@@ -2191,6 +2191,21 @@ UEFI survives handoff; `gic_enable_irq()` fully configures any SPI a
 driver asks for (group, priority 0xa0, `GICD_IROUTER` to CPU 0,
 enable).
 
+**UEFI prepares only the CPU that it ran on.**  The firmware sets the
+group, enable and priority registers of that CPU's redistributor.
+AAVMF leaves the redistributors of the other CPUs as they are after a
+reset, and the kernel enables group 1 only.  So neither the timer nor
+SGI 0, with which the first CPU wakes another one, arrived there:
+`/proc/cpuload` showed those CPUs idle with no time at all, every
+program ran on the first, and the self-test `cpus` failed
+(`make smoke-ami`).  `gic_cpu_init()` therefore reads `GICR_IGROUPR0`
+on every CPU but the first, and sets the registers itself unless it
+reads `0xffffffff`, which is what a prepared CPU shows.  The first CPU
+writes nothing there under UEFI: the comment in the code says that on
+EC2 such a write reset the machine.  Whether EC2's firmware prepares
+the other CPUs is not known; when it does, nothing is written for
+them either.
+
 **Init sequence** (`gic_dist_init()` then per-CPU `gic_cpu_init()`):
 1. Set base addresses (ACPI or platform constant); map MMIO with
    `mmu_map_device_1gb` if the address is 0x80000000 or higher.
@@ -2200,6 +2215,8 @@ enable).
 4. Wake redistributor: clear `GICR_WAKER.ProcessorSleep`, poll until
    `ChildrenAsleep = 0` (1-second CNTPCT-based timeout).
 5. Configure SGI/PPI group + priority via redistributor SGI bank.
+   Started by UEFI, only on a CPU that the firmware did not prepare
+   (below).
 6. Enable sysreg CPU interface: `ICC_SRE_EL1.SRE = 1`.
 7. `ICC_PMR_EL1 = 0xff`, `ICC_BPR1_EL1 = 0`, `ICC_IGRPEN1_EL1 = 1`.
 
