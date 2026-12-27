@@ -1,0 +1,1 @@
+../../docs/adr/0027-the-model-answers-every-question.md

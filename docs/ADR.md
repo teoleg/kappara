@@ -40,6 +40,7 @@ memory of the last one.  A decision that is only in a chat is lost.
 | [0024](adr/0024-streams-takes-its-memory-from-caches-of-its-own.md) | STREAMS takes its memory from caches of its own, a message is one object, and a slab that is not needed goes back | accepted |
 | [0025](adr/0025-a-waiting-thread-gets-the-priority-of-one-that-slept.md) | A thread that has waited a second for a CPU gets the priority of one that slept | accepted |
 | [0026](adr/0026-tcp-counts-data-as-sent-before-it-sends-it.md) | TCP counts data as sent before it sends it, and takes no confirmation of bytes it never sent | accepted |
+| [0027](adr/0027-the-model-answers-every-question.md) | The model answers every question, from kappara's texts and from what it learned | accepted |
 
 `tools/check-pages.py` ends the build when a file is missing in this table or has another status, so the
 table cannot get old.
