@@ -11,8 +11,9 @@
 #                tested in the simulated iPhone
 #     app=no     nothing of the app changed: that job, app-on-mac, does not run
 #     fetch=yes  the app's code that fetches the model changed, or the model: in the simulated
-#                iPhone the app fetches the model itself, as on a phone, some 8 minutes more
-#     fetch=no   it did not: curl puts the published model into the app's folder
+#                iPhone the app fetches the model itself, as on a phone, some 10 minutes
+#     fetch=no   it did not: the model's two parts are put into the app's folder, from what
+#                GitHub kept of an earlier run, or else by curl
 #
 # A document is a file under docs/ or .claude/, a manual page (man/*.txt), and every file whose
 # name ends in .md.  Manual pages and documents are in the kernel file, as the manual and as what

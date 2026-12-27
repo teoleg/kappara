@@ -126,11 +126,13 @@ jobs:
   # jobs for them were dropped after 15 minutes in the queue.  An Intel Mac builds the same app.
   # For version 0.20 it took 31 minutes: 2 to build the app, 12 until the simulated iPhone had
   # started and the app had fetched the model, 9 for three questions to the model, which is slow
-  # there, and 8 for the other starts of the app.  Now curl fetches the model, and the app does
-  # so itself only when the code for that changed (`changed`, fetch); and the model is asked
-  # once, since what it computes is tested on the ARM server.  The job runs only when the push
-  # changed the app or what this job runs (`changed`, app), and never when `emulator-on-arm`
-  # did not pass.
+  # there, and 8 for the other starts of the app.  Now the app fetches the model itself only
+  # when the code for that changed (`changed`, fetch), and the model is asked once, since what
+  # it computes is tested on the ARM server.  For version 0.21 that took 23 minutes, 10 of them
+  # for curl to fetch the model's two parts and to check their sums.  They are the same files
+  # from run to run, so GitHub keeps them for this job (actions/cache), and curl fetches them
+  # only when they are not kept.  The job runs only when the push changed the app or what this
+  # job runs (`changed`, app), and never when `emulator-on-arm` did not pass.
   app-on-mac:
     needs: [changed, emulator-on-arm]
     if: >-
@@ -141,7 +143,7 @@ jobs:
     concurrency:              # a newer push to the branch stops this job of the run before it
       group: mac-${{ github.ref }}
       cancel-in-progress: true
-    timeout-minutes: 60   # with the app fetching the model, 3 GB, it took 31
+    timeout-minutes: 60   # with the app fetching the model, 3 GB, it took 31; with curl 23
     steps:
       - uses: actions/checkout@v4
 
@@ -150,6 +152,30 @@ jobs:
           name: kernel-for-mac
           path: build
 
+      # The model's two parts, 3 GB, as models/gemma4/sha256 names them.  They are kept as soon
+      # as they are fetched and checked, before the app's test moves them into the app's
+      # folder.  When keeping or fetching them fails here, the test fetches them itself.
+      - uses: actions/cache/restore@v4
+        id: parts
+        if: needs.changed.outputs.fetch == 'no'
+        continue-on-error: true
+        with:
+          path: build/model-parts
+          key: model-parts-${{ hashFiles('models/gemma4/sha256') }}
+
+      - name: The model's two parts, when GitHub has not kept them
+        id: fetched
+        if: needs.changed.outputs.fetch == 'no' && steps.parts.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: tools/model-parts.sh parts build/model-parts || { rm -rf build/model-parts; exit 1; }
+
+      - uses: actions/cache/save@v4
+        if: steps.fetched.outcome == 'success'
+        continue-on-error: true
+        with:
+          path: build/model-parts
+          key: model-parts-${{ hashFiles('models/gemma4/sha256') }}
+
       - name: The app
         env:
           FETCH: ${{ needs.changed.outputs.fetch }}
@@ -157,7 +183,9 @@ jobs:
           ls -d /Applications/Xcode*.app
           sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
           # Without an answer the app fetches the model itself: every test runs.
-          if [ "$FETCH" = no ]; then model=release; else model=app; fi
+          mkdir -p build/model-parts
+          ls -l build/model-parts
+          if [ "$FETCH" = no ]; then model=build/model-parts; else model=app; fi
           tools/test-app.sh build/pictures "$model"
 
       - uses: actions/upload-artifact@v4

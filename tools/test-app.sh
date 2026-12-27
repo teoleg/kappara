@@ -9,8 +9,12 @@
 #
 # MODEL says where the app's model comes from:
 #     app        the app fetches it itself, as on a phone.  That is the test of
-#                ios/app/ModelDownload.m, and takes some 8 minutes more.  It is so without MODEL.
-#     release    curl fetches the two published parts into the app's folder.
+#                ios/app/ModelDownload.m, and takes some 10 minutes.  It is so without MODEL.
+#     release    curl fetches the two published parts into the app's folder, and their sums are
+#                checked: some 10 minutes too.
+#     a folder   the two parts are in it already, fetched and checked by tools/model-parts.sh
+#                parts (GitHub keeps such a folder from run to run).  They are moved into the
+#                app's folder.  A folder without them is the same as release.
 #     a file     the whole model, build/gemma4.model, which is cut into the two parts.
 set -eu
 out=$1 model=${2:-app}
@@ -60,7 +64,9 @@ xcrun simctl install "$phone" "$app"
 if [ "$model" != app ]; then
 	files=$(xcrun simctl get_app_container "$phone" $id data)/Documents
 	mkdir -p "$files"
-	if [ "$model" = release ]; then tools/model-parts.sh parts "$files"
+	if [ -d "$model" ] && [ -s "$model/gemma4.model" ] && [ -s "$model/gemma4.model.2" ]; then
+		mv "$model/gemma4.model" "$model/gemma4.model.2" "$files"/
+	elif [ "$model" = release ] || [ -d "$model" ]; then tools/model-parts.sh parts "$files"
 	else tools/model-parts.sh split "$model" "$files"; fi
 	echo "the model: $(du -sh "$files" | cut -f1) in the app's folder, from $model"
 fi

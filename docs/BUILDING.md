@@ -182,8 +182,11 @@ fetches the model itself, as on a phone, only when the push changed what does th
 For version 0.21 the job took 23 minutes, not the 31 of before: 1 to build the app, 10 until
 curl had fetched the two parts of the model and their sums were checked, 3 for the one question,
 and 8 for the other starts of the app.  So the starts of the app are 11 minutes now and were 17.
-The 10 minutes for the model are spent at every run of the job, although the model is the same
-file each time.
+Those 10 minutes for the model were spent at every run of the job, although the model is the same
+file each time.  Now GitHub keeps the two parts for this job (`actions/cache`,
+under the sums in `models/gemma4/sha256`), and curl fetches them only when they are not kept:
+the first time, after a new model, and after a week in which the job did not run.  How long the
+job takes with the kept model is not measured yet.
 
 The app is the code under `ios/` and the three files from
 outside that it is compiled with: `cmd/bigmodel.h`, `cmd/maths.h` and

@@ -335,9 +335,11 @@ computes is tested on the ARM server (`tools/test-emu-model.py`).
 It also builds the app for a real iPhone, unsigned.
 
 `MODEL` says where the model comes from.  With `release`, curl fetches the two published files into
-the app's folder.  With `app`, or without `MODEL`, the app fetches them itself, as on a phone: that
-is the test of `ModelDownload.m`, and takes some 8 minutes more.  `MODEL` can also be the whole
-file, `build/gemma4.model`.
+the app's folder and their sums are checked.  With `app`, or without `MODEL`, the app fetches them
+itself, as on a phone: that is the test of `ModelDownload.m`.  Each of the two took some 10 minutes
+on GitHub's Mac.  `MODEL` can be a folder that has the two files already, fetched and checked with
+`tools/model-parts.sh parts FOLDER`: they are moved into the app's folder.  GitHub keeps such a
+folder from run to run.  `MODEL` can also be the whole file, `build/gemma4.model`.
 
 GitHub runs the script on an Intel Mac for each push that changed the app (job `app-on-mac`;
 [`BUILDING.md`](BUILDING.md), "What a push starts at GitHub") and keeps the pictures for 14 days.
