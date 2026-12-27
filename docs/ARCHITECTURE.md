@@ -198,22 +198,27 @@ second segment of the kernel file.  `model_find` knows it by a header with a mag
 and a checksum of the header, and then everything from there on is kept from pmm.  Without
 the header there is no model and pmm gets all memory below 2 GB.  A model can have 4 GB
 (`MODEL_MAX`).  Gemma 4 E2B takes 2826 MB there, so that QEMU needs `-m 3584` for the kernel file
-with the model: 512 MB for kappara and the rest for the model (`make run-big`).  The whole
-picture, with both ways side by side, is in "The language model in the system" at the end.
+with the model: 512 MB for kappara and the rest for the model (`make run-big`).  Programs map it
+from `/dev/weights`, which is there only with a model.  The whole picture, with both ways side by
+side, is in "The language model in the system" at the end.
 
 **Or the machine computes it** (`uts/virt/virtio_model.c`, ADR-0007).  In the iPhone app
-the emulator has a virtio device with the number `0x4b41`.  `virtio_model_init` finds it, and then
-`/dev/model` takes requests: `write()` a `struct model_req`, `read()` the `struct model_ans`
-(`include/kappara/io/model_req.h`).  "Read these 1 or 4 tokens" and "what follows this one, and how likely
-is that one" are all that `cmd/bigmodel.h` needs.  `/dev/model` is a clone node, as `/dev/tcp`
-is one, so every program that opens it has a stream and a text of its own.  The machine computes
-for one text at a time, and a request for another text waits for its turn (ADR-0015).
-The driver puts the message itself into the
-queue of the device, and the interrupt sends the answer up the stream.  The weights are at the same
-address, but not in RAM; programs map them for the list of tokens.  The second part of the file,
+the emulator has a virtio device with the number `0x4b41`.  `virtio_model_init` finds it and makes
+`/dev/model`, a stream of two pieces as `/dev/tcp` is one: `strhead -> model -> virtio_model`
+(ADR-0019).  A request is a message: `putmsg()` sends a `struct model_req` as its control part, and
+`getmsg()` gives the `struct model_ans` (`include/kappara/io/model_req.h`).  "Read these 1 or 4
+tokens" and "what follows this one, and how likely is that one" are all that `cmd/bigmodel.h`
+needs.  The module `model`, which the kernel pushes at the open, knows what a program may say: it
+lets one request of a file through at a time, and answers what is no request itself.  The driver
+`virtio_model` knows the machine: it copies the request to a place that the machine reads, and the
+interrupt sends the answer up the stream.  The queue to the machine has 32 places, and one more
+request waits on the driver's queue.  `/dev/model` is a clone node, so every program that opens it
+has a stream and a text of its own.  The machine computes for one text at a time, and a request
+for another text waits for its turn (ADR-0015).  The weights are at the same address, but not in
+RAM; programs map them from `/dev/weights` for the list of tokens.  The second part of the file,
 what each layer is told about each token, is not there at all: the emulator reads its rows from
-storage (ADR-0014).  How a program finds
-out: the first request is `MODEL_HELLO`, and without the device `read()` returns 0.
+storage (ADR-0014).  How a program finds out: `/dev/model` is in `/dev` only where a machine
+computes, and the first request there is `MODEL_HELLO`.
 
 **The monitor** (`uts/virt/virtio_console.c`).  The dashboard of the iPhone app shows what `/proc`
 says.  Its question comes over a virtio console, a line with the name of a file, and the kernel
@@ -296,7 +301,7 @@ VA              Size    Purpose
                         Grows up, controlled by SYS_brk
 0x22000000    128 MB    anonymous mmap     (ANON_VA, INDIE.md stage 3)
                         One bit per page says which are taken (ADR-0021)
-0x2000000000  up to 4 GB  /dev/model, read-only  (MODEL_VA, ADR-0005)
+0x2000000000  up to 4 GB  /dev/weights, read-only  (MODEL_VA, ADR-0005)
                         `tellme` keeps its model here
 0x30000000      1 MB    ld-kappara.so      (LD_VA, ET_EXEC loader,
                         DYNAMIC.md stage 5 -- only mapped for ET_DYN apps)
@@ -310,7 +315,7 @@ A program's L2 table starts as a copy of the kernel's, but with these windows em
 (`vmap_dup_kernel_l2`).  Where the program has no memory the kernel therefore faults as well,
 instead of finding the identity mapping of a device.
 
-All of it except `/dev/model` is below 1 GB, in one L2 table.  The model gets L2 tables
+All of it except `/dev/weights` is below 1 GB, in one L2 table.  The model gets L2 tables
 of its own (`mmu_vmap_map_ro_2mb`).
 
 ### ELF loader (sys_execve)
@@ -448,7 +453,7 @@ STREAMS machinery is transparent at the syscall boundary.
 
 Each exec'd process owns its own vm_map (L0/L1/L2/L3 page
 tables) with EXEC_VA/EXEC_STACK_VA/EXEC_HEAP_VA mapped 4 KB at a
-time onto PMM-allocated pages.  User VA space except `/dev/model` lives under 1 GB
+time onto PMM-allocated pages.  User VA space except `/dev/weights` lives under 1 GB
 (L1[0]); `mmu_vmap_create` inherits every boot L1 entry above
 it (L1[1] = RAM, L1[2+] = the 1 GB device blocks
 `mmu_map_device_1gb` wires for ACPI-discovered MMIO) plus every
@@ -769,8 +774,9 @@ stream of its own (see "Clone devices" below).
 **Mapping a device.**  A driver can have SVR4's `d_mmap(dev, offset)`, set with `cdev_set_mmap`,
 which returns the physical address behind an offset or -1.  `mmap` on such a device maps that
 memory itself: nothing is copied, `fork` shares it, and `exit` frees only the page tables.  So
-far only `/dev/model` has it, and that is a clone node: `mmap` finds the driver in the node's
-minor, as `open` does.  It is read-only in the page tables, in 2 MB blocks, at `MODEL_VA`,
+far only `/dev/weights` has it, the weights of the language model (ADR-0019).  For a clone node
+`mmap` finds the driver in the node's minor, as `open` does.  The mapping is read-only in the page
+tables, in 2 MB blocks, at `MODEL_VA`,
 and `mmap` refuses `PROT_WRITE` and lengths past the end.  System calls that check
 pointers (`user_ptr_ok`) refuse pointers into it: a program copies what it wants to
 `write`.
@@ -2246,12 +2252,15 @@ multiplied.  Everything else is ordinary program code, and it is in `tellme` in 
   |  checks  cmd/wording.h   ask first, check each         |
   |                          sentence, name the pages      |
   |  engine  cmd/bigmodel.h  the five steps                |
-  |  device  cmd/devmodel.h  open, mmap, write, read       |
+  |  device  cmd/devmodel.h  open, mmap, putmsg, getmsg    |
   +------------------|-------------------------------------+
                      |  system calls
   +------------------v-------------------------------------+
-  | /dev/model  (uts/os/io/modeldev.c)                EL1  |
-  | a STREAMS driver, cdevsw[31], with SVR4's d_mmap       |
+  | the kernel                                        EL1  |
+  | /dev/weights  the weights as memory: cdevsw[33] with   |
+  |               SVR4's d_mmap  (uts/os/io/modeldev.c)    |
+  | /dev/model    a stream for asking: cdevsw[31],         |
+  |               strhead -> model -> virtio_model         |
   +----------+-----------------------------+---------------+
              |                             |
      A  the weights are memory,     B  the machine computes
@@ -2271,7 +2280,7 @@ hand the model to a program, and there are two ways.
   |  the SVE2 loops              (sys_spawn: same memory)  |
   |      |                                                 |
   |      |  reads the weights in its own address space:    |
-  |      |  mmap("/dev/model"), 3 GB at 0x2000000000,      |
+  |      |  mmap("/dev/weights"), 3 GB at 0x2000000000,    |
   |      |  read-only, in blocks of 2 MB                   |
   |  ----|-------------------------------------------------|
   |  modeldev.c  model_mmap(): which memory is behind      |  EL1
@@ -2303,12 +2312,17 @@ kernel counts them, in units of 2^20 bytes).
 ```
   +- kappara, inside the app's emulator -------------------+
   |  tellme: text to tokens and back, and no arithmetic.   |  EL0
-  |         write(fd, &request)   read(fd, &answer)        |
+  |        putmsg(fd, &request)   getmsg(fd, &answer)      |
   |  ----------|------------------------^------------------|
-  |  modeldev.c      model_wput(): whose text is this?     |  EL1
-  |  virtio_model.c  virtio_model_ask(): into the queue    |
-  |                  virtio_model_irq(): the answer goes   |
-  |                  up the stream                         |
+  |  strhead       the stream head: a request is a message |  EL1
+  |                of its own kind, M_PROTO                |
+  |  model         the module, modeldev.c: is this a       |
+  |                request?  One of a file is below at a   |
+  |                time, the next waits on its queue       |
+  |  virtio_model  the driver, virtio_model.c:             |
+  |                vm_wput()   on the queue of the file    |
+  |                vm_start()  into a place of the machine |
+  |                virtio_model_irq()  the answer goes up  |
   +------------|------------------------^------------------+
                |  queue notify          |  interrupt
   +- the app: ios/emu, native code -----|------------------+
@@ -2335,24 +2349,30 @@ tokens, "read these four" and "what comes after this one", and not for single mu
 because all that is between two requests stays emulated.  The app answers with the same
 `cmd/bigmodel.h`, compiled for the chip.
 
+`/dev/model` is a stream like `/dev/tcp`, in two pieces (ADR-0019).  The driver at the bottom knows
+the machine and nothing of programs.  The module `model` on top knows what a program may say and
+nothing of the machine: pushed on a pipe it does the same, and the program at the other end can be
+the one that computes.  The self-test uses it so.  `I_PUSH` and `I_POP` work on this stream as on
+every other.
+
 One request and its answer:
 
 ```
   tellme          kernel (CPU 0)         the app          the chip
     |                 |                     |                 |
-    | write(request)  |                     |                 |
-    |---------------->| model_wput          |                 |
-    |                 | virtio_model_ask:   |                 |
-    |                 | 2 descriptors,      |                 |
-    |                 | notify              |                 |
+    | putmsg(request) |                     |                 |
+    |---------------->| model_wput: is it   |                 |
+    |                 | a request?  vm_wput |                 |
+    |                 | and vm_start: into  |                 |
+    |                 | a place, notify     |                 |
     |                 |-------------------->| model_thread    |
-    | read() sleeps   |                     | model_answer -->| 15 layers for
+    | getmsg() sleeps |                     | model_answer -->| 15 layers for
     |                 |                     |                 | a token read,
     |                 |                     |<----------------| 20 more for one
     |                 |<-- interrupt -------|                 | that is answered
     |                 | virtio_model_irq:   |                 |
     |<----------------| putnext, up         |                 |
-    | read() returns  | the stream          |                 |
+    | getmsg() gives  | the stream          |                 |
     | the answer      |                     |                 |
 ```
 
@@ -2380,8 +2400,16 @@ after the other: in 7.5 to 9.8 seconds on a PC with 4 CPUs, where the two take 8
 turn the model would read a text again after every token of the other one: tried that way, the
 second question had no answer after 4 minutes.  A program that waits shows nothing new meanwhile.  A
 program that never pauses for a quarter of a second, as `modeld` during a benchmark, keeps the
-turn until it does.  As many requests can wait as the queue to the machine has places, 32; one
-more is refused.
+turn until it does.
+
+The queue to the machine has 32 places.  One more request waits on the write queue of its file in
+the driver, and gets a place when an answer has freed one; the file that has waited longest comes
+first (ADR-0019).  Tried with 40 files that were open at one time and had each sent a request
+before one answer was read: all 40 got their answer, where the kernel before answered 32 and hung
+up on 8.  The machine also keeps no more than 32 texts.  It takes one when it first hears of a
+file, and the driver tells it of every close, so that the text is free again.  With more than 32
+files that have asked and are still open, the requests of one more get an error from the machine
+until another file is closed.
 
 ### Side by side
 
@@ -2400,9 +2428,10 @@ more is refused.
 | Without it | `tellme` shows the text it found | the same |
 | Decided in | ADR-0005 | ADR-0007, ADR-0014 |
 
-A program finds out by itself which of the two it has.  Its first request is `MODEL_HELLO`.  With
-the device an answer comes back.  Without it `read()` says end of file at once, and the program
-maps the weights and computes.
+A program finds out by itself which of the two it has.  `/dev/model` is in `/dev` only where a
+machine computes.  There the program opens it, and its first request is `MODEL_HELLO`: an answer
+comes back.  Without `/dev/model` the program maps all the weights from `/dev/weights` and
+computes.
 
 ### What depends on what
 
@@ -2435,16 +2464,20 @@ The compiler's flags choose the loops (`cmd/maths.h`, `cmd/bigmodel.h`):
 | tools and `build/emu` on a PC | `-march=native` | AVX-512 with VNNI if the PC has it, else plain C |
 | any of them with `-DBIG_PLAIN` | | plain C, which the others are compared with |
 
-In the kernel there are three files and a header:
+In the kernel there are four files and a header:
 
 ```
   include/kappara/io/model_req.h  the request and the answer; the
                                   program, the kernel and the app
                                   include it
-  uts/os/io/modeldev.c            /dev/model: open, mmap, write,
-                                  read, close
-  uts/virt/virtio_model.c         way B only: the queue to the
+  uts/os/io/modeldev.c            /dev/weights: open, mmap, close.
+                                  And the module `model`, way B
+                                  only: what a program may say
+  uts/virt/virtio_model.c         way B only: the driver under
+                                  the module; the queue to the
                                   machine, and its interrupt
+  uts/os/io/stream_head.c         pushes the module at each open
+                                  of /dev/model
   uts/os/io/cdevsw.c              d_mmap in the table of devices
 ```
 
@@ -2481,7 +2514,7 @@ What each way needs when it runs:
 | Memory | 3584 MB for the machine | 256 MB for kappara, and 1.2 GB that iOS may take back |
 | Storage | the kernel file with the model, 3 GB | 3 GB in the app's folder |
 | Network | none | none after the download |
-| Kernel | `/dev/model` with `d_mmap` | `/dev/model` and the virtio device `0x4b41` |
+| Kernel | `/dev/weights` with `d_mmap` | the same; `/dev/model` with its module and driver, and the virtio device `0x4b41` |
 
 And the targets of the `Makefile` ([`BUILDING.md`](BUILDING.md) has all of them):
 
@@ -2503,41 +2536,59 @@ enum {
 	MODEL_HELLO,	/* is anybody there? */
 	MODEL_READ,	/* token[0..n) come at position `at`, and nothing after them */
 	MODEL_NEXT,	/* what follows the token at position `at`?  And how likely is n? */
-	MODEL_CLOSE,	/* from the kernel: forget this text.  No program reads the answer */
+	MODEL_CLOSE,	/* from the driver: forget this text.  No program reads the answer */
 };
 
 struct model_req {
 	uint32_t op;
-	uint32_t text;		/* whose; the kernel fills this in */
+	uint32_t text;		/* whose; the driver fills this in */
 	int32_t  at, n;
 	int32_t  token[MODEL_TOKENS];
 };
 
 struct model_ans {
-	int32_t error;		/* 0: it worked */
+	int32_t error;		/* 0: it worked.  Else why not, a number of errno.h */
 	int32_t best;		/* the most likely token */
 	float   score, wanted;	/* how likely this and token n are, as logarithms */
 };
 ```
 
-**The program asks which way it is** (`big_from_kernel` in `cmd/devmodel.h`).  An answer to the
-hello means way B, and then it maps only the tables.  No answer means way A, if this processor can
-run the loops, and then it maps the whole file:
+**A request is a message, and so is its answer** (`big_request` in `cmd/devmodel.h`).  The request
+is the control part of a message that `putmsg` sends, and the answer is the control part that
+`getmsg` gives.  The two calls came with STREAMS in System V Release 3, for what a program says to
+a stream that is not data.  kappara's TCP and UDP are spoken to in the same way:
 
 ```c
-	struct model_req hello = { .op = MODEL_HELLO };
-	struct model_ans a;
-	big_fd = open("/dev/model", 2);
-	if (big_fd < 0) return 0;
-	if (write(big_fd, &hello, sizeof(hello)) == (long)sizeof(hello)
-	 && read(big_fd, &a, sizeof(a)) == (long)sizeof(a))
-		big_remote = big_ask_machine;
-	else if (!big_can_run())
-		return 0;
+static int big_request(int fd, const struct model_req *r, struct model_ans *a)
+{
+	struct strbuf req = { .len = sizeof(*r), .buf = (void *)r };
+	struct strbuf ans = { .maxlen = sizeof(*a), .buf = a };
+	int flags = 0;
+	return putmsg(fd, &req, NULL, 0) < 0 || getmsg(fd, &ans, NULL, &flags) < 0
+	    || ans.len != (int)sizeof(*a) ? -1 : 0;
+}
+```
 
-	const struct big_file *f = mmap(0, 4096, PROT_READ, MAP_SHARED, big_fd, 0);
+**The program asks which way it is** (`big_from_kernel` in `cmd/devmodel.h`).  `names` is what
+`/dev` has.  With `/dev/model` and an answer to the hello it is way B, and then the program maps
+only the tables.  Else it is way A, if this processor can run the loops, and then it maps the
+whole file:
+
+```c
+	if (strstr(names, "model")) {
+		struct model_req hello = { .op = MODEL_HELLO };
+		struct model_ans a;
+		big_fd = open("/dev/model", 2);
+		if (big_fd >= 0 && big_request(big_fd, &hello, &a) == 0)
+			big_remote = big_ask_machine;
+	}
+	if (!big_remote && !big_can_run()) return 0;
+
+	int weights = open("/dev/weights", 0);
+	if (weights < 0) return 0;
+	const struct big_file *f = mmap(0, 4096, PROT_READ, MAP_SHARED, weights, 0);
 	if (f == MAP_FAILED) return 0;
-	f = mmap(0, big_remote ? big_tables(f) : f->size, PROT_READ, MAP_SHARED, big_fd, 0);
+	f = mmap(0, big_remote ? big_tables(f) : f->size, PROT_READ, MAP_SHARED, weights, 0);
 ```
 
 **The engine computes, or it asks** (`cmd/bigmodel.h`).  The rest of `tellme` calls `big_read` and
@@ -2569,8 +2620,8 @@ static void big_read(const int *token, int n, int pos)
 }
 ```
 
-**The kernel in way A** is one function (`uts/os/io/modeldev.c`).  `mmap` calls it for each 2 MB
-and maps what it returns:
+**The kernel in way A** is one function behind `/dev/weights` (`uts/os/io/modeldev.c`).  `mmap`
+calls it for each 2 MB and maps what it returns:
 
 ```c
 static int64_t model_mmap(dev_t dev, uint64_t off)
@@ -2580,50 +2631,115 @@ static int64_t model_mmap(dev_t dev, uint64_t off)
 }
 ```
 
-**The kernel in way B** makes the node a clone node, so that every open builds a stream of its
-own, and numbers the text of each:
+**The kernel in way B** is a stream of two pieces (ADR-0019).  The node is a clone node, so that
+every open builds a stream of its own.  At each open the kernel pushes the module on the driver,
+as it pushes `tcp` on `/dev/tcp` (`virtio_model_init`, and `stream_open` in
+`uts/os/io/stream_head.c`):
 
 ```c
 	vfs_mknod_chrdev(vfs_lookup("/dev"), "model", MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_MODEL));
 ```
 
 ```c
-	static uint32_t texts;		/* only the first CPU runs this */
-	if (virtio_model_present())
-		q->q_ptr = (void *)(uintptr_t)++texts;
+	const char *mod = major == CDEV_MAJ_TTY   ? "ldterm"
+			: major == CDEV_MAJ_ICMP  ? "icmp"
+			: major == CDEV_MAJ_UDP   ? "udp"
+			: major == CDEV_MAJ_TCP   ? "tcp"
+			: major == CDEV_MAJ_MODEL ? "model" : NULL;
+	if (mod && do_ipush(sd, mod) < 0) {
 ```
 
-Then it passes a message down, as a STREAMS driver does.  It adds only whose text the request is
-about, so that a program cannot name another one's:
+The module `model` knows what a program may say (`uts/os/io/modeldev.c`).  A request has that kind
+and that size, no data part, and is one of hello, read and next:
 
 ```c
-	r->text = (uint32_t)(uintptr_t)RD(q)->q_ptr;
-	if (virtio_model_ask(RD(q), mp) < 0) {
-		freemsg(mp);
-		model_hangup(RD(q));
+static int model_known(const mblk_t *mp)
+{
+	const struct model_req *r = (const struct model_req *)mp->b_rptr;
+	return mp->b_datap->db_type == M_PROTO && !mp->b_cont
+	    && mp->b_wptr - mp->b_rptr == (long)sizeof(*r) && r->op < MODEL_CLOSE;
+}
+```
+
+Every message of a program waits on the module's write queue first.  One request of a file is
+below at a time, and its answer lets the next one go.  What is no request, a plain `write` too,
+gets an answer here that says so (`MODEL_EINVAL`), in its turn, and the file goes on working.
+Before ADR-0019 such a file got a hang-up and was of no use afterwards (`model_next`):
+
+```c
+		struct model_file *f = wq->q_ptr;
+		mblk_t *mp = f && !f->asked ? getq(wq) : NULL;
+		const int known = mp && model_known(mp);
+		if (known) f->asked = 1;
+		spin_unlock_irq_restore(&model_lock, flags);
+
+		if (!mp) return;
+		if (known) putnext(wq, mp);
+		else       model_refuse(wq, mp);
+```
+
+The driver `virtio_model` knows the machine (`uts/virt/virtio_model.c`).  At the open it gives the
+file a number for its text.  Its write put routine puts a request on the write queue of the file,
+and `vm_start` gives the machine what waits, as far as the queue to the machine has places.  That
+is the shape of a System V driver for a device that is busy: the put routine and the interrupt
+both call the routine that starts the device.  So a request without a place waits, and nobody is
+refused (`vm_wput`, `vm_start`):
+
+```c
+	struct vm_file *f = q->q_ptr;
+	if (f) {
+		putq(q, mp);
+		if (!f->waits) {
+			f->waits = 1;
+			vm_put(&vm.waits, f);
+		}
+		vm_start();
 	}
-	return 0;
 ```
 
-`virtio_model_ask` (`uts/virt/virtio_model.c`) gives the machine two pieces of memory, the request
-to read and room for the answer, and rings:
+```c
+	for (unsigned i = 0; i < PLACES && (vm.gone.first || vm.waits.first); i++) {
+		if (vm.at[i].busy) continue;
+		struct vm_file *f = vm_get(&vm.gone);
+		if (f) {
+			const struct model_req bye = { .op = MODEL_CLOSE };
+			vm_give(i, &bye, f->text, NULL, NULL);
+			kfree(f);
+		} else {
+			f = vm_get(&vm.waits);
+			mblk_t *mp = getq(f->wq);
+			if (f->wq->q_first) vm_put(&vm.waits, f);	/* behind the others */
+			else                f->waits = 0;
+			if (!mp) continue;
+			f->known = 1;
+			vm_give(i, (const struct model_req *)mp->b_rptr, f->text, mp, f);
+		}
+		given = 1;
+	}
+```
+
+`vm.gone` has the files that were closed: the machine hears of each, so that it can forget the
+text.  There are 32 places, each with two pieces of memory that never move, the request to read
+and room for the answer.  `vm_give` copies the request into place `i`, adds whose text it is
+about, so that a program cannot name another one's, and puts the place on the list for the
+machine.  `vm_start` rings once at the end:
 
 ```c
-	vm.desc[2 * i] = (struct vring_desc){ (uint64_t)(uintptr_t)req->b_rptr,
-		sizeof(struct model_req), VDESC_NEXT, (uint16_t)(2 * i + 1) };
-	vm.desc[2 * i + 1] = (struct vring_desc){ (uint64_t)(uintptr_t)ans->b_wptr,
-		sizeof(struct model_ans), VDESC_WRITE, 0 };
-	vm.avail->ring[vm.avail->idx % VQ_NUM] = (uint16_t)(2 * i);
+	vm.place[i].req      = *r;
+	vm.place[i].req.text = text;
 	...
-	wr(VMMIO_QNOTIFY, 0);
+	vm.avail->ring[vm.avail->idx % VQ_NUM] = (uint16_t)(2 * i);
 ```
 
-The interrupt later sends the answer up the stream, where `read()` waits for it:
+The interrupt takes the answer out of the place, lets `vm_start` fill the place again, and sends
+the answer up the stream, in the message that was the request, where `getmsg` waits for it:
 
 ```c
-		ans->b_wptr += sizeof(struct model_ans);
-		if (q) putnext(q, ans);
-		else   freemsg(ans);	/* the program has closed the file */
+		vm_start();		/* the place is free for what waits */
+		spin_unlock_irq_restore(&vm_lock, flags);
+
+		if (mp && up && (mp = vm_answer(mp, &ans)) != NULL) putnext(up, mp);
+		else freemsg(mp);	/* a close, or the program has closed the file */
 ```
 
 **The machine in way B** (`model_thread` in `ios/emu/devices.c`) first finds whose turn it is.
@@ -2729,8 +2845,8 @@ Without that, an answer that is wrong on the phone could not be looked at on a P
 
 ### Where there is no model, and what is not built
 
-- **A kernel from plain `make`**, and so every test that does not ask for the model.  There is no
-  `/dev/model`, and `tellme` shows the text it found.
+- **A kernel from plain `make`**, and so every test that does not ask for the model.  There is
+  neither `/dev/weights` nor `/dev/model`, and `tellme` shows the text it found.
 - **The bundle for UTM on the iPhone.**  There the model would be way A, all of it in the memory
   of a virtual machine, about 3.4 GB.  The most that machine was seen to get from iOS is 2816 MB
   (ADR-0014, point 8).

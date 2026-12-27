@@ -42,7 +42,8 @@ Other names people use for them go to `man/proc-words`.
 | `/dev/udp`     | 18    | UDP endpoint; also takes the `SIOCSIF*` ioctls |
 | `/dev/tcp`     | 19    | TCP endpoint                                  |
 | `/dev/ksyms`   | 27    | Kernel symbol table                           |
-| `/dev/model`   | 31    | The big language model of `tellme`, when this version has one: `mmap`, read-only (ADR-0005).  In the iPhone app also `write` a request and `read` the answer (ADR-0007).  A clone node, as `/dev/tcp`: every open has a text of its own (ADR-0015) |
+| `/dev/weights` | 33    | The weights of the big language model of `tellme`, when this version has one: `mmap`, read-only, and nothing else (ADR-0005, ADR-0019) |
+| `/dev/model`   | 31    | Only where a machine computes the model, as in the iPhone app (ADR-0007): a stream for asking it, `strhead -> model -> virtio_model`.  `putmsg` a request and `getmsg` the answer (ADR-0019).  A clone node, as `/dev/tcp`: every open has a text of its own (ADR-0015) |
 | `/dev/eth0`    | 29    | Raw Ethernet frames; see below                |
 | `/dev/ramdisk0`, `ramdisk1` | 3 (block) | The disks in memory behind `/usr/bin` and `/home` |
 | `/dev/nvme0n1`, `nvme0n1p1` | 4 (block) | The NVMe disk and its `/home` part, when there is one |
@@ -266,6 +267,7 @@ driver's number by its name.
 ```
 kappara:/# cat /proc/streams
 registered modules/drivers:
+  model
   pktfilter
   tcp
   udp
@@ -281,7 +283,7 @@ drivers by number:
    ...
   17 proc-netif   18 udp          19 tcp
    ...
-  30 clone        31 model        32 proc-tellme
+  29 dl           30 clone        32 proc-tellme
 
 disk drivers by number:
    1 ram           3 ramdisk
@@ -296,6 +298,16 @@ The `[pipe]` tag marks the two ends of a `sys_pipe`; their write side
 points at the peer's read queue instead of a driver, so the stack
 walk stops after the head.  `[EOF]` shows up when `SD_EOF` is set
 (peer closed; M_HANGUP was processed).
+
+The numbers 31 and 33 are not in the table of a kernel without a
+language model.  With a model there is `33 weights`, and where a
+machine computes it, as in the iPhone app, also `31 model`.  While a
+program asks the model there, the list of open streams has its stream,
+a module on a driver as with `/dev/tcp` (ADR-0019):
+
+```
+  model      refs= 1 dev=31,0  stack: strhead -> model -> virtio_model
+```
 
 Every `/proc` entry is a **clone node** (see ARCHITECTURE.md,
 "Clone devices"): each open mints a fresh stream + minor on the

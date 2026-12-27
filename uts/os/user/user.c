@@ -617,7 +617,7 @@ static void anon_give(struct vm_map *vm, unsigned first, unsigned n)
  *                  same trick read_file_kernel uses.
  *
  *   a character device with d_mmap: the memory of the device itself,
- *                  read-only and shared, at MODEL_VA.  Only /dev/model has
+ *                  read-only and shared, at MODEL_VA.  Only /dev/weights has
  *                  it.  Mapping it again gives the same address, so a
  *                  program can map the start, read the size, and map all.
  *

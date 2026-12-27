@@ -888,9 +888,10 @@ smoke-tellme: $(KERNEL)
 	 done; \
 	 echo "==> smoke-tellme PASS"
 
-# /dev/model with a file that only has the right start.  The real model is in smoke-big.
+# /dev/weights with a file that only has the right start, and the module `model` on a pipe.
+# The real model is in smoke-big, and the machine that computes it in smoke-emu-model.
 smoke-model: $(KERNEL) tools/join-model.py
-	@echo "==> /dev/model: map, share, refuse writes, give the memory back"; \
+	@echo "==> /dev/weights: map, share, refuse writes, give the memory back"; \
 	 TMPDIR=$$(mktemp -d); trap "rm -rf $$TMPDIR" EXIT; \
 	 python3 tools/join-model.py $(KERNEL) test:5 $$TMPDIR/k.elf; \
 	 ( sleep 4; echo "test model"; sleep 4; echo "test model"; sleep 4; \

@@ -18,7 +18,7 @@ memory of the last one.  A decision that is only in a chat is lost.
 | [0002](adr/0002-fp-state-allocated-on-first-use.md) | Floating point registers are saved only for threads that use them | accepted |
 | [0003](adr/0003-kfs-v3-extents-and-4k-blocks.md) | A new disk format for bigger files | accepted |
 | [0004](adr/0004-sve-state-allocated-on-first-use.md) | The same as 0002 for the wide vectors of SVE | accepted |
-| [0005](adr/0005-model-in-the-kernel-file.md) | The language model is a part of the kernel file, mapped through `/dev/model` | accepted |
+| [0005](adr/0005-model-in-the-kernel-file.md) | The language model is a part of the kernel file, mapped through `/dev/weights` | accepted |
 | [0006](adr/0006-only-the-first-cpu-runs-the-kernel.md) | Only the first CPU runs the kernel | accepted |
 | [0007](adr/0007-own-emulator-and-ai-device.md) | The iPhone app has an emulator of its own, and the model is a device | accepted |
 | [0008](adr/0008-programs-reach-only-their-own-memory.md) | A program reaches only its own memory, and a bad address never stops the kernel | accepted |

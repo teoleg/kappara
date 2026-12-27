@@ -66,6 +66,7 @@ after 4 minutes.  `test model` now asks from two open files, and fails with the 
 - A program that waits shows nothing new meanwhile.  Its answer comes later by the time of the one
   before it.
 - As many programs can wait as the queue to the machine has places.  One more is refused, as today.
+  *Changed by ADR-0019: one more waits on the driver's queue, and nobody is refused.*
 - The three comments become true.
 
 ## Alternatives

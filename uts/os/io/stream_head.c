@@ -53,6 +53,7 @@
 #include "kappara/core/kallsyms.h"
 #include "kappara/core/klog.h"
 #include "kappara/core/kmem.h"
+#include "kappara/io/modeldev.h"
 #include "kappara/net/icmp.h"
 #include "kappara/net/ip.h"
 #include "kappara/net/pktfilter.h"
@@ -1150,10 +1151,11 @@ static int stream_open(struct file *f)
 	 * cannot be put on, there is no stream and the open fails
 	 * (ADR-0023).  Before, the open went on without the module: a
 	 * /dev/tcp without tcp, a terminal without its line discipline. */
-	const char *mod = major == CDEV_MAJ_TTY  ? "ldterm"
-			: major == CDEV_MAJ_ICMP ? "icmp"
-			: major == CDEV_MAJ_UDP  ? "udp"
-			: major == CDEV_MAJ_TCP  ? "tcp" : NULL;
+	const char *mod = major == CDEV_MAJ_TTY   ? "ldterm"
+			: major == CDEV_MAJ_ICMP  ? "icmp"
+			: major == CDEV_MAJ_UDP   ? "udp"
+			: major == CDEV_MAJ_TCP   ? "tcp"
+			: major == CDEV_MAJ_MODEL ? "model" : NULL;
 	if (mod && do_ipush(sd, mod) < 0) {
 		kprintf("stream_open: %s cannot be put on %s\n", mod, cdev->name);
 		stream_destroy(sd);
@@ -2436,6 +2438,10 @@ void streams_head_init(void)
 	 * stream to IP.  slip_init (in main.c, after ip_init) builds
 	 * the actual stream and I_LINKs it under IP. */
 	slip_module_init();
+	/* model is what a program may say to a machine that computes the
+	 * language model.  stream_open pushes it on /dev/model, which the
+	 * machine's driver makes when it finds its device (ADR-0019). */
+	model_module_init();
 	/* Clone nodes (SVR4 clone(7)): minor = target major; every
 	 * open mints a fresh stream + minor on the target driver. */
 	vfs_mknod_chrdev(dev, "icmp", MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_ICMP));

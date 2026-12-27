@@ -282,7 +282,7 @@ How it is made:
   and maps the rest of the file, 1.2 GB.
 - **Four CPUs.**  Three more threads take parts of each multiplication, and never more than the
   machine has CPUs: with one too many an Apple M1 read 42 tokens a second instead of 90.
-- **Nothing is copied.**  `/dev/model` is the file where the machine put it (ADR-0005, ADR-0007).
+- **Nothing is copied.**  `/dev/weights` is the file where the machine put it (ADR-0005, ADR-0007).
 
 | | |
 |---|---|

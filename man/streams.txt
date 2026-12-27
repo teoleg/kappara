@@ -31,6 +31,10 @@ IP is a special kind of module, a multiplexor. It has several streams below it, 
 each network interface, and several above it, one for each connection. It decides which
 message goes where.
 
+The language model of the phone app is asked through a stream as well. /dev/model is the
+driver virtio_model with the module model on top: the driver knows the machine that
+computes, and the module knows what a program may say. man model says more.
+
 Why it is made this way
 
 STREAMS modules can be combined while the system runs, and each can be understood and

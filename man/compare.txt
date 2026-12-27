@@ -35,9 +35,9 @@ that contains everything (monolithic). It is faster and simpler, but a bug in a 
 can stop the whole system.
 
 What other operating systems usually do not have: a language model as a part of the
-system. Programs reach it through the device /dev/model when the model is there, and
-tellme answers questions from the manual, the source and the live state, without the
-internet.
+system. Programs reach it through the devices /dev/weights and /dev/model when the model
+is there, and tellme answers questions from the manual, the source and the live state,
+without the internet.
 
 How it works
 

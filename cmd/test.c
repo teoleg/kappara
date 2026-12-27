@@ -1703,53 +1703,391 @@ static uint64_t model_sum(const uint64_t *p, uint64_t bytes)
 	return sum;
 }
 
-/* One request to the machine that computes the model, and its answer. */
+/* One request to whoever computes the model: a message that is a control part and nothing
+ * else (ADR-0019). */
+static int model_send(int fd, const void *req, int len)
+{
+	struct strbuf ctl = { .len = len, .buf = (void *)req };
+	return putmsg(fd, &ctl, NULL, 0);
+}
+
+/* The next message at this end: how long its control part is, -1 when it has none, and
+ * -2 when no message comes in time.  *n_data: how long its data part is, -1 for none. */
+static int model_next_message(int fd, void *ctl, int room, int *n_data)
+{
+	char data[16];
+	struct strbuf c = { .maxlen = room, .buf = ctl };
+	struct strbuf d = { .maxlen = sizeof(data), .buf = data };
+	int flags = 0;
+	if (getmsg(fd, &c, &d, &flags) < 0) return -2;
+	if (n_data) *n_data = d.len;
+	return c.len;
+}
+
+/* The answer to a request.  1: it came, and it is this one. */
+static int model_gets(int fd, int error, int best)
+{
+	struct model_ans a;
+	return model_next_message(fd, &a, sizeof(a), NULL) == (int)sizeof(a)
+	    && a.error == error && a.best == best;
+}
+
+/* One request and its answer.  1: the answer came and says that it worked. */
 static int model_ask(int fd, uint32_t op, int at, int n, const int *token, struct model_ans *a)
 {
 	struct model_req r = { .op = op, .at = at, .n = n };
 	if (token) memcpy(r.token, token, sizeof(r.token));
-	return write(fd, &r, sizeof(r)) == (long)sizeof(r)
-	    && read(fd, a, sizeof(*a)) == (long)sizeof(*a) && !a->error;
+	return model_send(fd, &r, sizeof(r)) == 0
+	    && model_next_message(fd, a, sizeof(*a), NULL) == (int)sizeof(*a) && !a->error;
+}
+
+/* Is there a file of this name in /dev?  An open() that fails is written to the console. */
+static int model_dev(const char *name)
+{
+	static char names[2048];
+	const size_t len = strlen(name);
+	long n = ls("/dev", names, sizeof(names) - 1);
+	names[n > 0 ? n : 0] = 0;
+	for (const char *p = names; (p = strstr(p, name)) != NULL; p += len)
+		if ((p == names || p[-1] == '\n') && (p[len] == '\n' || !p[len])) return 1;
+	return 0;
+}
+
+static int model_in_proc(const char *file, const char *words)
+{
+	static char text[8192];
+	int fd = open(file, 0), n = 0, r;
+	if (fd < 0) return 0;
+	while (n < (int)sizeof(text) - 1
+	    && (r = (int)read(fd, text + n, sizeof(text) - 1 - (size_t)n)) > 0) n += r;
+	close(fd);
+	text[n] = 0;
+	return strstr(text, words) != NULL;
+}
+
+#define MODEL_QUIET_MS	50	/* how long the test waits for what must not come */
+#define MODEL_CLOSES	200	/* streams that are closed with requests on them */
+#define MODEL_SLACK	4	/* objects that something else may take meanwhile */
+
+static const int model_tokens[MODEL_TOKENS] = { 2, 105, 2364, 107 };	/* any will do */
+
+/* The test as the one that computes, at the other end of a pipe: the next message there
+ * must be this request, as it was sent. */
+static int model_sees(int fd, const struct model_req *want)
+{
+	struct model_req got;
+	int n_data = 0;
+	return model_next_message(fd, &got, sizeof(got), &n_data) == (int)sizeof(got)
+	    && n_data < 0 && !memcmp(&got, want, sizeof(got));
+}
+
+static int model_quiet(int fd)
+{
+	struct model_req got;
+	return model_next_message(fd, &got, sizeof(got), NULL) == -2;
+}
+
+static int model_says(int fd, int best)
+{
+	struct model_ans a = { .best = best };
+	return model_send(fd, &a, sizeof(a)) == 0;
+}
+
+/*
+ * The module `model` alone, in every version (ADR-0019).  It is pushed on one end of a pipe,
+ * and the test reads at the other end what the module lets through, and answers there as
+ * the machine would.  Returns what is wrong, or NULL.
+ */
+static const char *model_module(void)
+{
+	const struct model_req read4 = { .op = MODEL_READ, .n = MODEL_TOKENS,
+					 .token = { 2, 105, 2364, 107 } };
+	const struct model_req next  = { .op = MODEL_NEXT, .at = MODEL_TOKENS - 1 };
+	const struct model_req hello = { .op = MODEL_HELLO };
+	const struct model_req close_it = { .op = MODEL_CLOSE };	/* not for programs */
+	const char *why = NULL;
+	char big[200], c = 0;
+	int p[2], n_data = 0;
+
+	if (pipe(p) < 0) return "no pipe";
+	const int me = p[0], machine = p[1];
+	if (ioctl(me, I_PUSH, (long)(unsigned long)"model") < 0) {
+		close(me);
+		close(machine);
+		return "it cannot be pushed";
+	}
+	ioctl(me, I_SRDTMO, MODEL_QUIET_MS);
+	ioctl(machine, I_SRDTMO, MODEL_QUIET_MS);
+	memset(big, 0, sizeof(big));
+
+	/* 1. Five messages before anything is read: a request, what is no request, a request,
+	 *    a plain write, a request.  One request is below at a time, and a wrong message is
+	 *    answered when its turn comes, so the answers have the order of the messages. */
+	if (model_send(me, &read4, sizeof(read4)) || model_send(me, &close_it, sizeof(close_it))
+	 || model_send(me, &next, sizeof(next)) || write(me, "x", 1) != 1
+	 || model_send(me, &hello, sizeof(hello)))
+		why = "five messages cannot be sent";
+	else if (!model_sees(machine, &read4))
+		why = "a request does not come through as it was sent";
+	else if (!model_quiet(machine))
+		why = "a second request is below before the first has its answer";
+	else if (!model_says(machine, 111) || !model_gets(me, 0, 111))
+		why = "the answer does not come up";
+	else if (!model_gets(me, MODEL_EINVAL, 0))
+		why = "what is no request gets no answer that says so";
+	else if (!model_sees(machine, &next) || !model_quiet(machine))
+		why = "the request after a wrong one does not go down, or not alone";
+	else if (!model_says(machine, 222) || !model_gets(me, 0, 222)
+	      || !model_gets(me, MODEL_EINVAL, 0))
+		why = "a plain write is not answered as a wrong request, in its turn";
+	else if (!model_sees(machine, &hello) || !model_says(machine, 333)
+	      || !model_gets(me, 0, 333) || !model_quiet(me))
+		why = "the last of five messages is not answered, or more than five answers come";
+
+	/* 2. Wrong sizes, and a request with data behind it.  Each has its answer at once, the
+	 *    one that computes sees none of them, and the file goes on working. */
+	if (!why) {
+		struct strbuf ctl  = { .len = sizeof(hello), .buf = (void *)&hello };
+		struct strbuf data = { .len = 3, .buf = "abc" };
+		if (model_send(me, &hello, sizeof(hello) - 1) || !model_gets(me, MODEL_EINVAL, 0)
+		 || model_send(me, big, sizeof(big)) || !model_gets(me, MODEL_EINVAL, 0)
+		 || putmsg(me, &ctl, &data, 0) || !model_gets(me, MODEL_EINVAL, 0))
+			why = "a request of a wrong size, or with data, gets no answer";
+		else if (!model_quiet(machine))
+			why = "a wrong request went down";
+		else if (model_send(me, &hello, sizeof(hello)) || !model_sees(machine, &hello)
+		      || !model_says(machine, 444) || !model_gets(me, 0, 444))
+			why = "the file does not work after wrong requests";
+	}
+
+	/* 3. What comes from below and is no answer goes up as it is. */
+	if (!why && (write(machine, "y", 1) != 1
+		  || model_next_message(me, big, sizeof(big), &n_data) != -1 || n_data != 1))
+		why = "data from below does not come up";
+
+	/* 4. I_POP takes the module off, and the pipe is a pipe again. */
+	if (!why && (ioctl(me, I_POP, 0) < 0 || write(me, "p", 1) != 1
+		  || read(machine, &c, 1) != 1 || c != 'p' || write(machine, "q", 1) != 1
+		  || read(me, &c, 1) != 1 || c != 'q'))
+		why = "the pipe does not work after the module was popped";
+	close(me);
+	close(machine);
+	if (why) return why;
+
+	/* 5. A stream is closed with one request below and two that wait on the module.  The
+	 *    kernel keeps nothing of it. */
+	long before = meminfo("slab_objs_used:");
+	for (int i = 0; i < MODEL_CLOSES; i++) {
+		if (pipe(p) < 0) return "no pipe for the closes";
+		if (ioctl(p[0], I_PUSH, (long)(unsigned long)"model") < 0
+		 || model_send(p[0], &read4, sizeof(read4)) || model_send(p[0], &next, sizeof(next))
+		 || model_send(p[0], &next, sizeof(next)))
+			why = "requests cannot be sent before a close";
+		close(p[i & 1]);		/* either end first */
+		close(p[!(i & 1)]);
+		if (why) return why;
+	}
+	long after = meminfo("slab_objs_used:");
+	if (before < 0 || after > before + MODEL_SLACK) {
+		printf("model: %ld objects in use before %d closes, %ld after\n",
+		       before, MODEL_CLOSES, after);
+		return "a stream that is closed with requests on it keeps memory";
+	}
+	return NULL;
 }
 
 /* Where the machine computes the model, as in the iPhone app, every open file has a text of
  * its own (ADR-0015): what one has the model read must not change what the other gets.  The
  * two take turns here, so each request waits for the other's turn to end.  Returns 0 when
- * that holds, and when no machine answers, because kappara computes. */
+ * that holds. */
 static int model_texts(void)
 {
-	static const int one[MODEL_TOKENS] = { 2, 105, 2364, 107 };	/* any tokens will do */
 	static const int two[MODEL_TOKENS] = { 2, 105, 4368, 107 };
 	const int last = MODEL_TOKENS - 1;
 	struct model_ans a, b, again;
-	int x = open("/dev/model", 2), y = open("/dev/model", 2), bad = x < 0 || y < 0;
-	if (!bad && model_ask(x, MODEL_HELLO, 0, 0, NULL, &a))
-		bad = !model_ask(y, MODEL_HELLO, 0, 0, NULL, &b)
-		   || !model_ask(x, MODEL_READ, 0, MODEL_TOKENS, one, &a)
-		   || !model_ask(y, MODEL_READ, 0, MODEL_TOKENS, two, &b)
-		   || !model_ask(x, MODEL_NEXT, last, 0, NULL, &a)
-		   || !model_ask(y, MODEL_NEXT, last, 0, NULL, &b)
-		   || !model_ask(x, MODEL_NEXT, last, 0, NULL, &again)
-		   || memcmp(&a, &again, sizeof(a))	/* bytes: no floating point in this program */
-		   || !memcmp(&a.score, &b.score, sizeof(a.score));
+	int x = open("/dev/model", 2), y = open("/dev/model", 2);
+	int bad = x < 0 || y < 0
+	       || !model_ask(x, MODEL_HELLO, 0, 0, NULL, &a)
+	       || !model_ask(y, MODEL_HELLO, 0, 0, NULL, &b)
+	       || !model_ask(x, MODEL_READ, 0, MODEL_TOKENS, model_tokens, &a)
+	       || !model_ask(y, MODEL_READ, 0, MODEL_TOKENS, two, &b)
+	       || !model_ask(x, MODEL_NEXT, last, 0, NULL, &a)
+	       || !model_ask(y, MODEL_NEXT, last, 0, NULL, &b)
+	       || !model_ask(x, MODEL_NEXT, last, 0, NULL, &again)
+	       || memcmp(&a, &again, sizeof(a))	/* bytes: no floating point in this program */
+	       || !memcmp(&a.score, &b.score, sizeof(a.score));
 	close(x);
 	close(y);
 	return bad;
 }
 
-/* /dev/model: two processes map it and read the same, a write ends the one that
- * tries, and all of that costs no memory. */
+#define MODEL_FILES	40	/* open at one time, more than the machine takes requests */
+#define MODEL_THREADS	4	/* a thread has 16 open files */
+#define MODEL_EACH	(MODEL_FILES / MODEL_THREADS)
+#define MODEL_WAIT_MS	60000	/* for an answer that 39 others may be before */
+#define MODEL_GONE	40	/* files that are closed while the machine computes for them */
+
+static int model_sent;		/* requests that are on their way, of all threads */
+static volatile int model_go;	/* 1: all are, read the answers.  2: give up */
+
+/* Opens its files and sends a request on each.  When all threads have done that, it reads
+ * the answers, and closes each file when it has its answer.  Ends with the number of
+ * answers that say "it worked". */
+static void model_many(long unused)
+{
+	int fd[MODEL_EACH], good = 0;
+	struct model_req r = { .op = MODEL_READ, .n = MODEL_TOKENS };
+	struct model_ans a;
+	(void)unused;
+	memcpy(r.token, model_tokens, sizeof(r.token));
+	for (int i = 0; i < MODEL_EACH; i++) {
+		fd[i] = open("/dev/model", 2);
+		if (fd[i] < 0 || model_send(fd[i], &r, sizeof(r))) continue;
+		ioctl(fd[i], I_SRDTMO, MODEL_WAIT_MS);
+		__atomic_fetch_add(&model_sent, 1, __ATOMIC_ACQ_REL);
+	}
+	while (!model_go) sys_yield();
+	for (int i = 0; i < MODEL_EACH; i++) {
+		if (fd[i] < 0) continue;
+		if (model_go == 1) {
+			if (model_next_message(fd[i], &a, sizeof(a), NULL) != (int)sizeof(a))
+				model_go = 2;	/* lost: nobody waits a minute for each of the rest */
+			else if (!a.error)
+				good++;
+		}
+		close(fd[i]);
+	}
+	sys_exit(good);
+}
+
+/*
+ * /dev/model, where a machine computes (ADR-0019): the stream has its two pieces, a wrong
+ * request has its answer and the file goes on, nobody is refused, and the driver stands
+ * without the module above it.  Returns what is wrong, or NULL.
+ */
+static const char *model_machine(void)
+{
+	struct model_ans a, b;
+	struct model_req r = { .op = MODEL_READ, .n = MODEL_TOKENS };
+	const struct model_req what = { .op = 77 };
+	const char *why = NULL;
+	char big[200];
+	long tid[MODEL_THREADS];
+	int good = 0;
+
+	memcpy(r.token, model_tokens, sizeof(r.token));
+	memset(big, 0, sizeof(big));
+	int fd = open("/dev/model", 2);
+	if (fd < 0) return "cannot open /dev/model";
+	ioctl(fd, I_SRDTMO, MODEL_WAIT_MS);
+
+	/* 1. The two pieces, and what each of them refuses. */
+	if (!model_in_proc("/proc/streams", "strhead -> model -> virtio_model"))
+		why = "/proc/streams does not show strhead -> model -> virtio_model";
+	else if (mmap(0, 4096, PROT_READ, MAP_SHARED, fd, 0) != MAP_FAILED)
+		why = "/dev/model can be mapped";
+	else if (model_send(fd, &what, sizeof(what)) || !model_gets(fd, MODEL_EINVAL, 0)
+	      || write(fd, "x", 1) != 1 || !model_gets(fd, MODEL_EINVAL, 0))
+		why = "a wrong request gets no answer that says so";
+	else if (!model_ask(fd, MODEL_HELLO, 0, 0, NULL, &a)
+	      || !model_ask(fd, MODEL_READ, 0, MODEL_TOKENS, model_tokens, &a)
+	      || !model_ask(fd, MODEL_NEXT, MODEL_TOKENS - 1, 0, NULL, &a))
+		why = "after a wrong request the file does not work";
+
+	/* 2. Without the module the driver takes what comes.  Three requests at once are three
+	 *    answers in their order; a message of a wrong size is dropped, since nobody is
+	 *    there to answer it; what the machine does not know, the machine refuses. */
+	if (!why) {
+		struct model_req nx = { .op = MODEL_NEXT, .at = MODEL_TOKENS - 1 };
+		if (ioctl(fd, I_POP, 0) < 0
+		 || !model_in_proc("/proc/streams", "strhead -> virtio_model"))
+			why = "the module cannot be popped";
+		else if (model_send(fd, big, 5) || model_send(fd, big, sizeof(big))
+		      || write(fd, "x", 1) != 1
+		      || model_send(fd, &r, sizeof(r)) || model_send(fd, &nx, sizeof(nx))
+		      || model_send(fd, &nx, sizeof(nx)))
+			why = "messages cannot be sent to the driver alone";
+		else if (model_next_message(fd, &b, sizeof(b), NULL) != (int)sizeof(b) || b.error
+		      || model_next_message(fd, &b, sizeof(b), NULL) != (int)sizeof(b)
+		      || memcmp(&a, &b, sizeof(a))
+		      || model_next_message(fd, &b, sizeof(b), NULL) != (int)sizeof(b)
+		      || memcmp(&a, &b, sizeof(a)))
+			why = "the driver alone does not answer three requests in their order";
+		else if (model_send(fd, &what, sizeof(what))
+		      || model_next_message(fd, &b, sizeof(b), NULL) != (int)sizeof(b) || !b.error)
+			why = "the machine takes a request that it does not know";
+		else if (ioctl(fd, I_PUSH, (long)(unsigned long)"model") < 0
+		      || model_send(fd, &what, sizeof(what)) || !model_gets(fd, MODEL_EINVAL, 0)
+		      || !model_ask(fd, MODEL_NEXT, MODEL_TOKENS - 1, 0, NULL, &b)
+		      || memcmp(&a, &b, sizeof(a)))
+			why = "the module does not work when it is pushed again";
+	}
+	close(fd);
+	if (why) return why;
+
+	/* 3. Two files, two texts (ADR-0015). */
+	if (model_texts()) return "two open files do not each have a text of their own";
+
+	/* 4. Files that are closed while the machine computes for them, more of them than
+	 *    the machine has texts.  It hears of every close: the next file has a text. */
+	for (int i = 0; i < MODEL_GONE; i++) {
+		fd = open("/dev/model", 2);
+		if (fd < 0) return "cannot open /dev/model again";
+		ioctl(fd, I_SRDTMO, MODEL_WAIT_MS);
+		if (!model_ask(fd, MODEL_HELLO, 0, 0, NULL, &a)) why = "no answer before a close";
+		else if (model_send(fd, &r, sizeof(r))) why = "no request before a close";
+		close(fd);
+		if (why) return why;
+	}
+
+	/* 5. Forty files open at one time, and a request on each before one answer is read.
+	 *    The machine takes 32 requests at a time: the others wait on the driver's queue. */
+	model_sent = 0;
+	model_go = 0;
+	for (int i = 0; i < MODEL_THREADS; i++) tid[i] = sys_spawn(model_many, i);
+	int sent = 0;
+	for (int waited = 0; sent < MODEL_FILES; waited++) {
+		sent = __atomic_load_n(&model_sent, __ATOMIC_ACQUIRE);
+		if (waited == 200000) { model_go = 2; break; }
+		sys_yield();
+	}
+	if (!model_go) model_go = 1;
+	for (int i = 0; i < MODEL_THREADS; i++)
+		if (tid[i] >= 0) good += (int)sys_wait((int)tid[i]);
+	if (sent != MODEL_FILES || good != MODEL_FILES) {
+		printf("model: of %d files at one time %d sent a request and %d got an answer\n",
+		       MODEL_FILES, sent, good);
+		return "not every file at one time gets its answer";
+	}
+	return NULL;
+}
+
+/* /dev/weights: two processes map it and read the same, a write ends the one that
+ * tries, and all of that costs no memory.  Before it, the module `model`; after it,
+ * the machine that computes, where there is one. */
 static int test_model(void)
 {
+	const char *why = model_module();
+	if (why) { printf("model: FAIL the module: %s\n", why); return 1; }
+
 	long kb = meminfo("model_KiB:");
-	int fd = open("/dev/model", 0);
+	const int weights = model_dev("weights"), machine = model_dev("model");
 	if (kb <= 0) {
-		if (kb == 0 && fd < 0) { puts("model: PASS (this version has none)"); return 0; }
-		puts("model: FAIL /proc/meminfo and /dev/model do not agree");
+		if (kb == 0 && !weights && !machine) {
+			puts("model: PASS (this version has none)");
+			return 0;
+		}
+		puts("model: FAIL /proc/meminfo and /dev do not agree");
 		return 1;
 	}
-	if (fd < 0) { puts("model: FAIL cannot open /dev/model"); return 1; }
+	int fd = weights ? open("/dev/weights", 0) : -1;
+	if (fd < 0) { puts("model: FAIL cannot open /dev/weights"); return 1; }
 	uint64_t bytes = (uint64_t)kb * 1024;
+	char c;
+	if (read(fd, &c, 1) != 0) {
+		puts("model: FAIL /dev/weights gives something to read");
+		return 1;
+	}
 	if (mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) != MAP_FAILED
 	 || mmap(0, bytes + (2 << 20), PROT_READ, MAP_SHARED, fd, 0) != MAP_FAILED) {
 		puts("model: FAIL mapped for writing, or past the end");
@@ -1787,12 +2125,13 @@ static int test_model(void)
 	/* Here as well: the same as in the child, seen through another map. */
 	const void *p = mmap(0, bytes, PROT_READ, MAP_SHARED, fd, 0);
 	if (p == MAP_FAILED) { puts("model: FAIL mmap"); return 1; }
-	if (model_texts()) {
-		puts("model: FAIL two open files do not each have a text of their own");
+	close(fd);
+	if (machine && (why = model_machine()) != NULL) {
+		printf("model: FAIL the machine: %s\n", why);
 		return 1;
 	}
-	printf("model: PASS (%ld MB, sum %lx)\n", kb / 1024, (unsigned long)model_sum(p, bytes));
-	close(fd);
+	printf("model: PASS (%ld MB, sum %lx%s)\n", kb / 1024, (unsigned long)model_sum(p, bytes),
+	       machine ? ", 40 files at the machine" : "");
 	return 0;
 }
 

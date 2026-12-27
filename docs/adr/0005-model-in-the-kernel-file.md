@@ -57,6 +57,8 @@ phone test is one.
    in `cdevsw`, SVR4's `d_mmap`, and maps the pages themselves: read-only, shared by all
    processes, in 2 MB blocks, at 0x2000000000.  Nothing is copied, `fork` shares them, and exit
    frees only the page tables.
+   *Changed by ADR-0019: this device file is `/dev/weights`.  `/dev/model` is only for asking a
+   machine that computes, where there is one.*
 4. **At first, two bundles were decided; there is only one now** (see the end of this point).
    `kappara.utm.zip` stays at 20 MB.  `kappara-big.utm.zip` has the
    model, asks for 1536 MB of memory, and is published only when something in it is worth

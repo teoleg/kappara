@@ -405,7 +405,7 @@ kappara's source.
 | A name in the internet | `dns_lookup` | `cmd/host.c` |
 | A TCP connection | opens `/dev/tcp` and sends TPI messages with `putmsg` and `getmsg` | `cmd/tcpconnect.c` |
 | A TCP server | the same, with the helpers of `cmd/tpi.h` | `cmd/ftpd.c` |
-| The language model | opens `/dev/model` ([The language model in the system](ARCHITECTURE.md#the-language-model-in-the-system)) | `cmd/devmodel.h`, `cmd/modeld.c` |
+| The language model | maps `/dev/weights`; where a machine computes, opens `/dev/model` and asks with `putmsg` and `getmsg` ([The language model in the system](ARCHITECTURE.md#the-language-model-in-the-system)) | `cmd/devmodel.h`, `cmd/modeld.c` |
 | Threads, other programs, pipes and signals | `sys_spawn` of `user/syscall.h`; `fork`, `execve`, `wait`, `pipe` and `sigaction` of the C library | `cmd/load.c` |
 
 The network is reached as in SVR4, and not with sockets.  A program opens `/dev/tcp`, `/dev/udp`

@@ -1,7 +1,7 @@
 /*
  * cmd/wording.h -- let the big model answer from what tellme found (ADR-0014)
  *
- * The model at /dev/model gets the question and notes: the part of the page around the
+ * The language model gets the question and notes: the part of the page around the
  * best paragraph, the other close paragraphs, and two texts from the source, with the
  * live values filled in (notes() in tellme.c).  It writes the answer itself, in two to
  * four sentences.

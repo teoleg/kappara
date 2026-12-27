@@ -236,7 +236,7 @@ static int proc_mem_qopen(queue_t *q)
 	    "for many small objects so it doesn't waste a whole page on\n"
 	    "each.  Watch these across a workload to spot memory leaks.\n"
 	    "'model' is a language model that all programs share through\n"
-	    "/dev/model; 0 means this version comes without one.");
+	    "/dev/weights; 0 means this version comes without one.");
 
 	pb_str(&mem_pb, "ram_total_KiB:   ");
 	pb_pad_dec(&mem_pb, ram_bytes / 1024, 8); pb_putc(&mem_pb, '\n');

@@ -18,9 +18,10 @@ The whole list of what kappara took from which Unix system is in
 By now it is a second project as well:
 
 - **Embedding a language model in an operating system.**  The model is not an app on top.  The
-  kernel hands it to programs as a device, `/dev/model`, and the system answers questions about
-  itself with it.  The arithmetic is done by kappara itself, or by the machine under it: on an
-  iPhone, by the phone's chip.  See [AI inside the operating system](#ai-inside-the-operating-system).
+  kernel hands it to programs as devices, `/dev/weights` to map it and `/dev/model` to ask it, and
+  the system answers questions about itself with it.  The arithmetic is done by kappara itself, or
+  by the machine under it: on an iPhone, by the phone's chip.  See
+  [AI inside the operating system](#ai-inside-the-operating-system).
 - **Model discovery.**  Which model is good enough to answer and still fits a phone?  How many
   bits for a weight, which instructions of the processor, how much memory?  Each step is
   measured and written down as a decision ([`docs/ADR.md`](docs/ADR.md)).  See
@@ -65,28 +66,30 @@ It works in two steps, and only the second one writes:
 | What it does | compares the meaning of the question with that of about 3600 passages | writes the answer itself, from the passages that were found, when they hold the answer |
 | Can it write? | no, it only turns a text into 384 numbers | yes; each sentence is checked against the passages before it is shown |
 | Size | 22 MB, in every kernel | 3 GB at 4 bits per weight, 1.2 GB of it in memory; in the iPhone app |
-| Code | `cmd/meaning.h`, `cmd/maths.h` | `cmd/bigmodel.h`, `cmd/wording.h`, `/dev/model` |
+| Code | `cmd/meaning.h`, `cmd/maths.h` | `cmd/bigmodel.h`, `cmd/wording.h`, `/dev/weights`, `/dev/model` |
 
 Without the language model, as after a plain `make`, `tellme` shows the passage as it is.
 
 ### Where the model sits
 
-`tellme` is an ordinary program.  The kernel gives it the model through `/dev/model`, in one of
-two ways, and the program finds out by itself which one it has:
+`tellme` is an ordinary program.  The kernel gives it the model through two device files, in one
+of two ways, and the program finds out by itself which one it has:
 
 ```
   tellme: search, notes, rules, checks, text <-> tokens
      |
-  /dev/model   (a STREAMS driver in the kernel)
-     |
-     +-- A: the weights are memory.  tellme maps them and
-     |      computes itself, on kappara's CPUs.
+     +-- A: /dev/weights, the weights as memory.  tellme maps
+     |      them and computes itself, on kappara's CPUs.
      |      QEMU on a PC:  make run-big
      |
-     +-- B: the machine computes.  tellme writes "read these
-            tokens", "what comes next?", and the driver passes
-            that to a device.  In the iPhone app the phone's
-            chip does the arithmetic, with the same C code.
+     +-- B: /dev/model, a stream to the machine that computes:
+            strhead -> model -> virtio_model, a module on a
+            driver as with /dev/tcp.  tellme sends the messages
+            "read these tokens" and "what comes next?", the
+            module lets them through one at a time, and the
+            driver gives them to a device.  In the iPhone app
+            the phone's chip does the arithmetic, with the
+            same C code.
 ```
 
 | | A: kappara computes | B: the machine computes |
@@ -258,7 +261,7 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `uts/virt/gic.c`               | GIC v3 distributor + redistributor + sysreg CPU interface         |
 | `uts/virt/virtio_net.c`        | virtio-mmio network driver                                        |
 | `uts/virt/virtio_blk.c`        | virtio-mmio disk driver: `/home` in the iPhone bundle             |
-| `uts/virt/virtio_model.c`      | driver for a machine that computes the big model: the iPhone app  |
+| `uts/virt/virtio_model.c`      | driver under `/dev/model`, for a machine that computes the big model: the iPhone app |
 | `uts/virt/efi_main.c`          | UEFI entry: ACPI 2.0 RSDP lookup + ExitBootServices               |
 | `uts/virt/acpi.c`              | Walk RSDP → XSDT → MADT/MCFG/GTDT/FADT (AWS.md stage C)           |
 | `uts/virt/pcie.c`              | ECAM bus enumeration; identifies AWS ENA + NVMe (AWS.md stage D)  |
@@ -299,7 +302,7 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `cmd/tpi.h`                    | TCP for programs, shared by `ftpd` and `modeld`                  |
 | `cmd/load.c`                   | `load`: puts the cores, memory, files, TCP and programs under load, and checks every answer (`man load`) |
 | `cmd/mknod.c`, `cmd/strsetup.c` | `mknod` makes a device file in `/dev`; `strsetup` shows the drivers and makes or removes their device files (ADR-0018) |
-| `uts/os/io/modeldev.c`         | `/dev/model`: the big model, mapped by programs                  |
+| `uts/os/io/modeldev.c`         | `/dev/weights`: the big model, mapped by programs; the module `model` |
 | `man/`                         | The manual pages, which `man` and `tellme` show (`docs/TELLME.md`) |
 | `lib/libc/`                    | Freestanding libc: crt0, printf, malloc, FILE*, string, io        |
 | `lib/ld-kappara/`              | User-space dynamic linker (relocates DT_NEEDED + DT_HASH)         |

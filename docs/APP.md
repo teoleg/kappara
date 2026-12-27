@@ -174,8 +174,9 @@ garbage.  `make smoke-emu` then tests it with kappara.
 
 ## The model as a device
 
-`ios/emu/model.c`; `build/emu -model FILE` switches it on.  A program writes a request to `/dev/model`
-and reads the answer ([`ARCHITECTURE.md`](ARCHITECTURE.md#the-language-model-in-the-system) has the
+`ios/emu/model.c`; `build/emu -model FILE` switches it on.  A program sends a request to `/dev/model`
+as a message and gets the answer as one, with `putmsg` and `getmsg`
+([`ARCHITECTURE.md`](ARCHITECTURE.md#the-language-model-in-the-system) has the
 whole way from `tellme` to the chip, with drawings and code).  The host computes it with `cmd/bigmodel.h` on threads of its
 own, never more of them than the machine has CPUs.  The file is mapped, so its 1.2 GB are not
 kappara's memory, and kappara runs with 256 MB.
@@ -189,7 +190,10 @@ What the model keeps while it reads takes 20 MB, so there is one of that.  Each 
 `/dev/model` has a text of its own, and when another one has a turn, its text is read again.  So the
 device stays with one text while its program keeps asking.  A request for another text waits until
 that one has not asked for a quarter of a second, or has closed the file (`model_thread` in
-`devices.c`, ADR-0015).  `make smoke-emu-model` asks two questions at the same moment, from two
+`devices.c`, ADR-0015).  The queue to the device has 32 places.  kappara's driver keeps one more request
+on its own queue until an answer frees a place, so no program is refused (ADR-0019).  The device keeps
+32 texts: it takes one when it first hears of a file, and gives it back when the driver says that
+the file was closed.  `make smoke-emu-model` asks two questions at the same moment, from two
 terminals, and both must get their answer from the model in about the time of the two in a row.
 
 The scores have to be the same to the last bit on every machine.  `make model-check` reads a text

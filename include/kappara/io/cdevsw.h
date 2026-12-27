@@ -85,8 +85,10 @@ typedef uint32_t dev_t;
 					 * minor on the target.  /dev/tcp etc.
 					 * are clone nodes. */
 
-#define CDEV_MAJ_MODEL		31	/* /dev/model -- weights to be mapped  */
+#define CDEV_MAJ_MODEL		31	/* /dev/model -- a machine that computes the
+					 * language model, asked with messages */
 #define CDEV_MAJ_PROC_TELLME	32	/* /proc/tellme -- what became of the questions */
+#define CDEV_MAJ_WEIGHTS	33	/* /dev/weights -- the model's weights, to be mapped */
 
 #define CDEV_MAX		40
 

@@ -1,38 +1,61 @@
 /*
- * uts/os/io/modeldev.c -- /dev/model, the weights of a language model
- * ===================================================================
+ * uts/os/io/modeldev.c -- the language model: /dev/weights, and the module `model`
+ * ================================================================================
  *
- * The phone bundle has a kernel file with two segments:
- * the kernel, and at MODEL_BASE a model that QEMU has put in memory before our
- * first instruction (ADR-0005).  Nothing has to be read, so there is no disk
- * driver here: a program maps the pages themselves.
+ * /dev/weights: the weights as memory
+ * -----------------------------------
+ * The kernel file for QEMU can have two segments: the kernel, and at MODEL_BASE a
+ * model that QEMU has put in memory before our first instruction (ADR-0005).  In the
+ * iPhone app the machine has the model at the same place (ADR-0007).  Nothing has to
+ * be read, so there is no disk driver here: a program maps the pages themselves.
  *
- *     fd = open("/dev/model", O_RDONLY);
+ *     fd = open("/dev/weights", O_RDONLY);
  *     p  = mmap(0, length, PROT_READ, MAP_SHARED, fd, 0);
  *
  * model_mmap() is SVR4's d_mmap: which physical memory is at this offset of the
  * device?  sys_mmap_impl asks for each 2 MB and maps them read-only.  All
- * processes share them, fork passes them on, and nobody can write them.  read()
- * says end of file at once: a gigabyte of numbers is of no use as a stream.
+ * processes share them, fork passes them on, and nobody can write them.
  *
- * In the iPhone app the machine computes the model itself (ADR-0007).  Then write() takes a
- * struct model_req and read() gives the answer.  /dev/model is a clone node, as /dev/tcp is
- * one: every open has a stream of its own, so each program has its own text in the machine and
- * gets its own answers (ADR-0015).  As a plain node all programs shared one stream and one text.
- * The pages can be mapped all the same: programs need the list of tokens from there.
+ * It is a memory device, as /dev/mem is one in System V, and nothing else
+ * (ADR-0019): read() says end of file at once, and what is written goes nowhere.
+ * Without a model there is no /dev/weights, and all memory is for everyone.
  *
- * Without a model there is no /dev/model, and all memory is for everyone.
+ * The module `model`: what a program may say to whoever computes
+ * ---------------------------------------------------------------
+ * Where the machine computes the model, programs ask it through /dev/model.  That
+ * is a stream of two pieces, as /dev/tcp is one:
+ *
+ *     strhead -> model -> virtio_model
+ *
+ * The driver at the bottom knows the machine (uts/virt/virtio_model.c).  This
+ * module knows the programs, and the kernel pushes it at every open of /dev/model
+ * (stream_open).  A request is the control part of a message, a struct model_req
+ * sent with putmsg(); the answer comes up the same way, a struct model_ans for
+ * getmsg().
+ *
+ *   - Only a known request goes down: of that size, without a data part, and one
+ *     of hello, read, next.  Anything else gets an answer here that says so
+ *     (MODEL_EINVAL), and the file goes on working.  A plain write() is such a
+ *     wrong request: data is what a module on top would work on.
+ *   - One request of an open file is below at a time.  The others wait on the
+ *     module's write queue, a wrong one too, so that the answers come in the
+ *     order of the requests.  The answer from below lets the next one go.
+ *
+ * The module does not know what is below it.  Pushed on another stream it does
+ * the same: on a pipe, the program at the other end can be the one that computes.
  */
 
 #include <stddef.h>
 #include <stdint.h>
 
-#include "kappara/arch/virtio_model.h"
+#include "kappara/core/kmem.h"
 #include "kappara/core/printk.h"
+#include "kappara/core/spinlock.h"
 #include "kappara/fs/vfs.h"
 #include "kappara/io/cdevsw.h"
 #include "kappara/io/model_req.h"
 #include "kappara/io/modeldev.h"
+#include "kappara/io/stream_head.h"
 #include "kappara/io/streams.h"
 #include "kappara/core/string.h"
 
@@ -87,65 +110,164 @@ int model_attach(uint64_t size)
 
 uint64_t model_bytes(void) { return model_size; }
 
+/* ---- /dev/weights ---------------------------------------------------- */
+
 static int64_t model_mmap(dev_t dev, uint64_t off)
 {
 	(void)dev;
 	return off < model_size ? (int64_t)(MODEL_BASE + off) : -1;
 }
 
-static void model_hangup(queue_t *rq)
+/* There is nothing to read: the hang-up makes every read() the end of the file. */
+static int weights_open(queue_t *q)
 {
 	mblk_t *hup = allocb(1, 0);
-	if (!hup) return;
+	if (!hup) return -1;
 	hup->b_datap->db_type = M_HANGUP;
-	putnext(rq, hup);
-}
-
-static int model_open(queue_t *q)
-{
-	static uint32_t texts;		/* only the first CPU runs this */
-	if (virtio_model_present())
-		q->q_ptr = (void *)(uintptr_t)++texts;
-	else
-		model_hangup(q);
+	putnext(q, hup);
 	return 0;
 }
 
-static int model_close(queue_t *q)
-{
-	if (!virtio_model_present()) return 0;
-	virtio_model_forget(q);
-	mblk_t *mp = allocb(sizeof(struct model_req), 0);
-	if (!mp) return 0;
-	kmemset(mp->b_wptr, 0, sizeof(struct model_req));
-	((struct model_req *)mp->b_wptr)->op   = MODEL_CLOSE;
-	((struct model_req *)mp->b_wptr)->text = (uint32_t)(uintptr_t)q->q_ptr;
-	mp->b_wptr += sizeof(struct model_req);
-	if (virtio_model_ask(NULL, mp) < 0) freemsg(mp);
-	return 0;
-}
+static int weights_rput(queue_t *q, mblk_t *mp) { return putnext(q, mp); }
 
-static int model_rput(queue_t *q, mblk_t *mp) { return putnext(q, mp); }
-
-static int model_wput(queue_t *q, mblk_t *mp)
+static int weights_wput(queue_t *q, mblk_t *mp)
 {
 	if (mp->b_datap->db_type == M_IOCTL) {
 		mp->b_datap->db_type = M_IOCNAK;
 		return putnext(RD(q), mp);
 	}
-	struct model_req *r = (struct model_req *)mp->b_rptr;
-	if (!virtio_model_present() || mp->b_datap->db_type != M_DATA
-	 || mp->b_wptr - mp->b_rptr != (long)sizeof(struct model_req)
-	 || r->op >= MODEL_CLOSE) {
+	freemsg(mp);
+	return 0;
+}
+
+static struct module_info weights_minfo = {
+	.mi_idnum = 204, .mi_idname = "weights",
+	.mi_maxpsz = 4096, .mi_hiwat = 4096, .mi_lowat = 1024,
+};
+static struct qinit weights_rinit = {
+	.qi_putp = weights_rput, .qi_qopen = weights_open, .qi_minfo = &weights_minfo,
+};
+static struct qinit weights_winit = { .qi_putp = weights_wput, .qi_minfo = &weights_minfo };
+static struct streamtab weights_streamtab = {
+	.st_rdinit = &weights_rinit, .st_wrinit = &weights_winit,
+};
+
+void model_init(void)
+{
+	if (!model_size) return;
+	if (cdev_register(CDEV_MAJ_WEIGHTS, "weights", &weights_streamtab, 0) < 0) return;
+	cdev_set_mmap(CDEV_MAJ_WEIGHTS, model_mmap);
+	vfs_mknod_chrdev(vfs_lookup("/dev"), "weights", MKDEV(CDEV_MAJ_WEIGHTS, 0));
+}
+
+/* ---- The module `model` ---------------------------------------------- */
+
+/* What the module keeps for an open file. */
+struct model_file {
+	int asked;		/* a request is below, and its answer has not come */
+};
+
+/* The write queues of the module and what q_ptr points at.  An answer comes up from
+ * an interrupt, so everything here is done with interrupts off.  Never held across
+ * putnext: the driver's own lock is taken below, and the answer comes up under it. */
+static spinlock_t model_lock = SPINLOCK_INIT;
+
+static int model_open(queue_t *q)
+{
+	struct model_file *f = kmalloc(sizeof(*f));
+	if (!f) return -1;
+	f->asked = 0;
+	unsigned long flags = spin_lock_irq_save(&model_lock);
+	q->q_ptr = WR(q)->q_ptr = f;
+	spin_unlock_irq_restore(&model_lock, flags);
+	return 0;
+}
+
+/* What still waits on the queues is freed by qdetach.  An answer can come up until
+ * the pair is unlinked: model_rput and model_next live with a q_ptr that is gone. */
+static int model_close(queue_t *q)
+{
+	unsigned long flags = spin_lock_irq_save(&model_lock);
+	struct model_file *f = q->q_ptr;
+	q->q_ptr = WR(q)->q_ptr = NULL;
+	spin_unlock_irq_restore(&model_lock, flags);
+	kfree(f);
+	return 0;
+}
+
+/* Is this a request for whoever computes? */
+static int model_known(const mblk_t *mp)
+{
+	const struct model_req *r = (const struct model_req *)mp->b_rptr;
+	return mp->b_datap->db_type == M_PROTO && !mp->b_cont
+	    && mp->b_wptr - mp->b_rptr == (long)sizeof(*r) && r->op < MODEL_CLOSE;
+}
+
+/* The answer to what is no request.  Without memory for it the message itself goes
+ * back with no length, which no program takes for an answer either. */
+static void model_refuse(queue_t *wq, mblk_t *mp)
+{
+	mblk_t *no = allocb(sizeof(struct model_ans), 0);
+	if (no) {
+		struct model_ans *a = (struct model_ans *)no->b_wptr;
+		kmemset(a, 0, sizeof(*a));
+		a->error = MODEL_EINVAL;
+		no->b_wptr += sizeof(*a);
 		freemsg(mp);
-		if (virtio_model_present()) model_hangup(RD(q));	/* or it waits forever */
-		return 0;
+	} else {
+		no = mp;
+		freemsg(no->b_cont);
+		no->b_cont = NULL;
+		no->b_wptr = no->b_rptr;
 	}
-	r->text = (uint32_t)(uintptr_t)RD(q)->q_ptr;
-	if (virtio_model_ask(RD(q), mp) < 0) {
-		freemsg(mp);
-		model_hangup(RD(q));
+	no->b_datap->db_type = M_PROTO;
+	putnext(RD(wq), no);
+}
+
+/* Let the next request of this file go down, when the one before it has its answer.
+ * A wrong one is answered here in its turn. */
+static void model_next(queue_t *wq)
+{
+	for (;;) {
+		unsigned long flags = spin_lock_irq_save(&model_lock);
+		struct model_file *f = wq->q_ptr;
+		mblk_t *mp = f && !f->asked ? getq(wq) : NULL;
+		const int known = mp && model_known(mp);
+		if (known) f->asked = 1;
+		spin_unlock_irq_restore(&model_lock, flags);
+
+		if (!mp) return;
+		if (known) putnext(wq, mp);
+		else       model_refuse(wq, mp);
 	}
+}
+
+static int model_wput(queue_t *q, mblk_t *mp)
+{
+	const unsigned char type = mp->b_datap->db_type;
+	if (type != M_PROTO && type != M_DATA)
+		return putnext(q, mp);		/* an ioctl: for whoever is below */
+
+	unsigned long flags = spin_lock_irq_save(&model_lock);
+	putq(q, mp);
+	spin_unlock_irq_restore(&model_lock, flags);
+	model_next(q);
+	return 0;
+}
+
+/* From below.  An answer ends the turn of its request.  It goes up first, and then
+ * the next request goes down. */
+static int model_rput(queue_t *q, mblk_t *mp)
+{
+	if (mp->b_datap->db_type != M_PROTO)
+		return putnext(q, mp);		/* a hang-up: the machine is gone */
+
+	unsigned long flags = spin_lock_irq_save(&model_lock);
+	struct model_file *f = q->q_ptr;
+	if (f) f->asked = 0;
+	spin_unlock_irq_restore(&model_lock, flags);
+	putnext(q, mp);
+	model_next(WR(q));
 	return 0;
 }
 
@@ -162,10 +284,7 @@ static struct streamtab model_streamtab = {
 	.st_rdinit = &model_rinit, .st_wrinit = &model_winit,
 };
 
-void model_init(void)
+void model_module_init(void)
 {
-	if (!model_size) return;
-	if (cdev_register(CDEV_MAJ_MODEL, "model", &model_streamtab, CDEV_CLONE) < 0) return;
-	cdev_set_mmap(CDEV_MAJ_MODEL, model_mmap);
-	vfs_mknod_chrdev(vfs_lookup("/dev"), "model", MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_MODEL));
+	streams_register("model", &model_streamtab);
 }

@@ -34,6 +34,8 @@ the vector code, 151.
 4. **The device computes with `cmd/bigmodel.h`**, compiled for the iPhone's chip.  Its results must be equal
    to the last bit to those in `docs/BENCHMARK.md`.
 5. **Without the device all is as today**: `/dev/model` is mapped and the program computes (ADR-0005).
+   *Changed by ADR-0019: what is mapped is `/dev/weights`, with the device too.  `/dev/model` is
+   there only with the device.*
 
 ## Consequences
 

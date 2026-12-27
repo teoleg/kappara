@@ -1,5 +1,5 @@
 /*
- * cmd/bigmodel.h -- run the language model at /dev/model (ADR-0014)
+ * cmd/bigmodel.h -- run the language model of /dev/weights (ADR-0014)
  *
  * Gemma 4 E2B with 4-bit weights.  tools/convert-model.py writes the file, tools/ask-model.c
  * runs this code on the machine that builds kappara, and tellme uses it to word its answers.

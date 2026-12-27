@@ -5,7 +5,8 @@ A question, two more that are typed ahead, one that is stopped in the middle, an
 after it.  Then two programs at the same moment (ADR-0015): two questions from two terminals,
 which the model must both answer in about the time of the two in a row, and `test all` on the
 other terminal while the model computes for two more questions.  Its test of the model asks the
-machine too.
+machine too.  Last, /proc/streams must show the two pieces of the model's stream while tellme asks
+(ADR-0019).
 
 The shell has no `&` yet, so "at the same moment" is the second terminal, Ctrl-X 1.  What is on a
 terminal that is not in front does not come out, so /proc/tellme says what became of a question
@@ -62,6 +63,21 @@ def terminal(n):
     say(f'\x18{n}')
     say(f'/usr/bin/echo mark-{marks}\n')
     wait(rf'\nmark-{marks}\r?\n')
+
+
+def in_streams(what, seconds=30):
+    """cat /proc/streams, again and again, until it has this.  A question on the other terminal is
+    at work, and its stream is there only while it asks."""
+    global marks
+    end = time.time() + seconds
+    while time.time() < end:
+        marks += 1
+        start = at
+        say(f'cat /proc/streams\n/usr/bin/echo mark-{marks}\n')
+        wait(rf'\nmark-{marks}\r?\n')
+        if what in text[start:at]: return True
+        time.sleep(0.2)
+    return False
 
 
 def counts():
@@ -149,6 +165,27 @@ now = until_counted((asked + 2, by_model + 2))
 if now != (asked + 2, by_model + 2):
     sys.exit(f'{text[-3000:]}\ntest-emu-model: with test all beside them the model answered '
              f'{now[1] - by_model} of 2')
+
+# The model's device is a stream of two pieces, a module on a driver (ADR-0019).  /proc/streams
+# shows them while tellme asks, and not before or after: the stream is tellme's open file.
+PIECES = 'strhead -> model -> virtio_model'
+terminal(0)
+asked, by_model = counts()
+if in_streams(PIECES, 1):
+    sys.exit('test-emu-model: the stream of the model is open, and nobody asks')
+say('tellme -v how do i delete a folder\n')
+time.sleep(0.3)
+terminal(1)
+if not in_streams(PIECES):
+    sys.exit(f'{text[-3000:]}\ntest-emu-model: /proc/streams does not show {PIECES} '
+             'while tellme asks')
+now = until_counted((asked + 1, by_model + 1))
+if now != (asked + 1, by_model + 1):
+    sys.exit(f'{text[-3000:]}\ntest-emu-model: with cat /proc/streams beside it the model '
+             'did not answer')
+if in_streams(PIECES, 1):
+    sys.exit('test-emu-model: the stream of the model is still open after the answer')
+print(f'/proc/streams while tellme asks: {PIECES}')
 say('halt\n')
 wait('switching off')
 emu.wait(5)
