@@ -1,0 +1,1 @@
+../../docs/adr/0024-streams-takes-its-memory-from-caches-of-its-own.md

@@ -1,0 +1,1 @@
+../../docs/adr/0025-a-waiting-thread-gets-the-priority-of-one-that-slept.md

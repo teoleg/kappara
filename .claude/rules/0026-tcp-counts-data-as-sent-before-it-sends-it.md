@@ -1,0 +1,1 @@
+../../docs/adr/0026-tcp-counts-data-as-sent-before-it-sends-it.md
