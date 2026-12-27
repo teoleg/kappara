@@ -658,9 +658,8 @@ static const char *const pair_step[] = {
 
 /*
  * A connection of kappara to itself through `listener`: `to` is the end that asked, `from`
- * the end that was asked.  0 when it stands, else the step of pair_step[].  The listener
- * has to stay open as long as the connection is used: the segments for `from` come in
- * through it (handle_conn_res in uts/os/net/tcp.c).
+ * the end that was asked.  0 when it stands, else the step of pair_step[].  The connection
+ * does not need the listener any more once it stands (ADR-0022).
  */
 static int tcp_pair(int listener, unsigned port, int *to, int *from)
 {

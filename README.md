@@ -167,8 +167,9 @@ queue), and `/dev/tcp` & friends are SVR4 clone devices -- every open
 mints its own minor and stream.  See `docs/DLPI.md`.  TCP is the RFC 793 full state
 graph (LISTEN through TIME_WAIT) with a multi-accept backlog, RFC 6298 RTT estimation,
 exponential-backoff retransmit, and real receive-window advertisement
-driven by STREAMS backpressure.  See `docs/ARCHITECTURE.md` for the TCP
-phase table.
+driven by STREAMS backpressure.  It keeps its connections in one list and finds the one
+that a segment is for by its four numbers, as 4.2BSD did.  See `docs/ARCHITECTURE.md` for
+the TCP phase table.
 
 Userspace boots through a small freestanding libc (`lib/libc/`) and an
 in-tree dynamic linker (`lib/ld-kappara/`) — `cmd/*` programs run from
@@ -221,7 +222,7 @@ To verify the tree is healthy:
 
 ```
 make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-telnet + smoke-loss + smoke-tellme + smoke-disk + smoke-files + smoke-load + smoke-model + smoke-emu
-                # + cmd/test all 27/27.  ~1 minute, all from one make.
+                # + cmd/test all 28/28.  ~1 minute, all from one make.
 ```
 
 ## Targets
@@ -336,7 +337,7 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `/proc/arp`       | ARP cache: IP, MAC, interface, age                             |
 | `/proc/tellme`    | What became of the questions to `tellme`: answered by the model, or the manual's text (read); one word per question (write) |
 | `/proc/slip`      | "not initialised": the SLIP driver needs a Raspberry Pi 3      |
-| `/proc/tcp`       | TCB table: state, ports, srtt, cwnd, ...                       |
+| `/proc/tcp`       | Every TCP stream: state, ports, srtt, cwnd, ...                |
 | `/proc/acpi`      | ACPI RSDP / GIC bases / CPU MPIDRs / PCIe ECAM / timer GSIVs   |
 | `/proc/pci`       | PCIe enumeration: BDF, vid:did, class, header, MSI-X cap, BARs |
 | `/proc/efi`       | EFI memory map: type, physical_start, pages, end               |

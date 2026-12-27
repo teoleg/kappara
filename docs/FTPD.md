@@ -207,7 +207,9 @@ Carry-overs:
     and IP dropped them, stalling the transfer at exactly the
     first ~4 segments.  Split into `data_accept` + `data_done`
     so the listener stays alive until after the data fd is
-    `do_close`'d.
+    `do_close`'d.  (Since ADR-0022 an accepted connection stands on
+    its own, and the listener could go at once; `ftpd` still keeps
+    it until the transfer is done.)
   - New `sd_on_drain`/`sd_on_drain_arg` fields in struct stdata
     weren't initialised in `stream_build` / `pipe_end`; slab
     returned recycled memory and `stream_read` then BLR'd

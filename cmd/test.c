@@ -2740,6 +2740,334 @@ static int test_threads(void)
 	return 0;
 }
 
+/* ---- tcpfind: TCP finds the stream that a segment is for (ADR-0022) ----
+ *
+ * TCP keeps every connection and listener in one list, and finds the stream of an arriving
+ * segment by four numbers: our address and port, the other side's address and port.  Each
+ * point failed before:
+ *   1. a port has one owner: a second bind is refused, and after the owner's close the port
+ *      is free; a caller of a port where nobody is gets a refusal at once
+ *   2. a listener is closed, and the connection that it accepted carries 1 MB each way
+ *   3. a new listener at the same port takes a second connection, and every byte comes out
+ *      of the connection that it went into
+ *   4. 40 streams are connected at one time, in 5 programs, and each carries data
+ *   5. more ports are asked for than there are, and none is a port of a living connection
+ */
+#define FIND_PORT	7777
+#define FIND_BYTES	(1024 * 1024)
+#define FIND_PIECE	4096
+#define FIND_KIDS	5		/* programs ... */
+#define FIND_PAIRS	4		/* ... with so many connections each: 40 streams */
+#define FIND_BINDS	16500		/* the counter has the 16384 ports from 49152 */
+#define FIND_WAIT_MS	5000		/* no step waits longer, so a fault ends the test */
+
+static int find_open(void)
+{
+	int fd = open("/dev/tcp", 2);
+	if (fd >= 0) ioctl(fd, I_SRDTMO, FIND_WAIT_MS);
+	return fd;
+}
+
+/* Asks for a port (0: any).  The port that the stream got; 0: refused; -1: no answer. */
+static long find_bind(int fd, uint16_t port)
+{
+	struct t_tcp_bind_req req = { .prim = T_TCP_BIND_REQ, .port = port };
+	struct t_tcp_bind_ack ack = { .prim = 0 };
+	struct strbuf ctl = { .maxlen = 0, .len = sizeof(req), .buf = &req };
+	struct strbuf cin = { .maxlen = sizeof(ack), .len = 0, .buf = &ack };
+	int flags = 0;
+	if (putmsg(fd, &ctl, NULL, 0) < 0 || getmsg(fd, &cin, NULL, &flags) < 0 || cin.len < 1)
+		return -1;
+	if (ack.prim == T_TCP_BIND_NAK) return 0;
+	return ack.prim == T_TCP_BIND_ACK ? (long)ack.port : -1;
+}
+
+/* A stream that listens, or -1.  *port: the port to ask for (0: any), then the port it has. */
+static int find_listen(uint16_t *port)
+{
+	struct t_tcp_listen_req lreq = { .prim = T_TCP_LISTEN_REQ };
+	int L = find_open();
+	long p = L < 0 ? -1 : find_bind(L, *port);
+	if (p <= 0 || tcp_put_prim(L, &lreq, sizeof(lreq)) < 0) {
+		if (L >= 0) close(L);
+		return -1;
+	}
+	*port = (uint16_t)p;
+	return L;
+}
+
+/* A connection of kappara to itself through the listener L: *c asked for it, from the port
+ * *cport, and *r is the end that L accepted.  0: made; else the step that failed. */
+static int find_pair(int L, uint16_t port, int *c, int *r, uint16_t *cport)
+{
+	struct t_tcp_conn_req creq = {
+		.prim = T_TCP_CONN_REQ, .dst_ip = 0x7f000001u, .dst_port = port,
+	};
+	struct t_tcp_conn_res cres = { .prim = T_TCP_CONN_RES };
+	*c = find_open();
+	*r = find_open();
+	if (*c < 0 || *r < 0) return 1;
+	long p = find_bind(*c, 0);
+	if (p <= 0) return 2;
+	if (cport) *cport = (uint16_t)p;
+	if (tcp_put_prim(*c, &creq, sizeof(creq)) < 0 || tcp_await_prim(L, T_TCP_CONN_IND) < 0)
+		return 3;
+	cres.responding_fd = *r;
+	if (tcp_put_prim(L, &cres, sizeof(cres)) < 0 || tcp_await_prim(*c, T_TCP_CONN_CON) < 0)
+		return 4;
+	return tcp_await_prim(*r, T_TCP_CONN_CON) < 0 ? 5 : 0;
+}
+
+/* Byte `at` of the data that the end `who` of a connection sends. */
+static unsigned char find_byte(unsigned who, unsigned long at)
+{
+	return (unsigned char)(at * 7 + (at >> 8) * 13 + who * 31 + 1);
+}
+
+/* `len` bytes go into `from` and have to come out of `to`, each as it went in.  `at` is where
+ * they are in the data of `who`.  0: they did; -1: they did not come; -2: other bytes came. */
+static int find_carry(int from, int to, unsigned who, unsigned long at, unsigned len)
+{
+	static unsigned char out[FIND_PIECE], in[FIND_PIECE];
+	struct t_tcp_data_req dreq = { .prim = T_TCP_DATA_REQ };
+	struct strbuf dctl = { .maxlen = 0, .len = sizeof(dreq), .buf = &dreq };
+	struct strbuf ddat = { .maxlen = 0, .len = (int)len, .buf = out };
+
+	for (unsigned i = 0; i < len; i++) out[i] = find_byte(who, at + i);
+	if (putmsg(from, &dctl, &ddat, 0) < 0) return -1;
+	for (unsigned got = 0; got < len; ) {
+		uint8_t ctl[16];
+		struct strbuf rc = { .maxlen = sizeof(ctl), .len = 0, .buf = ctl };
+		struct strbuf rd = { .maxlen = (int)(len - got), .len = 0, .buf = in + got };
+		int flags = 0;
+		if (getmsg(to, &rc, &rd, &flags) < 0 || rc.len < 1 || ctl[0] != T_TCP_DATA_IND
+		    || rd.len <= 0)
+			return -1;
+		got += (unsigned)rd.len;
+	}
+	return memcmp(out, in, len) ? -2 : 0;
+}
+
+static void find_close(int *fd)
+{
+	if (*fd >= 0) close(*fd);
+	*fd = -1;
+}
+
+/* Point 1. */
+static int find_owner(void)
+{
+	struct t_tcp_conn_req creq = {
+		.prim = T_TCP_CONN_REQ, .dst_ip = 0x7f000001u, .dst_port = FIND_PORT,
+	};
+	int a = find_open(), b = find_open(), rc = 1;
+	long first = a < 0 ? -1 : find_bind(a, FIND_PORT);
+	long second = b < 0 ? -1 : find_bind(b, FIND_PORT);
+
+	if (first != FIND_PORT) {
+		printf("tcpfind: FAIL port %d could not be bound (%ld)\n", FIND_PORT, first);
+	} else if (second) {
+		printf("tcpfind: FAIL a second stream asked for port %d, which has an owner, and %s\n",
+		       FIND_PORT, second > 0 ? "got it" : "got no answer");
+	} else {
+		find_close(&a);
+		second = find_bind(b, FIND_PORT);
+		find_close(&b);
+		a = find_open();
+		if (second != FIND_PORT)
+			printf("tcpfind: FAIL after its owner's close port %d is not free (%ld)\n",
+			       FIND_PORT, second);
+		else if (a < 0 || find_bind(a, 0) <= 0 || tcp_put_prim(a, &creq, sizeof(creq)) < 0
+			 || tcp_await_prim(a, T_TCP_DISCON_IND) < 0)
+			printf("tcpfind: FAIL nobody is at port %d, and a caller was not refused\n",
+			       FIND_PORT);
+		else
+			rc = 0;
+	}
+	find_close(&a);
+	find_close(&b);
+	return rc;
+}
+
+/* Points 2 and 3. */
+static int find_listener_closed(void)
+{
+	uint16_t port = FIND_PORT;
+	int c1 = -1, r1 = -1, c2 = -1, r2 = -1, rc = 1, step, bad = 0;
+	int L = find_listen(&port);
+
+	step = L < 0 ? 9 : find_pair(L, port, &c1, &r1, NULL);
+	find_close(&L);
+	if (step) {
+		printf("tcpfind: FAIL no connection through a listener at port %d (step %d)\n",
+		       FIND_PORT, step);
+		goto out;
+	}
+	for (unsigned long at = 0; at < FIND_BYTES && !bad; at += FIND_PIECE) {
+		bad = find_carry(c1, r1, 1, at, FIND_PIECE);
+		if (!bad) bad = find_carry(r1, c1, 2, at, FIND_PIECE);
+		if (bad)
+			printf("tcpfind: FAIL the listener is closed, and after %lu bytes each way its "
+			       "connection %s\n", at, bad == -1 ? "carries nothing" : "gave other bytes");
+	}
+	if (bad) goto out;
+
+	/* 3. The port has no owner now, and r1 still has it. */
+	L = find_listen(&port);
+	step = L < 0 ? 9 : find_pair(L, port, &c2, &r2, NULL);
+	if (step) {
+		printf("tcpfind: FAIL no second listener and connection at port %d beside the first "
+		       "connection (step %d)\n", FIND_PORT, step);
+		goto out;
+	}
+	for (unsigned long at = 0; at < 16 * FIND_PIECE && !bad; at += FIND_PIECE) {
+		if (at == 8 * FIND_PIECE) find_close(&L);
+		bad = find_carry(c1, r1, 1, at, FIND_PIECE) || find_carry(c2, r2, 3, at, FIND_PIECE)
+		   || find_carry(r1, c1, 2, at, FIND_PIECE) || find_carry(r2, c2, 4, at, FIND_PIECE);
+	}
+	if (bad) {
+		puts("tcpfind: FAIL two connections at one port: bytes did not come out of the "
+		     "connection that they went into");
+		goto out;
+	}
+	rc = 0;
+out:
+	find_close(&L);
+	find_close(&c1);
+	find_close(&r1);
+	find_close(&c2);
+	find_close(&r2);
+	return rc;
+}
+
+/* One of the programs of point 4: connections through a listener of its own, which it then
+ * closes.  It says when they stand, waits until all programs have said so, and sends data
+ * through each of them. */
+static void find_kid(int k, int ready, int go)
+{
+	int c[FIND_PAIRS], r[FIND_PAIRS], step;
+	uint16_t port = 0;
+	char turn;
+	int L = find_listen(&port);
+
+	step = L < 0 ? 9 : 0;
+	for (int i = 0; !step && i < FIND_PAIRS; i++) step = find_pair(L, port, &c[i], &r[i], NULL);
+	find_close(&L);
+	turn = step ? 'F' : 'R';
+	(void)write(ready, &turn, 1);
+	if (step) {
+		printf("tcpfind: FAIL program %d of %d could not make its %d connections (step %d)\n",
+		       k + 1, FIND_KIDS, FIND_PAIRS, step);
+		_exit(1);
+	}
+	ioctl(go, I_SRDTMO, 6 * FIND_WAIT_MS);
+	if (read(go, &turn, 1) != 1 || turn != 'G') _exit(2);
+	for (unsigned long at = 0; at < 4 * FIND_PIECE; at += FIND_PIECE) {
+		for (int i = 0; i < FIND_PAIRS; i++) {
+			unsigned who = (unsigned)(k * 2 * FIND_PAIRS + i * 2);
+			if (find_carry(c[i], r[i], who, at, FIND_PIECE)
+			    || find_carry(r[i], c[i], who + 1, at, FIND_PIECE)) {
+				printf("tcpfind: FAIL program %d of %d: connection %d did not carry its "
+				       "data\n", k + 1, FIND_KIDS, i + 1);
+				_exit(3);
+			}
+		}
+	}
+	_exit(0);
+}
+
+/* Point 4. */
+static int find_forty(void)
+{
+	int ready[2], go[2], started = 0, stand = 0, carried = 0;
+	pid_t kid[FIND_KIDS];
+	char turn;
+
+	if (pipe(ready) < 0) { puts("tcpfind: FAIL no pipe"); return 1; }
+	if (pipe(go) < 0) { close(ready[0]); close(ready[1]); puts("tcpfind: FAIL no pipe"); return 1; }
+	for (int k = 0; k < FIND_KIDS; k++) {
+		kid[k] = fork();
+		if (kid[k] == 0) {
+			close(ready[0]);
+			close(go[1]);
+			find_kid(k, ready[1], go[0]);
+		}
+		if (kid[k] < 0) break;
+		started++;
+	}
+	ioctl(ready[0], I_SRDTMO, 6 * FIND_WAIT_MS);
+	for (int k = 0; k < started; k++)
+		if (read(ready[0], &turn, 1) == 1 && turn == 'R') stand++;
+	/* Here all the streams are connected at one time, or a program has said why not. */
+	turn = stand == FIND_KIDS ? 'G' : 'S';
+	for (int k = 0; k < started; k++) (void)write(go[1], &turn, 1);
+	for (int k = 0; k < started; k++)
+		if (wait((int)kid[k]) == 0) carried++;
+	close(ready[0]);
+	close(ready[1]);
+	close(go[0]);
+	close(go[1]);
+	if (carried != FIND_KIDS) {
+		printf("tcpfind: FAIL %d programs with %d connections each: %d were started, %d made "
+		       "their connections, %d carried their data\n",
+		       FIND_KIDS, FIND_PAIRS, started, stand, carried);
+		return 1;
+	}
+	return 0;
+}
+
+/* Point 5. */
+static int find_round(void)
+{
+	uint16_t port = 0, cport = 0;
+	int c = -1, r = -1, rc = 1, step;
+	int L = find_listen(&port);
+
+	step = L < 0 ? 9 : find_pair(L, port, &c, &r, &cport);
+	find_close(&L);		/* r has the listener's port from here on, and nobody owns it */
+	if (step) {
+		printf("tcpfind: FAIL no connection through a listener at any port (step %d)\n", step);
+		goto out;
+	}
+	for (int i = 0; i < FIND_BINDS; i++) {
+		int fd = open("/dev/tcp", 2);
+		long got = fd < 0 ? -1 : find_bind(fd, 0);
+		if (fd >= 0) close(fd);
+		if (got <= 0) {
+			printf("tcpfind: FAIL stream %d of %d that asked for any port got none (%ld)\n",
+			       i + 1, FIND_BINDS, got);
+			goto out;
+		}
+		if (got == port || got == cport) {
+			printf("tcpfind: FAIL stream %d of %d that asked for any port got %ld, the port "
+			       "of a living connection\n", i + 1, FIND_BINDS, got);
+			goto out;
+		}
+	}
+	if (find_carry(c, r, 5, 0, FIND_PIECE) || find_carry(r, c, 6, 0, FIND_PIECE)) {
+		printf("tcpfind: FAIL after %d streams had asked for a port, the connection that was "
+		       "there all the time carries no data\n", FIND_BINDS);
+		goto out;
+	}
+	rc = 0;
+out:
+	find_close(&c);
+	find_close(&r);
+	return rc;
+}
+
+static int test_tcpfind(void)
+{
+	if (find_owner() || find_listener_closed() || find_forty() || find_round()) return 1;
+	printf("tcpfind: PASS (a second bind to port %d refused, the port free after the close, "
+	       "nobody there refuses; the listener closed and %d KB each way through its "
+	       "connection; a second listener and connection at the port; %d streams connected at "
+	       "one time in %d programs; %d streams asked for a port and none got the port of a "
+	       "living connection)\n",
+	       FIND_PORT, FIND_BYTES / 1024, FIND_KIDS * FIND_PAIRS * 2, FIND_KIDS, FIND_BINDS);
+	return 0;
+}
+
 static const struct test_entry tests[] = {
 	{ "fork",     test_fork },
 	{ "wait",     test_wait },
@@ -2768,6 +3096,7 @@ static const struct test_entry tests[] = {
 	{ "push",     test_push },
 	{ "munmap",   test_munmap },
 	{ "threads",  test_threads },
+	{ "tcpfind",  test_tcpfind },
 };
 
 #define N_TESTS (sizeof(tests) / sizeof(tests[0]))

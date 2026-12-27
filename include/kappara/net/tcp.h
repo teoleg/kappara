@@ -31,13 +31,12 @@
  *   abort         T_DISCON_REQ -->
  *                       <--  T_DISCON_IND
  *
- * TCP's IP bind uses the same ip_bind_meta key field UDP does, but
- * encodes BOTH the local port AND the remote endpoint (when known)
- * so IP's exact-match demux delivers a segment to the right
- * connection without TCP having to multicast and filter.  See
- * the `key` layout in uts/os/net/tcp.c -- it packs as
- * (local_port << 16) | (remote_port).  For listeners that haven't
- * been connected yet, remote_port = 0 acts as a wildcard.
+ * IP does not know TCP's ports (ADR-0022).  TCP binds the protocol at
+ * IP once, IP hands every TCP packet over once, and TCP finds the
+ * stream by the four numbers of the segment: the connection that has
+ * them, else the listener on the port.  A port has one owner, the
+ * stream that bound it; T_BIND_REQ for a port that has an owner gets
+ * T_BIND_NAK.
  *
  * Phase plan (this header is locked in across all phases; only the
  * handler implementations grow):
@@ -176,9 +175,9 @@ struct t_tcp_conn_ind {
  * fires on the responding fd (not the listener).
  *
  * The responding endpoint must be a freshly-opened /dev/tcp in CLOSED
- * state (no bind / connect / listen yet).  Sharing local_port with the
- * listener is implicit -- the child filters segments by 4-tuple and
- * is routed to via fan-out from the listener's TCB. */
+ * state (no bind / connect / listen yet).  It gets the listener's port
+ * without owning it, and its segments find it by its four numbers: it
+ * goes on when the listener is closed (ADR-0022). */
 struct t_tcp_conn_res {
 	uint8_t  prim;
 	uint8_t  _pad[3];
@@ -231,6 +230,7 @@ struct t_tcp_discon_ind {
 /* Streamtab + boot-time registry hookup. */
 extern struct streamtab tcp_streamtab;
 void tcp_module_init(void);
+void tcp_input_start(void);
 void tcp_init_late(void);
 
 /* Per-TCB snapshot exposed by /proc/tcp.  Strings/integers only --

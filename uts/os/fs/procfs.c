@@ -136,12 +136,10 @@ static void pb_hex(struct procbuf *b, unsigned long v, int width)
 	while (i--) pb_putc(b, tmp[i]);
 }
 
-/* Hand the formatted buffer up to the stream head as a single mblk
- * (assumes the snapshot fits in PB_SIZE, which is < kmalloc's
- * 2 KB cap so allocb is happy), then send M_HANGUP so the next
- * sys_read after the data is drained returns 0 instead of blocking
- * forever -- procfs entries are one-shot snapshots, not streams. */
-static void pb_flush_to_q(struct procbuf *b, queue_t *q)
+/* The text so far goes up to the stream head, and the buffer is empty
+ * again.  A file whose text can be longer than PB_SIZE calls this
+ * between its rows (/proc/tcp). */
+static void pb_send(struct procbuf *b, queue_t *q)
 {
 	/* allocb chains through kmalloc, whose largest size-cache is
 	 * 2 KB.  Chunk the buffer into <=PB_FLUSH_CHUNK mblks so any
@@ -158,6 +156,16 @@ static void pb_flush_to_q(struct procbuf *b, queue_t *q)
 		putnext(q, mp);
 		off += n;
 	}
+	b->len = 0;
+}
+
+/* Hand the formatted buffer up to the stream head, then send M_HANGUP
+ * so the next sys_read after the data is drained returns 0 instead of
+ * blocking forever -- procfs entries are one-shot snapshots, not
+ * streams. */
+static void pb_flush_to_q(struct procbuf *b, queue_t *q)
+{
+	pb_send(b, q);
 	/* The hangup is a metadata mblk -- size 1 just because some
 	 * older allocb variants reject size 0; the buffer is unused. */
 	mblk_t *hup = allocb(1, 0);
@@ -664,9 +672,17 @@ static int proc_arp_qopen(queue_t *q)
 
 static struct procbuf tcp_pb;
 
+/* TCP's list has no fixed length (ADR-0022) and the text has PB_SIZE
+ * bytes: what is there goes up to the reader before a row that may not
+ * fit.  A row has at most TCP_ROW_MAX bytes. */
+#define TCP_ROW_MAX	256
+static queue_t *tcp_rows_q;
+
 static void tcp_one_row(const struct tcp_tcb_view *v, void *arg)
 {
 	struct procbuf *b = arg;
+	if (b->len + TCP_ROW_MAX > PB_SIZE)
+		pb_send(b, tcp_rows_q);
 	pb_pad_str(b, v->state_name, 14);
 	pb_pad_dec(b, v->local_port, 6);
 	pb_str(b, "  ");
@@ -729,7 +745,10 @@ static int proc_tcp_qopen(queue_t *q)
 	    "ESTABLISHED is a live connection.  The other states are steps\n"
 	    "in politely opening or closing a connection.");
 	pb_str(&tcp_pb, "STATE         LPORT  PEER             EXTRAS\n");
+	tcp_rows_q = q;
 	tcp_for_each_tcb(tcp_one_row, &tcp_pb);
+	if (tcp_pb.len + TCP_ROW_MAX > PB_SIZE)
+		pb_send(&tcp_pb, q);	/* room for what follows */
 
 	/* RX drop tallies.  A public interface is scanned constantly, so
 	 * a steady trickle here is normal internet background noise, not

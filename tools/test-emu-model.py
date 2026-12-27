@@ -110,7 +110,7 @@ say('test all\n')
 wait(STATS, 300)
 if 'rmdir' not in flat(start): sys.exit(f'{text[start:]}\ntest-emu-model: after a stopped one: no rmdir')
 at = start
-wait('test: 27 passed, 0 failed', 300)
+wait('test: 28 passed, 0 failed', 300)
 
 # Two questions at the same moment.  The second one waits for its turn, and both are answered in
 # about the time of the two in a row.  Without the turn the model would read a whole text again
@@ -143,7 +143,7 @@ time.sleep(0.3)
 terminal(1)
 began = time.time()
 say('test all\n')
-wait('test: 27 passed, 0 failed', 300)
+wait('test: 28 passed, 0 failed', 300)
 print(f'test all beside two questions: {time.time() - began:.1f} s')
 now = until_counted((asked + 2, by_model + 2))
 if now != (asked + 2, by_model + 2):

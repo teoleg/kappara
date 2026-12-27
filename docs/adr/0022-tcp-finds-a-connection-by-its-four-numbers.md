@@ -3,7 +3,6 @@ id: ADR-0022
 title: "TCP finds a connection by its four numbers, and an accepted connection stands on its own"
 status: accepted
 date: 2026-12-27
-built: no
 paths:
   - "uts/os/net/tcp.c"
   - "uts/os/net/ipv4.c"
@@ -69,6 +68,21 @@ Done means, measured:
 - A second bind to port 7777 is refused.
 - `smoke-tcp`, `smoke-telnet`, `smoke-ftp`, `smoke-loss` and the whole `make test` pass.
 
+*Measured when it was built, in QEMU with 4 CPUs.  The new self-test, `test tcpfind`, has
+these points, and on the kernel before (`8908f19`) all four of its parts fail.  A second bind
+to port 7777 is refused, and the port is free again after its owner is closed.  A listener
+accepts a connection and is closed; 1 MB then goes each way through the connection, right to
+the byte, and a second listener at the same port takes a second connection beside the first.
+40 streams in 5 programs are connected at one time, and each carries its data.  16500 streams
+ask for a port one after the other while a connection lives, and none gets its port; before,
+the 16383rd got it.  `load net -j 15` passes, four times in one start with 11.4 to 12.3 MB/s,
+and as much memory is free after as before.  With 4 connections `load net` carries 10.0 to
+12.3 MB/s and makes 7400 to 10200 connections a second (110 runs); the kernel before, on the
+same machine, 7.3 to 7.6 MB/s and about 6800.  With 13 connections it carries 10.1 to 12.4
+MB/s; before, 4.9 to 5.7.  `/proc/tcp` showed 34 streams while `load net -j 15` ran.
+`smoke-tcp`, `smoke-telnet`, `smoke-ftp` and `smoke-loss` pass, and `make test` passes whole,
+with 28 self-tests.*
+
 ## Consequences
 
 - How many connections kappara holds depends on memory and on open files (16 for a thread), no
@@ -80,6 +94,30 @@ Done means, measured:
   through IP as today.
 - Different from System V Release 4, and it stays: TCP is a module on every stream, not one driver
   above IP.
+- *Found when it was built:* one caller for nobody gets no reset, as before and as in 4.3BSD:
+  the caller of a port that a stream has bound and does nothing with yet.  That stream will
+  listen or connect soon, and the caller's next SYN finds it.
+- *Found when it was built:* after a listener is closed its port has no owner, and another
+  stream can bind it while the accepted connections live.  The connections are told apart by
+  the other side's address and port.  A connect that would give two connections the same four
+  numbers is refused.
+- *Found when it was built:* the kernel opens one stream at boot that takes every TCP packet
+  from IP (`tcp_input_start`).  It has one of IP's 16 places, and the TCP streams of programs
+  have none.
+- *Found when it was built:* `/proc/tcp` shows every stream and goes to the reader in pieces.
+  Its text was one piece of 4 KB before, which is about 32 rows.
+- *Found when it was built, and not changed:* a thread that has used up its time and then
+  needs the kernel waits in the first CPU's queue for as long as threads that sleep often keep
+  that CPU busy.  Nothing lifts it.  `load net -j 13 -t 8` met this in 2 runs of 37: its first
+  thread never ran again, so nobody told the others to stop.  The kernel before has the same
+  fault; a test with pipes and without TCP shows it there every time, a thread waits 7.8 s of
+  8.  `load net` did not meet it there in 44 runs, with TCP half as fast.  With 4 connections,
+  as `make test` runs it, 110 runs of 110 ended.
+- *Found when it was built, and not changed:* after data that kappara sends to itself, the
+  timer for sending again goes on with nothing on the way.  After a second of rest such a
+  connection begins again with one segment, and one that rests for a minute is closed.  A
+  test shows it on the kernel before as well.  Connections through the network card do not
+  have it.
 - Not in this decision:
   - UDP, which IP still hands to every UDP stream
   - why the network to itself carries only 5 to 6 MB/s. The queue work that runs only 100 times a

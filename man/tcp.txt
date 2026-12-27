@@ -11,8 +11,14 @@ and ACK), and the first confirms. In these packets both also say how big a segme
 be. A port where nobody waits answers with a refusal (RST) at once.
 
 A server waits in the state LISTEN. Up to 8 callers can queue there until the program
-accepts them, and each gets a connection of its own. There can be 32 in all, and a port
-that waits counts too.
+accepts them, and each gets a connection of its own. Such a connection goes on when the
+server stops waiting at the port.
+
+TCP keeps all connections and all ports that wait in one list. A segment that arrives
+belongs to the connection that has its four numbers: the address and the port of each
+side. When no connection has them, it belongs to the port that waits. kappara has no
+fixed number of connections; memory and the open files of a program end them. A port has
+one owner, and a second program that asks for the same port is refused.
 
 TCP sends lost data again. The time it waits for a confirmation follows how long answers
 took so far, at least 1 second, and doubles each time up to 60. After 5 tries it gives
@@ -52,6 +58,10 @@ whole within seconds.
 
 TCP is a STREAMS module of its own, apart from IP. Solaris joined the two for speed.
 Here they are apart so that each can be read and replaced alone.
+
+One list of all connections, searched by the four numbers of a segment, is from 4.2BSD
+(in_pcblookup). Taking a caller into a second open stream is how TLI of System V
+accepts a connection.
 
 In the source
 

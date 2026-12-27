@@ -263,13 +263,11 @@ static void cmd_pasv(struct session *s)
 /* Accept the client's data connection (must follow a PASV that
  * stashed the listener fd).  Returns the data fd or -1.
  *
- * We DON'T close the PASV listener here -- the listener owns the
- * IP-level bind for the data port, and the responder child shares
- * that bind for IP delivery.  Closing the listener immediately
- * after accept tears down the IP routing entry; subsequent ACKs
- * from the peer hit a port that's no longer bound and IP drops
- * them, stalling the data channel at exactly 4 segments
- * (whatever was in flight before the listener died).
+ * We DON'T close the PASV listener here.  It had to stay once: the
+ * segments of the accepted connection came in through the listener,
+ * and closing it stalled the data channel after 4 segments.  Since
+ * ADR-0022 an accepted connection stands on its own, and the listener
+ * could go at once; it stays until the transfer is done, as before.
  *
  * Callers must clear data_listener_fd by hand after the transfer
  * completes (see cmd_retr / cmd_stor calling data_done). */
@@ -280,9 +278,7 @@ static int data_accept(struct session *s)
 }
 
 /* Tear down the PASV listener after a transfer is done.  Called
- * after we've graceful-closed the data fd; at this point the
- * responder TCB is gone and no further packets are expected on
- * the listener's port, so it's safe to close. */
+ * after we've graceful-closed the data fd. */
 static void data_done(struct session *s)
 {
 	if (s->data_listener_fd >= 0) {

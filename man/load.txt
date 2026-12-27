@@ -52,12 +52,12 @@ some minutes. kappara gives programs and threads the numbers 1 to 29999 and begi
 at 1 after the last, so this run takes the numbers round once, and ps shows low numbers
 again afterwards.
 
-load net has at most 13 connections at once, and says "kappara gave no port" when -j asks
-for more. kappara's IP knows 16 ports for all programs together, telnet and ftp hold two
-of them, and load net takes one to listen and one for each connection.
+load net has at most 15 connections at once, because it uses two threads for each.
+kappara itself has no fixed number of TCP connections. They end where memory ends, or the
+open files of a thread, which are 16.
 
 A program in kappara has at most 31 threads at one time beside its first, so -j is at
-most 31. load net uses two threads for each connection. A program also has 128 MB of
+most 31. A program also has 128 MB of
 addresses for the memory it asks for, and takes them again after it gave the memory back:
 load mem stays in one program however long it runs, and holds at most 64 MB at one time.
 
@@ -89,5 +89,4 @@ In the source
 
 load is cmd/load.c. The function run starts the threads of a scenario and watches them;
 cpu_thread, mem_thread, fs_thread, net_writer, net_reader and proc_thread are what the
-threads do. The limits that load meets are SPAWN_MAX in uts/os/user/user.c and
-IP_MAX_UPPERS in uts/os/net/ipv4.c.
+threads do. The limit that load meets is SPAWN_MAX in uts/os/user/user.c.

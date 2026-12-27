@@ -58,8 +58,9 @@ that its author judges the best for a small system.
  1971-79   Research Unix, to V7        files as bytes, inodes, fork and exec, pipes,
            (Bell Labs)                 the device switch and mknod, the buffer cache of
                                        the disk, process numbers that come round again
- 1983      4.2BSD and after            reliable signals, the cache of file names
-           (Berkeley)
+ 1983      4.2BSD and after            reliable signals, the cache of file names, one
+           (Berkeley)                  list of TCP's connections, searched by the four
+                                       numbers of a segment
  1984-85   Research Unix, 8th Edition  STREAMS, and /proc: the state of the system as files
            (Bell Labs)
  1985      SunOS                       vnodes: one layer above every kind of file system
@@ -1191,6 +1192,11 @@ that invokes a queue's own `qi_putp` directly without following
 stream are not in the same `q_next` chain -- `putnext` would walk
 the wrong way.
 
+TCP has one binding in that table for all its streams (ADR-0022).  A stream that the kernel
+opens at boot (`tcp_input_start`) binds protocol 6, so IP hands every TCP packet over once,
+and TCP finds the stream that the segment is for; see "TCP" below.  The 16 places are for
+`ping` and UDP.
+
 Each ICMP module instance gets a 16-bit `icmp_id` auto-assigned
 at `qopen` time from a global counter (skipping zero).  Outgoing
 echo requests are stamped with this id; incoming demuxed packets
@@ -1290,15 +1296,37 @@ encapsulation.
 ### TCP
 
 Same architectural shape as UDP: a STREAMS module above IP with a
-TPI user ABI delivered via putmsg/getmsg.  The `key` field of
-`ip_bind_meta` packs `(local_port << 16) | remote_port`.
+TPI user ABI delivered via putmsg/getmsg.  Different from UDP, IP does not know TCP's
+ports (ADR-0022).
+
+**How a segment finds its stream.**  TCP keeps all its streams, the connections and the
+listeners, in one list without a fixed length (`tcp_tcbs`).  A stream comes in at its open
+and goes out at its close.  IP hands every TCP packet over once, to a stream that the kernel
+opens at boot (`tcp_input_start`), and `tcp_input` looks through the list (`tcp_lookup`):
+
+1. the connection whose four numbers fit the segment: its own address and port, the other
+   side's address and port;
+2. else the listener on the port;
+3. else nobody, and a SYN is answered with a RST.
+
+That is `in_pcblookup` of 4.2BSD.  A port has one owner, the stream that bound it: a second
+`T_BIND_REQ` for it gets `T_BIND_NAK`.  An outgoing connection gets a port from 49152 to
+65535 that no living stream has.  The list is changed only with interrupts masked
+(`tcp_list_lock`), because `tcp_input` also runs in an interrupt; those who read it do not
+lock, since a thread in the kernel is not interrupted by another thread (ADR-0006).  How
+many connections there can be depends on memory and on open files, 16 for a thread.  For
+every packet TCP walks the list once; BSD did so until its lists got long, and then added
+a hash.
+
+Different from System V Release 4, and it stays: there TCP is one driver linked above IP.
+In kappara `tcp` is a module on every stream to `/dev/tcp`.
 
 It was built in phases, all done, whose names appear in the code's comments
 and below.  The TPI primitives are in `include/kappara/net/tcp.h`:
 
 | Phase | Status | Primitives                                                       |
 |-------|--------|------------------------------------------------------------------|
-| T1a   | ✓ done | T_BIND_REQ / T_BIND_ACK / T_BIND_NAK (via IP_T_BIND_REQ)         |
+| T1a   | ✓ done | T_BIND_REQ / T_BIND_ACK / T_BIND_NAK (a port has one owner)      |
 | T1b   | ✓ done | T_CONN_REQ / T_CONN_CON + 3-way handshake (active + passive)     |
 | T1c   | ✓ done | T_DATA_REQ / T_DATA_IND (in-order seq/ack; no retransmit yet)    |
 | T1d   | ✓ done | T_LISTEN_REQ + T_CONN_IND/T_CONN_RES (deferred SYN-ACK on accept)|
@@ -1384,20 +1412,14 @@ since both sides already FIN'd.  LAST_ACK still sends RST if the
 user closes before our final ACK lands -- otherwise the peer's
 unACK'd FIN would retransmit into the void.
 
-Closed-port RST (RFC 793 §3.4).  IP fans every TCP segment out to
-every bound upper, so a SYN to a port with no listener is seen by
-all listeners and dropped by each on the port-filter mismatch --
-historically a silent black hole.  `tcp_input_segment` now answers
-it: on a SYN whose dst port no TCB owns in any state, it emits a
-RST crafted directly from the incoming header (`tcp_rst_closed`,
-no TCB needed) so the peer gets "connection refused" immediately
-instead of timing out.  Exactly one RST goes out -- only the
-lowest-port listener plays responder, since every listener sees
-the fanned-out copy.  A RST is never sent in reply to a RST.
+Closed-port RST (RFC 793 §3.4).  A SYN that `tcp_lookup` finds nobody for is answered with
+a RST made from the incoming header alone (`tcp_rst_closed`, no TCB needed), so the peer
+gets "connection refused" at once instead of a timeout.  One caller gets no answer, as in
+4.3BSD: the caller of a port that a stream has bound and does nothing with yet, because
+that stream will listen or connect soon.  A RST is never sent in reply to a RST, and a
+segment without SYN that is for nobody is dropped.
 The other way round, a RST that confirms our SYN ends the attempt, and the program gets
 `T_DISCON_IND{REFUSED}`.  A listener that goes away refuses those in its queue the same way.
-"Any state" matters: the SYN-ACK for our own active open is also a SYN,
-and counting only listeners reset every outgoing connection.
 
 T1j congestion control (RFC 5681).  Three new TCB fields drive the
 shape:
@@ -1544,10 +1566,11 @@ TCB and fires a `T_CONN_IND` carrying the peer's (ip, port).  The user
 opens a fresh `/dev/tcp` for each connection and passes its fd in
 `T_CONN_RES.responding_fd`; the kernel pops the head pending SYN,
 grafts its state onto that responder's TCB, and sends SYN-ACK from
-it.  Children share the listener's local port without a separate IP
-bind -- IP multicasts every TCP segment to all bound uppers, the
-listener's tcp_input fan-out catches segments destined for a
-child by 4-tuple match (`tcp_find_child`) and redirects.
+it.  The child has the listener's local port without owning it.  It is in TCP's list like
+every stream, and its segments find it by its own four numbers (`tcp_lookup`), not through
+the listener.  So the listener can be closed while its connections go on, and another
+stream can then bind the port (ADR-0022).  Taking a caller into a second open stream is
+`t_accept` of System V's TLI.
 
 A peer without an answer sends its SYN again, and that is still one connection: the
 listener ignores a SYN from a peer that is in the ring, and a child answers its own.  An RST
@@ -1563,7 +1586,7 @@ ring is non-empty.
 Critical lo0 detail: state transitions are updated BEFORE the
 synchronous `tcp_send_segment` call, not after.  lo0's tx loops
 back into IP demux on the calling thread's stack, which re-enters
-`tcp_rq_putp` with the response before the calling function has
+`tcp_input` with the response before the calling function has
 returned.  If the state hasn't been updated by then, the recursive
 callback sees stale state and drops the response.  Same shape ICMP
 already had to work around in N2c (`icmp_wq_putp` sets `ping_armed` before it sends).

@@ -18,9 +18,12 @@
  *            ACK), one that was seen before is not ACK'd again; the piggyback path is exercised when both sides
  *            send data simultaneously.
  *
- * Inbound segment flow:
- *   ip_demux -> tcp_rq_putp (one M_PROTO+M_DATA per fanout)
- *     filter: dst_port == s->local_port  (otherwise drop)
+ * Inbound segment flow (ADR-0022):
+ *   ip_demux -> tcp_rq_putp of the one stream that TCP holds to IP for
+ *   what comes in (tcp_input_start) -> tcp_input
+ *     tcp_lookup: the connection whose four numbers fit (our address
+ *     and port, the other side's address and port); else the listener
+ *     on the port; else nobody, and a SYN is answered with a RST.
  *     dispatch by s->state:
  *       SYN_SENT     + SYN+ACK  -> send ACK, ESTABLISHED, T_CONN_CON
  *       BOUND        + SYN      -> learn (remote_ip,port), send SYN+ACK,
@@ -31,10 +34,9 @@
  *                                  matches: copy bytes, advance
  *                                  rcv_nxt, send ACK, T_DATA_IND up
  *
- * The bind table key is (local_port << 16) | remote_port.  T1a/T1b/T1c
- * use rport=0; T1d's accept queue lets us refine the key for connected
- * sockets so IP demux delivers segments precisely instead of
- * multicasting to every TCP endpoint that has to filter at its rput.
+ * All connections and listeners are in one list (tcp_tcbs), as in
+ * 4.2BSD, and a port has one owner.  IP does not know TCP's ports: it
+ * hands every TCP packet over once.
  *
  * Per-flow checksums use the standard TCP/UDP pseudo-header
  * (src_ip, dst_ip, 0, proto, tcp_len) prepended to the segment.
@@ -46,6 +48,7 @@
 
 #include "kappara/core/kmem.h"
 #include "kappara/core/printk.h"
+#include "kappara/core/spinlock.h"
 #include "kappara/core/string.h"
 #include "kappara/fs/vfs.h"
 #include "kappara/io/cdevsw.h"
@@ -78,9 +81,16 @@ enum tcp_state {
 struct tcp_tcb {
 	enum tcp_state  state;
 
-	/* Local endpoint (T_BIND_REQ). */
+	/* All of them are in one list, tcp_tcbs (ADR-0022). */
+	struct tcp_tcb *next;
+
+	/* Local endpoint (T_BIND_REQ).  local_ip is our address in this
+	 * connection: the one that the peer's SYN came to, or the one that
+	 * IP sends from to reach the peer.  0: not known, and every address
+	 * fits. */
 	uint16_t   local_port;
-	int        bound;	/* IP_T_BIND_ACK received */
+	uint32_t   local_ip;
+	int        bound;	/* this stream has bound local_port and owns it */
 
 	/* Remote endpoint (T_CONN_REQ or learned from inbound SYN). */
 	uint32_t   remote_ip;
@@ -97,11 +107,11 @@ struct tcp_tcb {
 	 * TCB enqueues here + fires T_CONN_IND; each T_CONN_RES pops
 	 * the head, moves it into the user-supplied responding fd's
 	 * TCB, and sends SYN-ACK from THAT TCB.  The listener stays in
-	 * LISTEN; child TCBs filter inbound segments by 4-tuple and
-	 * receive them via the listener's fan-out (see
-	 * tcp_input_segment's LISTEN case). */
+	 * LISTEN; the segments of a child TCB find it by its four numbers
+	 * (tcp_lookup). */
 	struct {
 		uint32_t remote_ip;
+		uint32_t local_ip;	/* the address that the SYN came to */
 		uint16_t remote_port;
 		uint16_t peer_mss;	/* T1l: stashed from SYN option, 0 if absent */
 		uint32_t irs;	/* peer's initial seq */
@@ -252,11 +262,8 @@ static inline uint32_t tcp_rfc6928_iw(uint16_t mss)
 	return ten < lo ? ten : lo;
 }
 
-/* ---- Tick + TCB registry --------------------------------------- */
+/* ---- Tick --------------------------------------------------------- */
 
-#define TCP_MAX_TCBS	32
-
-static struct tcp_tcb *tcp_tcb_table[TCP_MAX_TCBS];
 static volatile uint32_t tcp_tick_counter;
 
 /* Called from sched_tick at 100Hz.  Cheap counter bump; the
@@ -266,24 +273,92 @@ void tcp_tick(void)
 	tcp_tick_counter++;
 }
 
+/* ---- All connections and listeners, in one list (ADR-0022) --------
+ *
+ * 4.2BSD keeps every TCP connection and listener in one list, and its
+ * in_pcblookup finds for an arriving segment the entry whose four numbers
+ * fit: our address and port, the other side's address and port.  An
+ * accepted connection is an entry of its own there, and it lives on when
+ * its listener is closed.  This is that list.  It has no fixed length: a
+ * stream comes in at its open and goes out at its close.  Before, a table
+ * had 32 places, and a 33rd stream was not in it.
+ *
+ * Who uses it: system calls (open, close, bind, connect, accept), the
+ * timer thread, /proc/tcp, and tcp_input, which also runs in an
+ * interrupt.  A thread in the kernel is not interrupted by another thread
+ * (ADR-0006), so only the interrupt has to be kept out, and only while
+ * the list is changed: tcp_list_lock.  Nothing that walks the list
+ * sleeps.
+ */
+static struct tcp_tcb *tcp_tcbs;
+static spinlock_t      tcp_list_lock = SPINLOCK_INIT;
+
+/* At the end, so that /proc/tcp shows the streams in the order of their
+ * opening. */
 static void tcp_tcb_register(struct tcp_tcb *s)
 {
-	for (int i = 0; i < TCP_MAX_TCBS; i++) {
-		if (!tcp_tcb_table[i]) {
-			tcp_tcb_table[i] = s;
-			return;
-		}
-	}
+	unsigned long f = spin_lock_irq_save(&tcp_list_lock);
+	struct tcp_tcb **pp = &tcp_tcbs;
+	while (*pp)
+		pp = &(*pp)->next;
+	s->next = NULL;
+	*pp = s;
+	spin_unlock_irq_restore(&tcp_list_lock, f);
 }
 
 static void tcp_tcb_unregister(struct tcp_tcb *s)
 {
-	for (int i = 0; i < TCP_MAX_TCBS; i++) {
-		if (tcp_tcb_table[i] == s) {
-			tcp_tcb_table[i] = NULL;
-			return;
+	unsigned long f = spin_lock_irq_save(&tcp_list_lock);
+	for (struct tcp_tcb **pp = &tcp_tcbs; *pp; pp = &(*pp)->next) {
+		if (*pp == s) {
+			*pp = s->next;
+			break;
 		}
 	}
+	spin_unlock_irq_restore(&tcp_list_lock, f);
+}
+
+/* The stream that an arriving segment is for: the connection whose four
+ * numbers fit; else the listener on the port; else nobody.  A stream
+ * that is closed, or bound and nothing more, is nobody (tcp_input says
+ * what nobody answers). */
+static struct tcp_tcb *tcp_lookup(uint32_t laddr, uint16_t lport,
+				  uint32_t faddr, uint16_t fport)
+{
+	struct tcp_tcb *listener = NULL;
+
+	for (struct tcp_tcb *s = tcp_tcbs; s; s = s->next) {
+		if (s->local_port != lport)
+			continue;
+		if (s->state == TCPS_LISTEN) {
+			listener = s;
+		} else if (s->state != TCPS_CLOSED && s->state != TCPS_BOUND
+			   && s->remote_ip == faddr && s->remote_port == fport
+			   && (!s->local_ip || s->local_ip == laddr)) {
+			return s;
+		}
+	}
+	return listener;
+}
+
+/* The stream that has bound `port`, if one has: a port has one owner. */
+static struct tcp_tcb *tcp_port_owner(uint16_t port)
+{
+	for (struct tcp_tcb *s = tcp_tcbs; s; s = s->next)
+		if (s->bound && s->local_port == port)
+			return s;
+	return NULL;
+}
+
+/* Does any stream have `port`: the one that has bound it, or a connection
+ * that was accepted at it and still lives? */
+static int tcp_port_in_use(uint16_t port)
+{
+	for (struct tcp_tcb *s = tcp_tcbs; s; s = s->next)
+		if (s->local_port == port
+		    && (s->bound || s->state != TCPS_CLOSED))
+			return 1;
+	return 0;
 }
 
 /* The place in the listener's queue of a SYN from this peer, counted from the
@@ -299,33 +374,11 @@ static int tcp_find_pending(const struct tcp_tcb *s, uint32_t rip, uint16_t rpor
 	return -1;
 }
 
-/* Find a child TCB matching the 4-tuple (lport, rip, rport).  Used by
- * the listener's fan-out: when a non-SYN segment lands on the LISTEN
- * TCB (because IP multicasts to every TCP upper), we redirect it to
- * the child that owns the connection. */
-static struct tcp_tcb *tcp_find_child(uint16_t lport,
-                                      uint32_t rip, uint16_t rport)
-{
-	for (int i = 0; i < TCP_MAX_TCBS; i++) {
-		struct tcp_tcb *s = tcp_tcb_table[i];
-		if (!s) continue;
-		if (s->state == TCPS_CLOSED
-		 || s->state == TCPS_BOUND
-		 || s->state == TCPS_LISTEN
-		 || s->state == TCPS_SYN_SENT) continue;
-		if (s->local_port == lport
-		 && s->remote_ip  == rip
-		 && s->remote_port == rport)
-			return s;
-	}
-	return NULL;
-}
-
 /* Resolve a user-passed file descriptor to its TCP TCB.  Used by
  * T_CONN_RES to attach the accepted connection to a fresh /dev/tcp
  * endpoint the user opened separately.  Returns NULL on any
  * mismatch -- bad fd, non-TCP fd, or fd points at a TCB that isn't
- * in our table.
+ * in our list.
  *
  * The TCB lives behind the topmost pushed module's q_ptr, which is
  * sd_wq->q_next (sd_wq itself is the stream HEAD's queue; the pushed
@@ -341,45 +394,13 @@ static struct tcp_tcb *tcp_tcb_from_fd(int fd)
 	if (!sd || !sd->sd_wq || !sd->sd_wq->q_next) return NULL;
 	struct tcp_tcb *s = sd->sd_wq->q_next->q_ptr;
 	if (!s) return NULL;
-	for (int i = 0; i < TCP_MAX_TCBS; i++)
-		if (tcp_tcb_table[i] == s) return s;
+	for (struct tcp_tcb *t = tcp_tcbs; t; t = t->next)
+		if (t == s) return s;
 	return NULL;
 }
 
 static uint16_t tcp_checksum(uint32_t src_ip, uint32_t dst_ip,
 			     const void *seg, unsigned seg_len);
-
-/* Does any TCB own `port`?  Decides whether an inbound SYN hit a real
- * endpoint or a closed port.  Every state but CLOSED counts, not only
- * LISTEN: the SYN-ACK answering our own active open carries SYN too, and
- * its port belongs to a TCB in SYN_SENT.  Counting listeners only made
- * us reset every outgoing connection. */
-static int tcp_port_in_use(uint16_t port)
-{
-	for (int i = 0; i < TCP_MAX_TCBS; i++) {
-		struct tcp_tcb *t = tcp_tcb_table[i];
-		if (t && t->local_port == port && t->state != TCPS_CLOSED)
-			return 1;
-	}
-	return 0;
-}
-
-/* The lowest listener port currently bound; 0 if none.  IP fans every
- * TCP segment out to every bound upper, so an orphan SYN (to a closed
- * port) is seen by all of them.  We designate the lowest-port listener
- * as the sole closed-port RST responder so exactly one RST goes out
- * instead of one per listener. */
-static uint16_t tcp_min_listener_port(void)
-{
-	uint16_t min = 0;
-	for (int i = 0; i < TCP_MAX_TCBS; i++) {
-		struct tcp_tcb *t = tcp_tcb_table[i];
-		if (t && t->state == TCPS_LISTEN
-		    && (min == 0 || t->local_port < min))
-			min = t->local_port;
-	}
-	return min;
-}
 
 /* RFC 793 §3.4: reset a segment aimed at a closed port.  No TCB is
  * involved -- we craft the RST straight from the incoming header's
@@ -504,18 +525,21 @@ static uint32_t alloc_iss(void)
 	return v;
 }
 
-static uint32_t tcp_bind_key(uint16_t lport, uint16_t rport)
-{
-	return ((uint32_t)lport << 16) | (uint32_t)rport;
-}
-
 static uint16_t tcp_ephemeral_next = 49152;
 
+/* A port for a stream that asks for any: the next of the counter, 49152 to
+ * 65535, that no stream has (ADR-0022).  The counter alone gave a port
+ * out again after 16384 others, also when a living connection still had
+ * it.  0: every one of them is taken. */
 static uint16_t alloc_ephemeral_port(void)
 {
-	uint16_t p = tcp_ephemeral_next++;
-	if (tcp_ephemeral_next == 0) tcp_ephemeral_next = 49152;
-	return p;
+	for (unsigned tries = 0; tries < 65536u - 49152u; tries++) {
+		uint16_t p = tcp_ephemeral_next;
+		tcp_ephemeral_next = p == 65535 ? 49152 : (uint16_t)(p + 1);
+		if (!tcp_port_in_use(p))
+			return p;
+	}
+	return 0;
 }
 
 /* ---- TCP pseudo-header checksum --------------------------------- */
@@ -960,7 +984,7 @@ static int tcp_send_segment(struct tcp_tcb *s, uint8_t flags,
 
 	/* Arm RTO whenever the segment occupies sequence space: SYN, FIN,
 	 * or data.  Pure ACKs don't need retransmit -- if the peer didn't
-	 * see our ACK, they'll re-send their data, and tcp_input_segment
+	 * see our ACK, they'll re-send their data, and tcp_input
 	 * answers that. */
 	if ((flags & (TCP_FLAG_SYN | TCP_FLAG_FIN)) || plen > 0)
 		tcp_arm_rto(s, flags);
@@ -1125,11 +1149,8 @@ static void tcp_try_send_pending(struct tcp_tcb *s)
 
 /* ---- Inbound segment processing --------------------------------- */
 
-static void tcp_input_segment(queue_t *q, struct tcp_tcb *s,
-                              uint32_t src_ip, uint32_t dst_ip,
-                              mblk_t *body)
+static void tcp_input(uint32_t src_ip, uint32_t dst_ip, mblk_t *body)
 {
-	(void)dst_ip;
 	unsigned len = (unsigned)(body->b_wptr - body->b_rptr);
 	if (len < TCP_HDR_LEN_MIN) {
 		freemsg(body);
@@ -1163,52 +1184,43 @@ static void tcp_input_segment(queue_t *q, struct tcp_tcb *s,
 	uint32_t seg_ack = ntohl32(h->ack);
 	uint8_t  flags   = h->flags;
 
-	/* Port filter -- IP multicasts to all proto=TCP binds; each
-	 * endpoint accepts only its own. */
-	if (dport != s->local_port) {
-		/* Not ours.  If NO endpoint owns this port, it's a
-		 * closed-port connection attempt -- RFC 793 says answer
-		 * with a RST ("connection refused") instead of the silent
-		 * black hole that leaves scanners (and legit clients)
-		 * hanging.  Emit exactly once: only the lowest-port
-		 * listener plays responder, since every listener sees this
-		 * fanned-out copy. */
+	/* Whose the segment is (ADR-0022).  IP hands every TCP packet over
+	 * once, and the four numbers say which stream it is for.  Before,
+	 * IP gave a copy to every stream that had bound a port, each looked
+	 * whether the port was its own, and a listener passed on what was
+	 * for a connection that it had accepted. */
+	struct tcp_tcb *s = tcp_lookup(dst_ip, dport, src_ip, sport);
+	if (!s) {
+		/* Nobody.  RFC 793 says answer a connection attempt with a
+		 * RST ("connection refused") instead of the silent black
+		 * hole that leaves scanners (and legit clients) hanging.
+		 * One caller gets no answer, as before and as in 4.3BSD:
+		 * the caller of a port that a stream has bound and does
+		 * nothing with yet.  That stream will listen or connect
+		 * soon, and the caller's next SYN finds it. */
+		struct tcp_tcb *owner = tcp_port_owner(dport);
 		if ((flags & TCP_FLAG_SYN) && !(flags & TCP_FLAG_RST)
-		    && s->state == TCPS_LISTEN
-		    && s->local_port == tcp_min_listener_port()
-		    && !tcp_port_in_use(dport))
+		    && !(owner && owner->state == TCPS_BOUND))
 			tcp_rst_closed(src_ip, dst_ip, h, len);
 		freemsg(body);
 		return;
 	}
+	queue_t *q = s->upper_rq;
 
-	/* T1d.5 multi-accept fan-out.  IP delivers all proto=TCP
-	 * segments to every bound upper, but only the listener TCB is
-	 * bound at IP level -- children share its bind and are
-	 * discoverable in tcp_tcb_table by their 4-tuple.  If a
-	 * non-SYN segment arrives on a LISTEN TCB, redirect it to the
-	 * matching child (whose state/queue handle the real work). */
-	if (s->state == TCPS_LISTEN) {
-		struct tcp_tcb *child =
-		    tcp_find_child(s->local_port, src_ip, sport);
-		if (!child && !(flags & TCP_FLAG_SYN)) {
-			/* A peer in the queue has given up: forget it. */
-			int n = flags & TCP_FLAG_RST
-			      ? tcp_find_pending(s, src_ip, sport) : -1;
-			if (n >= 0) {
-				for (; n + 1 < s->pending_count; n++)
-					s->pending_q[(s->pending_head + n) % TCP_LISTEN_BACKLOG] =
-					    s->pending_q[(s->pending_head + n + 1) % TCP_LISTEN_BACKLOG];
-				s->pending_count--;
-			}
-			freemsg(body);
-			return;
+	/* A listener gets what belongs to no connection, and only a SYN
+	 * is for it.  A RST from a peer in its queue says that the peer
+	 * has given up: forget it. */
+	if (s->state == TCPS_LISTEN && !(flags & TCP_FLAG_SYN)) {
+		int n = flags & TCP_FLAG_RST
+		      ? tcp_find_pending(s, src_ip, sport) : -1;
+		if (n >= 0) {
+			for (; n + 1 < s->pending_count; n++)
+				s->pending_q[(s->pending_head + n) % TCP_LISTEN_BACKLOG] =
+				    s->pending_q[(s->pending_head + n + 1) % TCP_LISTEN_BACKLOG];
+			s->pending_count--;
 		}
-		/* A SYN for a connection that we have goes to it too. */
-		if (child) {
-			s = child;
-			if (child->upper_rq) q = child->upper_rq;
-		}
+		freemsg(body);
+		return;
 	}
 
 	/* Track the peer's advertised receive window on every segment
@@ -1284,6 +1296,8 @@ static void tcp_input_segment(queue_t *q, struct tcp_tcb *s,
 			s->rcv_irs = seg_seq;
 			s->rcv_nxt = seg_seq + 1;
 			s->snd_una = seg_ack;
+			if (!s->local_ip)
+				s->local_ip = dst_ip;
 			s->state   = TCPS_ESTABLISHED;
 			(void)tcp_send_segment(s, TCP_FLAG_ACK, NULL);
 			reply_conn_con(q, src_ip, sport);
@@ -1315,6 +1329,7 @@ static void tcp_input_segment(queue_t *q, struct tcp_tcb *s,
 			int slot = (s->pending_head + s->pending_count)
 			           % TCP_LISTEN_BACKLOG;
 			s->pending_q[slot].remote_ip   = src_ip;
+			s->pending_q[slot].local_ip    = dst_ip;
 			s->pending_q[slot].remote_port = sport;
 			s->pending_q[slot].irs         = seg_seq;
 			/* T1l/T1m: stash peer's MSS + WSCALE so
@@ -1753,10 +1768,9 @@ static int tcp_qclose(queue_t *rq)
 	 * T_DISCON_REQ-on-LISTEN. */
 	if (s->state == TCPS_LISTEN)
 		tcp_refuse_pending(s);
-	if (s->bound) {
-		uint32_t key = tcp_bind_key(s->local_port, 0);
-		send_ip_bind(rq, IP_T_UNBIND_REQ, key);
-	}
+	/* The port is free when the stream is out of the list, below.  The
+	 * connections that a listener has accepted are in the list on their
+	 * own and go on (ADR-0022). */
 	/* Clear the drain hook before we kfree the tcb so the head
 	 * can't dereference us via sd_on_drain_arg after close. */
 	if (rq->q_next) {
@@ -1779,14 +1793,23 @@ static int tcp_qclose(queue_t *rq)
 static int handle_bind_req(queue_t *q, struct tcp_tcb *s,
                            const struct t_tcp_bind_req *req)
 {
-	if (s->bound) {
+	if (s->bound || s->state != TCPS_CLOSED) {
 		reply_bind_nak(OTHERQ(q), 1);
 		return 0;
 	}
+	/* A port has one owner (ADR-0022): the stream that has bound it,
+	 * until that stream is closed.  TCP decides this from its own list.
+	 * Before, it asked IP, which had 16 places for everybody, and gave
+	 * the same port to two streams. */
 	uint16_t port = req->port ? req->port : alloc_ephemeral_port();
+	if (!port || tcp_port_owner(port)) {
+		reply_bind_nak(OTHERQ(q), 1);
+		return 0;
+	}
 	s->local_port = port;
+	s->bound      = 1;
 	s->state      = TCPS_BOUND;
-	send_ip_bind(OTHERQ(q), IP_T_BIND_REQ, tcp_bind_key(port, 0));
+	reply_bind_ack(OTHERQ(q), port);
 	return 0;
 }
 
@@ -1797,6 +1820,20 @@ static int handle_conn_req(queue_t *q, struct tcp_tcb *s,
 		reply_discon_ind(OTHERQ(q), TCP_DISCON_REASON_PROTOERR);
 		return 0;
 	}
+	/* Our address in this connection is the one that IP sends from to
+	 * reach the peer.  The four numbers must be this connection's
+	 * alone, or its segments could not be told from another's: a
+	 * connection that was accepted at this port, before the listener
+	 * was closed and the port bound again, can have them (in_pcbconnect
+	 * of 4.2BSD refuses the same). */
+	uint32_t laddr = ip_route_src(req->dst_ip);
+	struct tcp_tcb *same = tcp_lookup(laddr, s->local_port,
+					  req->dst_ip, req->dst_port);
+	if (same && same->state != TCPS_LISTEN) {
+		reply_discon_ind(OTHERQ(q), TCP_DISCON_REASON_PROTOERR);
+		return 0;
+	}
+	s->local_ip    = laddr;
 	s->remote_ip   = req->dst_ip;
 	s->remote_port = req->dst_port;
 	s->snd_iss     = alloc_iss();
@@ -1830,6 +1867,7 @@ static int tcp_accept_into(struct tcp_tcb *s, struct tcp_tcb *child)
 {
 	int head = s->pending_head;
 	uint32_t rip        = s->pending_q[head].remote_ip;
+	uint32_t lip        = s->pending_q[head].local_ip;
 	uint16_t rport      = s->pending_q[head].remote_port;
 	uint32_t irs        = s->pending_q[head].irs;
 	uint16_t peer_mss   = s->pending_q[head].peer_mss;
@@ -1838,7 +1876,13 @@ static int tcp_accept_into(struct tcp_tcb *s, struct tcp_tcb *child)
 	s->pending_head = (head + 1) % TCP_LISTEN_BACKLOG;
 	s->pending_count--;
 
+	/* The child has the listener's port and does not own it.  From
+	 * here on its segments find it by its four numbers (tcp_lookup),
+	 * also when the listener has been closed.  A port that the child
+	 * had bound before is free again. */
+	child->bound       = 0;
 	child->local_port  = s->local_port;
+	child->local_ip    = lip;
 	child->remote_ip   = rip;
 	child->remote_port = rport;
 	child->rcv_irs     = irs;
@@ -1880,9 +1924,7 @@ static int handle_conn_res(queue_t *q, struct tcp_tcb *s,
 	/* Resolve the user-supplied responding fd.  Must be a fresh
 	 * /dev/tcp endpoint (still in CLOSED state, never bound or
 	 * connected), and must not be the listener itself.  The child
-	 * borrows the listener's local_port and stays un-bound at IP
-	 * level -- inbound segments reach it via the listener's
-	 * fan-out in tcp_input_segment. */
+	 * has the listener's port without owning it (tcp_accept_into). */
 	struct tcp_tcb *child = tcp_tcb_from_fd(req->responding_fd);
 	if (!child || child == s || child->state != TCPS_CLOSED) {
 		reply_discon_ind(OTHERQ(q), TCP_DISCON_REASON_PROTOERR);
@@ -2043,26 +2085,22 @@ static int tcp_wq_putp(queue_t *q, mblk_t *mp)
 	return rc;
 }
 
-/* ---- Read side: IP bind acks + inbound segments ----------------- */
+/* ---- Read side: what comes in from IP ---------------------------- */
 
-static void handle_ip_ack(queue_t *q, struct tcp_tcb *s, mblk_t *mp)
-{
-	const struct ip_bind_meta *m = (const struct ip_bind_meta *)mp->b_rptr;
-	uint8_t  prim = m->prim;
-	uint32_t key  = m->key;
-	uint16_t lp   = (uint16_t)(key >> 16);
-	freemsg(mp);
-
-	if (prim == IP_T_BIND_ACK) {
-		s->bound = 1;
-		reply_bind_ack(q, lp);
-	} else if (prim == IP_T_BIND_NAK) {
-		s->bound      = 0;
-		s->local_port = 0;
-		s->state      = TCPS_CLOSED;
-		reply_bind_nak(q, 1);
-	}
-}
+/* One stream takes everything that comes in for TCP (ADR-0022).  The
+ * kernel holds it; it is TCP on a stream to IP as every other, and it
+ * binds the protocol at IP once.  System V Release 4 has TCP above IP
+ * once, too: there TCP is a driver that is linked above IP at boot.  In
+ * kappara TCP is a module on every stream, so one of its streams has
+ * this work.
+ *
+ * Before, every stream that had bound a port asked IP for a place in a
+ * list of 16, IP gave each of them a copy of every TCP packet, and
+ * streams that got no place were bound and never heard anything.
+ *
+ * The stream's own tcb is not in the list: it is no connection. */
+static struct tcp_tcb *tcp_input_tcb;
+static int             tcp_input_bound;
 
 static int tcp_rq_putp(queue_t *q, mblk_t *mp)
 {
@@ -2078,9 +2116,11 @@ static int tcp_rq_putp(queue_t *q, mblk_t *mp)
 	}
 	uint8_t prim = mp->b_rptr[0];
 
-	if (prim == IP_T_BIND_ACK || prim == IP_T_BIND_NAK
-	 || prim == IP_T_UNBIND_ACK) {
-		handle_ip_ack(q, s, mp);
+	/* IP's answer to the one bind (tcp_input_start). */
+	if (prim == IP_T_BIND_ACK || prim == IP_T_BIND_NAK) {
+		if (s == tcp_input_tcb)
+			tcp_input_bound = prim == IP_T_BIND_ACK;
+		freemsg(mp);
 		return 0;
 	}
 
@@ -2095,7 +2135,7 @@ static int tcp_rq_putp(queue_t *q, mblk_t *mp)
 		mblk_t *body = mp->b_cont;
 		mp->b_cont = NULL;
 		freeb(mp);
-		tcp_input_segment(q, s, src_ip, dst_ip, body);
+		tcp_input(src_ip, dst_ip, body);
 		return 0;
 	}
 
@@ -2203,12 +2243,14 @@ static void tcp_retransmit_main(void *arg)
 		if (now == last_seen) continue;
 		last_seen = now;
 
-		for (int i = 0; i < TCP_MAX_TCBS; i++) {
+		/* Nothing in tcp_timer sleeps, so no stream is opened or
+		 * closed while the list is walked. */
+		for (struct tcp_tcb *s = tcp_tcbs; s; s = s->next) {
 			/* An ACK that comes meanwhile would take away what we
 			 * are sending. */
 			unsigned long f;
 			__asm__ volatile ("mrs %0, daif\n msr daifset, #2" : "=r"(f) :: "memory");
-			if (tcp_tcb_table[i]) tcp_timer(tcp_tcb_table[i], now);
+			tcp_timer(s, now);
 			__asm__ volatile ("msr daif, %0" :: "r"(f) : "memory");
 		}
 	}
@@ -2221,8 +2263,8 @@ void tcp_module_init(void)
 }
 
 /* /proc/tcp walker.  cb returns the per-connection row info to the
- * caller; we don't lock the table -- connections coming and going
- * during a /proc read is OK, snapshot semantics are loose. */
+ * caller.  cb does not sleep, so no stream is opened or closed while
+ * the list is walked. */
 static const char *tcp_state_names[] = {
 	"CLOSED", "BOUND", "LISTEN", "SYN_SENT", "SYN_RECEIVED",
 	"ESTABLISHED", "FIN_WAIT_1", "FIN_WAIT_2", "CLOSE_WAIT", "LAST_ACK",
@@ -2232,9 +2274,7 @@ static const char *tcp_state_names[] = {
 void tcp_for_each_tcb(void (*cb)(const struct tcp_tcb_view *v, void *arg),
                       void *arg)
 {
-	for (int i = 0; i < TCP_MAX_TCBS; i++) {
-		struct tcp_tcb *s = tcp_tcb_table[i];
-		if (!s) continue;
+	for (struct tcp_tcb *s = tcp_tcbs; s; s = s->next) {
 		struct tcp_tcb_view v = {
 			.state_name  = (s->state < (int)(sizeof(tcp_state_names)
 			                / sizeof(tcp_state_names[0])))
@@ -2259,6 +2299,24 @@ void tcp_for_each_tcb(void (*cb)(const struct tcp_tcb_view *v, void *arg),
 		};
 		cb(&v, arg);
 	}
+}
+
+/* The stream that takes what comes in (see tcp_rq_putp).  Called from
+ * main.c when IP is up, before the first TCP stream. */
+void tcp_input_start(void)
+{
+	struct stdata *sd = stream_build_kernel(&ip_streamtab, "tcp_input", 0);
+	if (!sd || stream_push_kernel(sd, "tcp") < 0) {
+		kprintf("tcp: no stream for what comes in\n");
+		if (sd) stream_destroy_kernel(sd);
+		return;
+	}
+	queue_t *rq = OTHERQ(sd->sd_wq->q_next);
+	tcp_input_tcb = rq->q_ptr;
+	tcp_tcb_unregister(tcp_input_tcb);
+	send_ip_bind(rq, IP_T_BIND_REQ, 0);
+	if (!tcp_input_bound)
+		kprintf("tcp: IP has no place for TCP\n");
 }
 
 /* Late init: spawn the retransmit kthread.  Called from main.c

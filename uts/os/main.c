@@ -473,6 +473,9 @@ void kmain(void)
 		kprintf("udp: SELFTEST FAIL\n");
 	else
 		kprintf("udp: selftest PASS\n");
+	/* TCP takes what comes in from IP in one place (ADR-0022).  The
+	 * self-test already needs it. */
+	tcp_input_start();
 	if (tcp_selftest_run() < 0)
 		kprintf("tcp: SELFTEST FAIL\n");
 	else

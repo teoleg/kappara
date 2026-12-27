@@ -438,7 +438,10 @@ retransmit.
 
 ### /proc/tcp
 
-One row per registered TCP TCB (`tcp_for_each_tcb` walk).  Columns:
+One row for every stream to `/dev/tcp`, in the order in which they were opened
+(`tcp_for_each_tcb`): connections, ports that wait, and streams that are open and nothing
+more.  The text goes to the reader in pieces, so the number of rows has no limit
+(ADR-0022).  Columns:
 state, local port, peer (ip:port or `-` for unconnected), send-buffer
 length, send window (`swnd`, peer's last advertised receive window),
 receive window (`rwnd`, what we'd advertise right now), congestion
