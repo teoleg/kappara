@@ -30,6 +30,9 @@ memory of the last one.  A decision that is only in a chat is lost.
 | [0014](adr/0014-the-model-answers-in-its-own-words.md) | A newer model answers in its own words, when kappara's texts hold the answer | accepted |
 | [0015](adr/0015-each-program-has-its-own-text-at-the-model.md) | Each program at the model device has a text of its own, and a second one waits | accepted |
 | [0016](adr/0016-router-confirms-with-a-number-that-is-accepted.md) | The app's router confirms with a number that the other side accepts | accepted |
+| [0017](adr/0017-every-commit-names-the-owners-yes.md) | Every commit names the owner's yes, and a script checks it | accepted |
+| [0018](adr/0018-device-files-can-be-made-and-removed.md) | Device files can be made and removed: `mknod`, and `strsetup` after Digital UNIX | accepted |
+| [0019](adr/0019-the-models-device-is-a-stream.md) | The model's device is a stream like the others: a driver, a pushed module, messages, a queue | accepted |
 
 `tools/check-pages.py` ends the build when a file is missing in this table or has another status, so the
 table cannot get old.
