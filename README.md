@@ -148,7 +148,10 @@ The same `build/kernel.img` boots two ways:
 The kernel uses SVR4 STREAMS for all character I/O — pipes, ttys, /dev/loop,
 /dev/klog, /proc/*, the network stack — with module push/pop, queues, and
 message blocks matching the AT&T conventions (mblk_t / qinit / streamtab).
-Drivers are discovered via `cdevsw[major]`.  Inode lifecycle follows vnode
+Drivers are discovered via `cdevsw[major]`.  The device files in `/dev` are
+made with `mknod` and removed with `rm`, as since Research Unix, and
+`strsetup`, after Digital UNIX, shows the drivers and makes their files
+again (`man mknod`, `man strsetup`).  Inode lifecycle follows vnode
 `v_count` and `vop_inactive`.  Signals are reliable (DEC/BSD-style:
 persistent handlers, sigmask, sigaction).  Numbering is POSIX
 (SIGTERM=15, SIGKILL=9, ...).
@@ -218,7 +221,7 @@ To verify the tree is healthy:
 
 ```
 make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-telnet + smoke-loss + smoke-tellme + smoke-disk + smoke-files + smoke-load + smoke-model + smoke-emu
-                # + cmd/test all 22/22.  ~1 minute, all from one make.
+                # + cmd/test all 23/23.  ~1 minute, all from one make.
 ```
 
 ## Targets
@@ -294,6 +297,7 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `cmd/modeld.c`, `cmd/completions.h` | The big model for other machines, over HTTP (`docs/BENCHMARK.md`) |
 | `cmd/tpi.h`                    | TCP for programs, shared by `ftpd` and `modeld`                  |
 | `cmd/load.c`                   | `load`: puts the cores, memory, files, TCP and programs under load, and checks every answer (`man load`) |
+| `cmd/mknod.c`, `cmd/strsetup.c` | `mknod` makes a device file in `/dev`; `strsetup` shows the drivers and makes or removes their device files (ADR-0018) |
 | `uts/os/io/modeldev.c`         | `/dev/model`: the big model, mapped by programs                  |
 | `man/`                         | The manual pages, which `man` and `tellme` show (`docs/TELLME.md`) |
 | `lib/libc/`                    | Freestanding libc: crt0, printf, malloc, FILE*, string, io        |

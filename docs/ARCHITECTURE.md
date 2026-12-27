@@ -56,7 +56,8 @@ that its author judges the best for a small system.
  when      system                      what kappara took from it
  --------  --------------------------  ---------------------------------------------------
  1971-79   Research Unix, to V7        files as bytes, inodes, fork and exec, pipes,
-           (Bell Labs)                 the device switch, the buffer cache of the disk
+           (Bell Labs)                 the device switch and mknod, the buffer cache of
+                                       the disk
  1983      4.2BSD and after            reliable signals, the cache of file names
            (Berkeley)
  1984-85   Research Unix, 8th Edition  STREAMS, and /proc: the state of the system as files
@@ -69,6 +70,8 @@ that its author judges the best for a small system.
  1988      POSIX                       sigaction
  1992-     Solaris 2                   the slab allocator, the network set up by a program
            (Sun)                       (dhcpagent)
+ 1990s     Digital UNIX                strsetup: the STREAMS drivers as a table, and their
+           (DEC)                       device files made from a list
  the first Unix systems with           one CPU runs the kernel, the others run programs
  two processors
 ```
@@ -87,7 +90,7 @@ programs is a courtesy to programs that exist.  kappara's ideas do not come from
 |---|---|---|---|
 | Network, terminals | STREAMS modules that pass messages; TPI and DLPI | SVR4 | Linux, BSD: sockets and direct calls.  Solaris 10 joined TCP and IP |
 | Setting up the network | `dhcpagent` over the raw card, then plumbing | Solaris | Linux: a program too, with packet sockets |
-| Devices | `cdevsw[major]`, clone devices | the first Unix for the switch; SVR4 for STREAMS drivers in it and clone devices | Linux: `file_operations` for each device |
+| Devices | `cdevsw[major]`, clone devices; `mknod` and `strsetup` for the files in `/dev` (ADR-0018) | the first Unix for the switch and `mknod`; SVR4 for STREAMS drivers in it, clone devices and the arguments of the `mknod` call; Digital UNIX for `strsetup` | Linux: `file_operations` for each device, and `/dev` filled by the kernel (devtmpfs) and `udev` |
 | Scheduler | 64 priorities, two classes, one queue | SVR4 | Solaris: a queue per CPU.  Linux: a fair share of the time |
 | CPUs in the kernel | the first only (ADR-0006) | the first Unix systems with two CPUs | Linux, Solaris: all, with many locks |
 | Files | inodes that live like vnodes, and a cache of names | SVR4, BSD | Linux: inodes and dentries |
@@ -664,11 +667,15 @@ sets `SD_EOF` on the stdata.
 ### cdevsw
 
 `cdevsw[major]` is the SVR4 character-device switch.  Each driver
-registers via `cdev_register(major, name, streamtab*)`.  Inodes carry
+registers via `cdev_register(major, name, streamtab*, flags)`.  Inodes carry
 a `dev_t` (encoded `(major<<24)|minor`); `vfs_lookup` + open uses
 MAJOR(rdev) to find the streamtab and build a stream around it.  No
 Linux-style "f_ops on every inode" — drivers live in cdevsw, not on
 the inode.
+
+`flags` is what the driver says about itself: `CDEV_CLONE` when it takes
+clone opens, and `CDEV_OPEN_EXCL` when every open of its node gets a
+stream of its own (see "Clone devices" below).
 
 **Mapping a device.**  A driver can have SVR4's `d_mmap(dev, offset)`, set with `cdev_set_mmap`,
 which returns the physical address behind an offset or -1.  `mmap` on such a device maps that
@@ -701,6 +708,27 @@ generalized the old tty-only special case out of existence).
 device, so per-open fresh streams stand in for `DL_ATTACH`.
 
 `/proc/streams` shows the resolved `dev=major,minor` per stream.
+
+**A device file can have any numbers** (ADR-0018), because `mknod` makes it
+without a look at them, as Unix does.  So `stream_open` checks them, and
+the open fails in three cases:
+
+- No driver has the major: `cdev_lookup` finds nothing.
+- The node is a clone node and the driver did not register with
+  `CDEV_CLONE`.  loop, klog, ksyms, icmp, udp, tcp, model and the `/proc`
+  drivers have it.  null, console, fbcon, tty and dl do not: a clone open
+  takes a fresh minor from the bitmap, beginning with 0, and for tty that
+  is the first terminal, which the new stream would take away from the
+  console.  SVR4 passes `CLONEOPEN` to the driver's open routine, which
+  may refuse; kappara's `qi_qopen` has one argument, so the driver says it
+  once, at registration.
+- The driver's `qi_qopen` returns below zero: tty for a terminal past the
+  eighth, dl for an interface that is not there.  `stream_build` then
+  frees the stream it began and returns NULL.  Before, it went on with
+  `q_ptr` still pointing at the stream head's data, which the driver later
+  took for its own: a write and a close stopped the kernel.
+
+The driver's `qi_qclose` is not called for an open that it refused.
 
 ### Multiplexors (I_LINK / I_UNLINK)
 
@@ -787,6 +815,45 @@ and close removes only the name; the inode hangs around until the
 last close drops the count — matching Unix removed-but-open
 semantics.
 
+### Device files: `mknod`, `unlink`, and the kernel's own list
+
+A directory says what can be done in it through the directory-side entries
+of its `file_ops`: `creat`, `mkdir`, `unlink`, `rmdir` and `mknod`.  The
+system call looks the directory up and calls the entry, as SVR4 calls the
+vnode operation of the directory (`VOP_CREATE`).  kfs has all but `mknod`.
+`/dev` has `mknod` and `unlink` and nothing else (`devdir_fops` in
+`uts/os/fs/vfs.c`), so device files are made and removed there only
+(ADR-0018).
+
+```
+ mknod("/dev/t", S_IFCHR, makedev(30, 19))          system call 46
+      |
+ sys_mknod_impl      the directory of the path must have a mknod entry
+      |
+ dev_mknod           the name is free, the kind is S_IFCHR or S_IFBLK;
+      |              the two numbers are not looked at
+ new_devfile         an inode with i_rdev = the numbers, and a dentry
+                     whose name is a copy on the heap
+```
+
+`unlink` asks `dev_unlink`, which agrees for a device file, and then
+`vfs_remove_child` takes the dentry out and frees its name.  That is why
+`new_devfile` copies the name: the kernel's own device files are made from
+string literals.  The inode stays while a file has it open.
+
+`vfs_mknod_chrdev` and `vfs_mknod_blkdev`, which the kernel and its drivers
+call, also note name, kind and numbers of what they make in `/dev`
+(`devnote_add`, at most 40).  `vfs_devtab_text` writes these notes as
+text, and `/etc/strsetup.conf` is that text: a file of `blob_fops` in
+`uts/os/user/user.c` whose text is written anew at every open, because a
+driver can make its file after `/etc` is there, as `dl` makes `/dev/eth0`
+when the network card is found.  `strsetup -i` reads the list and makes
+what is missing with `mknod`.
+
+The two numbers are packed as 8 bits for the driver and 24 for the device,
+where SVR4 has 14 and 18.  A program uses `makedev`, `major` and `minor`
+from `<sys/mkdev.h>`, so only that header knows it.
+
 ### Reference counting (`f_refs`, `i_count`)
 
 Today only the first CPU runs the kernel, so nothing races here.  The counters are
@@ -864,6 +931,14 @@ for delayed write-back (no bdflush yet -- next refactor).
 high-level handle filesystems carry: name + nblocks + dev_t.
 It has no function pointers.  All I/O goes through the buffer
 cache and bdevsw -- the analog of a vnode for a disk.
+
+A program that opens a block device file comes through `blkdev_open`
+(`uts/os/fs/vfs.c`).  Since `mknod` can give such a file any numbers
+(ADR-0018), the open fails when `bdevsw` has no driver for the major, and
+when the driver's `d_open(minor)` says that it has no such disk: ramdisk
+has 0 and 1, bram and vioblk have 0, nvme has 0 and, when the disk is big
+enough, 1.  File systems do not come this way; they hold a
+`struct block_device`.
 
 Majors:
 - `BDEV_MAJ_RAM` (1) -- bram, the buffer-cache selftest disk

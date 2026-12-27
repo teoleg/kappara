@@ -76,6 +76,69 @@ For a character device the major number IS the index into `cdevsw[]`, for a
 block device into `bdevsw[]`.  Major 30 is the clone driver: the minor is
 then the major of the real driver, and each open gets a stream of its own.
 
+### Making and removing device files
+
+`/dev` is not fixed when kappara has started (ADR-0018).  `mknod name c|b major minor` makes
+a device file there, and `rm` removes one.  A program does the same with
+`mknod(path, mode, dev)` from `<sys/stat.h>` and with `unlink`.  Both work in `/dev` only:
+`/proc` stays as the kernel makes it, and kfs has no place for the two numbers.  `mknod` is
+from Research Unix, and the three arguments of the call are those of System V Release 4.
+
+`mknod` makes the file whatever the numbers are, as on Unix.  The kernel looks at them when
+the file is opened.  The open fails in three cases, and the kernel says which:
+
+| The file | The kernel says | Made with |
+|---|---|---|
+| names a driver that is not there | `stream_open: no driver at major 99` | `mknod /dev/x c 99 0` |
+| names a device that the driver does not have | `stream_open: tty does not open device 9` | `mknod /dev/x c 14 9` |
+| is a clone file for a driver that takes no clone opens | `stream_open: tty takes no clone opens` | `mknod /dev/x c 30 14` |
+
+For a disk the line is `blkdev_open: no disk with the numbers 3, 9`.
+
+A driver says when it registers whether it takes clone opens (`CDEV_CLONE` in
+`cdev_register`).  loop, klog, ksyms, icmp, udp, tcp, model and the drivers of `/proc` do:
+each open gets a device of its own.  null, the console, the frame buffer and the terminals
+are one device each, and `/dev/eth0` names its interface, so they do not.  SVR4 passes
+`CLONEOPEN` to the driver's open routine, which may refuse; here the driver says it once.
+
+A second name for a device reaches the same device, as on Unix: after `mknod /dev/x c 14 0`,
+`/dev/x` is the first terminal.  That also holds for a device that another program has open,
+such as its TCP connection (`c 19 0`).  kappara has no users and no permissions, so nothing
+keeps a program from it.
+
+`rm` takes only the name away.  A program that has the device open goes on with it.  The
+kernel notes every device file that it makes in `/dev` when it starts, the disks too, and
+`/etc/strsetup.conf` shows these notes:
+
+```
+kappara:/# cat /etc/strsetup.conf
+# The device files that the kernel makes in /dev when it starts.
+# strsetup -i makes those that are missing.  The kernel writes
+# this list at every open, so it cannot be edited.
+#
+# driver   file              kind  device
+loop       /dev/loop         c     clone
+null       /dev/null         c     0
+console    /dev/console      c     0
+...
+tty        /dev/tty7         c     7
+icmp       /dev/icmp         c     clone
+udp        /dev/udp          c     clone
+tcp        /dev/tcp          c     clone
+ramdisk    /dev/ramdisk0     b     0
+ramdisk    /dev/ramdisk1     b     1
+vioblk     /dev/vioblk0      b     0
+dl         /dev/eth0         c     0
+```
+
+`strsetup -i` makes the files of that list that are missing.  `strsetup -d` removes the files
+in `/dev` whose driver is not there.  `strsetup -c` shows the kernel's drivers, modules and
+disk drivers as one table, which it reads from `/proc/streams` (`man strsetup`).  The command
+and its three options are from Digital UNIX.  There the administrator kept the list and
+`strsetup -i` ran at every start; here the kernel makes its files itself and writes the list.
+
+What `mknod` made is gone after a restart, because `/dev` is in memory.
+
 ## /proc — kernel state
 
 All read-only, except `/proc/ftrace` and `/proc/tellme`.  Each `cat /proc/X` produces a fresh
@@ -193,7 +256,9 @@ node has the real driver as its second number, so `chr 30, 19 tcp` is
 the driver 19, `tcp`, opened anew each time.  The two tables come
 from Research Unix and the clone driver from the STREAMS of System V
 Release 3; Digital UNIX printed such a table with `strsetup -c`, and
-Solaris keeps it in `/etc/name_to_major`.
+Solaris keeps it in `/etc/name_to_major`.  kappara's `strsetup` reads the
+three lists here: `-c` shows them as one table, and `-i` and `-d` find a
+driver's number by its name.
 
 ```
 kappara:/# cat /proc/streams
@@ -608,9 +673,12 @@ Three steps:
    ```
 3. **Register** in `proc_init`:
    ```c
-   cdev_register(CDEV_MAJ_PROC_FOO, "proc-foo", &foo_streamtab);
+   cdev_register(CDEV_MAJ_PROC_FOO, "proc-foo", &foo_streamtab, CDEV_CLONE);
    vfs_mknod_chrdev(proc, "foo", MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_FOO));
    ```
+
+`CDEV_CLONE` says that the driver takes clone opens.  Without it the open
+of the clone node is refused (ADR-0018).
 
 `pb_flush_to_q` automatically appends an `M_HANGUP` message so `cat`
 exits after the snapshot is drained.

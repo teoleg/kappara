@@ -1341,22 +1341,22 @@ static struct streamtab tellme_streamtab = {
 
 void proc_init(void)
 {
-	cdev_register(CDEV_MAJ_PROC_PS,     "proc-ps",     &ps_streamtab);
-	cdev_register(CDEV_MAJ_PROC_MEM,    "proc-mem",    &mem_streamtab);
-	cdev_register(CDEV_MAJ_PROC_SLAB,   "proc-slab",   &slab_streamtab);
-	cdev_register(CDEV_MAJ_PROC_STREAM, "proc-stream", &stream_streamtab);
-	cdev_register(CDEV_MAJ_PROC_FTRACE, "proc-ftrace", &ftrace_streamtab);
-	cdev_register(CDEV_MAJ_PROC_CPU,    "proc-cpu",    &cpu_streamtab);
-	cdev_register(CDEV_MAJ_PROC_NETIF,  "proc-netif",  &netif_streamtab);
-	cdev_register(CDEV_MAJ_PROC_SLIP,   "proc-slip",   &procslip_streamtab);
-	cdev_register(CDEV_MAJ_PROC_TCP,    "proc-tcp",    &proctcp_streamtab);
-	cdev_register(CDEV_MAJ_PROC_ACPI,   "proc-acpi",   &procacpi_streamtab);
-	cdev_register(CDEV_MAJ_PROC_PCI,    "proc-pci",    &procpci_streamtab);
-	cdev_register(CDEV_MAJ_PROC_EFI,    "proc-efi",    &procefi_streamtab);
-	cdev_register(CDEV_MAJ_PROC_NVME,   "proc-nvme",   &procnvme_streamtab);
-	cdev_register(CDEV_MAJ_PROC_MOUNTS, "proc-mounts", &procmounts_streamtab);
-	cdev_register(CDEV_MAJ_PROC_ARP,    "proc-arp",    &procarp_streamtab);
-	cdev_register(CDEV_MAJ_PROC_TELLME, "proc-tellme", &tellme_streamtab);
+	cdev_register(CDEV_MAJ_PROC_PS,     "proc-ps",     &ps_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_MEM,    "proc-mem",    &mem_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_SLAB,   "proc-slab",   &slab_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_STREAM, "proc-stream", &stream_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_FTRACE, "proc-ftrace", &ftrace_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_CPU,    "proc-cpu",    &cpu_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_NETIF,  "proc-netif",  &netif_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_SLIP,   "proc-slip",   &procslip_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_TCP,    "proc-tcp",    &proctcp_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_ACPI,   "proc-acpi",   &procacpi_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_PCI,    "proc-pci",    &procpci_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_EFI,    "proc-efi",    &procefi_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_NVME,   "proc-nvme",   &procnvme_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_MOUNTS, "proc-mounts", &procmounts_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_ARP,    "proc-arp",    &procarp_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_TELLME, "proc-tellme", &tellme_streamtab, CDEV_CLONE);
 
 	struct dentry *proc = vfs_mkdir(vfs_root(), "proc");
 	vfs_mknod_chrdev(proc, "ps",        MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_PS));

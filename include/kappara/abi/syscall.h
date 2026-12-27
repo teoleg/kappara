@@ -107,7 +107,22 @@
 				 * [addr, addr+len).  No VA reclamation    *
 				 * yet -- anon_next bump never rewinds.    */
 
-#define SYS_MAX		46
+#define SYS_mknod	46	/* (path, mode, dev) -> 0 / -1              *
+				 * Make a device file, in /dev only.  The  *
+				 * shape of System V Release 4: mode says  *
+				 * character or block device, dev holds the *
+				 * driver's number in its upper 8 bits and  *
+				 * the device's in the other 24.  The file  *
+				 * is made whatever the numbers are; a     *
+				 * wrong number shows at the open.         */
+
+/* The kinds of file that mknod's mode can name, with the values that
+ * Research Unix gave them. */
+#define S_IFMT		0170000		/* the bits that hold the kind */
+#define S_IFCHR		0020000		/* character device */
+#define S_IFBLK		0060000		/* block device */
+
+#define SYS_MAX		47
 
 long syscall_dispatch(long num, long a0, long a1, long a2,
 		      long a3, long a4, long a5);

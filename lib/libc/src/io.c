@@ -1,4 +1,5 @@
 #include <stropts.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include "../aarch64/internal.h"
 
@@ -118,6 +119,12 @@ int rmdir(const char *path)
 int unlink(const char *path)
 {
     return (int)__syscall1(__NR_unlink, (long)(unsigned long)path);
+}
+
+int mknod(const char *path, mode_t mode, dev_t dev)
+{
+    return (int)__syscall3(__NR_mknod, (long)(unsigned long)path,
+                           (long)mode, (long)dev);
 }
 
 long lseek(int fd, long off, int whence)

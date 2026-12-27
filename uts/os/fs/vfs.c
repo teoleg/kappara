@@ -55,6 +55,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "kappara/abi/syscall.h"
 #include "kappara/core/atomic.h"
 #include "kappara/fs/bdevsw.h"
 #include "kappara/fs/blkdev.h"
@@ -182,18 +183,90 @@ struct dentry *vfs_mkdir(struct dentry *parent, const char *name)
 	return new_dentry(name, i, parent);
 }
 
+/* ---- Device files ------------------------------------------------------
+ *
+ * /dev is the one directory where device files are made and removed
+ * (ADR-0018).  The kernel makes its own when it starts and notes each of
+ * them; after that the system call mknod adds names there and unlink
+ * takes them away.  The notes are what /etc/strsetup.conf shows, and what
+ * `strsetup -i` makes again when a name is gone.
+ */
+#define DEVNOTE_MAX	40	/* device files that the kernel itself makes */
+#define DEVNOTE_NAME	16
+#define DEV_FILES_MAX	128	/* names in /dev: they take kernel memory */
+#define DEV_NAME_MAX	27	/* as long as a name on kfs */
+
+struct devnote {
+	char            name[DEVNOTE_NAME];
+	enum inode_type type;		/* INODE_CHRDEV or INODE_BLOCKDEV */
+	uint32_t        rdev;
+};
+
+static struct devnote devnotes[DEVNOTE_MAX];
+static unsigned       ndevnotes;
+static struct dentry *devdir;
+
+static struct file_ops blkdev_fops;
+static struct file_ops devdir_fops;
+
+struct dentry *vfs_mkdevdir(void)
+{
+	devdir = vfs_mkdir(vfs_root(), "dev");
+	if (devdir && devdir->d_inode)
+		devdir->d_inode->i_fops = &devdir_fops;
+	return devdir;
+}
+
+/* A device file.  Its name goes to the heap, because unlink frees the
+ * name of what it removes (vfs_remove_child). */
+static struct dentry *new_devfile(struct dentry *parent, const char *name,
+				  enum inode_type type, struct file_ops *fops,
+				  uint32_t rdev)
+{
+	size_t len  = kstrlen(name);
+	char  *copy = kmalloc(len + 1);
+	struct inode *i = copy ? new_inode(type, fops, NULL) : NULL;
+	if (!i) {
+		kfree(copy);
+		return NULL;
+	}
+	kmemcpy(copy, name, len + 1);
+	i->i_rdev = rdev;
+	struct dentry *d = new_dentry(copy, i, parent);
+	if (!d) {
+		kfree(i);
+		kfree(copy);
+	}
+	return d;
+}
+
+/* What the kernel makes in /dev when it starts is noted for strsetup. */
+static void devnote_add(const char *name, enum inode_type type, uint32_t rdev)
+{
+	if (ndevnotes == DEVNOTE_MAX || kstrlen(name) >= DEVNOTE_NAME) {
+		kprintf("vfs: /dev/%s is not in /etc/strsetup.conf\n", name);
+		return;
+	}
+	struct devnote *n = &devnotes[ndevnotes++];
+	kmemcpy(n->name, name, kstrlen(name) + 1);
+	n->type = type;
+	n->rdev = rdev;
+}
+
 struct dentry *vfs_mknod_chrdev(struct dentry *parent, const char *name,
 				uint32_t rdev)
 {
+	if (!parent) return NULL;
 	if (!cdev_lookup(MAJOR(rdev))) {
 		kprintf("vfs_mknod_chrdev: '%s': no driver at major %u\n",
 			name, MAJOR(rdev));
 		return NULL;
 	}
-	struct inode *i = new_inode(INODE_CHRDEV, &stream_fops, NULL);
-	if (!i) return NULL;
-	i->i_rdev = rdev;
-	return new_dentry(name, i, parent);
+	struct dentry *d = new_devfile(parent, name, INODE_CHRDEV,
+				       &stream_fops, rdev);
+	if (d && parent == devdir)
+		devnote_add(name, INODE_CHRDEV, rdev);
+	return d;
 }
 
 /* ---- block-device file_ops -- read/write through the buffer cache --- */
@@ -205,6 +278,15 @@ struct blkdev_cursor {
 
 static int blkdev_open(struct file *f)
 {
+	/* The file can have any numbers (ADR-0018).  The driver must be
+	 * there, and it must know the disk. */
+	dev_t dev = f->f_inode->i_rdev;
+	struct bdev_entry *e = bdev_lookup(MAJOR(dev));
+	if (!e || (e->d_open && e->d_open(MINOR(dev)) < 0)) {
+		kprintf("blkdev_open: no disk with the numbers %u, %u\n",
+			MAJOR(dev), MINOR(dev));
+		return -1;
+	}
 	struct blkdev_cursor *c = kmalloc(sizeof(*c));
 	if (!c) return -1;
 	c->pos = 0;
@@ -314,15 +396,134 @@ static struct file_ops blkdev_fops = {
 struct dentry *vfs_mknod_blkdev(struct dentry *parent, const char *name,
 				uint32_t rdev)
 {
+	if (!parent) return NULL;
 	if (!bdev_lookup(MAJOR(rdev))) {
 		kprintf("vfs_mknod_blkdev: '%s': no driver at major %u\n",
 			name, MAJOR(rdev));
 		return NULL;
 	}
-	struct inode *i = new_inode(INODE_BLOCKDEV, &blkdev_fops, NULL);
-	if (!i) return NULL;
-	i->i_rdev = rdev;
-	return new_dentry(name, i, parent);
+	struct dentry *d = new_devfile(parent, name, INODE_BLOCKDEV,
+				       &blkdev_fops, rdev);
+	if (d && parent == devdir)
+		devnote_add(name, INODE_BLOCKDEV, rdev);
+	return d;
+}
+
+/* ---- /dev as a directory: mknod and unlink ------------------------------ */
+
+static unsigned dev_files(void)
+{
+	unsigned n = 0;
+	for (struct dentry *c = devdir->d_child; c; c = c->d_sibling) n++;
+	return n;
+}
+
+/* mknod makes the file whatever the numbers are, as Unix does: a wrong
+ * number shows at the open (stream_open, blkdev_open). */
+static int dev_mknod(struct inode *dir, const char *name, unsigned mode,
+		     uint32_t rdev)
+{
+	(void)dir;
+	size_t len = kstrlen(name);
+	if (len > DEV_NAME_MAX || !kstrcmp(name, ".") || !kstrcmp(name, ".."))
+		return -1;
+	if (find_child(devdir, name, len))
+		return -1;			/* the name is taken */
+	if (dev_files() >= DEV_FILES_MAX) {
+		kprintf("sys_mknod: /dev is full (%u names)\n",
+			(unsigned)DEV_FILES_MAX);
+		return -1;
+	}
+	if ((mode & S_IFMT) == S_IFCHR)
+		return new_devfile(devdir, name, INODE_CHRDEV, &stream_fops,
+				   rdev) ? 0 : -1;
+	if ((mode & S_IFMT) == S_IFBLK)
+		return new_devfile(devdir, name, INODE_BLOCKDEV, &blkdev_fops,
+				   rdev) ? 0 : -1;
+	return -1;				/* no other kind of file */
+}
+
+/* Only the name goes.  Who has the device open keeps it: the open file
+ * holds the inode (vfs_iput in vfs_remove_child). */
+static int dev_unlink(struct inode *dir, const char *name)
+{
+	(void)dir;
+	struct dentry *d = find_child(devdir, name, kstrlen(name));
+	if (!d || !d->d_inode)
+		return -1;
+	enum inode_type t = d->d_inode->i_type;
+	return (t == INODE_CHRDEV || t == INODE_BLOCKDEV) ? 0 : -1;
+}
+
+static struct file_ops devdir_fops = {
+	.mknod  = dev_mknod,
+	.unlink = dev_unlink,
+};
+
+/* ---- The text of /etc/strsetup.conf --------------------------------------- */
+
+struct text {
+	char  *out;
+	size_t cap, len;
+};
+
+static void text_str(struct text *t, const char *s)
+{
+	while (*s && t->len < t->cap)
+		t->out[t->len++] = *s++;
+}
+
+/* s, and spaces up to the column. */
+static void text_col(struct text *t, const char *s, size_t width)
+{
+	size_t start = t->len;
+	text_str(t, s);
+	do text_str(t, " "); while (t->len - start < width && t->len < t->cap);
+}
+
+static void text_dec(struct text *t, unsigned v)
+{
+	char tmp[12];
+	int  i = 0;
+	if (v == 0) tmp[i++] = '0';
+	while (v) { tmp[i++] = (char)('0' + v % 10); v /= 10; }
+	while (i && t->len < t->cap) t->out[t->len++] = tmp[--i];
+}
+
+/* One line for each device file that the kernel made in /dev: the driver,
+ * the file, c or b, and the device's number or the word clone.  A program
+ * finds the driver's number by its name in /proc/streams.  Returns the
+ * length of the text. */
+size_t vfs_devtab_text(char *out, size_t cap)
+{
+	struct text t = { .out = out, .cap = cap };
+	text_str(&t,
+	    "# The device files that the kernel makes in /dev when it starts.\n"
+	    "# strsetup -i makes those that are missing.  The kernel writes\n"
+	    "# this list at every open, so it cannot be edited.\n"
+	    "#\n"
+	    "# driver   file              kind  device\n");
+	for (unsigned i = 0; i < ndevnotes; i++) {
+		const struct devnote *n = &devnotes[i];
+		unsigned major = MAJOR(n->rdev), minor = MINOR(n->rdev);
+		int clone = n->type == INODE_CHRDEV && major == CDEV_MAJ_CLONE;
+		const char *driver = "?";
+		if (n->type == INODE_BLOCKDEV) {
+			struct bdev_entry *e = bdev_lookup(major);
+			if (e) driver = e->name;
+		} else {
+			struct cdev_entry *e = cdev_lookup(clone ? minor : major);
+			if (e) driver = e->name;
+		}
+		text_col(&t, driver, 11);
+		text_str(&t, "/dev/");
+		text_col(&t, n->name, 13);
+		text_col(&t, n->type == INODE_BLOCKDEV ? "b" : "c", 6);
+		if (clone) text_str(&t, "clone");
+		else       text_dec(&t, minor);
+		text_str(&t, "\n");
+	}
+	return t.len;
 }
 
 struct dentry *vfs_mknod_regfile(struct dentry *parent, const char *name,
@@ -706,6 +907,25 @@ int sys_mkdir_impl(const char *path)
 	return parent->i_fops->mkdir(parent, base);
 }
 
+/* System V Release 4's mknod(path, mode, dev).  The directory decides: only
+ * /dev has the operation (ADR-0018). */
+int sys_mknod_impl(const char *path, unsigned mode, uint32_t dev)
+{
+	char dirbuf[128], pathbuf[128];
+	const char *base;
+	if (resolve_parent(path, dirbuf, sizeof(dirbuf), &base,
+			   pathbuf, sizeof(pathbuf)) < 0)
+		return -1;
+	if (!*base) return -1;
+	struct dentry *d = vfs_lookup(dirbuf);
+	if (!d || !d->d_inode) return -1;
+	struct inode *parent = d->d_inode;
+	if (parent->i_type != INODE_DIR || !parent->i_fops ||
+	    !parent->i_fops->mknod)
+		return -1;		/* device files are made in /dev */
+	return parent->i_fops->mknod(parent, base, mode, dev);
+}
+
 int sys_unlink_impl(const char *path)
 {
 	char dirbuf[128], pathbuf[128];
@@ -768,11 +988,12 @@ int vfs_remove_child(struct dentry *parent, const char *name)
 			 * alive until they close, matching the SVR4
 			 * "removed-but-open" lifetime rule. */
 			vfs_iput(cur->d_inode);
-			/* d_name was kmalloc'd via kfs_dup_name when the
-			 * dirent was added (literal-name dentries like
-			 * the root or /dev are never passed to
+			/* d_name was kmalloc'd: via kfs_dup_name when the
+			 * dirent was added, and in new_devfile for a
+			 * device file.  Dentries with a literal name, like
+			 * the root or /dev itself, are never passed to
 			 * vfs_remove_child, so this is always slab
-			 * memory). */
+			 * memory. */
 			kfree((void *)(uintptr_t)cur->d_name);
 			kfree(cur);
 			return 0;

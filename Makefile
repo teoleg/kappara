@@ -761,7 +761,7 @@ smoke-emu: $(EMU) $(KERNEL) check-vt check-status check-memtest smoke-net
 	 wait $$W || exit 1; \
 	 wait $$ISA || { echo "smoke-emu: differs from QEMU"; cat $$D/instructions; head -3 /proc/cpuinfo | tail -1; $(QEMU) --version | head -1; exit 1; }; \
 	 grep instructions: $$D/instructions; \
-	 for f in one four; do grep -q '^test: 22 passed, 0 failed' $$D/$$f \
+	 for f in one four; do grep -q '^test: 23 passed, 0 failed' $$D/$$f \
 	     || { echo "smoke-emu: test all with $$f CPU"; tail -40 $$D/$$f; exit 1; }; done; \
 	 $(BARE) < $$D/one | tr -s '\r\n ' ' ' | grep -q 'preemptive, with 64 priorities' \
 	     || { echo "smoke-emu: tellme"; tail $$D/one; exit 1; }; \
@@ -926,8 +926,8 @@ test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet sm
 	 wait; \
 	 for cpu in default max; do \
 	     grep -aE '^test:' $$TMPDIR/$$cpu | tail -1; \
-	     grep -aq 'test: 22 passed, 0 failed' $$TMPDIR/$$cpu \
-	         || { echo "test: cmd/test all did not pass 22/22 ($$cpu)"; \
+	     grep -aq 'test: 23 passed, 0 failed' $$TMPDIR/$$cpu \
+	         || { echo "test: cmd/test all did not pass 23/23 ($$cpu)"; \
 	              tail -20 $$TMPDIR/$$cpu; exit 1; }; \
 	 done; \
 	 echo "==> ALL TESTS PASS"
@@ -1150,8 +1150,9 @@ CMD_BUILD  := build/cmd
 CMD_NAMES  := ps ping ifconfig netstat test tcpconnect ftpd \
               ls ll cat cp mv rm head tail wc grep echo uptime \
               nm ldd objdump host mount more dhcpagent mkfs
-# tellme, modeld and load go to /bin instead: the /usr/bin directory block is full.
-CMD_ELFS   := $(addprefix $(CMD_BUILD)/, $(addsuffix .elf, $(CMD_NAMES) tellme modeld load))
+# tellme, modeld, load, mknod and strsetup go to /bin instead: the /usr/bin directory block is full.
+CMD_ELFS   := $(addprefix $(CMD_BUILD)/, $(addsuffix .elf, $(CMD_NAMES) tellme modeld load \
+                                                          mknod strsetup))
 
 CMD_CFLAGS := -Wall -Wextra -Werror -std=gnu11 -mno-outline-atomics \
               -ffreestanding -nostdlib -nostartfiles \

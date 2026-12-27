@@ -165,7 +165,7 @@ static struct streamtab model_streamtab = {
 void model_init(void)
 {
 	if (!model_size) return;
-	if (cdev_register(CDEV_MAJ_MODEL, "model", &model_streamtab) < 0) return;
+	if (cdev_register(CDEV_MAJ_MODEL, "model", &model_streamtab, CDEV_CLONE) < 0) return;
 	cdev_set_mmap(CDEV_MAJ_MODEL, model_mmap);
 	vfs_mknod_chrdev(vfs_lookup("/dev"), "model", MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_MODEL));
 }

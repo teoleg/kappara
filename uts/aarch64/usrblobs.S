@@ -282,6 +282,23 @@ load_blob_start:
 	.incbin "build/cmd/load.elf"
 load_blob_end:
 
+/* /bin/mknod and /bin/strsetup: device files (ADR-0018). */
+	.section ".rodata.mknod_blob","a",%progbits
+	.balign 16
+	.global mknod_blob_start
+	.global mknod_blob_end
+mknod_blob_start:
+	.incbin "build/cmd/mknod.elf"
+mknod_blob_end:
+
+	.section ".rodata.strsetup_blob","a",%progbits
+	.balign 16
+	.global strsetup_blob_start
+	.global strsetup_blob_end
+strsetup_blob_start:
+	.incbin "build/cmd/strsetup.elf"
+strsetup_blob_end:
+
 	.section ".rodata.minilm","a",%progbits
 	.balign 16
 	.global minilm_start

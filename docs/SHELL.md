@@ -55,7 +55,7 @@ in one shell at a time.
 | `append <path> <text>`     | Append `<text>` + newline to an existing file.                        |
 | `touch <path>`             | Create an empty file in `/home`.                           |
 | `mkdir <path>`             | Create a directory in `/home`.                             |
-| `rm <path> [...]`          | Remove regular files (kfs blocks reclaimed via the bitmap).  Standalone `/usr/bin/rm`. |
+| `rm <path> [...]`          | Remove regular files (kfs blocks reclaimed via the bitmap), and device files in `/dev`.  Standalone `/usr/bin/rm`. |
 | `rmdir <path>`             | Remove an empty directory.                                  |
 | `ked <path>`               | Tiny ed-like line editor.  See [KED.md](KED.md).             |
 | `vi <path>`                | Modal full-screen editor (vi-lite).  See [VI.md](VI.md).     |
@@ -101,7 +101,7 @@ unrecognised command.  Source lives in `cmd/`.
 | `cat <path> [...]`      | Concatenate files to stdout.                            |
 | `cp <src> <dst>`        | Copy a regular file.                                    |
 | `mv <src> <dst>`        | Move/rename (copy + unlink under the hood).             |
-| `rm <path> [...]`       | Unlink regular files.                                   |
+| `rm <path> [...]`       | Unlink regular files, and device files in `/dev`: only the name goes, and a program that has the device open keeps it. |
 | `head [-n N] <file>`    | Print the first N lines (default 10) of each file.      |
 | `tail [-n N] <file>`    | Print the last N lines (default 10) of each file.       |
 | `wc <file> [...]`       | Print line / word / byte counts for each file plus a totals row. |
@@ -111,6 +111,8 @@ unrecognised command.  Source lives in `cmd/`.
 | `more <file> [...]`     | Show files a screen at a time.  With `nc` press Enter after the key.                          |
 | `mount`                 | Show what is mounted (`/proc/mounts`).                  |
 | `mkfs <device>`         | Erase a disk, after asking, so that the next start formats it for `/home`.  Refuses a disk that is in use. |
+| `mknod <name> c\|b <major> <minor>` | Make a device file in `/dev`: `c` for a character device or `b` for a disk, then the driver's number and the device's (`ll /dev` shows both).  The file is made whatever the numbers are; a wrong number shows at the open, which fails.  As in Research Unix.  In `/bin`. |
+| `strsetup -c \| -i \| -d` | `-c` shows the drivers, modules and disk drivers that the kernel has, with their numbers.  `-i` makes the device files of `/etc/strsetup.conf` that are missing in `/dev`.  `-d` removes the device files in `/dev` whose driver is not there.  After Digital UNIX.  In `/bin`. |
 | `nm <elf>`              | Dump dynamic symbols of an ELF, one per line: `value type name`.  T=text, D=data, U=undefined.  Covers `.dynsym` (stripped libraries hide `.symtab`).  Reads the first 64 KB of the file, and says so when the symbols lie beyond. |
 | `ldd <elf>`             | List `DT_NEEDED` entries of an ELF -- typically just `libc.so`. |
 | `objdump [-h\|-p\|-x] <elf>` | Dump ELF header, program headers, and/or section headers (subset of GNU objdump). |
@@ -226,6 +228,22 @@ kappara:/# ping 10.0.2.2 1
 PING 10.0.2.2
 PONG from 10.0.2.2: seq=1 rtt=0ms
 1 transmitted, 1 received
+```
+
+Device files (`man mknod`, `man strsetup`): a second name for `/dev/tcp`, a file of the
+kernel removed and made again, and a file whose driver is not there.
+
+```
+kappara:/# mknod /dev/t c 30 19
+kappara:/# rm /dev/udp
+kappara:/# strsetup -i
+made /dev/udp (c 30, 18)
+kappara:/# mknod /dev/x c 77 1
+kappara:/# open /dev/x
+stream_open: no driver at major 77
+open: failed
+kappara:/# strsetup -d
+removed /dev/x (c 77, 1): the kernel has no driver 77
 ```
 
 ## `kc` — Norton Commander-style file manager

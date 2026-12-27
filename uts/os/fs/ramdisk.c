@@ -75,8 +75,15 @@ static void ramdisk_strategy(unsigned minor, struct buf *bp)
 	biodone(bp);
 }
 
+/* d_open: the two disks are 0 and 1. */
+static int ramdisk_open(unsigned minor)
+{
+	return minor <= RAMDISK_MINOR_HOME ? 0 : -1;
+}
+
 static struct bdev_entry ramdisk_entry = {
 	.name       = "ramdisk",
+	.d_open     = ramdisk_open,
 	.d_strategy = ramdisk_strategy,
 	.block_size = BLK_SIZE,
 };

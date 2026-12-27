@@ -1,8 +1,8 @@
 syscalls - how a program asks the kernel
 
 A system call is how a program asks the kernel for something, such as reading a file.
-kappara has 46 of its own, numbered 0 to 45: open, read, write, fork, execve, mmap, kill
-and others.
+kappara has 47 of its own, numbered 0 to 46: open, read, write, fork, execve, mmap, kill,
+mknod and others.
 
 How it works
 

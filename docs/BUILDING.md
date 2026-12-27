@@ -69,7 +69,7 @@ A shallow clone cannot count commits and gives `0.0`; run
 | Target          | Behavior                                                      |
 |-----------------|---------------------------------------------------------------|
 | `make run`      | Boots `build/kernel.img` in QEMU `virt`, networking forwarded (FTP 2121, telnet 2323, FTP-PASV 30000-30007).  4 CPUs; `SMP=1` gives it one, for the tests too |
-| `make test`     | Full health check: smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-telnet + smoke-loss + smoke-tellme + smoke-disk + smoke-files + smoke-load + smoke-model + smoke-emu + `cmd/test all 22/22` |
+| `make test`     | Full health check: smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-telnet + smoke-loss + smoke-tellme + smoke-disk + smoke-files + smoke-load + smoke-model + smoke-emu + `cmd/test all 23/23` |
 | `make smoke-ftp` | One smoke test alone; also `smoke-sdk`, `smoke-linux`, `smoke-linux-mmap`, `smoke-tcp`, `smoke-telnet`, `smoke-loss`, `smoke-tellme`, `smoke-disk`, `smoke-files`, `smoke-load`, `smoke-model`, `smoke-emu` |
 | `make smoke-load` | `load` (`man load`) on a fresh disk: every scenario with 5 rounds has to pass, and a scenario that cannot work has to say WRONG.  Not `load all`, which runs into the 256 thread numbers of today's kernel |
 | `make check-kfs` | The filesystem alone, on the PC: random changes, a disk that stops after every write, conversion of old disks, damaged disks.  Part of `smoke-disk` |

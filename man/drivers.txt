@@ -2,7 +2,8 @@ drivers - drivers and STREAMS modules
 
 $drivers stream drivers and modules are known by name, and cat /proc/streams lists them.
 After them it lists all drivers by their number, among them clone, the language model and
-those behind the files in /proc, and then the disk drivers.
+those behind the files in /proc, and then the disk drivers. strsetup -c shows all of them
+as one table.
 
 There are drivers for the serial line, the timer, the interrupt controller (GIC), the
 virtual network card, the virtual disk, the language model of the phone app, and the
@@ -18,6 +19,13 @@ shows 30, 19 for /dev/tcp, and cat /proc/streams says that 19 is tcp. When a pro
 opens it, the kernel looks up the driver in the table and builds a stream with the
 driver at its lower end. For disks there is a second table (bdevsw), and the buffer
 cache asks the driver for blocks.
+
+A file in /dev can have any two numbers, because mknod makes it without a look at them.
+The kernel looks at them when the file is opened. The open fails when no driver has the
+first number, when the driver does not have the device of the second number, and when the
+file asks the driver clone for a driver that is made for one device only. A driver says
+which kind it is when it registers: tcp gives every open a device of its own, the console
+and the terminals do not.
 
 All drivers are part of the kernel. None can be loaded while the system runs, but
 STREAMS modules can be put on an open device with push.

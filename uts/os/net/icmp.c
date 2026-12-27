@@ -351,7 +351,7 @@ void icmp_module_init(void)
 	 * the autopush block in stream_open then I_PUSHes "icmp" on
 	 * top.  Same shape ldterm uses for tty. */
 	extern struct streamtab ip_streamtab;
-	cdev_register(CDEV_MAJ_ICMP, "icmp", &ip_streamtab);
+	cdev_register(CDEV_MAJ_ICMP, "icmp", &ip_streamtab, CDEV_CLONE);
 }
 
 /* ---- In-kernel selftest ------------------------------------------- */

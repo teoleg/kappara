@@ -175,6 +175,13 @@ static long sys_exit(long a0, long a1, long a2, long a3, long a4, long a5)
 	return 0;	/* unreachable */
 }
 
+static long sys_mknod(long a0, long a1, long a2, long a3, long a4, long a5)
+{
+	(void)a3; (void)a4; (void)a5;
+	return (long)sys_mknod_impl((const char *)(uintptr_t)a0, (unsigned)a1,
+				    (uint32_t)a2);
+}
+
 static long sys_unlink(long a0, long a1, long a2, long a3, long a4, long a5)
 {
 	(void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
@@ -674,6 +681,7 @@ static const syscall_fn syscall_table[SYS_MAX] = {
 	[SYS_dup2]        = sys_dup2,
 	[SYS_mmap]        = sys_mmap,
 	[SYS_munmap]      = sys_munmap,
+	[SYS_mknod]       = sys_mknod,
 };
 
 /* INDIE.md Path B: Linux syscall translation.

@@ -23,6 +23,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stropts.h>
+#include <sys/mkdev.h>
+#include <sys/stat.h>
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
@@ -520,33 +522,37 @@ static int tcp_await_prim(int fd, uint8_t want)
 	return (cin.len >= 1 && buf[0] == want) ? 0 : -1;
 }
 
-static int test_tcp(void)
+/* One connection of kappara to itself, with data both ways and a graceful
+ * close.  The listener is opened through `lpath`, the two ends through
+ * `path`; `tag` names the test in what is printed. */
+static int tcp_roundtrip(const char *tag, const char *lpath, const char *path,
+			 uint16_t port)
 {
-	int L = open("/dev/tcp", 2);
-	int C = open("/dev/tcp", 2);
-	int R = open("/dev/tcp", 2);
-	if (L < 0 || C < 0 || R < 0) { puts("tcp: FAIL open"); goto fail_close; }
+	int L = open(lpath, 2);
+	int C = open(path, 2);
+	int R = open(path, 2);
+	if (L < 0 || C < 0 || R < 0) { printf("%s: FAIL open\n", tag); goto fail_close; }
 
 	uint16_t lport = 0;
-	if (tcp_bind_(L, 23456, &lport) < 0
+	if (tcp_bind_(L, port, &lport) < 0
 	    || tcp_bind_(C, 0, NULL) < 0) {
-		puts("tcp: FAIL bind"); goto fail_close;
+		printf("%s: FAIL bind\n", tag); goto fail_close;
 	}
 
 	struct t_tcp_listen_req lreq = { .prim = T_TCP_LISTEN_REQ };
 	if (tcp_put_prim(L, &lreq, sizeof(lreq)) < 0) {
-		puts("tcp: FAIL listen"); goto fail_close;
+		printf("%s: FAIL listen\n", tag); goto fail_close;
 	}
 
 	struct t_tcp_conn_req creq = {
 		.prim = T_TCP_CONN_REQ, .dst_ip = 0x7f000001u, .dst_port = lport,
 	};
 	if (tcp_put_prim(C, &creq, sizeof(creq)) < 0) {
-		puts("tcp: FAIL connect"); goto fail_close;
+		printf("%s: FAIL connect\n", tag); goto fail_close;
 	}
 
 	if (tcp_await_prim(L, T_TCP_CONN_IND) < 0) {
-		puts("tcp: FAIL CONN_IND"); goto fail_close;
+		printf("%s: FAIL CONN_IND\n", tag); goto fail_close;
 	}
 
 	/* Accept onto R (the responding endpoint).  L stays in LISTEN. */
@@ -554,11 +560,11 @@ static int test_tcp(void)
 		.prim = T_TCP_CONN_RES, .responding_fd = R,
 	};
 	if (tcp_put_prim(L, &cres, sizeof(cres)) < 0) {
-		puts("tcp: FAIL accept"); goto fail_close;
+		printf("%s: FAIL accept\n", tag); goto fail_close;
 	}
 	if (tcp_await_prim(C, T_TCP_CONN_CON) < 0
 	    || tcp_await_prim(R, T_TCP_CONN_CON) < 0) {
-		puts("tcp: FAIL CONN_CON"); goto fail_close;
+		printf("%s: FAIL CONN_CON\n", tag); goto fail_close;
 	}
 
 	/* Data round-trip both ways. */
@@ -569,7 +575,7 @@ static int test_tcp(void)
 	struct strbuf c2rdat = { .maxlen = 0, .len = sizeof(c2r) - 1,
 	                         .buf = (void *)c2r };
 	if (putmsg(C, &dctl, &c2rdat, 0) < 0) {
-		puts("tcp: FAIL C->R send"); goto fail_close;
+		printf("%s: FAIL C->R send\n", tag); goto fail_close;
 	}
 	{
 		uint8_t ctlbuf[16]; char db[32];
@@ -580,13 +586,13 @@ static int test_tcp(void)
 		    || ctlbuf[0] != T_TCP_DATA_IND
 		    || rdin.len != (int)(sizeof(c2r) - 1)
 		    || memcmp(db, c2r, sizeof(c2r) - 1) != 0) {
-			puts("tcp: FAIL C->R recv"); goto fail_close;
+			printf("%s: FAIL C->R recv\n", tag); goto fail_close;
 		}
 	}
 	struct strbuf r2cdat = { .maxlen = 0, .len = sizeof(r2c) - 1,
 	                         .buf = (void *)r2c };
 	if (putmsg(R, &dctl, &r2cdat, 0) < 0) {
-		puts("tcp: FAIL R->C send"); goto fail_close;
+		printf("%s: FAIL R->C send\n", tag); goto fail_close;
 	}
 	{
 		uint8_t ctlbuf[16]; char db[32];
@@ -597,7 +603,7 @@ static int test_tcp(void)
 		    || ctlbuf[0] != T_TCP_DATA_IND
 		    || rdin.len != (int)(sizeof(r2c) - 1)
 		    || memcmp(db, r2c, sizeof(r2c) - 1) != 0) {
-			puts("tcp: FAIL R->C recv"); goto fail_close;
+			printf("%s: FAIL R->C recv\n", tag); goto fail_close;
 		}
 	}
 
@@ -607,11 +613,10 @@ static int test_tcp(void)
 	 || tcp_await_prim(R, T_TCP_ORDREL_IND) < 0
 	 || tcp_put_prim(R, &oreq, sizeof(oreq)) < 0
 	 || tcp_await_prim(C, T_TCP_ORDREL_IND) < 0) {
-		puts("tcp: FAIL ORDREL"); goto fail_close;
+		printf("%s: FAIL ORDREL\n", tag); goto fail_close;
 	}
 
 	close(L); close(C); close(R);
-	puts("tcp: PASS");
 	return 0;
 
 fail_close:
@@ -619,6 +624,14 @@ fail_close:
 	if (C >= 0) close(C);
 	if (R >= 0) close(R);
 	return 1;
+}
+
+static int test_tcp(void)
+{
+	if (tcp_roundtrip("tcp", "/dev/tcp", "/dev/tcp", 23456))
+		return 1;
+	puts("tcp: PASS");
+	return 0;
 }
 
 /* ---- tcp multi-accept: two concurrent clients onto one listener ---- */
@@ -971,6 +984,7 @@ static int badptr_calls(const char *what, long bad, int p[2], int file)
 		{ "mkdir",      SYS_mkdir,       { bad } },
 		{ "unlink",     SYS_unlink,      { bad } },
 		{ "rmdir",      SYS_rmdir,       { bad } },
+		{ "mknod",      46 /* mknod */,  { bad, S_IFCHR, 0 } },
 		{ "chdir",      SYS_chdir,       { bad } },
 		{ "getcwd",     SYS_getcwd,      { bad, 64 } },
 		{ "ls",         SYS_ls,          { bad, (long)room, sizeof(room) } },
@@ -1782,6 +1796,169 @@ static int test_model(void)
 	return 0;
 }
 
+/* ---- mknod (device files with any numbers; ADR-0018) --------------- */
+
+/* What the test does with a file that opened. */
+enum { JUST_CLOSE, WRITE, WRITE_AND_WAIT, READ_BLOCK };
+
+/* The 24 files of the trial that ADR-0018 tells of.  The last two hurt the
+ * kernel then: after a write to terminal 9 and its close the kernel stopped
+ * with a fault, and after the open of a clone file of the terminal driver the
+ * console took no more commands.  Both have to be refused now, and after each
+ * of the 24 the test has to go on. */
+static const struct devtry {
+	const char *name;
+	char        kind;		/* c or b */
+	unsigned    driver, device;
+	int         opens;		/* 1: the open has to work.  0: it has to fail. */
+	int         then;
+} devtries[] = {
+	{ "null5",   'c',  2,  5, 1, WRITE },		/* null does not look at the number */
+	{ "nullc",   'c', 30,  2, 0, 0 },		/* null takes no clone opens */
+	{ "cons1",   'c',  3,  1, 1, WRITE },
+	{ "consc",   'c', 30,  3, 0, 0 },		/* nor does the console */
+	{ "klog0",   'c',  4,  0, 1, WRITE },
+	{ "loop0",   'c',  1,  0, 1, WRITE },
+	{ "ksyms0",  'c', 27,  0, 1, WRITE },
+	{ "ps0",     'c',  8,  0, 1, WRITE },
+	/* Device 0 of tcp can be the connection of another program, which
+	 * this open then shares, as on Unix.  So nothing is written to it. */
+	{ "tcp0",    'c', 19,  0, 1, JUST_CLOSE },
+	{ "clone0",  'c', 30,  0, 0, 0 },		/* no driver 0 */
+	{ "clone39", 'c', 30, 39, 0, 0 },		/* no driver 39 */
+	{ "clone99", 'c', 30, 99, 0, 0 },		/* no driver 99 */
+	{ "clonec",  'c', 30, 30, 0, 0 },		/* a clone file of clone */
+	{ "fbconc",  'c', 30,  7, 0, 0 },		/* no clone opens, or no such driver */
+	{ "dl9",     'c', 29,  9, 0, 0 },		/* no interface 9, or no network card */
+	{ "dlc",     'c', 30, 29, 0, 0 },		/* an interface is named by its file */
+	{ "ram0",    'b',  1,  0, 1, READ_BLOCK },
+	{ "ram9",    'b',  1,  9, 0, 0 },		/* the driver has one disk */
+	{ "rd9",     'b',  3,  9, 0, 0 },		/* and this one has two */
+	/* delay and upper are modules that have a driver's number too.  delay
+	 * keeps a message for its service routine.  The kernel runs that at
+	 * the next yield or tick, so the test yields before it closes: a queue
+	 * that is closed while it waits for its service routine stays on the
+	 * kernel's list, an older fault that ADR-0018 does not cover. */
+	{ "delay",   'c',  6,  0, 1, WRITE_AND_WAIT },
+	{ "upper",   'c',  5,  0, 1, WRITE },
+	{ "upperc",  'c', 30,  5, 0, 0 },
+	{ "tty9",    'c', 14,  9, 0, 0 },		/* there are the terminals 0 to 7 */
+	{ "ttyc",    'c', 30, 14, 0, 0 },		/* a terminal is named by its file */
+};
+
+/* How many names a directory has, or -1. */
+static int names_in(const char *dir)
+{
+	static char names[8192];
+	long n = ls(dir, names, sizeof(names) - 1);
+	int count = 0;
+	if (n < 0) return -1;
+	for (long i = 0; i < n; i++)
+		if (names[i] == '\n') count++;
+	return count;
+}
+
+static int test_mknod(void)
+{
+	char path[64], block[512];
+	int wrong = 0, opened = 0, refused = 0;
+	int before = names_in("/dev");
+
+	for (unsigned i = 0; i < sizeof(devtries) / sizeof(devtries[0]); i++) {
+		const struct devtry *t = &devtries[i];
+		snprintf(path, sizeof(path), "/dev/t-%s", t->name);
+		if (mknod(path, t->kind == 'c' ? S_IFCHR : S_IFBLK,
+			  makedev(t->driver, t->device)) < 0) {
+			printf("mknod: FAIL cannot make %s\n", path); wrong = 1;
+			continue;
+		}
+		int fd = open(path, 2);
+		if ((fd >= 0) != t->opens) {
+			printf("mknod: FAIL %s (%c %u, %u) %s\n", path, t->kind, t->driver,
+			       t->device, t->opens ? "does not open" : "opens");
+			wrong = 1;
+		}
+		if (fd >= 0) {
+			opened++;
+			if (t->then == WRITE || t->then == WRITE_AND_WAIT)
+				(void)write(fd, " \n", 2);
+			if (t->then == WRITE_AND_WAIT)
+				sys_yield();
+			if (t->then == READ_BLOCK && read(fd, block, sizeof(block)) != sizeof(block)) {
+				printf("mknod: FAIL %s gives no block\n", path); wrong = 1;
+			}
+			close(fd);
+		} else {
+			refused++;
+		}
+		if (unlink(path) < 0) {
+			printf("mknod: FAIL cannot remove %s\n", path); wrong = 1;
+		}
+	}
+
+	/* What mknod itself refuses. */
+	if (mknod("/home/t-null", S_IFCHR, makedev(2, 0)) == 0) {
+		puts("mknod: FAIL a device file outside /dev"); wrong = 1;
+		unlink("/home/t-null");
+	}
+	if (mknod("/dev/null", S_IFCHR, makedev(2, 0)) == 0) {
+		puts("mknod: FAIL a name that is taken"); wrong = 1;
+	}
+	if (mknod("/dev/t-kind", 0, makedev(2, 0)) == 0) {
+		puts("mknod: FAIL a file of no kind"); wrong = 1;
+		unlink("/dev/t-kind");
+	}
+	if (mknod("/dev/t-a-name-that-has-28-letters", S_IFCHR, makedev(2, 0)) == 0) {
+		puts("mknod: FAIL a name of 28 letters"); wrong = 1;
+		unlink("/dev/t-a-name-that-has-28-letters");
+	}
+	if (unlink("/dev/t-nothing") == 0) {
+		puts("mknod: FAIL removed a name that is not there"); wrong = 1;
+	}
+
+	/* A second name for /dev/tcp opens what /dev/tcp opens: a connection
+	 * between the two carries data both ways. */
+	if (mknod("/dev/t-tcp", S_IFCHR, makedev(30, 19)) < 0
+	    || tcp_roundtrip("mknod", "/dev/tcp", "/dev/t-tcp", 23457)) {
+		puts("mknod: FAIL a second name for /dev/tcp"); wrong = 1;
+	}
+	unlink("/dev/t-tcp");
+
+	/* A device that is open stays open when its name goes. */
+	int loop = mknod("/dev/t-loop", S_IFCHR, makedev(30, 1)) < 0 ? -1 : open("/dev/t-loop", 2);
+	if (loop < 0 || unlink("/dev/t-loop") < 0) {
+		puts("mknod: FAIL a second name for /dev/loop"); wrong = 1;
+	} else {
+		char back[2] = "";
+		ioctl(loop, I_SRDTMO, 1000);
+		if (write(loop, "ok", 2) != 2 || read(loop, back, 2) != 2 || memcmp(back, "ok", 2)) {
+			puts("mknod: FAIL the device went with its name"); wrong = 1;
+		}
+	}
+	if (loop >= 0) close(loop);
+
+	/* A file of the kernel's own can go, and strsetup -i brings it back. */
+	const char *const argv[] = { "strsetup", "-i", NULL };
+	int udp = -1, made = -1;
+	if (unlink("/dev/udp") < 0 || (udp = open("/dev/udp", 2)) >= 0) {
+		puts("mknod: FAIL /dev/udp is not removed"); wrong = 1;
+	}
+	if (udp >= 0) close(udp);
+	if ((made = execve("/bin/strsetup", argv)) < 0 || wait(made) != 0
+	    || (udp = open("/dev/udp", 2)) < 0 || udp_bind(udp, 23002) < 0) {
+		puts("mknod: FAIL strsetup -i does not bring /dev/udp back"); wrong = 1;
+	}
+	if (udp >= 0) close(udp);
+
+	if (names_in("/dev") != before) {
+		printf("mknod: FAIL /dev had %d names and has %d\n", before, names_in("/dev"));
+		wrong = 1;
+	}
+	if (wrong) return 1;
+	printf("mknod: PASS (%d of %d files opened, %d refused)\n", opened, opened + refused, refused);
+	return 0;
+}
+
 static const struct test_entry tests[] = {
 	{ "fork",     test_fork },
 	{ "wait",     test_wait },
@@ -1805,6 +1982,7 @@ static const struct test_entry tests[] = {
 	{ "cpus",     test_cpus },
 	{ "sigcpu",   test_sigcpu },
 	{ "model",    test_model },
+	{ "mknod",    test_mknod },
 };
 
 #define N_TESTS (sizeof(tests) / sizeof(tests[0]))

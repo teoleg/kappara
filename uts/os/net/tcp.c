@@ -2217,7 +2217,7 @@ static void tcp_retransmit_main(void *arg)
 void tcp_module_init(void)
 {
 	streams_register("tcp", &tcp_streamtab);
-	cdev_register(CDEV_MAJ_TCP, "tcp", &ip_streamtab);
+	cdev_register(CDEV_MAJ_TCP, "tcp", &ip_streamtab, CDEV_CLONE);
 }
 
 /* /proc/tcp walker.  cb returns the per-connection row info to the

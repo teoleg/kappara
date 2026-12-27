@@ -90,14 +90,22 @@ typedef uint32_t dev_t;
 
 #define CDEV_MAX		40
 
+/* What a driver says about itself when it registers. */
 #define CDEV_OPEN_EXCL	0x1	/* every open builds a fresh stream even
 				 * on a non-clone node (dl: the node names
 				 * the device, DL_ATTACH-less divergence) */
+#define CDEV_CLONE	0x2	/* takes clone opens: a file (30, this driver)
+				 * gets a new device at every open.  Without
+				 * it such an open is refused (ADR-0018): the
+				 * terminal driver would hand the console's
+				 * terminal to the new stream.  SVR4 passes
+				 * CLONEOPEN to the driver's open routine, which
+				 * may refuse; here the driver says it once. */
 
 struct cdev_entry {
 	const char         *name;	/* for /dev mknod + diagnostics */
 	struct streamtab   *streamtab;	/* STREAMS driver entry points  */
-	unsigned            flags;	/* CDEV_OPEN_EXCL */
+	unsigned            flags;	/* CDEV_OPEN_EXCL, CDEV_CLONE */
 	uint64_t            minors;	/* clone-minor bitmap (64 per major) */
 	/* SVR4's d_mmap: the physical address of the 2 MB of the device that
 	 * start at `off`, or -1 past its end.  NULL: cannot be mapped.  SVR4
@@ -112,12 +120,11 @@ struct cdev_entry {
  * they live in the by-name registry for I_PUSH lookup -- but it
  * costs nothing to mknod them under /dev too, so we do. */
 int                cdev_register(unsigned major, const char *name,
-				  struct streamtab *st);
+				  struct streamtab *st, unsigned flags);
 
 /* Return the cdev_entry for `major`, or NULL.  Used by the VFS open
  * path to find the streamtab for a chrdev inode. */
 struct cdev_entry *cdev_lookup(unsigned major);
-void cdev_set_flags(unsigned major, unsigned flags);
 void cdev_set_mmap(unsigned major, int64_t (*d_mmap)(dev_t dev, uint64_t off));
 /* Clone-minor allocation: framework-side (SVR4 lets the driver pick
  * in its qopen; centralizing it here is the documented divergence

@@ -878,6 +878,9 @@ long sys_fork_impl(struct trap_frame *parent_tf)
 struct blob_priv {
 	const unsigned char *data;
 	size_t               size;
+	/* For a file whose text the kernel writes: called at each open and
+	 * when its size is asked, and sets data and size. */
+	void               (*fill)(struct blob_priv *bp);
 };
 
 struct blob_cursor {
@@ -890,6 +893,7 @@ static int blob_open(struct file *f)
 	struct blob_cursor *c = kmalloc(sizeof(*c));
 	if (!c) return -1;
 	c->bp  = f->f_inode->i_private;
+	if (c->bp->fill) c->bp->fill(c->bp);
 	c->pos = 0;
 	f->f_private = c;
 	return 0;
@@ -927,7 +931,20 @@ static long blob_seek(struct file *f, long off, int whence)
 
 static long blob_size(struct inode *ino)
 {
-	return (long)((struct blob_priv *)ino->i_private)->size;
+	struct blob_priv *bp = ino->i_private;
+	if (bp->fill) bp->fill(bp);
+	return (long)bp->size;
+}
+
+/* /etc/strsetup.conf: the device files that the kernel made in /dev
+ * (ADR-0018).  The text is the kernel's and is written again at every open,
+ * because a driver can make its file after /etc is there (eth0). */
+static char strsetup_text[4096];
+
+static void strsetup_fill(struct blob_priv *bp)
+{
+	bp->data = (const unsigned char *)strsetup_text;
+	bp->size = vfs_devtab_text(strsetup_text, sizeof(strsetup_text));
 }
 
 static struct file_ops blob_fops = {
@@ -1018,6 +1035,8 @@ extern char libdltest_blob_end[];
 extern char tellme_blob_start[],  tellme_blob_end[];
 extern char modeld_blob_start[],  modeld_blob_end[];
 extern char load_blob_start[],    load_blob_end[];
+extern char mknod_blob_start[],   mknod_blob_end[];
+extern char strsetup_blob_start[], strsetup_blob_end[];
 extern char minilm_start[],       minilm_end[];
 extern char manual_start[],       manual_end[];
 
@@ -1056,6 +1075,15 @@ void exec_space_init(void)
 	load_priv.size = (size_t)(load_blob_end - load_blob_start);
 	vfs_mknod_regfile(bin, "load", &blob_fops, &load_priv);
 
+	/* Making and removing device files (man mknod, man strsetup). */
+	static struct blob_priv mknod_priv, strsetup_priv;
+	mknod_priv.data = (const unsigned char *)mknod_blob_start;
+	mknod_priv.size = (size_t)(mknod_blob_end - mknod_blob_start);
+	vfs_mknod_regfile(bin, "mknod", &blob_fops, &mknod_priv);
+	strsetup_priv.data = (const unsigned char *)strsetup_blob_start;
+	strsetup_priv.size = (size_t)(strsetup_blob_end - strsetup_blob_start);
+	vfs_mknod_regfile(bin, "strsetup", &blob_fops, &strsetup_priv);
+
 	kprintf("exec: code=0x%lx stack_top=0x%lx, /bin/hello %lu bytes\n",
 		(unsigned long)EXEC_VA,
 		(unsigned long)EXEC_STACK_TOP,
@@ -1070,7 +1098,7 @@ void exec_space_init(void)
 			"kappara: an SVR4-flavoured hobby kernel for AArch64.\n"
 			"  /bin       in-kernel blob ELFs\n"
 			"  /usr/bin   user programs on the kfs ramdisk\n"
-			"  /etc       this directory (motd, readme)\n"
+			"  /etc       this directory (motd, readme, strsetup.conf)\n"
 			"  /proc      kernel state via STREAMS cdevs\n"
 			"  /dev       tty0..3, lo0, icmp, console, klog, null\n";
 		static const char motd_buf[] =
@@ -1083,9 +1111,11 @@ void exec_space_init(void)
 			.data = (const unsigned char *)motd_buf,
 			.size = sizeof(motd_buf) - 1,
 		};
+		static struct blob_priv conf_priv = { .fill = strsetup_fill };
 		struct dentry *etc = vfs_mkdir(vfs_root(), "etc");
 		vfs_mknod_regfile(etc, "readme", &blob_fops, &readme_priv);
 		vfs_mknod_regfile(etc, "motd",   &blob_fops, &motd_priv);
+		vfs_mknod_regfile(etc, "strsetup.conf", &blob_fops, &conf_priv);
 	}
 
 	/* /lib -- DYNAMIC.md stages 5/6: shared objects registered as

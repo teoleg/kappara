@@ -42,8 +42,15 @@ static void bram_strategy(unsigned minor, struct buf *bp)
 	biodone(bp);
 }
 
+/* d_open: there is one disk. */
+static int bram_open(unsigned minor)
+{
+	return minor == 0 ? 0 : -1;
+}
+
 static struct bdev_entry bram_entry = {
 	.name       = "ram",
+	.d_open     = bram_open,
 	.d_strategy = bram_strategy,
 	.block_size = BUF_BLOCK_SIZE,
 };

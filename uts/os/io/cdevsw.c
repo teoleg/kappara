@@ -16,7 +16,8 @@
 
 static struct cdev_entry cdevsw[CDEV_MAX];
 
-int cdev_register(unsigned major, const char *name, struct streamtab *st)
+int cdev_register(unsigned major, const char *name, struct streamtab *st,
+		  unsigned flags)
 {
 	if (major >= CDEV_MAX) {
 		kprintf("cdev_register: major %u out of range (max %u)\n",
@@ -30,6 +31,7 @@ int cdev_register(unsigned major, const char *name, struct streamtab *st)
 	}
 	cdevsw[major].name      = name;
 	cdevsw[major].streamtab = st;
+	cdevsw[major].flags     = flags;
 	return 0;
 }
 
@@ -38,12 +40,6 @@ struct cdev_entry *cdev_lookup(unsigned major)
 	if (major >= CDEV_MAX) return NULL;
 	if (!cdevsw[major].streamtab) return NULL;
 	return &cdevsw[major];
-}
-
-void cdev_set_flags(unsigned major, unsigned flags)
-{
-	if (major < CDEV_MAX)
-		cdevsw[major].flags = flags;
 }
 
 void cdev_set_mmap(unsigned major, int64_t (*d_mmap)(dev_t dev, uint64_t off))

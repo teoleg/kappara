@@ -116,10 +116,8 @@ static int tty_drv_qopen(queue_t *q)
 		return -1;
 	}
 	unsigned minor = sd->sd_minor;
-	if (minor >= NTTY) {
-		kprintf("tty: qopen with OOB minor %u\n", minor);
-		return -1;
-	}
+	if (minor >= NTTY)
+		return -1;	/* no such terminal: stream_open says so */
 	struct tty_minor *m = &tty_minors[minor];
 	m->sd = sd;
 	q->q_ptr           = m;
@@ -436,7 +434,7 @@ void tty_init(void)
 	tty_active_minor = 0;
 
 	streams_register("tty",  &tty_streamtab);
-	cdev_register(CDEV_MAJ_TTY, "tty", &tty_streamtab);
+	cdev_register(CDEV_MAJ_TTY, "tty", &tty_streamtab, 0);
 	/* /dev/tty0..tty<NTTY-1> node creation lives in
 	 * streams_head_init right after the /dev mkdir so we don't
 	 * have to redo the lookup ourselves. */

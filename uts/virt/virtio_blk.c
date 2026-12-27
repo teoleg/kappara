@@ -116,8 +116,15 @@ static void vioblk_strategy(unsigned minor, struct buf *bp)
 	biodone(bp);
 }
 
+/* d_open: there is one disk. */
+static int vioblk_open(unsigned minor)
+{
+	return minor == 0 ? 0 : -1;
+}
+
 static struct bdev_entry vioblk_entry = {
 	.name       = "vioblk",
+	.d_open     = vioblk_open,
 	.d_strategy = vioblk_strategy,
 	.block_size = BLK_SIZE,
 };

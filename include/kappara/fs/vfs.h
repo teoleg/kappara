@@ -84,6 +84,11 @@ struct file_ops {
 	int   (*mkdir) (struct inode *dir, const char *name);
 	int   (*unlink)(struct inode *dir, const char *name);
 	int   (*rmdir) (struct inode *dir, const char *name);
+	/* Make a device file named `name` under `dir`: mode says character
+	 * or block device (S_IFCHR, S_IFBLK), rdev holds its two numbers.
+	 * Only /dev has it (ADR-0018). */
+	int   (*mknod) (struct inode *dir, const char *name, unsigned mode,
+			uint32_t rdev);
 	/* Optional: return the file's current size in bytes for ls -l.
 	 * Operates on the inode (not an open file) so callers don't have
 	 * to open just to stat. */
@@ -162,6 +167,13 @@ struct dentry *vfs_mkdir(struct dentry *parent, const char *name);
 struct dentry *vfs_mknod_chrdev(struct dentry *parent, const char *name,
 				uint32_t rdev);
 
+/* Make /dev, the one directory where the system call mknod makes device
+ * files and unlink removes them (ADR-0018).  What vfs_mknod_chrdev and
+ * vfs_mknod_blkdev put there is noted, and vfs_devtab_text writes those
+ * notes as the text of /etc/strsetup.conf.  It returns the text's length. */
+struct dentry *vfs_mkdevdir(void);
+size_t         vfs_devtab_text(char *out, size_t cap);
+
 /* Drop a block-device node into the VFS tree.  `rdev` is the
  * bdevsw (major, minor) the inode resolves to; reads/writes flow
  * through bread/bwrite + bdevsw[major].d_strategy.  Errors out if
@@ -222,6 +234,7 @@ void          vfs_drain_fds(struct kthread *t);
 
 int   sys_open_impl(const char *path, int flags);
 int   sys_mkdir_impl(const char *path);
+int   sys_mknod_impl(const char *path, unsigned mode, uint32_t dev);
 int   sys_unlink_impl(const char *path);
 
 /* Resolve a path (absolute or relative) against the current

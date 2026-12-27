@@ -806,6 +806,7 @@ static long do_iunlink(struct stdata *upper, int muxid)
 
 struct stdata *stream_build_kernel(struct streamtab *drv_st,
                                     const char *name, unsigned minor);
+static void drain_q(queue_t *q);
 
 static struct stdata *stream_build(struct streamtab *drv_st, const char *name,
 				   unsigned minor)
@@ -875,9 +876,33 @@ static struct stdata *stream_build(struct streamtab *drv_st, const char *name,
 
 	/* SVR4 streams call the driver's qi_qopen on the read side at
 	 * open time.  klog uses this to prime the queue with the ring
-	 * buffer contents; most drivers leave it NULL. */
-	if (drv_st->st_rdinit && drv_st->st_rdinit->qi_qopen)
-		drv_st->st_rdinit->qi_qopen(drv_rq);
+	 * buffer contents; most drivers leave it NULL.
+	 *
+	 * A driver that answers below zero refuses the open, and then
+	 * there is no stream (ADR-0018).  The terminal driver refuses a
+	 * terminal that it does not have, dl an interface.  Before, the
+	 * open went on with q_ptr still pointing at `sd`, which the
+	 * driver then took for its own state: a write and a close on
+	 * /dev/tty9 stopped the kernel.  The driver's close routine is not
+	 * called, since its open did not happen. */
+	if (drv_st->st_rdinit && drv_st->st_rdinit->qi_qopen
+	    && drv_st->st_rdinit->qi_qopen(drv_rq) < 0) {
+		struct stdata **link = &all_open_streams;
+		while (*link && *link != sd) link = &(*link)->sd_all_next;
+		if (*link == sd) *link = sd->sd_all_next;
+		if (console_active == sd)
+			console_active = NULL;
+		drain_q(head_rq);
+		drain_q(head_wq);
+		drain_q(drv_rq);
+		drain_q(drv_wq);
+		kfree(drv_rq);
+		kfree(drv_wq);
+		kfree(head_rq);
+		kfree(head_wq);
+		kfree(sd);
+		return NULL;
+	}
 
 	return sd;
 }
@@ -899,7 +924,12 @@ static int stream_open(struct file *f)
 	 * makes init's three opens of /dev/ttyN one stream, generalized
 	 * from the old tty-only special case.  CDEV_OPEN_EXCL opts a
 	 * driver out (dl: the node names the device, so per-open fresh
-	 * streams stand in for DL_ATTACH). */
+	 * streams stand in for DL_ATTACH).
+	 *
+	 * A device file can have any numbers, since mknod makes it
+	 * (ADR-0018).  So the open fails when no driver has the number,
+	 * when a clone file names a driver that does not take clone
+	 * opens (CDEV_CLONE), and when the driver refuses the device. */
 	unsigned major = MAJOR(f->f_inode->i_rdev);
 	unsigned minor = MINOR(f->f_inode->i_rdev);
 	int      cloned = 0;
@@ -912,6 +942,10 @@ static int stream_open(struct file *f)
 	struct cdev_entry *cdev = cdev_lookup(major);
 	if (!cdev || !cdev->streamtab) {
 		kprintf("stream_open: no driver at major %u\n", major);
+		return -1;
+	}
+	if (cloned && !(cdev->flags & CDEV_CLONE)) {
+		kprintf("stream_open: %s takes no clone opens\n", cdev->name);
 		return -1;
 	}
 
@@ -939,6 +973,8 @@ static int stream_open(struct file *f)
 	struct stdata *sd = stream_build(cdev->streamtab, cdev->name, minor);
 	if (!sd) {
 		if (cloned) cdev_minor_free(major, minor);
+		kprintf("stream_open: %s does not open device %u\n",
+			cdev->name, minor);
 		return -1;
 	}
 	sd->sd_major  = major;
@@ -2262,23 +2298,28 @@ void streams_head_init(void)
 	/* The clone driver's slot exists so vfs_mknod_chrdev accepts
 	 * clone nodes; its streamtab is never opened -- stream_open
 	 * resolves the target major before touching it.  null's table
-	 * is the placeholder. */
-	cdev_register(CDEV_MAJ_CLONE,   "clone",   &null_streamtab);
-	cdev_register(CDEV_MAJ_LOOP,    "loop",    &loop_streamtab);
-	cdev_register(CDEV_MAJ_NULL,    "null",    &null_streamtab);
-	cdev_register(CDEV_MAJ_CONSOLE, "console", &console_streamtab);
-	cdev_register(CDEV_MAJ_KLOG,    "klog",    &klog_streamtab);
-	cdev_register(CDEV_MAJ_KSYMS,   "ksyms",   &ksyms_streamtab);
-	cdev_register(CDEV_MAJ_UPPER,   "upper",   &upper_streamtab);
-	cdev_register(CDEV_MAJ_DELAY,   "delay",   &delay_streamtab);
+	 * is the placeholder.
+	 *
+	 * The last word says whether the driver takes clone opens
+	 * (ADR-0018).  loop, klog and ksyms give every open a stream of
+	 * its own; null, the console and the frame buffer are one device
+	 * each, and a clone file for them is refused at the open. */
+	cdev_register(CDEV_MAJ_CLONE,   "clone",   &null_streamtab,    0);
+	cdev_register(CDEV_MAJ_LOOP,    "loop",    &loop_streamtab,    CDEV_CLONE);
+	cdev_register(CDEV_MAJ_NULL,    "null",    &null_streamtab,    0);
+	cdev_register(CDEV_MAJ_CONSOLE, "console", &console_streamtab, 0);
+	cdev_register(CDEV_MAJ_KLOG,    "klog",    &klog_streamtab,    CDEV_CLONE);
+	cdev_register(CDEV_MAJ_KSYMS,   "ksyms",   &ksyms_streamtab,   CDEV_CLONE);
+	cdev_register(CDEV_MAJ_UPPER,   "upper",   &upper_streamtab,   0);
+	cdev_register(CDEV_MAJ_DELAY,   "delay",   &delay_streamtab,   0);
 #ifdef __aarch64__
-	cdev_register(CDEV_MAJ_FBCON,   "fbcon",   &fbcon_streamtab);
+	cdev_register(CDEV_MAJ_FBCON,   "fbcon",   &fbcon_streamtab,   0);
 #endif
 
 	/* Publish under /dev with their dev_t.  The VFS open path
 	 * looks up cdevsw[MAJOR(rdev)] to find the streamtab; the
 	 * inode no longer holds the driver pointer directly. */
-	struct dentry *dev = vfs_mkdir(vfs_root(), "dev");
+	struct dentry *dev = vfs_mkdevdir();
 	vfs_mknod_chrdev(dev, "loop",    MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_LOOP));
 	vfs_mknod_chrdev(dev, "null",    MKDEV(CDEV_MAJ_NULL,    0));
 	vfs_mknod_chrdev(dev, "console", MKDEV(CDEV_MAJ_CONSOLE, 0));

@@ -346,8 +346,19 @@ static void nvme_strategy(unsigned minor, struct buf *bp)
 	biodone(bp);
 }
 
+/* d_open: 0 is the whole disk, 1 the part for /home when the disk has
+ * room for it.  Any other number would read the whole disk under a
+ * second name in the buffer cache. */
+static int nvme_open(unsigned minor)
+{
+	struct nvme_dev *d = &nvme_singleton;
+	if (!nvme_singleton_init) return -1;
+	return minor == 0 || (minor == 1 && d->bd_home.bd_nblocks) ? 0 : -1;
+}
+
 static struct bdev_entry nvme_bdev_entry = {
 	.name       = "nvme",
+	.d_open     = nvme_open,
 	.d_strategy = nvme_strategy,
 	.block_size = BLK_SIZE,
 };

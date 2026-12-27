@@ -2,3 +2,8 @@ devices - the devices in /dev
 
 ll /dev lists the devices. Each one is a file in /dev, such as eth0, console,
 tcp and null.
+
+A device file is a name with two numbers, which ll /dev shows: the number of the driver
+and the number of one of its devices. mknod makes a device file, rm removes one, and
+strsetup -i makes those of the kernel again. cat /etc/strsetup.conf lists the device
+files that the kernel made when it started.

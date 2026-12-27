@@ -406,7 +406,7 @@ struct streamtab udp_streamtab = {
 void udp_module_init(void)
 {
 	streams_register("udp", &udp_streamtab);
-	cdev_register(CDEV_MAJ_UDP, "udp", &ip_streamtab);
+	cdev_register(CDEV_MAJ_UDP, "udp", &ip_streamtab, CDEV_CLONE);
 }
 
 /* ---- In-kernel selftest ------------------------------------------ */

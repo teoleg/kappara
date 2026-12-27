@@ -65,10 +65,10 @@ the other programs go on.
 
 ## The C library
 
-The library `/lib/libc.so` is 26 KB and has 109 functions.  It is how a program gets at what the
+The library `/lib/libc.so` is 26 KB and has 110 functions.  It is how a program gets at what the
 system has: files, the terminal, memory, other programs, signals, the clock, the devices in
 `/dev` and the state of the kernel in `/proc`.  Where a function needs the kernel, it makes one
-of kappara's 46 system calls (`man syscalls`).
+of kappara's 47 system calls (`man syscalls`).
 
 | Header | What is in it |
 |---|---|
@@ -79,6 +79,7 @@ of kappara's 46 system calls (`man syscalls`).
 | `signal.h` | `sigaction`, `sigprocmask`, `sigsuspend`, `kill` |
 | `time.h` | `time`, `clock_gettime` |
 | `sys/mman.h` | `mmap`, `munmap` |
+| `sys/stat.h`, `sys/mkdev.h` | `mknod` makes a device file in `/dev`, as in SVR4; `makedev`, `major` and `minor` pack and unpack its two numbers (`man mknod`) |
 | `dlfcn.h` | `dlopen`, `dlsym`, `dlclose`, `dlerror` |
 | `stropts.h` | `putmsg`, `getmsg`, `ioctl`: messages to a STREAMS device, as in SVR4 |
 | `termios.h` | `tcgetattr`, `tcsetattr`, and the size of the terminal's window |

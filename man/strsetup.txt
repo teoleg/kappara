@@ -1,0 +1,48 @@
+strsetup - show the STREAMS drivers, and make or remove their device files
+
+strsetup -c shows the drivers and modules that the kernel has, in one table: the name,
+whether it is a device, a module or a disk, and the driver's number. A device has files in
+/dev and is opened. A module is put on an open stream with push. A disk is a block device.
+
+strsetup -i makes the device files that are missing in /dev. The list of them is
+/etc/strsetup.conf, which the kernel writes: every device file that the kernel made when
+it started, the disks too. After rm /dev/udp, strsetup -i makes /dev/udp again and says
+"made /dev/udp (c 30, 18)".
+
+strsetup -d removes the device files in /dev that no driver stands behind: files made
+with mknod with a driver number that the kernel does not have. For each it says which
+file and why. A file whose driver is there stays, also when the driver does not have that
+device.
+
+cat /etc/strsetup.conf shows the list that strsetup -i makes the files from. Each line
+has the driver's name, the file, c or b, and the number of the device or the word clone.
+clone means that every open of the file gets a new device. The kernel writes the list
+anew at every open, so the list cannot be edited.
+
+How it works
+
+strsetup reads the kernel's drivers from /proc/streams, which lists the modules by name,
+the drivers by number and the disk drivers by number. For -i it reads /etc/strsetup.conf,
+finds each driver's number by its name, and makes what is missing with the system call
+mknod. For -d it reads /dev as ll shows it, and removes a file with unlink when its
+driver number is in neither list.
+
+A clone file has the number of the driver clone, 30, as its first number and the real
+driver's number as its second. strsetup -i makes such a file for a line with the word
+clone, and strsetup -d removes one when the real driver is not there.
+
+Why it is made this way
+
+strsetup is a command of Digital UNIX, with the same three options. There the
+administrator kept /etc/strsetup.conf, and strsetup -i ran at every start to make the
+device files. kappara's kernel makes its device files itself, so the kernel writes the
+list, and strsetup -i is for after an rm. kappara's list has the disks too.
+
+System V Release 4 has the commands strconf and strchg, which show and change the modules
+of one open stream. In kappara the shell's push and pop and /proc/streams do that.
+
+In the source
+
+The command is cmd/strsetup.c. The kernel notes its device files in devnote_add and writes
+the list in vfs_devtab_text, both in uts/os/fs/vfs.c. The drivers by number are written by
+proc_stream_qopen in uts/os/fs/procfs.c.

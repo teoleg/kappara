@@ -3,7 +3,6 @@ id: ADR-0018
 title: "Device files can be made and removed: mknod, and strsetup after Digital UNIX"
 status: accepted
 date: 2026-12-27
-built: no
 paths:
   - "include/kappara/abi/syscall.h"
   - "include/kappara/io/cdevsw.h"
@@ -84,6 +83,15 @@ Done means, measured:
 - After `rm /dev/udp` the command `host` finds no name any more; after `strsetup -i` it does.
 - `make test` passes whole, with a new self-test for this.
 
+*Measured when it was built, in QEMU with 4 CPUs (`test mknod`): of the 24 files 10 open and 14 are
+refused, the two that hurt among them, and the kernel and the console go on.  More are refused than
+in the trial: a clone file is refused for every driver that is made for one device (null, the
+console, the frame buffer, `upper`), and so is the file of a disk that is not there.  The 3 that
+could not be tried then are among the 24 now.  `/dev/t`, made as `c 30 19`, carries a TCP
+connection whose other end was opened through `/dev/tcp`.  In the app's emulator, where the network
+knows the name: `host localhost` says 127.0.0.1; after `rm /dev/udp` it says "cannot open
+/dev/udp"; after `strsetup -i` it says 127.0.0.1 again.*
+
 ## Consequences
 
 - `/dev` is no longer fixed at boot.  What is made by hand is gone after a restart, because `/dev`
@@ -92,6 +100,9 @@ Done means, measured:
 - 47 system calls.  Number 46 means `mknod` from then on.
 - The two faults of the trial are fixed with it.
 - `rm /dev/console` becomes possible, as on every Unix.  `strsetup -i` puts the name back.
+- *Found when it was built:* a file made with `mknod` can name a device that another program has
+  open, such as its TCP connection (`c 19 0`), and then both use that device.  Unix shares a device
+  in this way, and kappara has no permissions that could forbid it.
 - Different from Digital UNIX: there the administrator edits the table, and `-i` runs at every boot.
   On kappara the kernel makes its files itself, and `/etc` lives in memory, so an edit could not stay.
 - kappara keeps its split of the device number: 8 bits for the driver and 24 for the device, where
