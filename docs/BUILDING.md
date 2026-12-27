@@ -96,6 +96,38 @@ A shallow clone cannot count commits and gives `0.0`; run
 | `make run-telnet` | Boot headless + drive a foreground `nc localhost 2323` |
 | `make run-ftp`  | Boot headless + an interactive `ftp 127.0.0.1 2121` session |
 
+### What a push starts at GitHub
+
+Every push starts `.github/workflows/build.yml`.  Its first job, `changed`, says what the push
+changed (`tools/ci-changed.sh`), and the other jobs start by that:
+
+| Job | What it does | Minutes | Starts |
+|-----|--------------|---------|--------|
+| `changed` | Code, or only documents? | under 1 | always |
+| `build-and-test` | Builds on a PC and runs `make test` | 8 | always; for documents it runs the short test |
+| `emulator-on-arm` | The app's emulator and the model's numbers on an ARM server | 5 | not for documents |
+| `app-on-mac` | The app in the simulated iPhone, with pictures; after `emulator-on-arm` | 25 | not for documents |
+| `testflight` | Sends the app to TestFlight; after the three before | | when the number in `ios/release` is new (`docs/APP.md`) |
+| `big`, `phone` | Make the model and publish it with the bundle | hours | when the number in `models/gemma4/release` is new |
+
+The minutes are those of the run for commit `6406863`.  A run with code takes about half an
+hour, because the Mac comes after the ARM server.
+
+**A push that changes only documents gets the short test.**  A document is a file under `docs/`
+or `.claude/`, a manual page (`man/*.txt`), and every file whose name ends in `.md`.  Manual
+pages and documents are in the kernel file, as the manual and as what `tellme` searches.  So
+the short test still builds, which checks the pages (`tools/check-pages.py`), and then runs
+`make smoke-tellme`: `tellme`, `man` and `teach` answer from them.  The emulator and the app do
+not run.  What that leaves out: the ARM server and the Mac ask the model questions too
+(`tools/test-emu-model.py`, `tools/test-app.sh`).  When a changed page changes one of those
+answers, that shows at the next push with code.
+
+**What is compared** is the commit of the last run that passed on the branch, not the push
+before.  A run that failed has shown nothing, so a push with only a document after it runs
+every test again.  Whenever the script cannot tell (a run started by hand, a pull request, a
+branch without a run that passed), every test runs.  `tools/ci-changed.sh OLD NEW` says the
+same for two commits on a PC, with the reason.
+
 ### When a job at GitHub fails
 
 The one-line steps of `.github/workflows/build.yml` run through `tools/ci-run.sh`.  When such a

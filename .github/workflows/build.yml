@@ -4,6 +4,11 @@
 # smoke-linux, smoke-linux-mmap, smoke-tcp, smoke-telnet, smoke-loss, smoke-tellme, smoke-disk, smoke-files, smoke-load, smoke-model, smoke-emu, cmd/test all 25/25) on x86 GitHub
 # runners.  No AWS secrets required.
 #
+# A push that changes only documents gets the short test, a few minutes: the build, which checks
+# the manual pages, and tellme's questions.  The emulator on ARM and the app on a Mac, half an
+# hour together, do not run for it.  The job `changed` decides (tools/ci-changed.sh,
+# docs/BUILDING.md "What a push starts at GitHub").
+#
 # When the tests pass on main or the development branch, the `phone` job
 # publishes the iPhone bundle at a fixed URL (docs/PHONE.md).
 #
@@ -24,7 +29,29 @@ on:
   workflow_dispatch:
 
 jobs:
+  # Code, or only documents?  Compared with the commit of the last run that passed.  The jobs
+  # after it ask for `!= 'no'`: without an answer every test runs.
+  changed:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      code: ${{ steps.what.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the commit of the last run that passed has to be there
+
+      - name: Code, or only documents?
+        id: what
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tools/ci-changed.sh >> "$GITHUB_OUTPUT"
+
   build-and-test:
+    needs: changed
+    if: ${{ !cancelled() }}   # also when `changed` failed
     runs-on: ubuntu-latest
     outputs:
       big: ${{ steps.big.outputs.wanted }}
@@ -52,7 +79,14 @@ jobs:
 
       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-telnet + smoke-loss + smoke-tellme + smoke-disk + smoke-files + smoke-load + smoke-model + smoke-emu + cmd/test 25/25
       - name: Test
+        if: needs.changed.outputs.code != 'no'
         run: tools/ci-run.sh make test
+
+      # Only documents changed.  The build above has checked the pages (tools/check-pages.py)
+      # and put them into the kernel file; here tellme and man answer from them.
+      - name: Test of the documents
+        if: needs.changed.outputs.code == 'no'
+        run: tools/ci-run.sh make smoke-tellme
 
       - name: Pack the phone test
         run: tools/ci-run.sh make phonetest
@@ -75,6 +109,8 @@ jobs:
   # new, the job `big` of the same run makes and publishes it, which takes hours: this job then
   # fails at "Get the model" and is to be run again after `phone`.
   emulator-on-arm:
+    needs: changed
+    if: ${{ !cancelled() && needs.changed.outputs.code != 'no' }}
     runs-on: ubuntu-24.04-arm
     permissions:
       contents: read
@@ -140,6 +176,7 @@ jobs:
 
   # The app in the simulated iPhone, with pictures.  GitHub has few Macs with an Apple chip:
   # jobs for them were dropped after 15 minutes in the queue.  An Intel Mac builds the same app.
+  # It takes 25 minutes, and does not run when `emulator-on-arm` did not.
   app-on-mac:
     needs: emulator-on-arm
     runs-on: macos-15-intel

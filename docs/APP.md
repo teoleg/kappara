@@ -194,7 +194,8 @@ terminals, and both must get their answer from the model in about the time of th
 
 The scores have to be the same to the last bit on every machine.  `make model-check` reads a text
 and compares a checksum of all scores with `MODEL_SUM` in the `Makefile`.  GitHub does that on an ARM
-server, `ubuntu-24.04-arm`, for every push, and on a PC when it makes the model.  How fast the model is
+server, `ubuntu-24.04-arm`, for every push that changes more than documents
+([`BUILDING.md`](BUILDING.md), "What a push starts at GitHub"), and on a PC when it makes the model.  How fast the model is
 there, and on the phone, is in [`BENCHMARK.md`](BENCHMARK.md).
 
 **Why the app.**  With the model before, SmolLM2, the owner's iPhone needed 24 seconds in UTM SE for
