@@ -108,6 +108,11 @@ closes its `delay` file without a wait.  `make test` passes whole, with 25 self-
   Solaris: `qattach`, `qdetach` with its `clmode`, `remove_runlist`, `backq` and `QWCLOSE`
   (`usr/src/uts/common/os/strsubr.c` and `io/stream.c`).  The source of System V Release 4 still
   could not be read.
+- *Found after it was built:* the self-test had a fault of its own and failed about one run in
+  15.  When a clock tick came between its write and its `I_POP`, the byte was through the module
+  and back at the stream head before the module went, and the test took it for the answer to its
+  next byte.  The kernel was right.  The test now takes that byte for what it is and counts such
+  pops: about one in 3000 in QEMU.
 - Not in this decision:
   - System V's close waits up to 15 seconds for each module and driver whose write queue still holds
     messages. kappara frees them at once.

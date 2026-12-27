@@ -2198,17 +2198,24 @@ static int push_waiting(void)
 	return fd;
 }
 
-/* The loop driver sends a byte back. */
-static int push_echo(int fd, char c)
+/* The loop driver sends a byte back.  `first` is a byte that may come before
+ * it, or 0: one that was written earlier and was through a module before the
+ * module went.  *n_first counts the times that it came. */
+static int push_echo(int fd, char c, char first, int *n_first)
 {
 	char back = 0;
 	ioctl(fd, I_SRDTMO, 1000);
-	return write(fd, &c, 1) == 1 && read(fd, &back, 1) == 1 && back == c;
+	if (write(fd, &c, 1) != 1 || read(fd, &back, 1) != 1) return 0;
+	if (first && back == first) {
+		(*n_first)++;
+		if (read(fd, &back, 1) != 1) return 0;
+	}
+	return back == c;
 }
 
 static int test_push(void)
 {
-	int fill[2], p[2], fd = -1, wrong = 0;
+	int fill[2], p[2], fd = -1, wrong = 0, through = 0;
 	long before, after, ld_before, ld_after;
 
 	if (pipe(fill) < 0) { puts("push: FAIL no pipe"); return 1; }
@@ -2226,7 +2233,16 @@ static int test_push(void)
 	}
 
 	/* 2. The same with I_POP in place of the close.  The stream has to
-	 *    work afterwards. */
+	 *    work afterwards.
+	 *
+	 *    A clock tick can come between the write and the I_POP.  Then
+	 *    delay's service routine has passed the x on, the loop driver has
+	 *    sent it back, and it is at the stream head before the module
+	 *    goes.  It comes first then, before the y, and that is right; in
+	 *    such a round no queue waited.  In QEMU this is about one round
+	 *    in 3000.  The first form of this test took the x for a wrong
+	 *    answer and failed about one run in 15.  Most rounds must have a
+	 *    queue that waits, or this point tests nothing. */
 	for (int i = 0; i < PUSH_ROUNDS && !wrong; i++) {
 		if ((fd = push_waiting()) < 0) {
 			puts("push: FAIL cannot push delay on /dev/loop"); wrong = 1;
@@ -2234,10 +2250,15 @@ static int test_push(void)
 		}
 		if (ioctl(fd, I_POP, 0) < 0) { puts("push: FAIL I_POP of delay"); wrong = 1; }
 		if (!wrong && push_fill(fill) < 0) { puts("push: FAIL the pipe for filling"); wrong = 1; }
-		if (!wrong && !push_echo(fd, 'y')) {
+		if (!wrong && !push_echo(fd, 'y', 'x', &through)) {
 			puts("push: FAIL the stream does not work after I_POP"); wrong = 1;
 		}
 		close(fd);
+	}
+	if (!wrong && through > PUSH_ROUNDS / 2) {
+		printf("push: FAIL in %d of %d pops the byte was through the module, so no queue waited\n",
+		       through, PUSH_ROUNDS);
+		wrong = 1;
 	}
 	if (wrong) { close(fill[0]); close(fill[1]); return 1; }
 
@@ -2274,13 +2295,13 @@ static int test_push(void)
 		       before, after);
 		wrong = 1;
 	}
-	if (!wrong && !push_echo(fd, 'z')) {
+	if (!wrong && !push_echo(fd, 'z', 0, NULL)) {
 		puts("push: FAIL the stream does not work after a refused push"); wrong = 1;
 	}
 	if (!wrong && ioctl(fd, I_POP, 0) != -1) {
 		puts("push: FAIL I_POP takes the driver off"); wrong = 1;
 	}
-	if (!wrong && !push_echo(fd, 'z')) {
+	if (!wrong && !push_echo(fd, 'z', 0, NULL)) {
 		puts("push: FAIL the stream does not work after a refused I_POP"); wrong = 1;
 	}
 	if (fd >= 0) close(fd);
@@ -2322,9 +2343,10 @@ static int test_push(void)
 
 	close(fill[0]); close(fill[1]);
 	if (wrong) return 1;
-	printf("push: PASS (%d closes and %d pops of a queue that waited; ldterm on and off %d times, "
-	       "%ld objects before and %ld after; a refused push; two pipes)\n",
-	       PUSH_ROUNDS, PUSH_ROUNDS, PUSH_LDTERM, ld_before, ld_after);
+	printf("push: PASS (%d closes and %d pops of a module that held a byte, in %d of the pops a "
+	       "clock tick had passed it on first; ldterm on and off %d times, %ld objects before "
+	       "and %ld after; a refused push; two pipes)\n",
+	       PUSH_ROUNDS, PUSH_ROUNDS, through, PUSH_LDTERM, ld_before, ld_after);
 	return 0;
 }
 
