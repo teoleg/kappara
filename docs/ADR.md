@@ -33,6 +33,9 @@ memory of the last one.  A decision that is only in a chat is lost.
 | [0017](adr/0017-every-commit-names-the-owners-yes.md) | Every commit names the owner's yes, and a script checks it | accepted |
 | [0018](adr/0018-device-files-can-be-made-and-removed.md) | Device files can be made and removed: `mknod`, and `strsetup` after Digital UNIX | accepted |
 | [0019](adr/0019-the-models-device-is-a-stream.md) | The model's device is a stream like the others: a driver, a pushed module, messages, a queue | accepted |
+| [0020](adr/0020-a-threads-number-is-used-again.md) | A thread's number is used again, and a thread is found whatever its number | accepted |
+| [0021](adr/0021-a-program-takes-again-what-it-gave-back.md) | A program can take again what it gave back: addresses of `mmap`, stacks of threads | accepted |
+| [0022](adr/0022-tcp-finds-a-connection-by-its-four-numbers.md) | TCP finds a connection by its four numbers, and an accepted connection stands on its own | accepted |
 
 `tools/check-pages.py` ends the build when a file is missing in this table or has another status, so the
 table cannot get old.
