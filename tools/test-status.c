@@ -121,7 +121,11 @@ int main(int argc, char **argv)
 		CHECK(ask_all(&s));
 		const double before = net(&s, "lo0")->packets_out;
 		serial_input((const uint8_t *)"tcpconnect 127.0.0.1 23\r", 24);
-		for (int i = 0; i < 30 && !(ask_all(&later) && later.peers); i++) usleep(100000);
+		/* Until both ends are there and the first is established.  Asked a moment too early,
+		 * kappara shows one end alone, or one that still waits for the other's answer. */
+		for (int i = 0; i < 30 && !(ask_all(&later) && later.peers == 2
+		                            && !strcmp(later.peer[0].state, "ESTABLISHED")); i++)
+			usleep(100000);
 		CHECK(later.peers == 2 && !strcmp(later.peer[0].state, "ESTABLISHED"));
 		CHECK(later.peer[0].port == 23 || later.peer[1].port == 23);
 		const struct status_net *own = net(&later, "lo0");
