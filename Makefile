@@ -912,16 +912,24 @@ smoke-big: $(BIG_ELF) $(BUILD)/serve-model
 
 # Unified test runner.  Runs every smoke target in sequence + cmd/test
 # all under QEMU.  This is the canonical "is HEAD healthy?" check.
+#
+# The last step types "test all" into two QEMUs at one time.  It gives them no fixed time: the
+# self-tests take 10 to 20 seconds on a fast PC, and more on a slow or busy one.  in.sh waits
+# for the prompt, types, waits until the result line is in the output file, and then types
+# Ctrl-A x, which ends QEMU.  Without a result line it gives up after two minutes.
 test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-loss smoke-tellme smoke-disk smoke-files smoke-load smoke-model smoke-emu
 	@TMPDIR=$$(mktemp -d); \
 	 trap "rm -rf $$TMPDIR" EXIT; \
-	 printf '#!/bin/sh\nsleep 5\necho "test all"\nsleep 14\n' \
-	     > $$TMPDIR/in.sh; \
+	 printf '%s\n' '#!/bin/sh' \
+	     'seen() { n=0; while [ $$n -lt $$1 ] && ! grep -aq "$$2" "$$3"; do sleep 0.5; n=$$((n+1)); done; }' \
+	     'sleep 5; seen 110 "kappara:/# " "$$1"' \
+	     'echo "test all"; seen 240 "^test: " "$$1"' \
+	     'printf "\001x"' > $$TMPDIR/in.sh; \
 	 chmod +x $$TMPDIR/in.sh; \
 	 echo "==> cmd/test all under QEMU, without and with SVE"; \
-	 $$TMPDIR/in.sh | timeout 24 $(QEMU) $(QEMU_ARGS) \
+	 $$TMPDIR/in.sh $$TMPDIR/default | timeout 200 $(QEMU) $(QEMU_ARGS) \
 	         -kernel $(KERNEL) > $$TMPDIR/default 2>&1 & \
-	 $$TMPDIR/in.sh | timeout 24 $(QEMU) -M virt,gic-version=3,virtualization=on \
+	 $$TMPDIR/in.sh $$TMPDIR/max | timeout 200 $(QEMU) -M virt,gic-version=3,virtualization=on \
 	         -cpu max -nographic -m 256 -nic none \
 	         -kernel $(KERNEL) > $$TMPDIR/max 2>&1 & \
 	 wait; \

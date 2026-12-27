@@ -96,6 +96,11 @@ A shallow clone cannot count commits and gives `0.0`; run
 | `make run-telnet` | Boot headless + drive a foreground `nc localhost 2323` |
 | `make run-ftp`  | Boot headless + an interactive `ftp 127.0.0.1 2121` session |
 
+The last step of `make test` runs `test all` in two QEMUs at one time: one as `make run` starts
+it, and one with QEMU's newest processor (`-cpu max`), which has SVE.  The step gives them no
+fixed time.  It waits for the result line of each and ends that QEMU then, and without a result
+line it gives up after two minutes.  On a PC with 4 CPUs it takes about 25 seconds.
+
 ### What a push starts at GitHub
 
 Every push starts `.github/workflows/build.yml`.  Its first job, `changed`, says what the push
