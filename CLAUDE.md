@@ -13,6 +13,15 @@
   building, testing and measuring need no yes.  A trial of a change is
   made on a copy outside the repository, and the report says so.
 
+- **When Claude waits for the owner, it asks in a question prompt**
+  (the owner, 2026-12-27: "im not mind reader").  Whatever Claude
+  cannot decide itself (a yes for an ADR, a choice between two ways, a
+  version to publish) is asked with the app's question card
+  (`AskUserQuestion`), one question for each decision, and each answer
+  says what it leads to.  A line such as "waiting for your word" inside
+  a report is not asking.  Meanwhile Claude goes on with the work that
+  does not depend on the answer.
+
 - This is a **SVR4-flavored Unix-like kernel**, not Linux-flavored.
   When given a choice between the two design lineages, prefer SVR4 /
   Solaris idioms (vnodes, cdevsw[major], STREAMS modules with
