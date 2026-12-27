@@ -264,13 +264,19 @@ before.
 - **`Dashboard.m`** is the screen behind the key with the wheel, and behind the line on top: the model and how many tokens
   a second it read and wrote last, the answers of `tellme`, the load of each core with a line for the last minute,
   the chip of this iPhone, memory,
-  `/home`, the network with its traffic of now and in total, the switch that lets other computers in, the services that wait for
+  `/home`, the network, the switch that lets other computers in, the services that wait for
   callers and who is connected, the threads that `ps` shows, the kernel's objects (slab), the memory test, and buttons
   to restart, switch off or on, and fetch the model.  It asks kappara once a second for `ps`,
   `cpuload`, `meminfo`, `mounts`, `netif`, `tcp`, `slabinfo` and `tellme`, and not at all while nobody looks.  `status.c` reads the
   answers; `make check-status` tests it on a PC with a real kappara.  `Charts.m` draws.
-  The totals of the traffic are kappara's own counters, four numbers for the network card
-  (`/proc/netif`).  The app stores none, so they begin at 0 when kappara starts.
+  - **The network** is shown for each interface by itself: a picture of the last minute like the
+    processor's, with one line for the bytes a second that came in and one for those that went out,
+    on a scale that follows the traffic; under it both numbers of now, and the totals with the
+    packets.  `eth0` is the network card.  `lo0` carries what kappara sends to itself, to
+    `127.0.0.1`: `load net` and `load all` work there, and the network card stays quiet
+    meanwhile.  One sum of all interfaces would not say which of them works.  The totals are
+    kappara's own counters, four numbers for each interface (`/proc/netif`).  The app stores
+    none, so they begin at 0 when kappara starts.
   - **The answers of `tellme`**, in the model's card, are kappara's counters too
     ([`/proc/tellme`](PROCFS.md)), so they also begin at 0 when kappara starts.  Two shares of all
     questions: answered by the model in its own words, and straight from the manual, which is the

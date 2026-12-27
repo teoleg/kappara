@@ -34,6 +34,15 @@ static void *run(void *unused) { machine_run(); return unused; }
 
 #define CHECK(x) do { if (!(x)) { printf("check-status: no: %s\n", #x); exit(1); } } while (0)
 
+/* The interface with this name. */
+static const struct status_net *net(const struct status *s, const char *name)
+{
+	for (int i = 0; i < s->nets; i++)
+		if (!strcmp(s->net[i].name, name)) return &s->net[i];
+	printf("check-status: no interface %s\n", name);
+	exit(1);
+}
+
 int main(int argc, char **argv)
 {
 	const struct machine_parts parts = { .cpus = 4, .megabytes = 256, .kernel = argv[1],
@@ -59,9 +68,12 @@ int main(int argc, char **argv)
 		CHECK(s.ram_kb == 256 * 1024 && s.ram_free_kb > 0 && s.ram_free_kb < s.ram_kb);
 		CHECK(s.home_kb >= 256 && s.home_free_kb > 0 && s.home_free_kb < s.home_kb);
 		CHECK(s.pages_free * 4 == s.ram_free_kb && s.objects > 100 && s.objects_kb > 10);
-		CHECK(!strcmp(s.ip, "10.0.2.15") && !strcmp(s.mask, "255.255.255.0"));
+		const struct status_net *eth = net(&s, "eth0"), *lo = net(&s, "lo0");
+		CHECK(s.nets == 2);
+		CHECK(!strcmp(eth->ip, "10.0.2.15") && !strcmp(eth->mask, "255.255.255.0"));
+		CHECK(!strcmp(lo->ip, "127.0.0.1") && !strcmp(lo->mask, "255.0.0.0"));
 		CHECK(!strcmp(s.gateway, "10.0.2.2") && !strcmp(s.dns, "10.0.2.3"));
-		CHECK(s.packets_in >= 2 && s.in > 400 && s.packets_out >= 2 && s.out > 400);
+		CHECK(eth->packets_in >= 2 && eth->in > 400 && eth->packets_out >= 2 && eth->out > 400);
 		CHECK(s.ports == 2 && s.port[0] + s.port[1] == 21 + 23 && !s.peers);
 		long objects = 0;
 		for (int i = 0; i < s.slabs; i++) {
@@ -100,10 +112,19 @@ int main(int argc, char **argv)
 			CHECK(a.questions == 2 && a.manual == 1 && a.unknown == 1 && a.not_asked == 1);
 			CHECK(!a.model && !a.asked && !a.taught && !a.live && !a.alone);
 		}
+		/* What kappara sends to itself is counted on lo0, each packet once out and once in.
+		 * A sum of the network cards alone stood still while load ran. */
+		CHECK(ask_all(&s));
+		const double before = net(&s, "lo0")->packets_out;
 		serial_input((const uint8_t *)"tcpconnect 127.0.0.1 23\r", 24);
 		for (int i = 0; i < 30 && !(ask_all(&later) && later.peers); i++) usleep(100000);
 		CHECK(later.peers == 2 && !strcmp(later.peer[0].state, "ESTABLISHED"));
 		CHECK(later.peer[0].port == 23 || later.peer[1].port == 23);
+		const struct status_net *own = net(&later, "lo0");
+		printf("check-status: lo0 carried %.0f packets for a connection of kappara to itself\n",
+		       own->packets_out - before);
+		CHECK(own->packets_out >= before + 3 && own->out > 0);
+		CHECK(own->packets_in == own->packets_out && own->in == own->out);
 		CHECK(!monitor_ask("halt"));
 		pthread_join(cpu, NULL);
 		machine_free();

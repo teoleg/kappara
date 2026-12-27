@@ -84,6 +84,17 @@ static void fill(UIStackView *rows, NSArray<NSArray<NSString *> *> *texts)
 	}
 }
 
+/* What the network card shows of one interface. */
+@interface NetPart : NSObject
+@property (nonatomic) NSString    *of;		/* eth0 */
+@property (nonatomic) UIStackView *view, *rows;
+@property (nonatomic) UILabel     *called, *address, *received, *sent;
+@property (nonatomic) LoadView    *chart;
+@end
+
+@implementation NetPart
+@end
+
 void keep_awake(Machine *machine)
 {
 	UIApplication.sharedApplication.idleTimerDisabled = machine.guests || MemoryTest.shared.works;
@@ -114,8 +125,9 @@ void keep_awake(Machine *machine)
 	NSArray<MeterView *> *_cores;
 	NSArray<UILabel *>   *_coreLoads;
 	MeterView     *_ramMeter, *_homeMeter;
-	UIStackView   *_memory, *_slabs, *_network, *_services, *_peers;
-	UILabel       *_slabSum, *_netState, *_in, *_out, *_allIn, *_allOut, *_guestText;
+	UIStackView   *_memory, *_slabs, *_nets, *_network, *_services, *_peers;
+	NSMutableArray<NetPart *> *_parts;	/* one for each interface that was seen */
+	UILabel       *_slabSum, *_netState, *_guestText;
 	UISwitch      *_guests;
 	UILabel       *_count;
 	UIStackView   *_rows;
@@ -180,6 +192,19 @@ static UIView *tile(NSString *what, UILabel *value)
 {
 	UILabel *l = label(13, UIFontWeightRegular, quiet_colour());
 	l.text = what;
+	return down(2, @[l, value]);
+}
+
+/* The same with a dot before it, in the colour that this value has in the picture above. */
+static UIView *tile_of(NSString *what, UIColor *colour, UILabel *value)
+{
+	UILabel *l = label(13, UIFontWeightRegular, quiet_colour());
+	NSMutableAttributedString *text = [[NSMutableAttributedString alloc]
+		initWithString:[@"● " stringByAppendingString:what]
+		    attributes:@{ NSFontAttributeName: l.font,
+		                  NSForegroundColorAttributeName: quiet_colour() }];
+	[text addAttribute:NSForegroundColorAttributeName value:colour range:NSMakeRange(0, 1)];
+	l.attributedText = text;
 	return down(2, @[l, value]);
 }
 
@@ -290,16 +315,31 @@ static UIView *tile(NSString *what, UILabel *value)
 - (UIView *)networkCard
 {
 	_netState = label(15, UIFontWeightRegular, quiet_colour());
-	_in  = label(26, UIFontWeightSemibold, text_colour());
-	_out = label(26, UIFontWeightSemibold, text_colour());
-	_allIn  = label(26, UIFontWeightSemibold, text_colour());
-	_allOut = label(26, UIFontWeightSemibold, text_colour());
-	UIStackView *now = across(@[tile(@"In now, a second", _in), tile(@"Out now, a second", _out)]);
-	/* kappara's network card counts these since kappara started; nothing is stored here. */
-	UIStackView *all = across(@[tile(@"In, total", _allIn), tile(@"Out, total", _allOut)]);
-	now.distribution = all.distribution = UIStackViewDistributionFillEqually;
-	_network = down(8, @[]);
-	return card(@[line(title(@"Network"), _netState), now, all, _network]);
+	_parts    = [NSMutableArray array];
+	_nets     = down(18, @[]);
+	_network  = down(8, @[]);
+	return card(@[line(title(@"Network"), _netState), _nets, _network]);
+}
+
+/* One more part of that card: an interface with its picture of the last minute, like the
+ * processor's, what it carries now, and under them what it carried since kappara started. */
+- (void)addNetPart
+{
+	NetPart *p = [NetPart new];
+	p.called   = label(15, UIFontWeightSemibold, text_colour());
+	p.address  = label(15, UIFontWeightRegular, quiet_colour());
+	p.received = label(22, UIFontWeightSemibold, text_colour());
+	p.sent     = label(22, UIFontWeightSemibold, text_colour());
+	p.chart    = [[LoadView alloc] initWithFrame:CGRectZero];
+	[p.chart.heightAnchor constraintEqualToConstant:104].active = YES;
+	p.chart.isAccessibilityElement = YES;
+	UIStackView *now = across(@[tile_of(@"In now, a second", accent_colour(), p.received),
+	                            tile_of(@"Out now, a second", second_colour(), p.sent)]);
+	now.distribution = UIStackViewDistributionFillEqually;
+	p.rows = down(8, @[]);
+	p.view = down(8, @[line(p.called, p.address), p.chart, now, p.rows]);
+	[_parts addObject:p];
+	[_nets addArrangedSubview:p.view];
 }
 
 - (UIView *)servicesCard
@@ -462,7 +502,11 @@ static UIView *tile(NSString *what, UILabel *value)
 		_coreLoads[i].text = [NSString stringWithFormat:@"Core %d", i];
 	}
 	for (UIView *v in _rows.arrangedSubviews) v.hidden = YES;
-	_in.text = _out.text = _allIn.text = _allOut.text = _netState.text = _slabSum.text = @"–";
+	_netState.text = _slabSum.text = @"–";
+	for (NetPart *p in _parts) {
+		p.view.hidden = YES;
+		[p.chart clear];
+	}
 	_questions.text = _byModel.text = _byManual.text = _hits.text = _misses.text = @"–";
 	_answerText.text = @"kappara counts these while it is on.";
 	for (UIStackView *rows in @[_memory, _slabs, _network, _services, _peers, _answerRows])
@@ -516,20 +560,49 @@ static NSString *bytes(double n)
 	return n < 1024 ? [NSString stringWithFormat:@"%.0f B", n] : size((long)(n / 1024));
 }
 
+/* Each interface by itself, and what changed on it since the last look.  What kappara sends to
+ * 127.0.0.1, as load does, is on lo0 and never on the network card: one sum of all hid that. */
 - (void)showNetwork:(struct status)s during:(NSTimeInterval)took
 {
-	_netState.text = s.ip[0] ? @"Up" : @"No address yet";
-	_in.text  = took ? bytes(MAX(s.in - _before.in, 0) / took) : @"–";
-	_out.text = took ? bytes(MAX(s.out - _before.out, 0) / took) : @"–";
-	_allIn.text  = bytes(s.in);
-	_allOut.text = bytes(s.out);
+	BOOL up = NO;
+	while (_parts.count < (NSUInteger)s.nets) [self addNetPart];
+	for (NSUInteger i = 0; i < _parts.count; i++) {
+		NetPart *p = _parts[i];
+		p.view.hidden = i >= (NSUInteger)s.nets;
+		if (p.view.hidden) continue;
+		const struct status_net *n = &s.net[i], *before = NULL;
+		for (int k = 0; took && k < _before.nets; k++)
+			if (!strcmp(_before.net[k].name, n->name)) before = &_before.net[k];
+		const BOOL own = !strncmp(n->name, "lo", 2);	/* kappara to itself */
+		if (!own && n->ip[0]) up = YES;
+		if (![p.of isEqualToString:@(n->name)]) {	/* another one stands here now */
+			p.of = @(n->name);
+			[p.chart clear];
+		}
+		p.called.text  = p.of;
+		p.address.text = !n->ip[0] ? @"no address"
+		               : own ? [NSString stringWithFormat:@"%s, kappara to itself", n->ip] : @(n->ip);
+		const double came = before ? MAX(n->in - before->in, 0) / took : 0;
+		const double went = before ? MAX(n->out - before->out, 0) / took : 0;
+		p.received.text = before ? bytes(came) : @"–";
+		p.sent.text     = before ? bytes(went) : @"–";
+		if (before) [p.chart addReceived:came sent:went];
+		p.chart.accessibilityLabel = [NSString stringWithFormat:
+			@"Traffic of %s in the last minute, now %@ in and %@ out a second",
+			n->name, bytes(came), bytes(went)];
+		/* kappara counts these since it started; nothing is stored here. */
+		fill(p.rows, @[
+			@[@"In, total", [NSString stringWithFormat:@"%@, %.0f packets", bytes(n->in),
+			                                           n->packets_in]],
+			@[@"Out, total", [NSString stringWithFormat:@"%@, %.0f packets", bytes(n->out),
+			                                            n->packets_out]],
+			@[@"Mask", n->mask[0] ? @(n->mask) : @"–"],
+		]);
+	}
+	_netState.text = up ? @"Up" : @"No address yet";
 	fill(_network, @[
-		@[@"Address", s.ip[0] ? @(s.ip) : @"–"],
-		@[@"Mask", s.mask[0] ? @(s.mask) : @"–"],
 		@[@"Router", s.gateway[0] ? @(s.gateway) : @"–"],
 		@[@"Name server", s.dns[0] ? @(s.dns) : @"–"],
-		@[@"Packets in, total", [NSString stringWithFormat:@"%.0f", s.packets_in]],
-		@[@"Packets out, total", [NSString stringWithFormat:@"%.0f", s.packets_out]],
 	]);
 }
 

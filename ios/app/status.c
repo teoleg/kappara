@@ -102,23 +102,37 @@ static void address(const char *text, const char *name, char out[16])
 	if (p) sscanf(p + strlen(name), "%15s", out);
 }
 
+/* The interface with this name, a new one while there is room, else NULL. */
+static struct status_net *net_named(struct status *s, const char *name)
+{
+	for (int i = 0; i < s->nets; i++)
+		if (!strcmp(s->net[i].name, name)) return &s->net[i];
+	if (s->nets == STATUS_NETS) return NULL;
+	struct status_net *n = &s->net[s->nets++];
+	memset(n, 0, sizeof *n);
+	strcpy(n->name, name);
+	return n;
+}
+
+/* Each interface by itself.  What kappara sends to 127.0.0.1 is counted on lo0 and never on the
+ * network card, so one sum of all would hide which of them works. */
 int status_netif(struct status *s, const char *text)
 {
 	char name[16], ip[16], mask[16];
 	double in, out, bytes_in, bytes_out;
-	s->ip[0] = s->mask[0] = 0;
-	s->in = s->out = s->packets_in = s->packets_out = 0;
+	s->nets = 0;
 	for (const char *l = text; l; l = next_line(l)) {
-		if (strncmp(l, "eth", 3)) continue;
+		struct status_net *n;
 		if (sscanf(l, "%15s %*[A-Z] %*d %15s %15s", name, ip, mask) == 3) {
-			if (!strcmp(ip, "0.0.0.0")) continue;
-			strcpy(s->ip, ip);
-			strcpy(s->mask, mask);
+			if (!(n = net_named(s, name)) || !strcmp(ip, "0.0.0.0")) continue;
+			strcpy(n->ip, ip);
+			strcpy(n->mask, mask);
 		} else if (sscanf(l, "%15s %lf %lf %lf %lf", name, &in, &bytes_in, &out, &bytes_out) == 5) {
-			s->packets_in  += in;
-			s->packets_out += out;
-			s->in  += bytes_in;
-			s->out += bytes_out;
+			if (!(n = net_named(s, name))) continue;
+			n->packets_in  = in;
+			n->packets_out = out;
+			n->in  = bytes_in;
+			n->out = bytes_out;
 		}
 	}
 	address(text, "\ngateway:", s->gateway);

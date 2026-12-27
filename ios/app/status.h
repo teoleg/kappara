@@ -6,7 +6,8 @@
 #ifndef KAPPARA_STATUS_H
 #define KAPPARA_STATUS_H
 
-enum { STATUS_CORES = 4, STATUS_THREADS = 64, STATUS_PORTS = 16, STATUS_PEERS = 16, STATUS_SLABS = 16 };
+enum { STATUS_CORES = 4, STATUS_THREADS = 64, STATUS_PORTS = 16, STATUS_PEERS = 16, STATUS_SLABS = 16,
+       STATUS_NETS = 4 };
 
 struct status_thread {
 	int    tid;
@@ -19,6 +20,11 @@ struct status_thread {
 struct status_peer {			/* a connection */
 	int  port;			/* kappara's own */
 	char peer[24], state[16];	/* 10.0.2.2:49152, ESTABLISHED */
+};
+
+struct status_net {			/* an interface: eth0 is the network card, lo0 kappara to itself */
+	char   name[16], ip[16], mask[16];		/* "": no address */
+	double in, out, packets_in, packets_out;	/* bytes and packets since the start */
 };
 
 struct status_slab {			/* objects of one kind in the kernel */
@@ -45,8 +51,9 @@ struct status {
 	long   ram_kb, ram_free_kb;
 	long   home_kb, home_free_kb;	/* 0: /home is not there */
 	long   pages_free, model_kb, objects, objects_free, objects_kb;
-	char   ip[16], mask[16], gateway[16], dns[16];		/* "": none */
-	double in, out, packets_in, packets_out;	/* bytes and packets since the start */
+	int    nets;
+	struct status_net net[STATUS_NETS];		/* in the order of /proc/netif */
+	char   gateway[16], dns[16];			/* "": none */
 	int    ports, port[STATUS_PORTS];		/* where a program waits for callers */
 	int    peers;
 	struct status_peer peer[STATUS_PEERS];
