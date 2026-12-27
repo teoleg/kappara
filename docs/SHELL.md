@@ -168,6 +168,7 @@ registry, not a new ELF -- the registry shares one slab.
 | `model`        | `/dev/model`: two processes map it and read the same, a write ends the program, and the memory comes back.  Where the machine computes the model, as in the iPhone app: two open files each keep a text of their own (ADR-0015). |
 | `mknod`        | device files (ADR-0018): `mknod` makes them, a file with a wrong number is refused when it is opened, `rm` removes one, and `strsetup -i` brings back a file of the kernel's own. |
 | `tid`          | the numbers of threads (ADR-0020): 1000 programs one after the other each end with the right value, an end is kept until `wait` asks for it and is given once, 256 threads are there at one time, the next start is refused and leaves nothing behind, and a start works again after one thread has ended. |
+| `push`         | a module goes on a stream and off (ADR-0023): a stream is closed, and a module popped, 200 times each while its queue waits for its service routine; `ldterm` goes on and off 1000 times and the kernel has as much memory in use as before; a module that says no at its open is not on the stream; a write into a pipe that nobody reads answers -1; a module on one end of a pipe goes with its end. |
 
 To see what the kernel does with a crashing program, run `test segv`.  `test spin` only computes and never
 ends by itself, to try Ctrl-C or `kill`.

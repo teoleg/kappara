@@ -1799,7 +1799,7 @@ static int test_model(void)
 /* ---- mknod (device files with any numbers; ADR-0018) --------------- */
 
 /* What the test does with a file that opened. */
-enum { JUST_CLOSE, WRITE, WRITE_AND_WAIT, READ_BLOCK };
+enum { JUST_CLOSE, WRITE, READ_BLOCK };
 
 /* The 24 files of the trial that ADR-0018 tells of.  The last two hurt the
  * kernel then: after a write to terminal 9 and its close the kernel stopped
@@ -1835,11 +1835,10 @@ static const struct devtry {
 	{ "ram9",    'b',  1,  9, 0, 0 },		/* the driver has one disk */
 	{ "rd9",     'b',  3,  9, 0, 0 },		/* and this one has two */
 	/* delay and upper are modules that have a driver's number too.  delay
-	 * keeps a message for its service routine.  The kernel runs that at
-	 * the next yield or tick, so the test yields before it closes: a queue
-	 * that is closed while it waits for its service routine stays on the
-	 * kernel's list, an older fault that ADR-0018 does not cover. */
-	{ "delay",   'c',  6,  0, 1, WRITE_AND_WAIT },
+	 * keeps a message for its service routine, and the close comes before
+	 * the kernel runs that.  The queue is taken off the kernel's list
+	 * first (ADR-0023), so the test does not wait before it closes. */
+	{ "delay",   'c',  6,  0, 1, WRITE },
 	{ "upper",   'c',  5,  0, 1, WRITE },
 	{ "upperc",  'c', 30,  5, 0, 0 },
 	{ "tty9",    'c', 14,  9, 0, 0 },		/* there are the terminals 0 to 7 */
@@ -1880,10 +1879,8 @@ static int test_mknod(void)
 		}
 		if (fd >= 0) {
 			opened++;
-			if (t->then == WRITE || t->then == WRITE_AND_WAIT)
+			if (t->then == WRITE)
 				(void)write(fd, " \n", 2);
-			if (t->then == WRITE_AND_WAIT)
-				sys_yield();
 			if (t->then == READ_BLOCK && read(fd, block, sizeof(block)) != sizeof(block)) {
 				printf("mknod: FAIL %s gives no block\n", path); wrong = 1;
 			}
@@ -2158,6 +2155,179 @@ static int test_tid(void)
 	return 0;
 }
 
+/* ---- push (a module goes on a stream and off again; ADR-0023) ------- */
+
+#define PUSH_ROUNDS	200	/* closes, and as many pops, of a queue that waits */
+#define PUSH_LDTERM	1000	/* times that ldterm goes on and off */
+#define PUSH_SLACK	4	/* objects that something else may take meanwhile */
+
+static long push_name(const char *name)
+{
+	return (long)(unsigned long)name;
+}
+
+/* Takes the memory that the kernel freed a moment ago: twelve times 128
+ * letters A go into a pipe, and a queue is in the size class of 128 bytes.
+ * Then the kernel runs its list of service routines (sys_yield does that, as
+ * a clock tick does), and the letters are read back, so that the pipe is
+ * empty for the next time. */
+static int push_fill(int p[2])
+{
+	char a[128], back[128];
+	long k;
+
+	memset(a, 'A', sizeof(a));
+	for (int i = 0; i < 12; i++)
+		if (write(p[1], a, sizeof(a)) != (long)sizeof(a)) return -1;
+	sys_yield();
+	for (long got = 0; got < 12 * (long)sizeof(a); got += k)
+		if ((k = read(p[0], back, sizeof(back))) <= 0) return -1;
+	return 0;
+}
+
+/* /dev/loop with the module delay on it and a byte that delay keeps for its
+ * service routine: the queue is on the kernel's list. */
+static int push_waiting(void)
+{
+	int fd = open("/dev/loop", 2);
+	if (fd < 0) return -1;
+	if (ioctl(fd, I_PUSH, push_name("delay")) < 0 || write(fd, "x", 1) != 1) {
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+/* The loop driver sends a byte back. */
+static int push_echo(int fd, char c)
+{
+	char back = 0;
+	ioctl(fd, I_SRDTMO, 1000);
+	return write(fd, &c, 1) == 1 && read(fd, &back, 1) == 1 && back == c;
+}
+
+static int test_push(void)
+{
+	int fill[2], p[2], fd = -1, wrong = 0;
+	long before, after, ld_before, ld_after;
+
+	if (pipe(fill) < 0) { puts("push: FAIL no pipe"); return 1; }
+
+	/* 1. A stream is closed while a queue of it waits for its service
+	 *    routine.  Before ADR-0023 the freed queue stayed on the kernel's
+	 *    list, and the kernel stopped when it ran the list. */
+	for (int i = 0; i < PUSH_ROUNDS && !wrong; i++) {
+		if ((fd = push_waiting()) < 0) {
+			puts("push: FAIL cannot push delay on /dev/loop"); wrong = 1;
+			break;
+		}
+		close(fd);
+		if (push_fill(fill) < 0) { puts("push: FAIL the pipe for filling"); wrong = 1; }
+	}
+
+	/* 2. The same with I_POP in place of the close.  The stream has to
+	 *    work afterwards. */
+	for (int i = 0; i < PUSH_ROUNDS && !wrong; i++) {
+		if ((fd = push_waiting()) < 0) {
+			puts("push: FAIL cannot push delay on /dev/loop"); wrong = 1;
+			break;
+		}
+		if (ioctl(fd, I_POP, 0) < 0) { puts("push: FAIL I_POP of delay"); wrong = 1; }
+		if (!wrong && push_fill(fill) < 0) { puts("push: FAIL the pipe for filling"); wrong = 1; }
+		if (!wrong && !push_echo(fd, 'y')) {
+			puts("push: FAIL the stream does not work after I_POP"); wrong = 1;
+		}
+		close(fd);
+	}
+	if (wrong) { close(fill[0]); close(fill[1]); return 1; }
+
+	/* 3. ldterm keeps memory for each stream that it is on.  After it
+	 *    went on and off 1000 times the kernel has as much in use as
+	 *    before.  Before, I_POP did not call a module's close routine. */
+	fd = open("/dev/loop", 2);
+	if (fd < 0) { puts("push: FAIL cannot open /dev/loop"); wrong = 1; }
+	ld_before = meminfo("slab_objs_used:");
+	for (int i = 0; i < PUSH_LDTERM && !wrong; i++)
+		if (ioctl(fd, I_PUSH, push_name("ldterm")) < 0 || ioctl(fd, I_POP, 0) < 0) {
+			printf("push: FAIL ldterm on and off, time %d\n", i); wrong = 1;
+		}
+	ld_after = meminfo("slab_objs_used:");
+	if (!wrong && (ld_before < 0 || ld_after > ld_before + PUSH_SLACK)) {
+		printf("push: FAIL %ld objects in use before ldterm went on and off, %ld after\n",
+		       ld_before, ld_after);
+		wrong = 1;
+	}
+
+	/* 4. A module that says no.  The terminal driver can be named in a
+	 *    push like a module, and its open routine refuses, because it
+	 *    finds no terminal (the kernel says "tty: qopen with no sd
+	 *    backref").  I_PUSH has to answer -1, nothing may be kept, and
+	 *    the stream works as before.  Then I_POP: there is no module, and
+	 *    the driver must stay. */
+	before = meminfo("slab_objs_used:");
+	if (!wrong && ioctl(fd, I_PUSH, push_name("tty")) != -1) {
+		puts("push: FAIL a module that says no at its open is on the stream"); wrong = 1;
+	}
+	after = meminfo("slab_objs_used:");
+	if (!wrong && after > before + PUSH_SLACK) {
+		printf("push: FAIL a refused push keeps memory: %ld objects before, %ld after\n",
+		       before, after);
+		wrong = 1;
+	}
+	if (!wrong && !push_echo(fd, 'z')) {
+		puts("push: FAIL the stream does not work after a refused push"); wrong = 1;
+	}
+	if (!wrong && ioctl(fd, I_POP, 0) != -1) {
+		puts("push: FAIL I_POP takes the driver off"); wrong = 1;
+	}
+	if (!wrong && !push_echo(fd, 'z')) {
+		puts("push: FAIL the stream does not work after a refused I_POP"); wrong = 1;
+	}
+	if (fd >= 0) close(fd);
+
+	/* 5. A pipe whose reading end is closed.  Before, the writing end
+	 *    went on pointing at the queues of the closed end, and the write
+	 *    stopped the kernel.  It has to answer -1. */
+	if (!wrong && pipe(p) == 0) {
+		close(p[0]);
+		for (int k = 0; k < 3 && !wrong; k++)
+			if (write(p[1], "12345678", 8) != -1) {
+				puts("push: FAIL a write into a pipe that nobody reads does not answer -1");
+				wrong = 1;
+			}
+		close(p[1]);
+	}
+
+	/* 6. A module on one end of a pipe.  The other end cannot take it
+	 *    off, and it goes with its own end, also while it holds a byte
+	 *    for its service routine. */
+	if (!wrong && pipe(p) == 0) {
+		if (ioctl(p[0], I_PUSH, push_name("delay")) < 0) {
+			puts("push: FAIL cannot push delay on a pipe"); wrong = 1;
+		}
+		if (!wrong && ioctl(p[1], I_POP, 0) != -1) {
+			puts("push: FAIL one end of a pipe takes off the module of the other"); wrong = 1;
+		}
+		if (!wrong && write(p[1], "x", 1) != 1) {
+			puts("push: FAIL a write into a pipe with delay on its reading end"); wrong = 1;
+		}
+		close(p[0]);
+		if (!wrong && push_fill(fill) < 0) { puts("push: FAIL the pipe for filling"); wrong = 1; }
+		if (!wrong && write(p[1], "x", 1) != -1) {
+			puts("push: FAIL a write after the end with the module closed does not answer -1");
+			wrong = 1;
+		}
+		close(p[1]);
+	}
+
+	close(fill[0]); close(fill[1]);
+	if (wrong) return 1;
+	printf("push: PASS (%d closes and %d pops of a queue that waited; ldterm on and off %d times, "
+	       "%ld objects before and %ld after; a refused push; two pipes)\n",
+	       PUSH_ROUNDS, PUSH_ROUNDS, PUSH_LDTERM, ld_before, ld_after);
+	return 0;
+}
+
 static const struct test_entry tests[] = {
 	{ "fork",     test_fork },
 	{ "wait",     test_wait },
@@ -2183,6 +2353,7 @@ static const struct test_entry tests[] = {
 	{ "model",    test_model },
 	{ "mknod",    test_mknod },
 	{ "tid",      test_tid },
+	{ "push",     test_push },
 };
 
 #define N_TESTS (sizeof(tests) / sizeof(tests[0]))

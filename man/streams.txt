@@ -11,6 +11,16 @@ Each module does one job and knows only its neighbours, to which it passes messa
 modules can be put together in new ways. A program can push one onto a stream or pop it
 off while the stream is open.
 
+A module can say no when it is pushed. Then the push answers -1 and the stream is as it
+was. When a module is popped or its stream is closed, the kernel first calls the
+module's close routine, then takes the module's queues off the list of work that waits,
+frees the messages they still hold, and frees the queues last. One function puts a
+module or a driver on a stream, qattach, and one takes it off, qdetach. System V has
+the same two, and nothing else in kappara makes or frees a queue.
+
+A pipe is two stream heads that point at each other. When one end is closed, a write
+into the other end answers -1.
+
 When you type a key, the kernel thread uart_rx reads it from the serial line and sends
 it up the stream of the terminal you see. For Ctrl-C it sends a signal instead. The
 module ldterm on that stream handles Backspace while a program runs. Then the shell or
@@ -31,5 +41,5 @@ through one more function at every step.
 In the source
 
 STREAMS is in uts/os/io/streams.c (messages and queues) and uts/os/io/stream_head.c
-(what a program sees, and I_PUSH, I_POP and I_LINK). The table of drivers is in
-uts/os/io/cdevsw.c, a small example module in uts/os/net/pktfilter.c.
+(what a program sees, qattach and qdetach, and I_PUSH, I_POP and I_LINK). The table of
+drivers is in uts/os/io/cdevsw.c, a small example module in uts/os/net/pktfilter.c.

@@ -659,6 +659,67 @@ and an optional `qi_srvp` (service procedure, called from
 `putq(q, mp)` enqueues onto a queue's deferred list.  `getq(q)` pops.
 `putnext(q, mp)` is `q->q_next->q_qinfo->qi_putp(q->q_next, mp)`.
 
+A module that wants to be called later puts the message on its own queue
+and calls `qenable(q)`.  That puts the queue on the first CPU's list of
+service procedures, and `streams_run` works the list off at every clock
+tick, 100 times a second, and in `sys_yield`.
+
+The two queues of a module or driver are a pair.  `QREADR` in `q_flag`
+marks the read queue, as in SVR4, and `SAMESTR(q)` says whether the queue
+after `q` still belongs to the same stream: it does not at the end of a
+stream, and not where the write side of a pipe goes over into the read
+side of its other end.
+
+### A module or driver goes on a stream and off (qattach, qdetach)
+
+System V puts a module or driver on a stream with one function,
+`qattach`, and takes it off with one other, `qdetach`.  kappara has the
+two in `uts/os/io/stream_head.c`, and the open, `I_PUSH`, `I_POP` and the
+close all go through them.  Nothing else makes or frees a queue
+(ADR-0023).
+
+`qattach(qp, st, drv)` gets a pair (`allocq`), links it in right below
+the stream head, whose read queue is `qp`, and calls the open routine,
+`qi_qopen` of the read side.  When the routine answers below zero, or
+memory is missing, the pair is taken off again without a call of the
+close routine, and the caller hears -1.  So `I_PUSH` answers -1 when a
+module says no, and the stream is as it was.  When a push that the
+kernel makes itself at an open fails (`ldterm` on a terminal, `icmp`,
+`udp`, `tcp`), the open fails.
+
+`qdetach(rq, clmode)` takes a pair off, in this order:
+
+1. the close routine, `qi_qclose` of the read side, when the open
+   happened (`clmode` 1);
+2. both queues leave the list of service procedures
+   (`remove_runlist`);
+3. the messages that still wait on them are freed;
+4. the two neighbours are pointed at each other (`backq` finds them),
+   and the pair is freed.
+
+From the first line on the pair has `QWCLOSE` in `q_flag`, the flag
+Solaris has for it: `qenable` does not put such a queue on the list, and
+`streams_run` does not call its service procedure.  A clock tick can come
+while the close routine runs, and what the service procedure works with
+may be gone by then.  Steps 2 to 4 run with interrupts off, which is
+what System V does at `splstr`.
+
+Before, four places did this by hand, and each left something out.  A
+queue that was closed or popped while it waited for its service
+procedure stayed on the list, and the next tick called a function
+through freed memory.  `I_POP` called no close routine.  `I_PUSH` did not
+look at the module's answer.  And the other end of a pipe went on
+pointing at the queues of an end that was closed.
+
+`stream_destroy` takes a whole stream apart, as System V's `strclose`
+does: as long as something of the stream lies below the head
+(`SAMESTR`), the top of it goes, the driver last; then the head's own
+pair, with `clmode` 0, and the stream itself.
+
+Not done, and System V does it: its close waits up to 15 seconds for
+each module and driver whose write queue still holds messages.  kappara
+frees them at once.
+
 ### Stream head
 
 The top of every open stream.  `sh_rq_putp` queues incoming messages
@@ -724,8 +785,9 @@ the open fails in three cases:
   may refuse; kappara's `qi_qopen` has one argument, so the driver says it
   once, at registration.
 - The driver's `qi_qopen` returns below zero: tty for a terminal past the
-  eighth, dl for an interface that is not there.  `stream_build` then
-  frees the stream it began and returns NULL.  Before, it went on with
+  eighth, dl for an interface that is not there.  `qattach` then takes
+  the driver's pair off again, and `stream_build` frees the stream it
+  began and returns NULL.  Before, it went on with
   `q_ptr` still pointing at the stream head's data, which the driver later
   took for its own: a write and a close stopped the kernel.
 
@@ -778,6 +840,14 @@ sandwiched between STREAMS endpoints.
 `a->sd_wq->q_next = b->sd_rq` (and vice versa).  Each end has
 `sd_peer` pointing at the other.  Closing one end signals
 `SD_EOF` on the peer and wakes its readers.
+
+The end that is closed takes its own pair off with `qdetach`, and that
+is where the other end stops pointing at it.  A `write` into a pipe
+whose other end is closed answers -1.  (Unix also sends SIGPIPE to the
+writer.  kappara does not.)  Before ADR-0023 the other end went on
+pointing at the freed queues, and such a write stopped the kernel.  A
+module that was pushed on one end goes with that end, and the other end
+cannot pop it.
 
 ### Stream-read interlock (phase 7)
 
@@ -1105,9 +1175,10 @@ Solaris uses for raw-ICMP endpoints.
 
 ### Stream tear-down for STREAMS modules
 
-`stream_close` (and `stream_destroy_kernel`) walk pushed modules
-top-down and call each one's `qi_qclose` on its **read-side**
-qinit before draining and freeing the queues.  SVR4 convention.
+`stream_close` (and `stream_destroy_kernel`) take the pushed modules
+off top-down with `qdetach`, which calls each one's `qi_qclose` on its
+**read-side** qinit before it frees the queues.  SVR4 convention.
+`I_POP` does the same for the one module on top.
 The icmp module's `qclose` is what fires the `IP_T_UNBIND_REQ`
 that releases the bind slot in IP -- without that call, sequential
 opens of `/dev/icmp` would silently leak `ip_uppers[]` entries and
@@ -1118,7 +1189,8 @@ hit the duplicate-bind check.
 `/dev/icmp`'s cdev entry maps to `ip_streamtab`.  On open, `stream_open`
 detects `MAJOR(rdev) == CDEV_MAJ_ICMP` and `do_ipush`es the `"icmp"`
 module on top of the freshly-built IP stream.  Same mechanism as
-`ldterm` autopush on `/dev/tty*`.  The icmp module's qopen runs after
+`ldterm` autopush on `/dev/tty*`.  When the push fails, the open fails.
+The icmp module's qopen runs after
 the push completes (all q_next wiring is in place) so its first
 `putnext(WR(rq), bind_mp)` reaches the IP wput cleanly.
 
@@ -1513,8 +1585,8 @@ Inbound filtering belongs at a different hook point (a future
 and is the regression test that proves: a third-party STREAMS
 module written long after the stack was built can slot in at
 runtime, observe and modify outbound traffic, expose its own
-control protocol via M_PROTO, and be taken out via I_POP (which does not call the
-module's `qi_qclose` yet, so its own memory is lost).  That
+control protocol via M_PROTO, and be taken out via I_POP, which calls
+the module's `qi_qclose`, so that its own memory comes back.  That
 property is what justifies the per-packet putnext cost.
 
 ### SLIP (not built)

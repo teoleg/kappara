@@ -186,6 +186,9 @@ struct qinit {
 #define QWANTR		(1u << 1)	/* reader is waiting */
 #define QWANTW		(1u << 2)	/* writer is waiting */
 #define QENAB		(1u << 3)	/* on the runqueue, srvp pending */
+#define QWCLOSE		(1u << 4)	/* being closed: no service routine
+					 * any more (qdetach sets it) */
+#define QREADR		(1u << 5)	/* the read queue of its pair */
 
 struct queue {
 	struct qinit	*q_qinfo;	/* put / srv / open / close */
@@ -200,7 +203,8 @@ struct queue {
 	long		 q_maxpsz;
 	long		 q_hiwat;
 	long		 q_lowat;
-	unsigned	 q_flag;	/* QFULL / QWANT* / QENAB */
+	unsigned	 q_flag;	/* QFULL / QWANT* / QENAB / QWCLOSE /
+					 * QREADR */
 };
 
 typedef struct queue queue_t;
@@ -249,6 +253,10 @@ int     putnext(queue_t *q, mblk_t *mp);
  * putnext, because there's no shared q_next chain to follow. */
 int     put    (queue_t *q, mblk_t *mp);
 
+/* SVR4 backq: the queue that passes its messages on to q, or NULL
+ * when there is none.  qdetach finds a pair's two neighbours with it. */
+queue_t *backq  (queue_t *q);
+
 /* Push mp back at the HEAD of q's deferred list.  Used by stream_read
  * when a read only partially consumed an mblk -- the rest needs to be
  * the next thing getq returns, not appended at the tail. */
@@ -259,14 +267,19 @@ void    putbq(queue_t *q, mblk_t *mp);
  *
  *   qenable(q)     schedule q's qi_srvp to be called by streams_run.
  *                  Idempotent: a queue already on the runqueue is not
- *                  re-added.
+ *                  re-added.  A queue that is being closed (QWCLOSE)
+ *                  is not added.
  *   streams_run()  drain the runqueue until empty.  Called from the
  *                  timer-tick path and from sys_yield, so any module
  *                  whose putp defers work via putq + qenable will see
  *                  that work picked up the next time we're idle.
+ *   remove_runlist(q)  take q off the runqueue if it is on it.  A
+ *                  queue has to be off before it is freed (ADR-0023);
+ *                  qdetach in stream_head.c is the one caller.
  */
 void    qenable(queue_t *q);
 void    streams_run(void);
+void    remove_runlist(queue_t *q);
 
 /* Travel-direction sugar.  In SVR4 these are macros that exploit the
  * standard layout where read and write queues come allocated as a
@@ -276,5 +289,13 @@ void    streams_run(void);
 #define WR(q)	((q)->q_link)
 #define RD(q)	((q)->q_link)
 #define OTHERQ(q) ((q)->q_link)
+
+/* SVR4 SAMESTR: is the queue after q on the same stream as q?  Not at the
+ * end of a stream, and not where the write side of a pipe goes over into
+ * the read side of its other end: there a write queue points at a read
+ * queue.  The stream head walks its own modules and driver with it. */
+#define SAMESTR(q) \
+	((q)->q_next && \
+	 (((q)->q_flag & QREADR) == ((q)->q_next->q_flag & QREADR)))
 
 #endif

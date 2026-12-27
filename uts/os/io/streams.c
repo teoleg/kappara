@@ -20,12 +20,15 @@
  *   putq               append mp to q's deferred message list
  *   getq               pop the head of q's deferred message list
  *   putnext            call q->q_next's put procedure
+ *   backq              the queue that passes its messages on to q
  *   dupb / dupmsg      a second message for the same data, without a copy
  *   qenable            put q on the CPU's list of service procedures to run
  *   streams_run        run the service procedures on that list
+ *   remove_runlist     take q off that list, before it is freed
  *
  * The stream head, open/close and I_PUSH/I_POP sit on top of these, in
- * stream_head.c.  pullupmsg / linkb / unlinkb do not exist.
+ * stream_head.c: qattach and qdetach there put a module or driver on a
+ * stream and take it off.  pullupmsg / linkb / unlinkb do not exist.
  *
  * Why three slab caches
  * ---------------------
@@ -215,6 +218,7 @@ void queue_init_pair(queue_t *rq, queue_t *wq,
 
 	rq->q_link = wq;
 	wq->q_link = rq;
+	rq->q_flag = QREADR;	/* SVR4: which of the two it is */
 
 	if (rinit && rinit->qi_minfo) {
 		rq->q_minpsz = rinit->qi_minfo->mi_minpsz;
@@ -306,6 +310,20 @@ int put(queue_t *q, mblk_t *mp)
 	return q->q_qinfo->qi_putp(q, mp);
 }
 
+/* SVR4 backq(): the queue behind q, the one whose q_next is q.  It is the
+ * partner of the queue that q's partner passes on to.  For the read queue of
+ * a module that is the read queue of what lies below it; for its write queue,
+ * the write queue of what lies above.  NULL at an end of the stream. */
+queue_t *backq(queue_t *q)
+{
+	q = OTHERQ(q);
+	if (q->q_next) {
+		q = q->q_next;
+		return OTHERQ(q);
+	}
+	return NULL;
+}
+
 /* ---- Service procedure scheduling -------------------------------------- */
 
 /*
@@ -332,7 +350,10 @@ void qenable(queue_t *q)
 		return;
 	struct cpu *c = curcpu();
 	unsigned long f = spin_lock_irq_save(&c->cpu_srvq_lock);
-	if (q->q_flag & QENAB) {
+	/* Not when it is on the list already, and not when it is being
+	 * closed: qdetach frees it, and a freed queue must not be on the
+	 * list (ADR-0023).  Solaris has the same test and the same flag. */
+	if (q->q_flag & (QWCLOSE | QENAB)) {
 		spin_unlock_irq_restore(&c->cpu_srvq_lock, f);
 		return;
 	}
@@ -383,10 +404,50 @@ void streams_run(void)
 		 * runqueue.  That's the whole point of having a
 		 * worklist: those appends get picked up by the next
 		 * iteration.  Call srvp with NO locks held.
+		 *
+		 * Not for a queue that is being closed (QWCLOSE).  This
+		 * tick can have come while its close routine runs, and
+		 * what the service routine works with may be gone.
 		 */
-		if (q->q_qinfo->qi_srvp)
+		if (q->q_qinfo->qi_srvp && !(q->q_flag & QWCLOSE))
 			q->q_qinfo->qi_srvp(q);
 	}
 
 	streams_running[c->cpu_id] = 0;
+}
+
+/*
+ * Take q off the list of service procedures, if it is on it.  Solaris
+ * has the name.  qdetach calls this for both queues of a pair before it
+ * frees them: a queue that stayed on the list was read, written and
+ * called through at the next tick, after its memory had gone to
+ * somebody else (ADR-0023).
+ *
+ * The list is searched, whatever QENAB says, so a flag that is wrong
+ * cannot leave the queue on it.  Only the first CPU runs kernel code
+ * and takes the interrupts of devices (ADR-0006), so every qenable
+ * happened on the CPU that this runs on, and its list is the only one
+ * a queue can be on.
+ */
+void remove_runlist(queue_t *q)
+{
+	struct cpu *c = curcpu();
+	unsigned long f = spin_lock_irq_save(&c->cpu_srvq_lock);
+	queue_t *prev = NULL, *p = c->cpu_srvq_head;
+
+	while (p && p != q) {
+		prev = p;
+		p = p->q_runlink;
+	}
+	if (p) {
+		if (prev)
+			prev->q_runlink = q->q_runlink;
+		else
+			c->cpu_srvq_head = q->q_runlink;
+		if (c->cpu_srvq_tail == q)
+			c->cpu_srvq_tail = prev;
+		q->q_runlink = NULL;
+	}
+	q->q_flag &= ~QENAB;
+	spin_unlock_irq_restore(&c->cpu_srvq_lock, f);
 }

@@ -221,7 +221,7 @@ To verify the tree is healthy:
 
 ```
 make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-telnet + smoke-loss + smoke-tellme + smoke-disk + smoke-files + smoke-load + smoke-model + smoke-emu
-                # + cmd/test all 24/24.  ~1 minute, all from one make.
+                # + cmd/test all 25/25.  ~1 minute, all from one make.
 ```
 
 ## Targets

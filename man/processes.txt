@@ -21,7 +21,7 @@ on. That is different from Unix, where the new program takes the place of the ca
 
 A pipe connects two programs: what one writes, the other reads. The reader sleeps until
 something arrives. When the writer is done and closes its end, the reader gets the end
-of the file.
+of the file. When the reader has closed its end, a write answers -1.
 
 When a program ends, the kernel closes its files, takes its memory back and wakes
 whoever waited for it.
