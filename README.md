@@ -22,7 +22,10 @@ must be empty. For example, you would use `rmdir work`.
 ```
 
 Nothing outside the machine wrote that answer: no cloud, no API key, no GPU, no AI library.
-And the machine can be an iPhone.
+
+The machine can be an iPhone, an ARM server at AWS, or QEMU on a PC: kappara has run on
+[all three](#where-it-runs).  And you can write [your own programs](docs/DEVELOP.md) for it,
+in C.
 
 ## What sets it apart
 
@@ -49,11 +52,9 @@ and the others do instead, is in
 
 kappara began as a small operating system.  It still is one, and by now it is a second project
 as well: embedding a language model in an operating system.  The model is not an app on top.
-The kernel hands it to programs as two device files.  `/dev/weights` is for a program that maps
-the weights and computes by itself.  `/dev/model` is a stream to a machine that computes, built
-like `/dev/tcp`, with a module on a driver.  The code that computes Gemma is 1300 lines of C
-written for kappara, and it gets the same numbers on a PC, in QEMU and on a phone, to the last
-bit.  More under [AI inside the operating system](#ai-inside-the-operating-system).
+Programs reach it through the kernel, the code that computes it was written for kappara, and it
+gets the same numbers on a PC, in QEMU and on a phone, to the last bit.  More under
+[AI inside the operating system](#ai-inside-the-operating-system).
 
 ### It fits in a pocket
 
@@ -117,10 +118,9 @@ It ends with the line `==> ALL TESTS PASS`.
 
 ## Where it runs
 
-- **On an iPhone**, which is where it is used today: as an app of its own, with a dashboard and
-  the model on the phone's chip ([`docs/APP.md`](docs/APP.md)), or in the free UTM SE app.  For
-  UTM SE, open the link in [`docs/PHONE.md`](docs/PHONE.md); `make phone` builds the same package
-  here.
+- **On an iPhone**: in kappara's own app ([`docs/APP.md`](docs/APP.md)), or in the free UTM SE
+  app.  For UTM SE, open the link in [`docs/PHONE.md`](docs/PHONE.md).  `make phone` builds the
+  same package here.
 - **In QEMU**, for development: the machine `virt` with a Cortex-A72
   (`qemu-system-aarch64 -M virt,gic-version=3 -cpu cortex-a72`).
 - **On AWS Graviton.**  The image from `make ami` has booted real EC2 instances, with network,
@@ -130,11 +130,8 @@ It ends with the line `==> ALL TESTS PASS`.
 
 ## AI inside the operating system
 
-kappara has **one language model**, Gemma 4 E2B, which Google made.  It runs on the device
-itself: no cloud, no API key, no network, no GPU and no AI library, on an iPhone too.
-
-`tellme` is the command that asks it.  It answers from the manual with live numbers, from the
-documents, from the comments in kappara's own source, and from `/proc`.
+kappara has **one language model**, Gemma 4 E2B, which Google made.  `tellme` is the command
+that asks it.
 
 ### How an answer comes about
 
@@ -147,8 +144,6 @@ It takes two steps, and only the second one writes:
 | Can it write? | no, it only turns a text into 384 numbers | yes, an answer to every question; the passages it used are named under it |
 | Size | 22 MB, in every kernel | 3 GB at 4 bits per weight, 1.2 GB of it in memory; in the iPhone app |
 | Code | `cmd/meaning.h`, `cmd/maths.h` | `cmd/bigmodel.h`, `cmd/wording.h`, `/dev/weights`, `/dev/model` |
-
-Without the language model, as after a plain `make`, `tellme` shows the passage as it is.
 
 - **About kappara it answers from kappara's texts, not from memory.**  The model gets the
   passages that the search found, with the live numbers filled in, and answers every question
@@ -179,8 +174,8 @@ The numbers, what was tried and how to teach it are in [`docs/TELLME.md`](docs/T
 
 ### Where the model sits
 
-`tellme` is an ordinary program.  The kernel gives it the model through two device files, in one
-of two ways, and the program finds out by itself which one it has:
+The kernel gives `tellme` the model through two device files, in one of two ways, and the
+program finds out by itself which one it has:
 
 ```
   tellme: search, notes, rules, checks, text <-> tokens
@@ -204,7 +199,6 @@ of two ways, and the program finds out by itself which one it has:
 | Where | QEMU on a PC | the iPhone app |
 | The weights | in kappara's memory, all 3 GB | outside kappara: 1.2 GB mapped by the app, 1.8 GB on storage |
 | Instructions | SVE2, vectors of 2048 bits | NEON with dot product |
-| Results | the same numbers, to the last bit | the same |
 
 The stack, what depends on what, and the code at each step are in
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#the-language-model-in-the-system).
@@ -261,10 +255,10 @@ by kappara's own dynamic linker (`lib/ld-kappara/`), `dlopen` works, and a simpl
 was made for Linux and linked statically runs unchanged, on the few system calls of Linux that
 kappara understands ([`docs/INDIE.md`](docs/INDIE.md)).
 
-**You can write programs for it.**  A program is C, linked against that one small shared
-library, which is its way to the files, the devices, `/proc` and the network.  `make sdk` gives
-the compiler command `kappara-cc`; the file goes into `/home` over FTP and runs with `exec`.
-[`docs/DEVELOP.md`](docs/DEVELOP.md) has every step, with examples that the tests run.
+**A program of your own takes three steps.**  Write it in C against that one small shared
+library, which is its way to the files, the devices, `/proc` and the network.  Compile it with
+`kappara-cc`, which `make sdk` gives.  Copy the file into `/home` over FTP and start it with
+`exec`.  [`docs/DEVELOP.md`](docs/DEVELOP.md) has every step, with examples that the tests run.
 
 **Floating point costs only those who use it.**  Programs can use floating point, NEON and SVE.
 A thread gets its floating point state at its first such instruction, so all the others switch
