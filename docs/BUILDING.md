@@ -114,7 +114,9 @@ line it gives up after two minutes.  On a PC with 4 CPUs it takes about 25 secon
 
 Every push starts four workflows, one for each place where kappara runs.  None waits for
 another, so the result for the kernel does not wait for the iPhone app, and each has a badge at
-the top of [`README.md`](../README.md):
+the top of [`README.md`](../README.md).  A badge names no branch.  GitHub then shows the last
+run of the workflow on whichever branch it was: `aws.yml`, which has never run on `main`,
+showed "failing" so, and "no status" with `?branch=main`.
 
 | Workflow | File in `.github/workflows` | What it shows |
 |----------|------|---------------|

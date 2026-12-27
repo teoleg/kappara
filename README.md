@@ -1,14 +1,15 @@
 # kappara
 
-[![Linux QEMU](https://github.com/teoleg/kappara/actions/workflows/build.yml/badge.svg?branch=claude%2Fcustom-os-build-kUWVJ)](https://github.com/teoleg/kappara/actions/workflows/build.yml)
-[![AWS image](https://github.com/teoleg/kappara/actions/workflows/aws.yml/badge.svg?branch=claude%2Fcustom-os-build-kUWVJ)](https://github.com/teoleg/kappara/actions/workflows/aws.yml)
-[![Mac](https://github.com/teoleg/kappara/actions/workflows/mac.yml/badge.svg?branch=claude%2Fcustom-os-build-kUWVJ)](https://github.com/teoleg/kappara/actions/workflows/mac.yml)
-[![iPhone app](https://github.com/teoleg/kappara/actions/workflows/iphone.yml/badge.svg?branch=claude%2Fcustom-os-build-kUWVJ)](https://github.com/teoleg/kappara/actions/workflows/iphone.yml)
-[![AMI deploy](https://github.com/teoleg/kappara/actions/workflows/deploy.yml/badge.svg?branch=main)](https://github.com/teoleg/kappara/actions/workflows/deploy.yml)
+[![Linux QEMU](https://github.com/teoleg/kappara/actions/workflows/build.yml/badge.svg)](https://github.com/teoleg/kappara/actions/workflows/build.yml)
+[![AWS image](https://github.com/teoleg/kappara/actions/workflows/aws.yml/badge.svg)](https://github.com/teoleg/kappara/actions/workflows/aws.yml)
+[![Mac](https://github.com/teoleg/kappara/actions/workflows/mac.yml/badge.svg)](https://github.com/teoleg/kappara/actions/workflows/mac.yml)
+[![iPhone app](https://github.com/teoleg/kappara/actions/workflows/iphone.yml/badge.svg)](https://github.com/teoleg/kappara/actions/workflows/iphone.yml)
+[![AMI deploy](https://github.com/teoleg/kappara/actions/workflows/deploy.yml/badge.svg)](https://github.com/teoleg/kappara/actions/workflows/deploy.yml)
 
-The first four say whether the last push to the development branch passed its tests where
-kappara runs: in QEMU on a Linux PC, as the image for AWS, on a Mac, and in the iPhone app
-([`docs/BUILDING.md`](docs/BUILDING.md), "What a push starts at GitHub").
+The first four say whether the last push passed its tests where kappara runs: in QEMU on a
+Linux PC, as the image for AWS, on a Mac, and in the iPhone app
+([`docs/BUILDING.md`](docs/BUILDING.md), "What a push starts at GitHub").  No branch is named
+in them: each shows the last run of its workflow, on whichever branch that push was.
 
 kappara began as a small SVR4-flavored Unix-like operating system for AArch64, written from
 scratch.  It still is one.
