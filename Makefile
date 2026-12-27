@@ -816,6 +816,9 @@ tellme tell me about kappara
 tellme how is the scheduler implemented
 man
 man tail
+man cpu
+man ftpd
+status
 teach whats my favourite colour = Blue like the sky in $$version.
 tellme do you remember my favorite color
 tellme
@@ -849,6 +852,9 @@ kappara is a small Unix-like operating system
 (see also uts/os/proc/sched.c, line
 These are not commands, only pages to read:
 head, tail - show the first or last lines of a file
+A page to read. There is no command cpu.
+ftp, ftpd - copy files from and to another computer
+status - what the system is doing now The state of the system now: it has been running for
 cp: 0 bytes
 copied
 ? are you a program that reads lines
@@ -872,6 +878,8 @@ smoke-tellme: $(KERNEL)
 	         || { echo "smoke-tellme: no line around an answer on $$cpu"; exit 1; }; \
 	     $(BARE) < $$TMPDIR/$$cpu | sed -n '/# tellme tell me about/,/# man$$/p' | grep -v '^kappara' \
 	         | LC_ALL=C.UTF-8 grep -E '.{59}' && { echo "smoke-tellme: too wide on $$cpu"; exit 1; }; \
+	     grep -qF "There is no command ftpd" $$TMPDIR/$$cpu.bare \
+	         && { echo "smoke-tellme: man ftpd says that there is no ftpd on $$cpu"; exit 1; }; \
 	     echo "$$TELLME_EXPECT" | while read -r want; do \
 	         grep -qF "$$want" $$TMPDIR/$$cpu.bare \
 	             || { echo "smoke-tellme: no \"$$want\" on $$cpu"; \

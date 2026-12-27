@@ -288,7 +288,7 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `user/init.c`                  | Userspace shell (ksh) — runs at EL0                               |
 | `user/syscall.h`               | User-side syscall numbers + inline asm wrappers                   |
 | `models/`                      | The search model's weights, built into the kernel image, and where the big model comes from |
-| `cmd/`                         | `/usr/bin` programs: `ps`, `ping`, `ifconfig`, `netstat`, `test`, `nm`, `ldd`, `objdump`, ...; `tellme`, `teach` and `man` in `/bin` |
+| `cmd/`                         | `/usr/bin` programs: `ps`, `ping`, `ifconfig`, `netstat`, `test`, `nm`, `ldd`, `objdump`, ...; `tellme`, `teach`, `man` and `status` in `/bin` |
 | `cmd/meaning.h`, `cmd/maths.h` | The neural network of `tellme` and its arithmetic                |
 | `cmd/bigmodel.h`, `cmd/wording.h`, `cmd/rules.h` | The big model, what `tellme` lets it say, and what it is told (ADR-0014) |
 | `cmd/modeld.c`, `cmd/completions.h` | The big model for other machines, over HTTP (`docs/BENCHMARK.md`) |

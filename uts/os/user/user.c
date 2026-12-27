@@ -1036,13 +1036,14 @@ void exec_space_init(void)
 	hello_priv.size = (size_t)(hello_blob_end - hello_blob_start);
 	vfs_mknod_regfile(bin, "hello", &blob_fops, &hello_priv);
 
-	/* One program under three names, told apart by argv[0]. */
+	/* One program under four names, told apart by argv[0]. */
 	static struct blob_priv tellme_priv;
 	tellme_priv.data = (const unsigned char *)tellme_blob_start;
 	tellme_priv.size = (size_t)(tellme_blob_end - tellme_blob_start);
 	vfs_mknod_regfile(bin, "tellme", &blob_fops, &tellme_priv);
 	vfs_mknod_regfile(bin, "teach",  &blob_fops, &tellme_priv);
 	vfs_mknod_regfile(bin, "man",    &blob_fops, &tellme_priv);
+	vfs_mknod_regfile(bin, "status", &blob_fops, &tellme_priv);
 
 	static struct blob_priv modeld_priv;
 	modeld_priv.data = (const unsigned char *)modeld_blob_start;

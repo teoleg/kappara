@@ -79,6 +79,9 @@ tables.
   several names, `head, tail - ...`; the file is called like the first.
 - Every command needs a page with its name, or the build fails and says which is
   missing.  `man` lists a page under "Commands" when its first name is one.
+- All pages begin the same way, so `man` says which kind a page is.  Under the title of a page about a
+  subject it writes `A page to read. There is no command memory.`, with the name that was asked for.  It
+  leaves the line out when a program has that name, as with `man ftpd`, whose page is `ftp, ftpd`.
 - Each paragraph must make sense alone, because it is shown alone.  Say what
   the thing is and what it is for, in the words that people use for it:
   "directory (folder)", "deletes (removes)".  Do not list questions.
@@ -90,7 +93,7 @@ tables.
   know that, and not what to type.
 - `tellme` fills in the live values: `$network` (up, with which address), `$ip`, `$ports`,
   `$connections`, `$neighbours`, `$programs` (those in the background), `$threads`, `$busy` (cores,
-  without `tellme` or `man` itself), `$cores`, `$disks` (with the free space), `$free_mb`, `$total_mb`,
+  without `tellme`, `man` or `status` itself), `$cores`, `$disks` (with the free space), `$free_mb`, `$total_mb`,
   `$uptime`, `$drivers` and `$version`.  `value()` in `cmd/tellme.c` reads them from `/proc`.  The language model
   does not reword a paragraph with a live value, so the numbers are exact.
 - A page about a part of the system has the same order as all the others.  First, without a heading,

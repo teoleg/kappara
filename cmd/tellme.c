@@ -1,5 +1,5 @@
 /*
- * cmd/tellme.c -- answer questions about this system; also man and teach
+ * cmd/tellme.c -- answer questions about this system; also man, teach and status
  *
  *   tellme how much memory is free     one answer
  *   tellme                             keep asking, an empty line ends
@@ -11,6 +11,7 @@
  *   teach -l                           list what was taught here
  *   man                                list the manual pages
  *   man vi                             show one
+ *   status                             the page about the state now: man status
  *
  * tellme looks for the text that is closest in meaning to the question.  It has
  * the pages of the manual (man/), with live numbers filled in, and everything
@@ -147,20 +148,27 @@ static void thought(void)
 
 /* ---- Files -------------------------------------------------------- */
 
-/* Has /home got it?  Opening would do, but the kernel logs failed opens. */
-static int taught_exists(void)
+/* Has this folder got a file of this name?  Opening would do, but the kernel logs
+ * failed opens. */
+static int listed(const char *folder, const char *name)
 {
 	static char names[4096];
-	long n = ls("/home", names, sizeof(names) - 1);
+	long n = ls(folder, names, sizeof(names) - 1);
+	int want = (int)strlen(name);
 	if (n <= 0) return 0;
 	names[n] = 0;
 	for (const char *p = names; *p; ) {
 		int len = line_len(p);
-		if (len == 7 && !memcmp(p, "taught2", 7)) return 1;
+		if (len == want && !memcmp(p, name, (size_t)len)) return 1;
 		p += len;
 		while (*p == '\n' || *p == '\r') p++;
 	}
 	return 0;
+}
+
+static int taught_exists(void)
+{
+	return listed("/home", "taught2");
 }
 
 static void load_taught(void)
@@ -1299,7 +1307,10 @@ static int teach(const char *question, const char *reply)
 	return 0;
 }
 
-static void show_page(const char *page)
+/* Show a page.  no_command is the name that was asked for, when the page is about a
+ * subject and nothing of that name can be typed: every page begins with "name - what
+ * it is", and who then types the name gets "command not found". */
+static void show_page(const char *page, const char *no_command)
 {
 	const char *s = page + line_len(page);
 	struct paragraph p;
@@ -1307,6 +1318,7 @@ static void show_page(const char *page)
 	put(page, line_len(page));
 	put_char('\n');
 	paper.pen = PEN_PLAIN;
+	if (no_command) print("A page to read. There is no command %s.\n", no_command);
 	while ((s = next_paragraph(s, &p))) {
 		put_char('\n');
 		say_paragraph(p.text, p.len);
@@ -1326,6 +1338,12 @@ static const char *list_pages(const char *p, int n)
 	return p;
 }
 
+/* Is there a program of this name?  The shell looks in these two folders. */
+static int is_program(const char *name)
+{
+	return listed("/bin", name) || listed("/usr/bin", name);
+}
+
 static int man(const char *name)
 {
 	const char *p = texts;
@@ -1341,7 +1359,9 @@ static int man(const char *name)
 		const char *t = p, *w;
 		for (int len; (w = next_name(&t, &len)); )
 			if ((size_t)len == strlen(name) && !memcmp(w, name, (size_t)len)) {
-				show_page(p);
+				/* The pages of commands come first.  One about a subject can
+				 * name a program as well: "ftp, ftpd". */
+				show_page(p, i < mhead.commands || is_program(name) ? NULL : name);
 				return 0;
 			}
 	}
@@ -1355,8 +1375,13 @@ int main(int argc, char **argv, char **envp)
 	const char *slash = strrchr(argv[0], '/');
 	prog = slash ? slash + 1 : argv[0];
 	int teaching = same(prog, "teach"), reading = same(prog, "man");
+	int state = same(prog, "status");	/* status is man status */
 	int verbose = 0, listing = 0, alone = 0, i = 1;
 	paper_start();
+	if (state && argc > 1) {
+		print("usage: status\n");
+		return 1;
+	}
 
 	if (i < argc && !reading && !teaching && same(argv[i], "-m")) {
 		alone = 1;
@@ -1402,9 +1427,9 @@ int main(int argc, char **argv, char **envp)
 
 	long before = free_kb();
 	load_manual();
-	if (reading) {
+	if (reading || state) {
 		own_kb = before - free_kb();
-		return man(text);
+		return man(state ? "status" : text);
 	}
 	has_sve  = (getauxval_from(envp, AT_HWCAP) & HWCAP_SVE) != 0;
 	has_sdot = (getauxval_from(envp, AT_HWCAP) & HWCAP_ASIMDDP) != 0;
