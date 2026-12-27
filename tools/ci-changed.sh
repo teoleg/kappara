@@ -5,6 +5,9 @@
 #
 #     code=yes   a file changed that a compiler, a test or a job reads: every test runs
 #     code=no    only documents changed: the short test (docs/BUILDING.md, "What a push starts")
+#     app=yes    the app changed, or what the job for it runs: the app is built on a Mac and
+#                tested in the simulated iPhone, 25 minutes
+#     app=no     nothing of the app changed: the Mac does not run
 #
 # A document is a file under docs/ or .claude/, a manual page (man/*.txt), and every file whose
 # name ends in .md.  Manual pages and documents are in the kernel file, as the manual and as what
@@ -15,21 +18,34 @@
 # the push before.  A run that failed has shown nothing: what it was for is still to be tested,
 # also when the next push changes only a document.
 #
-# Whenever something is not clear the answer is code=yes: a run that was started by hand, a pull
-# request, a branch without a run that passed, a commit that is not here any more, GitHub
-# without an answer.
+# The app is the code under ios/, with the number in ios/release that sends a version to
+# TestFlight, and the three files from outside that it is compiled with.  The job for it also
+# reads its own scripts, the sums of the model, and the workflow.  The kernel file is in the app
+# too, and a push that changes only the kernel does not start the Mac: the same emulator runs
+# that kernel on the ARM server in every run, and before a version goes to TestFlight the Mac
+# runs, because the number is under ios/.
 #
-# The answer goes to standard output, and the reason to standard error and to the page of the
+# Whenever something is not clear the answers are code=yes and app=yes: a run that was started
+# by hand, a pull request, a branch without a run that passed, a commit that is not here any
+# more, GitHub without an answer.
+#
+# The answers go to standard output, and the reason to standard error and to the page of the
 # run.  Away from GitHub, `tools/ci-changed.sh OLD [NEW]` compares two commits.
 
 DOCUMENT='^docs/|^\.claude/|^man/[^/]*\.txt$|\.md$'
+APP='^ios/|^cmd/bigmodel\.h$|^cmd/maths\.h$|^include/kappara/io/model_req\.h$'
+APP="$APP"'|^tools/(test-app|send-app|model-parts)\.sh$|^tools/echo-server\.py$'
+APP="$APP"'|^models/gemma4/sha256$|^\.github/workflows/build\.yml$'
 
+# answer CODE APP REASON
 answer() {
 	echo "code=$1"
-	echo "ci-changed: code=$1: $2" >&2
+	echo "app=$2"
+	echo "ci-changed: code=$1 app=$2: $3" >&2
 	if [ -n "$GITHUB_STEP_SUMMARY" ]; then
-		if [ "$1" = no ]; then echo "Only documents changed: the short test.  ($2)"
-		else echo "Every test runs.  ($2)"; fi >> "$GITHUB_STEP_SUMMARY"
+		if [ "$1" = no ]; then echo "Only documents changed: the short test.  ($3)"
+		elif [ "$2" = no ]; then echo "Every test runs but the app on the Mac.  ($3)"
+		else echo "Every test runs, the app on the Mac too.  ($3)"; fi >> "$GITHUB_STEP_SUMMARY"
 	fi
 	exit 0
 }
@@ -40,32 +56,34 @@ if [ $# -ge 1 ]; then
 	[ $# -ge 2 ] && new=$2
 else
 	[ "$GITHUB_EVENT_NAME" = push ] ||
-		answer yes "started by '$GITHUB_EVENT_NAME', not by a push"
+		answer yes yes "started by '$GITHUB_EVENT_NAME', not by a push"
 	runs="repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs"
 	old=$(gh api "$runs?branch=$GITHUB_REF_NAME&event=push&status=success&per_page=1" \
 	             --jq '.workflow_runs[0].head_sha // empty' 2> /dev/null)
-	[ -n "$old" ] || answer yes "no run that passed is known for $GITHUB_REF_NAME"
+	[ -n "$old" ] || answer yes yes "no run that passed is known for $GITHUB_REF_NAME"
 	passed=", the commit of the last run that passed"
 fi
 
-git cat-file -e "$old^{commit}" 2> /dev/null || answer yes "the commit $old is not here"
+git cat-file -e "$old^{commit}" 2> /dev/null || answer yes yes "the commit $old is not here"
 old="$(git rev-parse --short "$old")$passed"
 
 # Without --no-renames a file that moved shows only where it is now.
 list=$(mktemp)
 trap 'rm -f "$list"' EXIT
 git diff --name-only --no-renames "${old%%,*}" "$new" -- > "$list" 2> /dev/null ||
-	answer yes "git could not compare ${old%%,*} and $new"
+	answer yes yes "git could not compare ${old%%,*} and $new"
 
 files=$(grep -c '' "$list")
 other=$(grep -c -v -E "$DOCUMENT" "$list")
 if [ "$other" -gt 0 ]; then
 	first=$(grep -v -E "$DOCUMENT" "$list" | head -n 1)
 	[ "$other" -gt 1 ] && first="$first and $((other - 1)) more"
-	answer yes "changed since $old: $first"
+	app=$(grep -v -E "$DOCUMENT" "$list" | grep -E "$APP" | head -n 1)
+	[ -n "$app" ] || answer yes no "changed since $old: $first; nothing of the app"
+	answer yes yes "changed since $old: $first; of the app: $app"
 fi
 case $files in
-0) answer no "nothing differs from $old" ;;
-1) answer no "changed since $old: one document and nothing else" ;;
-*) answer no "changed since $old: $files documents and nothing else" ;;
+0) answer no no "nothing differs from $old" ;;
+1) answer no no "changed since $old: one document and nothing else" ;;
+*) answer no no "changed since $old: $files documents and nothing else" ;;
 esac

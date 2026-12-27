@@ -108,15 +108,16 @@ changed (`tools/ci-changed.sh`), and the other jobs start by that:
 
 | Job | What it does | Minutes | Starts |
 |-----|--------------|---------|--------|
-| `changed` | Code, or only documents? | under 1 | always |
+| `changed` | Code, or only documents?  Did the app change? | under 1 | always |
 | `build-and-test` | Builds on a PC and runs `make test` | 8 | always; for documents it runs the short test |
 | `emulator-on-arm` | The app's emulator and the model's numbers on an ARM server | 5 | not for documents |
-| `app-on-mac` | The app in the simulated iPhone, with pictures; after `emulator-on-arm` | 25 | not for documents |
+| `app-on-mac` | The app in the simulated iPhone, with pictures; after `emulator-on-arm` | 25 | only when the app changed |
 | `testflight` | Sends the app to TestFlight; after the three before | | when the number in `ios/release` is new (`docs/APP.md`) |
 | `big`, `phone` | Make the model and publish it with the bundle | hours | when the number in `models/gemma4/release` is new |
 
-The minutes are those of the run for commit `6406863`.  A run with code takes about half an
-hour, because the Mac comes after the ARM server.
+The minutes are those of the runs for the commits `6406863` and `fac4caf`.  A run with code
+takes about 8 minutes.  When the app changed it takes about half an hour, because the Mac comes
+after the ARM server.
 
 **A push that changes only documents gets the short test.**  A document is a file under `docs/`
 or `.claude/`, a manual page (`man/*.txt`), and every file whose name ends in `.md`.  Manual
@@ -127,11 +128,32 @@ not run.  What that leaves out: the ARM server and the Mac ask the model questio
 (`tools/test-emu-model.py`, `tools/test-app.sh`).  When a changed page changes one of those
 answers, that shows at the next push with code.
 
+**The Mac runs only when the app changed.**  Of its 25 minutes, 2 build the app.  Nine pass
+until the simulated iPhone has started and the app has fetched the model, 3 GB, and the rest
+goes into a dozen starts of the app.  The app is the code under `ios/` and the three files from
+outside that it is compiled with: `cmd/bigmodel.h`, `cmd/maths.h` and
+`include/kappara/io/model_req.h`.  The job also runs when one of its own files changed:
+`tools/test-app.sh`, `tools/send-app.sh`, `tools/model-parts.sh`, `tools/echo-server.py`,
+`models/gemma4/sha256`, and the workflow.  The number in `ios/release` is under `ios/`, so the
+Mac always runs before a version goes to TestFlight, and `testflight` starts only when the Mac
+passed.  What that leaves out: the kernel file is in the app, and a push that changes only the
+kernel is tested in the app's emulator on the ARM server, not in the app.  When such a change
+breaks what only the app shows, for example the dashboard, which reads files of `/proc`, that
+shows at the next push that changes the app, at the latest before TestFlight, and then nothing
+is sent.
+
+**A newer push stops the tests of the older one.**  `build-and-test`, `emulator-on-arm` and
+`app-on-mac` are each in a group for the branch (`concurrency` in the workflow).  When the job
+of a newer run starts, the same job of an older run is cancelled, and that run ends as
+cancelled.  The newer commit has the older one in it, and `changed` compares with the last run
+that passed, so nothing stays untested.  `testflight`, `big` and `phone` are in no such group:
+a job that sends or publishes is not stopped in the middle.
+
 **What is compared** is the commit of the last run that passed on the branch, not the push
 before.  A run that failed has shown nothing, so a push with only a document after it runs
 every test again.  Whenever the script cannot tell (a run started by hand, a pull request, a
-branch without a run that passed), every test runs.  `tools/ci-changed.sh OLD NEW` says the
-same for two commits on a PC, with the reason.
+branch without a run that passed), every test runs, the Mac too.  `tools/ci-changed.sh OLD NEW`
+says the same for two commits on a PC, with the reason.
 
 ### When a job at GitHub fails
 

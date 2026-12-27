@@ -321,7 +321,8 @@ model, types commands, and leaves pictures in `OUT`.  It asks kappara with `stty
 in a row: 46, fewer after `A+`, the same after a new start of the app, and 46 again after `A-`.
 It presses the key `tellme`, types a question, and waits until the dashboard has counted it.
 It also builds the app for a real iPhone, unsigned.  GitHub
-runs it for each push on an Intel Mac (job `app-on-mac`) and keeps the pictures for 14 days.
+runs it on an Intel Mac for each push that changed the app (job `app-on-mac`;
+[`BUILDING.md`](BUILDING.md), "What a push starts at GitHub") and keeps the pictures for 14 days.
 
 `.github/workflows/apple-chip.yml` does the same with Xcode 27 on a Mac with an Apple chip, and runs
 `tools/loop-speed.c` and the model there.  It sends nothing to Apple.  It runs when that file or `loop-speed.c`
