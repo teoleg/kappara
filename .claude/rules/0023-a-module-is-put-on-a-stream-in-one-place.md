@@ -1,0 +1,1 @@
+../../docs/adr/0023-a-module-is-put-on-a-stream-in-one-place.md

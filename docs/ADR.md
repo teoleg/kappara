@@ -36,6 +36,7 @@ memory of the last one.  A decision that is only in a chat is lost.
 | [0020](adr/0020-a-threads-number-is-used-again.md) | A thread's number is used again, and a thread is found whatever its number | accepted |
 | [0021](adr/0021-a-program-takes-again-what-it-gave-back.md) | A program can take again what it gave back: addresses of `mmap`, stacks of threads | accepted |
 | [0022](adr/0022-tcp-finds-a-connection-by-its-four-numbers.md) | TCP finds a connection by its four numbers, and an accepted connection stands on its own | accepted |
+| [0023](adr/0023-a-module-is-put-on-a-stream-in-one-place.md) | A module or driver is put on a stream and taken off in one place, and a queue that goes is off the list of service routines first | accepted |
 
 `tools/check-pages.py` ends the build when a file is missing in this table or has another status, so the
 table cannot get old.
