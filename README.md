@@ -217,7 +217,7 @@ To quit, type `halt`.  If the shell doesn't answer:
 To verify the tree is healthy:
 
 ```
-make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-telnet + smoke-loss + smoke-tellme + smoke-disk + smoke-files + smoke-model + smoke-emu
+make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-telnet + smoke-loss + smoke-tellme + smoke-disk + smoke-files + smoke-load + smoke-model + smoke-emu
                 # + cmd/test all 22/22.  ~1 minute, all from one make.
 ```
 
@@ -293,6 +293,7 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `cmd/bigmodel.h`, `cmd/wording.h`, `cmd/rules.h` | The big model, what `tellme` lets it say, and what it is told (ADR-0014) |
 | `cmd/modeld.c`, `cmd/completions.h` | The big model for other machines, over HTTP (`docs/BENCHMARK.md`) |
 | `cmd/tpi.h`                    | TCP for programs, shared by `ftpd` and `modeld`                  |
+| `cmd/load.c`                   | `load`: puts the cores, memory, files, TCP and programs under load, and checks every answer (`man load`) |
 | `uts/os/io/modeldev.c`         | `/dev/model`: the big model, mapped by programs                  |
 | `man/`                         | The manual pages, which `man` and `tellme` show (`docs/TELLME.md`) |
 | `lib/libc/`                    | Freestanding libc: crt0, printf, malloc, FILE*, string, io        |

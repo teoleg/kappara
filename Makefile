@@ -351,7 +351,7 @@ phonetest-run: $(PHONETEST_ZIP)
 # Use this when you want to drive the shell over telnet -- the kernel
 # splash + boot trace go to /tmp/kappara-virt.log instead of stdout,
 # and stdin/stdout belong to the telnet session on tty4.
-.PHONY: run-telnet run-ftp smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-loss smoke-tellme smoke-disk smoke-files smoke-model test
+.PHONY: run-telnet run-ftp smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-loss smoke-tellme smoke-disk smoke-files smoke-load smoke-model test
 run-telnet: $(KERNEL)
 	@command -v nc >/dev/null 2>&1 || { \
 		echo "run-telnet: need 'nc' on PATH (apt install netcat-openbsd)"; \
@@ -669,6 +669,24 @@ smoke-disk: $(UTM_ZIP) check-kfs
 smoke-files: $(KERNEL)
 	@echo "==> cp, mv, vi and ked do not lose anything"; python3 tools/test-files.py $(KERNEL)
 
+# load (man load) on a fresh disk: every scenario passes, and a scenario that cannot work
+# says WRONG.  A few rounds and not `load all`: kappara finds a thread only below number
+# 256 (KSCHED_MAX_TID), and `load all` starts more programs than that in a second.
+smoke-load: $(KERNEL)
+	@echo "==> load: every scenario passes, and a wrong one is told"; \
+	 D=$$(mktemp -d); trap "rm -rf $$D" EXIT; truncate -s 64M $$D/home; : > $$D/out; \
+	 seen() { i=0; while [ $$i -lt $$2 ] && ! grep -aq "$$1" $$D/out; do sleep 1; i=$$((i + 1)); done; }; \
+	 ( sleep 5; echo "load -n 5 all"; seen '^load: \(all ok\|[0-9]* WRONG\)' 120; \
+	   echo "load -q fs -d /nodisk"; seen '^load: 1 WRONG' 30; echo halt; sleep 2 ) \
+	 | timeout 200 $(QEMU) -M virt,gic-version=3 -cpu cortex-a72 -smp $(SMP) -nographic -m 256 \
+	     -netdev user,id=n0 -device virtio-net-device,netdev=n0 -global virtio-mmio.force-legacy=false \
+	     -drive if=none,id=h,format=raw,file=$$D/home -device virtio-blk-device,drive=h \
+	     -kernel $(KERNEL) > $$D/out 2>&1; \
+	 grep -aq '^load: all ok' $$D/out && grep -aq '^fs    WRONG  /nodisk is not on a disk' $$D/out \
+	     && grep -aq '^load: 1 WRONG' $$D/out \
+	     || { echo "smoke-load: FAIL"; tr -d '\0\r' < $$D/out | tail -40; exit 1; }; \
+	 echo "==> smoke-load PASS"
+
 # The emulator of the iPhone app (docs/APP.md), as a program for a PC.  It needs
 # clang: gcc does not promise the tail calls that it is made of.
 EMU     := $(BUILD)/emu
@@ -885,7 +903,7 @@ smoke-big: $(BIG_ELF) $(BUILD)/serve-model
 
 # Unified test runner.  Runs every smoke target in sequence + cmd/test
 # all under QEMU.  This is the canonical "is HEAD healthy?" check.
-test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-loss smoke-tellme smoke-disk smoke-files smoke-model smoke-emu
+test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-loss smoke-tellme smoke-disk smoke-files smoke-load smoke-model smoke-emu
 	@TMPDIR=$$(mktemp -d); \
 	 trap "rm -rf $$TMPDIR" EXIT; \
 	 printf '#!/bin/sh\nsleep 5\necho "test all"\nsleep 14\n' \
@@ -1124,8 +1142,8 @@ CMD_BUILD  := build/cmd
 CMD_NAMES  := ps ping ifconfig netstat test tcpconnect ftpd \
               ls ll cat cp mv rm head tail wc grep echo uptime \
               nm ldd objdump host mount more dhcpagent mkfs
-# tellme and modeld go to /bin instead: the /usr/bin directory block is full.
-CMD_ELFS   := $(addprefix $(CMD_BUILD)/, $(addsuffix .elf, $(CMD_NAMES) tellme modeld))
+# tellme, modeld and load go to /bin instead: the /usr/bin directory block is full.
+CMD_ELFS   := $(addprefix $(CMD_BUILD)/, $(addsuffix .elf, $(CMD_NAMES) tellme modeld load))
 
 CMD_CFLAGS := -Wall -Wextra -Werror -std=gnu11 -mno-outline-atomics \
               -ffreestanding -nostdlib -nostartfiles \

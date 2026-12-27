@@ -363,7 +363,7 @@ Where the programs come from:
 | Path | Backing | Contents |
 |------|---------|----------|
 | `/usr/bin` | kfs on `ramdisk0`, filled at boot from `uts/aarch64/usrblobs.S` | the `cmd/*` programs |
-| `/bin` | blobs in the kernel image | `hello`, `modeld`, and `tellme`, `teach` and `man` (one program with three names) |
+| `/bin` | blobs in the kernel image | `hello`, `modeld`, `load`, and `tellme`, `teach` and `man` (one program with three names) |
 | `/usr/share/minilm` | blob | the search index of `tellme`, 22 MB |
 | `/usr/share/man` | blob | the manual pages, documents and source comments, packed (`docs/TELLME.md`) |
 | `/lib`, `/etc` | blobs | shared libraries; `motd` and `readme` |

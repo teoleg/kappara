@@ -1017,6 +1017,7 @@ extern char libdltest_blob_end[];
 /* tellme, its model and what it knows: not in kfs, so there is no second copy. */
 extern char tellme_blob_start[],  tellme_blob_end[];
 extern char modeld_blob_start[],  modeld_blob_end[];
+extern char load_blob_start[],    load_blob_end[];
 extern char minilm_start[],       minilm_end[];
 extern char manual_start[],       manual_end[];
 
@@ -1047,6 +1048,12 @@ void exec_space_init(void)
 	modeld_priv.data = (const unsigned char *)modeld_blob_start;
 	modeld_priv.size = (size_t)(modeld_blob_end - modeld_blob_start);
 	vfs_mknod_regfile(bin, "modeld", &blob_fops, &modeld_priv);
+
+	/* The load test (man load). */
+	static struct blob_priv load_priv;
+	load_priv.data = (const unsigned char *)load_blob_start;
+	load_priv.size = (size_t)(load_blob_end - load_blob_start);
+	vfs_mknod_regfile(bin, "load", &blob_fops, &load_priv);
 
 	kprintf("exec: code=0x%lx stack_top=0x%lx, /bin/hello %lu bytes\n",
 		(unsigned long)EXEC_VA,

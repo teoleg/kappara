@@ -302,7 +302,7 @@ kappara:/# nm /home/libtwice.so
 ## Reaching what the system has
 
 kappara's own small programs are the examples to read.  Those of the first five rows use only
-the C library, and build with `kappara-cc` as they are.  The last three also need headers of
+the C library, and build with `kappara-cc` as they are.  The last four also need headers of
 kappara's source.
 
 | To use | A program does | Read |
@@ -315,6 +315,7 @@ kappara's source.
 | A TCP connection | opens `/dev/tcp` and sends TPI messages with `putmsg` and `getmsg` | `cmd/tcpconnect.c` |
 | A TCP server | the same, with the helpers of `cmd/tpi.h` | `cmd/ftpd.c` |
 | The language model | opens `/dev/model` ([The language model in the system](ARCHITECTURE.md#the-language-model-in-the-system)) | `cmd/devmodel.h`, `cmd/modeld.c` |
+| Threads, other programs, pipes and signals | `sys_spawn` of `user/syscall.h`; `fork`, `execve`, `wait`, `pipe` and `sigaction` of the C library | `cmd/load.c` |
 
 The network is reached as in SVR4, and not with sockets.  A program opens `/dev/tcp`, `/dev/udp`
 or `/dev/icmp`, each open gives a connection of its own, and the program talks to it in messages.
@@ -336,11 +337,19 @@ A new one, called `name` here, needs these:
 5. `man/name.txt`, its manual page, and a line in [`SHELL.md`](SHELL.md).
 
 The directory `/usr/bin` has 27 programs, and its one block of names is full.  So a new program
-goes into `/bin`, as `tellme` and `modeld` did.
+goes into `/bin`, as `tellme`, `modeld` and `load` did.
 
 A program in `cmd/` can use more than the C library.  With `user/syscall.h` it makes system calls that
 the library does not wrap, such as `sys_spawn`, which starts a thread in the same program.  With
 the kernel's headers in `include/kappara` it knows the layouts of the devices.
+
+`load` (`cmd/load.c`, `man load`) is such a program, and the biggest example: threads, memory,
+files, TCP, other programs, pipes and signals in one file.  It needs those two things of the
+source and nothing else, so the SDK builds it too, in kappara's source directory:
+
+```sh
+build/sdk/bin/kappara-cc -Iinclude cmd/load.c -o load
+```
 
 ## A program made for Linux
 

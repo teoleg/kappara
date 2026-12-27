@@ -274,6 +274,14 @@ modeld_blob_start:
 	.incbin "build/cmd/modeld.elf"
 modeld_blob_end:
 
+	.section ".rodata.load_blob","a",%progbits
+	.balign 16
+	.global load_blob_start
+	.global load_blob_end
+load_blob_start:
+	.incbin "build/cmd/load.elf"
+load_blob_end:
+
 	.section ".rodata.minilm","a",%progbits
 	.balign 16
 	.global minilm_start
