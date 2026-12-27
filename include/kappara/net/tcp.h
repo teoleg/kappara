@@ -256,6 +256,16 @@ struct tcp_tcb_view {
 void tcp_for_each_tcb(void (*cb)(const struct tcp_tcb_view *v, void *arg),
                       void *arg);
 
+/* Segments since the start, of all connections together; /proc/tcp prints
+ * them.  BSD counts the same in struct tcpstat, for netstat -s: in 4.4BSD
+ * they are tcps_rcvtotal, tcps_sndtotal and tcps_sndrexmitpack. */
+struct tcp_segs {
+	unsigned long in;	/* IP gave them to TCP, the damaged ones too */
+	unsigned long out;	/* TCP gave them to IP, those sent again too */
+	unsigned long again;	/* sent a second time: no confirmation came */
+};
+extern struct tcp_segs tcp_seg_counts;
+
 /* Self-test: opens a tcp stream in-kernel, sends T_BIND_REQ, checks
  * for T_BIND_ACK.  Other primitives get added to the selftest as
  * subsequent phases fill them in.  Returns 0 on PASS, -1 on FAIL. */

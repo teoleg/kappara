@@ -1475,6 +1475,20 @@ static unsigned cpu_count(void)
 	return p ? (unsigned)atoi(p + 14) : 1;
 }
 
+/* What all CPUs have counted so far: the number after `line` in /proc/cpuload. */
+static long cpu_counted(const char *line)
+{
+	static char text[4096];
+	int fd = open("/proc/cpuload", 0), n = 0, r;
+	if (fd < 0) return -1;
+	while (n < (int)sizeof(text) - 1
+	    && (r = (int)read(fd, text + n, sizeof(text) - 1 - (size_t)n)) > 0) n += r;
+	close(fd);
+	text[n] = 0;
+	const char *p = strstr(text, line);
+	return p ? atol(p + strlen(line)) : -1;
+}
+
 static unsigned cpu_ms(void)
 {
 	struct timespec ts;
@@ -1624,9 +1638,20 @@ static int cpu_run(void (*fn)(long), unsigned n)
 static int test_cpus(void)
 {
 	unsigned cpus = cpu_count();
+	long switches = cpu_counted("\nthread switches: ");
+	long calls = cpu_counted("\nsystem calls: ");
+	long interrupts = cpu_counted("\ninterrupts: ");
 	int rc = cpu_run(cpu_mover, CPU_THREADS);
 	if (rc) {
 		printf("cpus: FAIL thread that moves, exit=%d (1=int 2=fp 3=mmap 4=memory)\n", rc);
+		return 1;
+	}
+	/* Those threads were switched and called the kernel, and the timer has
+	 * come since the start: /proc/cpuload has to have counted that. */
+	if (switches < 0 || cpu_counted("\nthread switches: ") <= switches
+	 || calls < 0 || cpu_counted("\nsystem calls: ") <= calls
+	 || interrupts <= 0 || cpu_counted("\ninterrupts: ") < interrupts) {
+		puts("cpus: FAIL /proc/cpuload does not count switches, system calls and interrupts");
 		return 1;
 	}
 	if (cpus == 1) { puts("cpus: PASS (this machine has one)"); return 0; }

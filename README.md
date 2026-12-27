@@ -376,13 +376,13 @@ No soup for you.
 | `/proc/slabinfo`  | Per-size-cache: name, obj_size, free / total                   |
 | `/proc/streams`   | STREAMS modules by name, drivers by number, open streams       |
 | `/proc/ftrace`    | Ring dump (read); `on`/`off`/`reset` (write)                   |
-| `/proc/cpuload`   | Per CPU: busy or idle, queue length, current thread            |
-| `/proc/mounts`    | Mounted disks: device, mountpoint, type                        |
+| `/proc/cpuload`   | Per CPU: busy or idle, queue length, current thread; thread switches, system calls, interrupts, load average |
+| `/proc/mounts`    | Mounted disks: device, mountpoint, type, space; blocks read and written |
 | `/proc/netif`     | Registered network interfaces + IP/netmask                     |
 | `/proc/arp`       | ARP cache: IP, MAC, interface, age                             |
 | `/proc/tellme`    | What became of the questions to `tellme`: answered by the model with kappara's texts, or from what it learned (read); one word per question (write) |
 | `/proc/slip`      | "not initialised": the SLIP driver needs a Raspberry Pi 3      |
-| `/proc/tcp`       | Every TCP stream: state, ports, srtt, cwnd, ...                |
+| `/proc/tcp`       | Every TCP stream: state, ports, srtt, cwnd, ...; segments in, out and sent again |
 | `/proc/acpi`      | ACPI RSDP / GIC bases / CPU MPIDRs / PCIe ECAM / timer GSIVs   |
 | `/proc/pci`       | PCIe enumeration: BDF, vid:did, class, header, MSI-X cap, BARs |
 | `/proc/efi`       | EFI memory map: type, physical_start, pages, end               |

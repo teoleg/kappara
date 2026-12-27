@@ -49,6 +49,10 @@ Closing a TCP connection takes a FIN and a confirmation in each direction. The s
 closed first remembers the connection for one more second (TIME_WAIT), in case its last
 packet was lost, unless the program closes the device before that.
 
+Under the connections cat /proc/tcp counts the TCP segments of all connections since
+kappara started: how many came in, how many went out, and how many had to be sent again
+because no confirmation came. Many segments sent again mean a network that loses packets.
+
 Why it is made this way
 
 TCP follows the main parts of the published rules (RFC 793, 5681, 6298, 7323), because

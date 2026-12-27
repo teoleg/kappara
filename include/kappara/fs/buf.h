@@ -124,6 +124,10 @@ int  biowait(struct buf *bp);
 /* Diagnostic: dump cache stats via kprintf. */
 void buf_stats(void);
 
+/* How many blocks the disk `dev` has read and written since the start, for
+ * /proc/mounts.  A block that the cache still had is not among them. */
+void buf_io_counts(dev_t dev, unsigned long *reads, unsigned long *writes);
+
 /* In-memory test block device + selftest harness.  bram_init
  * registers BDEV_MAJ_RAM minor 0 backed by a buffer in
  * memory; buf_selftest exercises the cache through it. */

@@ -293,6 +293,25 @@ void tcp_tick(void)
 static struct tcp_tcb *tcp_tcbs;
 static spinlock_t      tcp_list_lock = SPINLOCK_INIT;
 
+/* See tcp.h.  A segment is also taken in, and answered, in an interrupt, and
+ * that one must not come between the reading and the writing of a count. */
+struct tcp_segs tcp_seg_counts;
+
+static void tcp_count(unsigned long *n)
+{
+	unsigned long f;
+	__asm__ volatile ("mrs %0, daif\n msr daifset, #2" : "=r"(f) :: "memory");
+	(*n)++;
+	__asm__ volatile ("msr daif, %0" :: "r"(f) : "memory");
+}
+
+/* Every segment leaves through here. */
+static int tcp_ip_send(uint32_t dst, mblk_t *mp)
+{
+	tcp_count(&tcp_seg_counts.out);
+	return ip_send(dst, IPPROTO_TCP, mp);
+}
+
 /* At the end, so that /proc/tcp shows the streams in the order of their
  * opening. */
 static void tcp_tcb_register(struct tcp_tcb *s)
@@ -449,7 +468,7 @@ static void tcp_rst_closed(uint32_t src_ip, uint32_t dst_ip,
 	uint16_t cs = tcp_checksum(dst_ip, src_ip, h, TCP_HDR_LEN_MIN);
 	h->checksum = htons16(cs);
 
-	ip_send(src_ip, IPPROTO_TCP, mp);
+	(void)tcp_ip_send(src_ip, mp);
 }
 
 /* Arm / cancel the retransmit timer.  Arming records `pending_flags`
@@ -896,7 +915,7 @@ static int tcp_emit_segment(struct tcp_tcb *s, uint32_t seq, uint8_t flags,
 	uint16_t cs = tcp_checksum(src_ip, s->remote_ip, h, seg_len);
 	h->checksum = htons16(cs);
 
-	return ip_send(s->remote_ip, IPPROTO_TCP, mp);
+	return tcp_ip_send(s->remote_ip, mp);
 }
 
 /* Regular send wrapper: build segment from mblk payload + advance
@@ -989,7 +1008,7 @@ static int tcp_send_segment(struct tcp_tcb *s, uint8_t flags,
 	if ((flags & (TCP_FLAG_SYN | TCP_FLAG_FIN)) || plen > 0)
 		tcp_arm_rto(s, flags);
 
-	return ip_send(s->remote_ip, IPPROTO_TCP, mp);
+	return tcp_ip_send(s->remote_ip, mp);
 }
 
 /* ---- Congestion control + segmentation -------------------------- */
@@ -1066,8 +1085,12 @@ static void tcp_resend(struct tcp_tcb *s)
 		 * know of. */
 		uint32_t len = s->snd_nxt - s->snd_buf_seq;
 		if (len > s->mss) len = s->mss;
-		if (len) (void)tcp_send_from_buf(s, 0, len);
+		if (len) {
+			tcp_count(&tcp_seg_counts.again);
+			(void)tcp_send_from_buf(s, 0, len);
+		}
 	} else if (s->pending_flags & (TCP_FLAG_SYN | TCP_FLAG_FIN)) {
+		tcp_count(&tcp_seg_counts.again);
 		(void)tcp_emit_segment(s, s->snd_una, s->pending_flags, NULL, 0);
 	}
 }
@@ -1154,6 +1177,7 @@ static void tcp_try_send_pending(struct tcp_tcb *s)
 
 static void tcp_input(uint32_t src_ip, uint32_t dst_ip, mblk_t *body)
 {
+	tcp_count(&tcp_seg_counts.in);
 	unsigned len = (unsigned)(body->b_wptr - body->b_rptr);
 	if (len < TCP_HDR_LEN_MIN) {
 		freemsg(body);

@@ -328,6 +328,52 @@ void sched_get_cpu_info(unsigned i, struct sched_cpu_info *out)
 }
 
 /*
+ * The load average: how many threads ran or waited for a CPU, on average over
+ * the last 1, 5 and 15 minutes.  It is BSD's, where uptime and w show it:
+ * every five seconds the kernel counts those threads, and each of the three
+ * averages goes a part of the way to that count: 1 - exp(-5/60) of it for the
+ * minute, 1 - exp(-5/300) and 1 - exp(-5/900) for the others.  4.4BSD does it
+ * in whole numbers with 11 bits behind the point (loadav in vm_meter.c); here
+ * are 16, so that the average of 15 minutes is as exact as the others.
+ *
+ * sched_tick calls this on the master, before it wakes the threads that wait
+ * for the tick: those only look whether there is work, and are no load.  A
+ * CPU's idle thread is none either.
+ */
+#define LOADAV_TICKS	500		/* five seconds */
+#define FSHIFT		16
+#define FSCALE		(1UL << FSHIFT)
+static const unsigned long cexp[3] = {
+	60296,		/* exp(-5/60)  * FSCALE */
+	64453,		/* exp(-5/300) * FSCALE */
+	65173,		/* exp(-5/900) * FSCALE */
+};
+static volatile unsigned long avenrun[3];	/* times FSCALE */
+
+static void loadav(void)
+{
+	unsigned long nrun = MASTER->cpu_nrunnable;	/* all that wait are here */
+	for (unsigned i = 0; i < KSCHED_NCPU; i++)
+		if (cpus[i].cpu_online && !cpus[i].cpu_idling)
+			nrun++;
+	for (int i = 0; i < 3; i++)
+		avenrun[i] = (cexp[i] * avenrun[i] + nrun * FSCALE * (FSCALE - cexp[i])) >> FSHIFT;
+}
+
+void sched_get_counts(struct sched_counts *out)
+{
+	out->pswitch = out->syscall = out->intr = 0;
+	for (unsigned i = 0; i < KSCHED_NCPU; i++) {
+		out->pswitch += cpus[i].cpu_pswitch;
+		out->syscall += cpus[i].cpu_syscall;
+		out->intr    += cpus[i].cpu_intr;
+	}
+	/* To the nearest hundredth, as uptime prints it. */
+	for (int i = 0; i < 3; i++)
+		out->loadavg[i] = (avenrun[i] * 100 + FSCALE / 2) >> FSHIFT;
+}
+
+/*
  * The numbers of threads (ADR-0020).
  *
  * A number goes up from 1, begins again below MAXPID, and is skipped while it is in use.
@@ -883,6 +929,7 @@ static void switch_to_next(int requeue_current, spinlock_t *extra_release)
 	next->t_lockp = &c->cpu_thread_lock;
 	next->state   = KT_RUNNING;
 	c->cpu_thread = next;
+	c->cpu_pswitch++;
 	uint64_t now = cntpct();
 	prev->t_time += now - c->cpu_since;
 	c->cpu_since  = now;
@@ -1311,6 +1358,13 @@ void sched_tick(void)
 		if (sclass[curthread->t_cid]->cl_tick(curthread))
 			kthread_yield();
 		return;
+	}
+	/* The load average, before anything below wakes a thread that only
+	 * looks whether there is work. */
+	static unsigned load_ticks;
+	if (++load_ticks >= LOADAV_TICKS) {
+		load_ticks = 0;
+		loadav();
 	}
 	/* Each tick: drain any deferred STREAMS work, then consult the
 	 * scheduling class.  Phase 8: honour the cl_tick preempt

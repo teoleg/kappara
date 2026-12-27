@@ -363,7 +363,8 @@ empty and the verbs are no-ops; the entry still exists.
 One row per running CPU, up to four.  The first runs the kernel, the others only
 programs that calculate (ARCHITECTURE.md, "SMP").  Snapshot of who's running
 right now, whether the CPU is on its idle thread, and how many runnable threads
-are waiting.
+are waiting.  Under the rows: what all CPUs together have counted since kappara
+started, and the load average.
 
 ```
 kappara:/# spawn
@@ -377,10 +378,28 @@ CPU  STATE  DISPQ     TIME  CURRENT
   1  IDLE       0     0.12  idle
   2  BUSY       0     1.04  spawn
   3  BUSY       0     0.98  spawn
+
+thread switches: 11173
+system calls: 6617
+interrupts: 9026
+load average: 0.78 0.19 0.07
 ```
 
 `TIME` is how many seconds the CPU was not on its idle thread, since it was switched on.  Two readings
 give the load between them; the app's dashboard does that.
+
+The four lines under the rows:
+
+| Line | What it says |
+|---|---|
+| `thread switches` | how often a CPU went from one thread to another |
+| `system calls` | how many calls programs made into the kernel |
+| `interrupts` | how many interrupts the CPUs took: the timer, 100 times a second on each CPU that is not idle, the devices, and the calls of one CPU to another |
+| `load average` | how many threads ran or waited for a CPU, on average over the last 1, 5 and 15 minutes |
+
+The first three count since kappara started and never go back, so two readings give how many
+there were between them.  The load average is rounded to hundredths.  How the kernel counts,
+and which Unix had each count before, is in ARCHITECTURE.md, "What the kernel counts".
 
 The first is always `BUSY` here, because it is running the `cat`.
 
@@ -494,7 +513,19 @@ kappara:/# cat /proc/tcp
 STATE         LPORT  PEER             EXTRAS
 LISTEN         24680  -                sbuf=0  swnd=0 rwnd=65535  cwnd=1072 ssthresh=65535  srtt=0ms rto=0ms backlog=2
 ESTABLISHED    49152  127.0.0.1:24680  sbuf=0  swnd=65535 rwnd=65535  cwnd=2680 ssthresh=65535  srtt=10ms rto=40ms
+
+segments:  in=237603 out=237603 again=0
+rx drops:  ip_runt=0 ip_badver=0 ip_badihl=0 ip_badlen=0
+           ip_badcsum=0 tcp_badcsum=0
 ```
+
+`segments` counts for all connections together, since kappara started: `in`, the segments
+that IP gave to TCP, the damaged ones too; `out`, those that TCP gave to IP; and `again`,
+those of `out` that were sent a second time because no confirmation came.  A connection of
+kappara to itself counts every segment twice, once on each side.
+
+`rx drops` counts the packets that were thrown away as they came in, and why: too short, not
+IPv4, a wrong length, or a checksum that does not fit.
 
 The user-facing tool is `cmd/netstat`, which concatenates
 `/proc/netif`, `/proc/slip`, and `/proc/tcp`.
@@ -612,14 +643,23 @@ Empty / "no controller" line when no PCI device with class
 
 Live kfs mount table.  One row per mounted block_device with its
 mountpoint path, filesystem type, and the space that the file system can use and has free.  Backs the `mount` userspace
-command.
+command.  A second table says how much each of these disks has worked.
 
 ```
 kappara:/# mount
 DEVICE     MOUNTPOINT     FSTYPE  SPACE
 ramdisk0  on  /usr/bin  type kfs  512 KB, 244 KB free
 nvme0n1p1  on  /home  type kfs  1015808 KB, 983280 KB free
+
+DISK       BLOCKS READ  WRITTEN
+ramdisk0            12      240
+nvme0n1p1          486     1170
 ```
+
+The second table counts, for each mounted disk, the blocks of 4096 bytes that its driver has
+read and written since kappara started.  These are real transfers: a block that the buffer
+cache still has is not read again and not counted, so `BLOCKS READ` stays small.  kfs writes
+a block at once, so every change of a file is in `WRITTEN`.
 
 `nvme0n1p1` only shows up under UEFI boot when an NVMe controller
 is present (AWS.md stage F.1).  The iPhone bundle has `vioblk0` for `/home`

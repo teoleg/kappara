@@ -113,6 +113,7 @@ void trap_dispatch(struct trap_frame *tf, unsigned vec_id)
 		/* A fault in the interrupt's own code is not the copy's. */
 		uintptr_t lofault = curthread->t_lofault;
 		curthread->t_lofault = 0;
+		curcpu()->cpu_intr++;
 		irq_dispatch();
 		curthread->t_lofault = lofault;
 		curthread->t_in_user = 0;
@@ -155,6 +156,7 @@ static void trap_sync(struct trap_frame *tf, unsigned vec_id)
 	 * preempted by the timer and starving other threads.
 	 */
 	if (ec == 0x15) {
+		curcpu()->cpu_syscall++;	/* IRQs are still masked */
 		/* SPSR.M[3:0]: 0 = EL0t, 5 = EL1h.  Anything other than 5
 		 * means the caller was at EL0 and the pointers it gave us
 		 * are USER pointers that need bounds checking. */

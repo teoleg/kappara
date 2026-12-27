@@ -11,6 +11,14 @@ calculations. See man scheduler. A core that has nothing to do sleeps.
 One instruction can calculate with vectors as wide as cat /proc/cpuload says. Wide
 vectors (SVE) make the AI model behind tellme faster.
 
+Under its table cat /proc/cpuload counts three things since kappara started: how often a
+core went from one thread to another, how many system calls programs made, and how many
+interrupts came. Two readings give how many there were between them.
+
+The load average in cat /proc/cpuload says how many threads ran or waited for a core, on
+average over the last 1, 5 and 15 minutes. A load average of 1 means that one thread had
+work all the time. The kernel counts the threads every five seconds.
+
 kappara runs on 64-bit ARM processors (AArch64), not on Intel or AMD.
 
 In the source
@@ -18,3 +26,7 @@ In the source
 Starting the other cores is smp_start_cpus in uts/os/main.c, and what they run is
 decided in uts/os/proc/sched.c. The registers for calculating with vectors are saved in
 uts/aarch64/fpsimd.c.
+
+The counts of cat /proc/cpuload are kept for each core in struct cpu, in
+include/kappara/proc/sched.h, and added up by sched_get_counts in uts/os/proc/sched.c.
+The load average is worked out by loadav in the same file.

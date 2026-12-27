@@ -51,6 +51,7 @@
 #include "kappara/core/string.h"
 #include "kappara/fs/bdevsw.h"
 #include "kappara/fs/blkdev.h"
+#include "kappara/fs/buf.h"
 #include "kappara/fs/vfs.h"
 
 /* ---- Tiny text formatter into a fixed buffer ------------------------ */
@@ -118,6 +119,15 @@ static void pb_seconds(struct procbuf *b, unsigned long ms, int width)
 	pb_putc(b, '.');
 	pb_putc(b, (char)('0' + ms / 100 % 10));
 	pb_putc(b, (char)('0' + ms / 10 % 10));
+}
+
+/* 123 hundredths: "1.23" */
+static void pb_hundredths(struct procbuf *b, unsigned long v)
+{
+	pb_pad_dec(b, v / 100, 0);
+	pb_putc(b, '.');
+	pb_putc(b, (char)('0' + v / 10 % 10));
+	pb_putc(b, (char)('0' + v % 10));
 }
 
 /* Lowercase hex, zero-padded to `width` digits (use 0 for compact).
@@ -469,6 +479,11 @@ static int proc_stream_qopen(queue_t *q)
  *
  * Snapshots are unlocked single-word reads -- a sample may be stale
  * by one instruction, which is fine for a diagnostic dump.
+ *
+ * Under the rows: what all CPUs together have counted since the start, and
+ * the load average (sched_get_counts).  System V shows such counts with sar,
+ * BSD with vmstat, and the load average with uptime.  Two readings of a
+ * count give how many there were between them.
  */
 static struct procbuf cpu_pb;
 
@@ -486,7 +501,12 @@ static int proc_cpu_qopen(queue_t *q)
 	    "nothing to do takes one from there.  TIME is how many seconds\n"
 	    "the core has worked so far.  The vector width is how\n"
 	    "much one instruction can calculate with; wide vectors make the\n"
-	    "AI model faster.");
+	    "AI model faster.\n"
+	    "Under the table are counts since kappara started: how often a\n"
+	    "core went from one thread to another, how many system calls\n"
+	    "programs made, and how many interrupts came.  The load average\n"
+	    "is how many threads ran or waited for a core, on average over\n"
+	    "the last 1, 5 and 15 minutes.");
 	unsigned online = sched_ncpu();
 	pb_str(&cpu_pb, "cores online: ");
 	pb_pad_dec(&cpu_pb, online, 0);
@@ -514,6 +534,21 @@ static int proc_cpu_qopen(queue_t *q)
 		pb_str(&cpu_pb, info.cur_name);
 		pb_putc(&cpu_pb, '\n');
 	}
+
+	struct sched_counts n;
+	sched_get_counts(&n);
+	pb_str(&cpu_pb, "\nthread switches: ");
+	pb_pad_dec(&cpu_pb, n.pswitch, 0);
+	pb_str(&cpu_pb, "\nsystem calls: ");
+	pb_pad_dec(&cpu_pb, n.syscall, 0);
+	pb_str(&cpu_pb, "\ninterrupts: ");
+	pb_pad_dec(&cpu_pb, n.intr, 0);
+	pb_str(&cpu_pb, "\nload average:");
+	for (int i = 0; i < 3; i++) {
+		pb_putc(&cpu_pb, ' ');
+		pb_hundredths(&cpu_pb, n.loadavg[i]);
+	}
+	pb_putc(&cpu_pb, '\n');
 	pb_flush_to_q(&cpu_pb, q);
 	return 0;
 }
@@ -743,18 +778,32 @@ static int proc_tcp_qopen(queue_t *q)
 	    "conversation.  LISTEN means a program is waiting for callers\n"
 	    "on that port number (a port is like a numbered mailbox);\n"
 	    "ESTABLISHED is a live connection.  The other states are steps\n"
-	    "in politely opening or closing a connection.");
+	    "in politely opening or closing a connection.\n"
+	    "Under the rows, 'segments' counts TCP's packets since kappara\n"
+	    "started: those that came in, those that went out, and those\n"
+	    "that had to be sent again because no answer came.");
 	pb_str(&tcp_pb, "STATE         LPORT  PEER             EXTRAS\n");
 	tcp_rows_q = q;
 	tcp_for_each_tcb(tcp_one_row, &tcp_pb);
 	if (tcp_pb.len + TCP_ROW_MAX > PB_SIZE)
 		pb_send(&tcp_pb, q);	/* room for what follows */
 
+	/* Segments of all connections together, since the start. */
+	pb_str(&tcp_pb, "\nsegments:  in=");
+	pb_pad_dec(&tcp_pb, tcp_seg_counts.in, 0);
+	pb_str(&tcp_pb, " out=");
+	pb_pad_dec(&tcp_pb, tcp_seg_counts.out, 0);
+	pb_str(&tcp_pb, " again=");
+	pb_pad_dec(&tcp_pb, tcp_seg_counts.again, 0);
+	pb_putc(&tcp_pb, '\n');
+	if (tcp_pb.len + TCP_ROW_MAX > PB_SIZE)
+		pb_send(&tcp_pb, q);
+
 	/* RX drop tallies.  A public interface is scanned constantly, so
 	 * a steady trickle here is normal internet background noise, not
 	 * a bug -- these packets are silently dropped (the kernel counts
 	 * rather than logging each one, which would flood the console). */
-	pb_str(&tcp_pb, "\nrx drops:  ip_runt=");
+	pb_str(&tcp_pb, "rx drops:  ip_runt=");
 	pb_pad_dec(&tcp_pb, net_drop_counts.ip_runt, 0);
 	pb_str(&tcp_pb, " ip_badver=");
 	pb_pad_dec(&tcp_pb, net_drop_counts.ip_badver, 0);
@@ -1121,6 +1170,20 @@ static int mount_row(struct block_device *bd, struct dentry *mp, void *arg)
 	return 0;
 }
 
+/* What the disk under a mount has read and written (buf_io_counts). */
+static int mount_io_row(struct block_device *bd, struct dentry *mp, void *arg)
+{
+	struct procbuf *b = arg;
+	unsigned long reads, writes;
+	(void)mp;
+	buf_io_counts(bd->bd_dev, &reads, &writes);
+	pb_pad_str(b, bd->bd_name ? bd->bd_name : "?", 9);
+	pb_pad_dec(b, reads, 13);
+	pb_pad_dec(b, writes, 9);
+	pb_putc(b, '\n');
+	return 0;
+}
+
 static int proc_mounts_qopen(queue_t *q)
 {
 	pb_reset(&mounts_pb);
@@ -1131,9 +1194,15 @@ static int proc_mounts_qopen(queue_t *q)
 	    "a folder, so its files appear there.  Each row says which\n"
 	    "device is attached at which folder, and what format\n"
 	    "(filesystem) its data is stored in, and how much space it\n"
-	    "has: disk space in all, and what is still free.");
+	    "has: disk space in all, and what is still free.\n"
+	    "The second table counts, for each of these disks, the blocks\n"
+	    "of 4096 bytes that were read from it and written to it since\n"
+	    "kappara started.  A block that the kernel still had in memory\n"
+	    "is not read again, and so not counted.");
 	pb_str(&mounts_pb, "DEVICE     MOUNTPOINT     FSTYPE  SPACE\n");
 	kfs_for_each_mount(mount_row, &mounts_pb);
+	pb_str(&mounts_pb, "\nDISK       BLOCKS READ  WRITTEN\n");
+	kfs_for_each_mount(mount_io_row, &mounts_pb);
 	pb_flush_to_q(&mounts_pb, q);
 	return 0;
 }

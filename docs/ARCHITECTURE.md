@@ -659,6 +659,41 @@ because nothing else acquires those two together.
 running turn, for `/proc/ps`.  How long a CPU has worked, in `/proc/cpuload`, is the time since it
 was switched on without that of its idle thread.
 
+### What the kernel counts
+
+`/proc/cpuload`, `/proc/tcp` and `/proc/mounts` end with counts since the start;
+[`PROCFS.md`](PROCFS.md) says what each line means.  The dashboard of the app reads them twice
+and shows what happened in between.
+
+| Count | Counted in | Kept in |
+|---|---|---|
+| switches to another thread | `switch_to_next` | `cpu_pswitch` of the CPU |
+| system calls | `trap_sync` | `cpu_syscall` of the CPU |
+| interrupts | `trap_dispatch` | `cpu_intr` of the CPU |
+| TCP segments in, out and sent again | `tcp_input`, `tcp_ip_send`, `tcp_resend` | `tcp_seg_counts` |
+| blocks read and written, for each disk | `strategy_and_wait` | `bio_counts` in `uts/os/io/buf.c` |
+
+None of the counts has a lock.  A CPU counts its own in `struct cpu` with interrupts masked,
+and `sched_get_counts` adds the CPUs up.  TCP and the buffer cache run on the first CPU only
+(ADR-0006).  TCP is entered from interrupts as well, so it masks them while it counts.  The
+disks are counted beside the buffer cache and not in `bdevsw`, whose shape other files depend
+on.  Only real transfers count: a block that the cache still has makes none.
+
+The load average is how many threads ran or were ready to, averaged over the last 1, 5 and 15
+minutes.  Every five seconds `sched_tick` on the first CPU calls `loadav`, which counts the
+threads in the queue and the CPUs that are not on their idle thread.  It does so before the
+tick wakes the kernel's threads that only look for work, or those would always be counted.
+Each average then moves a part of the way to the count: `1 - exp(-5/60)` of it for the minute,
+and less for the longer ones.  The kernel has no floating point, so the averages are whole
+numbers with 16 bits behind the point.
+
+BSD counts switches, system calls and interrupts for `vmstat` (`struct vmmeter`).  System V
+counts switches and system calls for `sar` (`struct sysinfo`), and Solaris counts all three
+for each CPU by itself (`cpu_sysinfo`), which is the shape here.  The load average is BSD's,
+which `uptime` and `w` show; 4.4BSD computes it with 11 bits behind the point.  TCP's counts
+are those of BSD's `struct tcpstat`, which `netstat -s` prints.  Research Unix counted the
+transfers of each disk for `iostat`, and System V shows them with `sar -d`.
+
 ## STREAMS
 
 SVR4 vocabulary, intentionally.

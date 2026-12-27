@@ -195,6 +195,39 @@ void brelse(struct buf *bp)
  * Returns 0 on success, -1 if the driver set B_ERROR (or the major
  * has no strategy registered).
  */
+/*
+ * The transfers of each disk, counted since the start.  Research Unix
+ * counted them for iostat (dk_numb in the Seventh Edition), and System V
+ * shows them with sar -d.  BIO_DISKS disks have a count; kappara has four
+ * kinds of disk, and the transfers of a ninth disk would not be counted.
+ * Only threads come here, and no thread interrupts another in the kernel
+ * (ADR-0006), so there is no lock.
+ */
+#define BIO_DISKS	8
+static struct bio_count {
+	dev_t         dev;
+	int           known;
+	unsigned long reads, writes;
+} bio_counts[BIO_DISKS];
+
+static struct bio_count *bio_count_of(dev_t dev, int add)
+{
+	struct bio_count *c = bio_counts;
+	for (; c < bio_counts + BIO_DISKS && c->known; c++)
+		if (c->dev == dev) return c;
+	if (!add || c == bio_counts + BIO_DISKS) return 0;
+	c->dev   = dev;
+	c->known = 1;
+	return c;
+}
+
+void buf_io_counts(dev_t dev, unsigned long *reads, unsigned long *writes)
+{
+	const struct bio_count *c = bio_count_of(dev, 0);
+	*reads  = c ? c->reads  : 0;
+	*writes = c ? c->writes : 0;
+}
+
 static int strategy_and_wait(struct buf *bp)
 {
 	struct bdev_entry *e = bdev_lookup(MAJOR(bp->b_dev));
@@ -210,7 +243,14 @@ static int strategy_and_wait(struct buf *bp)
 	bp->b_resid  = 0;
 	e->d_strategy(MINOR(bp->b_dev), bp);
 	(void)biowait(bp);
-	return (bp->b_flags & B_ERROR) ? -1 : 0;
+	if (bp->b_flags & B_ERROR)
+		return -1;
+	struct bio_count *c = bio_count_of(bp->b_dev, 1);
+	if (c) {
+		if (bp->b_flags & B_READ) c->reads++;
+		else                      c->writes++;
+	}
+	return 0;
 }
 
 struct buf *bread(dev_t dev, uint64_t blkno)

@@ -368,6 +368,14 @@ struct cpu {
 	volatile uint64_t cpu_since;	/* cntpct_el0 when cpu_thread got its turn */
 	volatile int     cpu_runrun;	/* switch before going to user mode */
 	volatile int     cpu_online;	/* takes part in scheduling */
+	/* Counted since the start, for /proc/cpuload.  BSD counts the same
+	 * for vmstat (v_swtch, v_syscall and v_intr in struct vmmeter), System V
+	 * the first two for sar (struct sysinfo), and Solaris all three for
+	 * each CPU by itself (cpu_sysinfo), as here: a CPU counts its own with
+	 * interrupts masked, so there is no lock, and a reader adds them up. */
+	volatile unsigned long cpu_pswitch;	/* switches to another thread */
+	volatile unsigned long cpu_syscall;	/* system calls */
+	volatile unsigned long cpu_intr;	/* interrupts */
 	/* STREAMS service-procedure runqueue, drained from this CPU's
 	 * sched_tick + sys_yield.  qenable on this CPU pushes here;
 	 * the per-CPU drain is what gives us "natural" SVR4 streams
@@ -422,6 +430,16 @@ struct sched_cpu_info {
 
 unsigned        sched_ncpu(void);
 void            sched_get_cpu_info(unsigned i, struct sched_cpu_info *out);
+
+/* What all CPUs together have counted since the start, and the load average.
+ * Also for /proc/cpuload, and read in the same way. */
+struct sched_counts {
+	unsigned long pswitch;		/* switches from one thread to another */
+	unsigned long syscall;		/* system calls */
+	unsigned long intr;		/* interrupts */
+	unsigned long loadavg[3];	/* of 1, 5 and 15 minutes, times 100 */
+};
+void            sched_get_counts(struct sched_counts *out);
 
 struct kthread *kthread_create(const char *name, void (*fn)(void *), void *arg);
 
