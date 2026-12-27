@@ -310,7 +310,7 @@ static queue_t *bottom_driver_rq(struct stdata *sd)
 	queue_t *wq = sd->sd_wq;
 	while (wq->q_next)
 		wq = wq->q_next;
-	return wq->q_link;
+	return RD(wq);
 }
 
 void uart_rx_main(void *arg)
@@ -604,25 +604,6 @@ static void drain_q(queue_t *q)
 }
 
 /*
- * allocq - a new pair of queues, set up for a module, a driver or the head:
- * System V's allocq and setq in one.  The read queue comes back.  NULL when
- * memory is missing, and then nothing is kept.
- */
-static queue_t *allocq(struct qinit *rinit, struct qinit *winit)
-{
-	queue_t *rq = kmalloc(sizeof(*rq));
-	queue_t *wq = kmalloc(sizeof(*wq));
-
-	if (!rq || !wq) {
-		if (rq) kfree(rq);
-		if (wq) kfree(wq);
-		return NULL;
-	}
-	queue_init_pair(rq, wq, rinit, winit);
-	return rq;
-}
-
-/*
  * qdetach - take a module or driver off its stream.  rq is its read queue.
  * clmode 1: it was opened, so its close routine is called.  clmode 0: its
  * open was refused or never happened, and the close routine is not called.
@@ -670,8 +651,7 @@ static void qdetach(queue_t *rq, int clmode)
 		q->q_next = rq->q_next;
 	if ((q = backq(wq)) != NULL && q->q_next == wq)
 		q->q_next = wq->q_next;
-	kfree(rq);
-	kfree(wq);
+	freeq(rq);		/* both queues: the pair is one object */
 	spin_unlock_irq_restore(&str_lock, f);
 }
 

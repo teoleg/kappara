@@ -696,11 +696,19 @@ and calls `qenable(q)`.  That puts the queue on the first CPU's list of
 service procedures, and `streams_run` works the list off at every clock
 tick, 100 times a second, and in `sys_yield`.
 
-The two queues of a module or driver are a pair.  `QREADR` in `q_flag`
-marks the read queue, as in SVR4, and `SAMESTR(q)` says whether the queue
-after `q` still belongs to the same stream: it does not at the end of a
-stream, and not where the write side of a pipe goes over into the read
-side of its other end.
+The two queues of a head, a module or a driver are a pair, and a pair is
+one object of the slab cache `queue`: the read queue first and the write
+queue behind it, as in System V.  `WR(q)`, `RD(q)` and `OTHERQ(q)` find the
+other queue by its place, so no pointer joins the two.  `QREADR` in
+`q_flag` marks the read queue; `RD` and `WR` take either queue of a pair,
+as in Solaris.  `allocq` takes a pair from the cache and `freeq` gives it
+back (`uts/os/io/streams.c`), so the row `queue` of `/proc/slabinfo`
+counts the pairs that there are: one for each head, module and driver on
+an open stream (ADR-0024, point 2).
+
+`SAMESTR(q)` says whether the queue after `q` still belongs to the same
+stream: it does not at the end of a stream, and not where the write side
+of a pipe goes over into the read side of its other end.
 
 ### A module or driver goes on a stream and off (qattach, qdetach)
 

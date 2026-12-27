@@ -195,7 +195,6 @@ struct queue {
 	mblk_t		*q_first;	/* head of deferred message list */
 	mblk_t		*q_last;	/* tail of deferred message list */
 	struct queue	*q_next;	/* the queue downstream of this one */
-	struct queue	*q_link;	/* OTHERQ pairing */
 	struct queue	*q_runlink;	/* next queue on the service runqueue */
 	void		*q_ptr;		/* module-private state */
 	size_t		 q_count;	/* bytes currently queued */
@@ -240,7 +239,13 @@ size_t  msgdsize(const mblk_t *mp);
 mblk_t *dupb (mblk_t *mp);
 mblk_t *dupmsg(mblk_t *mp);
 
-void    queue_init_pair(queue_t *rq, queue_t *wq,
+/* A pair of queues is one object, the read queue first and the write queue
+ * behind it.  allocq takes a pair from the queue cache and sets it up, and
+ * gives back its read queue; freeq gives the pair back.  queue_init_pair
+ * sets up a pair that the caller keeps in memory of its own. */
+queue_t *allocq(struct qinit *rinit, struct qinit *winit);
+void    freeq(queue_t *rq);
+void    queue_init_pair(queue_t *rq,
 			struct qinit *rinit, struct qinit *winit);
 
 void    putq(queue_t *q, mblk_t *mp);
@@ -281,14 +286,14 @@ void    qenable(queue_t *q);
 void    streams_run(void);
 void    remove_runlist(queue_t *q);
 
-/* Travel-direction sugar.  In SVR4 these are macros that exploit the
- * standard layout where read and write queues come allocated as a
- * pair with WR(q) = q + 1, RD(q) = q - 1.  We allocate them
- * separately for now and just look up via q_link or a parallel
- * pointer kept in q_ptr; pending later cleanup. */
-#define WR(q)	((q)->q_link)
-#define RD(q)	((q)->q_link)
-#define OTHERQ(q) ((q)->q_link)
+/* From one queue of a pair to the other.  The two are one object, the read
+ * queue first and the write queue behind it, as in System V, so the other
+ * one is found by its place: no pointer joins them.  QREADR in q_flag says
+ * which of the two a queue is.  As in Solaris, RD and WR take either queue
+ * of a pair and give its read queue and its write queue. */
+#define OTHERQ(q)	(((q)->q_flag & QREADR) ? (q) + 1 : (q) - 1)
+#define RD(q)		(((q)->q_flag & QREADR) ? (q) : (q) - 1)
+#define WR(q)		(((q)->q_flag & QREADR) ? (q) + 1 : (q))
 
 /* SVR4 SAMESTR: is the queue after q on the same stream as q?  Not at the
  * end of a stream, and not where the write side of a pipe goes over into

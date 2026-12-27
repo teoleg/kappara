@@ -21,7 +21,7 @@
  *     line endings on the tty.
  *
  * Per-instance state (struct ldterm) lives in q_ptr of both the
- * read and write queues (q_link wires them together).  Allocated
+ * read and write queues of the pair.  Allocated
  * at qi_qopen time, freed at qi_qclose.
  *
  * What's NOT here yet:
@@ -80,8 +80,7 @@ static void ldterm_set_default_termios(struct termios *t)
  * and by the OPOST output path. */
 static void ldterm_putdown_byte(queue_t *rq, uint8_t b)
 {
-	queue_t *wq = rq->q_link;
-	if (!wq) return;
+	queue_t *wq = WR(rq);
 	mblk_t *mp = allocb(1, 0);
 	if (!mp) return;
 	*mp->b_wptr++ = b;
@@ -316,11 +315,7 @@ static void ldterm_ioc_ack(queue_t *wq, mblk_t *mp, int err,
 	}
 
 	/* Send back UP via the read-side queue paired with this wq. */
-	queue_t *rq = wq->q_link;
-	if (rq)
-		putnext(rq, mp);
-	else
-		freemsg(mp);
+	putnext(RD(wq), mp);
 }
 
 static int ldterm_handle_ioctl(queue_t *q, struct ldterm *ld, mblk_t *mp)
@@ -349,9 +344,8 @@ static int ldterm_handle_ioctl(queue_t *q, struct ldterm *ld, mblk_t *mp)
 			ld->termios.c_lflag |= ext;
 			/* Leaving canonical mode: a line that was begun goes
 			 * up as it is, so that no key gets lost. */
-			if (!(ld->termios.c_lflag & ICANON) && ld->canon_len > 0
-			    && q->q_link)
-				ldterm_deliver_line(q->q_link, ld, 0);
+			if (!(ld->termios.c_lflag & ICANON) && ld->canon_len > 0)
+				ldterm_deliver_line(RD(q), ld, 0);
 			ldterm_ioc_ack(q, mp, 0, NULL, 0);
 		} else {
 			ldterm_ioc_ack(q, mp, -1, NULL, 0);
@@ -437,8 +431,7 @@ static int ldterm_qopen(queue_t *q)
 	kmemset(ld, 0, sizeof(*ld));
 	ldterm_set_default_termios(&ld->termios);
 	q->q_ptr = ld;
-	if (q->q_link)
-		q->q_link->q_ptr = ld;
+	WR(q)->q_ptr = ld;
 	return 0;
 }
 
@@ -447,7 +440,7 @@ static int ldterm_qclose(queue_t *q)
 	if (q->q_ptr) {
 		kfree(q->q_ptr);
 		q->q_ptr = 0;
-		if (q->q_link) q->q_link->q_ptr = 0;
+		WR(q)->q_ptr = 0;
 	}
 	return 0;
 }
@@ -551,21 +544,23 @@ void ldterm_selftest(void)
 {
 	/* Build a tiny stream: synthetic head (up) --- ldterm --- synthetic
 	 * driver (down).  ldterm's rq->q_next = head's rq; ldterm's
-	 * wq->q_next = driver's wq.  q_link inside ldterm pairs the two. */
-	queue_t head_rq, head_wq;
-	queue_t ld_rq, ld_wq;
-	queue_t drv_rq, drv_wq;
-	queue_init_pair(&head_rq, &head_wq, &st_up_qinit_r,   &st_up_qinit_w);
-	queue_init_pair(&ld_rq,   &ld_wq,   &ldterm_rinit,    &ldterm_winit);
-	queue_init_pair(&drv_rq,  &drv_wq,  &st_down_qinit_r, &st_down_qinit_w);
+	 * wq->q_next = driver's wq.  Each pair is two queues side by side,
+	 * the read queue first, as the queue cache hands them out. */
+	queue_t head_q[2], ld_q[2], drv_q[2];
+	queue_t *head_rq = &head_q[0];
+	queue_t *ld_rq   = &ld_q[0],  *ld_wq  = &ld_q[1];
+	queue_t *drv_wq  = &drv_q[1];
+	queue_init_pair(head_q, &st_up_qinit_r,   &st_up_qinit_w);
+	queue_init_pair(ld_q,   &ldterm_rinit,    &ldterm_winit);
+	queue_init_pair(drv_q,  &st_down_qinit_r, &st_down_qinit_w);
 
 	/* Wire neighbours: upstream of ldterm's rq is head_rq; upstream
 	 * of ldterm's wq is drv_wq (the "down" direction from head's
 	 * POV is going further away from the user). */
-	ld_rq.q_next = &head_rq;
-	ld_wq.q_next = &drv_wq;
+	ld_rq->q_next = head_rq;
+	ld_wq->q_next = drv_wq;
 
-	if (ldterm_qopen(&ld_rq) != 0) {
+	if (ldterm_qopen(ld_rq) != 0) {
 		kprintf("ldterm: SELFTEST FAIL qopen\n");
 		return;
 	}
@@ -573,7 +568,7 @@ void ldterm_selftest(void)
 	/* The selftest exercises canonical-mode behaviour; override the
 	 * (now raw-by-default) termios that qopen installed. */
 	{
-		struct ldterm *ld = ld_rq.q_ptr;
+		struct ldterm *ld = ld_rq->q_ptr;
 		ld->termios.c_lflag |= ICANON | ECHO | ECHOE | ECHOK;
 	}
 
@@ -584,7 +579,7 @@ void ldterm_selftest(void)
 	 *     and the NL with CR before it). */
 	ldterm_st_up_sink.len = 0;
 	ldterm_st_down_sink.len = 0;
-	ldterm_st_feed(&ld_rq, "hi\n", 3);
+	ldterm_st_feed(ld_rq, "hi\n", 3);
 	if (ldterm_st_up_sink.len != 3
 	    || ldterm_st_up_sink.buf[0] != 'h'
 	    || ldterm_st_up_sink.buf[1] != 'i'
@@ -608,7 +603,7 @@ void ldterm_selftest(void)
 	 *     sees echo 'a','x', then BS-SP-BS for erase, then '\r','\n'. */
 	ldterm_st_up_sink.len = 0;
 	ldterm_st_down_sink.len = 0;
-	ldterm_st_feed(&ld_rq, "ax\x7f\n", 4);
+	ldterm_st_feed(ld_rq, "ax\x7f\n", 4);
 	if (ldterm_st_up_sink.len != 2
 	    || ldterm_st_up_sink.buf[0] != 'a'
 	    || ldterm_st_up_sink.buf[1] != '\n') {
@@ -621,7 +616,7 @@ void ldterm_selftest(void)
 	 *     and shouldn't deliver the partial line (NOFLSH off). */
 	ldterm_st_up_sink.len = 0;
 	ldterm_st_down_sink.len = 0;
-	ldterm_st_feed(&ld_rq, "partial\x03", 8);
+	ldterm_st_feed(ld_rq, "partial\x03", 8);
 	if (ldterm_st_up_sink.len != 0) {
 		kprintf("ldterm: SELFTEST FAIL intr-consumed got=%d\n",
 			ldterm_st_up_sink.len);
@@ -635,7 +630,7 @@ void ldterm_selftest(void)
 	{
 		mblk_t *out = allocb(3, 0);
 		*out->b_wptr++ = 'h'; *out->b_wptr++ = 'i'; *out->b_wptr++ = '\n';
-		ldterm_wq_putp(&ld_wq, out);
+		ldterm_wq_putp(ld_wq, out);
 	}
 	if (ldterm_st_down_sink.len != 4
 	    || ldterm_st_down_sink.buf[0] != 'h'
@@ -647,7 +642,7 @@ void ldterm_selftest(void)
 		ok = 0;
 	}
 
-	ldterm_qclose(&ld_rq);
+	ldterm_qclose(ld_rq);
 
 	if (ok)
 		kprintf("ldterm: selftest PASS\n");

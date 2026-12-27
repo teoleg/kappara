@@ -16,7 +16,8 @@
  *   freeb              drop one mblk's ref to the dblk; free if last
  *   freemsg            walk b_cont, freeb everything
  *   msgdsize           total size of an mblk chain
- *   queue_init_pair    initialise a paired (read, write) queue
+ *   allocq / freeq     a pair of queues from the queue cache, and back
+ *   queue_init_pair    set up a pair: the read queue, the write queue behind it
  *   putq               append mp to q's deferred message list
  *   getq               pop the head of q's deferred message list
  *   putnext            call q->q_next's put procedure
@@ -34,7 +35,8 @@
  * ---------------------
  *   mblk_cache    fixed-size mblk_t (very high churn -- one per msg)
  *   dblk_cache    fixed-size dblk_t (one per buffer, may be shared)
- *   queue_cache   queue_t (one per module pair direction)
+ *   queue_cache   a pair of queue_t, the read queue first: one for
+ *                 each head, module and driver on a stream
  *
  * The data buffer attached to each dblk is plain kmalloc'd, so its
  * size can be anything up to the kmalloc cap (2048 bytes today).
@@ -70,12 +72,12 @@ void streams_init(void)
 {
 	kmem_cache_init(&mblk_cache,  "mblk",  sizeof(mblk_t));
 	kmem_cache_init(&dblk_cache,  "dblk",  sizeof(dblk_t));
-	kmem_cache_init(&queue_cache, "queue", sizeof(queue_t));
+	kmem_cache_init(&queue_cache, "queue", 2 * sizeof(queue_t));
 
 	kprintf("streams: caches up  mblk=%lu  dblk=%lu  queue=%lu  bytes\n",
 		(unsigned long)sizeof(mblk_t),
 		(unsigned long)sizeof(dblk_t),
-		(unsigned long)sizeof(queue_t));
+		(unsigned long)(2 * sizeof(queue_t)));
 }
 
 /* ---- Message allocation ------------------------------------------------- */
@@ -207,18 +209,44 @@ mblk_t *dupmsg(mblk_t *mp)
 
 /* ---- Queue plumbing ----------------------------------------------------- */
 
-void queue_init_pair(queue_t *rq, queue_t *wq,
+/*
+ * allocq - a new pair of queues, set up for a module, a driver or the head:
+ * System V's allocq and setq in one.  The pair is one object of the queue
+ * cache.  Its read queue comes back, and the write queue lies behind it.
+ * NULL when memory is missing.
+ */
+queue_t *allocq(struct qinit *rinit, struct qinit *winit)
+{
+	queue_t *rq = kmem_cache_alloc(&queue_cache);
+
+	if (rq)
+		queue_init_pair(rq, rinit, winit);
+	return rq;
+}
+
+/* freeq - give a pair back to the cache.  rq is its read queue.  Only
+ * qdetach calls it (ADR-0023). */
+void freeq(queue_t *rq)
+{
+	kmem_cache_free(&queue_cache, rq);
+}
+
+/* Set up the pair that starts at rq: the read queue, and the write queue
+ * behind it.  The cache hands out memory that was used before, so both are
+ * cleared here. */
+void queue_init_pair(queue_t *rq,
 		     struct qinit *rinit, struct qinit *winit)
 {
-	kmemset(rq, 0, sizeof(*rq));
-	kmemset(wq, 0, sizeof(*wq));
+	queue_t *wq = rq + 1;
+
+	kmemset(rq, 0, 2 * sizeof(*rq));
 
 	rq->q_qinfo = rinit;
 	wq->q_qinfo = winit;
 
-	rq->q_link = wq;
-	wq->q_link = rq;
-	rq->q_flag = QREADR;	/* SVR4: which of the two it is */
+	/* System V: which of the two it is.  WR, RD and OTHERQ go by it,
+	 * so nothing may clear it. */
+	rq->q_flag = QREADR;
 
 	if (rinit && rinit->qi_minfo) {
 		rq->q_minpsz = rinit->qi_minfo->mi_minpsz;

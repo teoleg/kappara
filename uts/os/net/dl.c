@@ -84,8 +84,8 @@ static int dl_qopen(queue_t *rq)
 	spin_unlock_irq_restore(&dl_lock, f);
 
 	/* Both queues of the pair see the open slot via q_ptr. */
-	rq->q_ptr = o;
-	if (rq->q_link) rq->q_link->q_ptr = o;
+	rq->q_ptr     = o;
+	WR(rq)->q_ptr = o;
 	return 0;
 }
 

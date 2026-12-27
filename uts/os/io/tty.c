@@ -120,9 +120,8 @@ static int tty_drv_qopen(queue_t *q)
 		return -1;	/* no such terminal: stream_open says so */
 	struct tty_minor *m = &tty_minors[minor];
 	m->sd = sd;
-	q->q_ptr           = m;
-	if (q->q_link)
-		q->q_link->q_ptr = m;	/* write side shares state */
+	q->q_ptr     = m;
+	WR(q)->q_ptr = m;	/* write side shares state */
 	return 0;
 }
 
@@ -136,7 +135,7 @@ static int tty_drv_qclose(queue_t *q)
 		m->sd = 0;
 	}
 	q->q_ptr = 0;
-	if (q->q_link) q->q_link->q_ptr = 0;
+	WR(q)->q_ptr = 0;
 	return 0;
 }
 
@@ -160,9 +159,7 @@ static void tty_drv_ioctl(queue_t *q, struct tty_minor *m, mblk_t *mp)
 		freemsg(data);
 		mp->b_cont = NULL;
 	}
-	queue_t *rq = q->q_link;
-	if (rq) putnext(rq, mp);
-	else    freemsg(mp);
+	putnext(RD(q), mp);
 }
 
 /* Bytes coming DOWN from the head (sys_write payload) land here.

@@ -209,18 +209,18 @@ slab_bytes_tot:     84256
 ```
 kappara:/# cat /proc/slabinfo
 NAME           OBJSZ   USED   FREE  TOTAL  SLABS    KB
-size-16          16      0    254    254      1     4
-size-32          32     88     39    127      1     4
-size-64          64     40     23     63      1     4
-size-128        128     54      8     62      2     8
-size-256        256     11      4     15      1     4
-size-512        512     18      3     21      3    12
-size-1024      1024      5      1      6      2     8
+size-16          16     35    219    254      1     4
+size-32          32    159     95    254      2     8
+size-64          64     90     36    126      2     8
+size-128        128      0     31     31      1     4
+size-256        256     43      2     45      3    12
+size-512        512     31      4     35      5    20
+size-1024      1024     10      2     12      4    16
 size-2048      2048      0      0      0      0     0
-mblk             56      1     71     72      1     4
-dblk             24      1    168    169      1     4
-queue           104      0      0      0      0     0
-                                                     13    52  (totals)
+mblk             56      0     72     72      1     4
+dblk             24      0    169    169      1     4
+queue           192     39      3     42      2     8
+                                                     22    88  (totals)
 ```
 
 One row per slab cache:
@@ -228,6 +228,12 @@ One row per slab cache:
 - Per-subsystem named caches (today: STREAMS `mblk` / `dblk` /
   `queue`) appear below the size buckets if they've been
   `kmem_cache_init`'d -- the registry picks them up at init.
+- An object of `queue` is a pair of queues: the read queue and the
+  write queue of a stream head, a module or a driver, 192 bytes
+  together.  `USED` is how many pairs all open streams have: a
+  terminal with `ldterm` has three, a pipe two.  After a test that
+  opens and closes streams the number is the same as before; when it
+  is not, queues were lost.
 
 Columns:
 - `OBJSZ`  -- per-object size after alignment rounding.

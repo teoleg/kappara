@@ -103,6 +103,12 @@ Done means, measured:
   than today.
 - `make test` passes whole.
 
+*Point 2 was built first, on 2026-12-27: the owner had seen the row `queue` at 0 all through a
+load test and asked for it in version 0.20 of the app.  Measured in QEMU with 4 CPUs: at the
+prompt the row shows 39 pairs in use, and 39 again after `load all -t 4`, during which the cache
+grew to 84 pairs.  `size-128`, where the queues came from, has no object in use.  Points 1, 3, 4
+and 5 and the self-test are not built.*
+
 ## Consequences
 
 - An allocation of a message is one call, and nothing has to be undone when memory is missing.
