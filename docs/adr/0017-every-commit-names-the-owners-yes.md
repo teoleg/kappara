@@ -3,7 +3,6 @@ id: ADR-0017
 title: Every commit names the owner's yes, and a script checks it
 status: accepted
 date: 2026-12-27
-built: no
 paths:
   - "CLAUDE.md"
   - "docs/ADR.md"

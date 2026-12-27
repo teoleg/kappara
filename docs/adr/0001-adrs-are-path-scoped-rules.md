@@ -67,6 +67,8 @@ proposed ADR with the same scope did not load.
   reader seeing `status`.
 - Point 4 is a convention, not enforced.  The pull request is the
   backstop: a new link in `.claude/rules/` is visible in the diff.
+  *Changed by ADR-0017 on 2026-12-27: `tools/adr-gate.py` checks it
+  at every commit and push.*
 
 ## Alternatives
 
@@ -76,3 +78,5 @@ proposed ADR with the same scope did not load.
   for a one-person kernel where most commits are fixes.
 - **Block edits with a hook (urim).**  Worth adding later for a file that
   keeps getting broken.  Nothing here has shown the need yet.
+  *Changed by ADR-0017 on 2026-12-27: a hook checks each commit and
+  push.  Edits are still not blocked.*

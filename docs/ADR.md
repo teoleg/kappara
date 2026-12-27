@@ -65,6 +65,43 @@ A serious fix gets an ADR as well: it says what was wrong, and which rule keeps 
 fix or a new command needs none.  An ADR is also for a choice that spans several files or is hard to take back: which
 registers are saved when, a disk format, the order of locks, an interface that programs use.
 
+## The check at the commit
+
+"Only the owner decides" was a rule in words, and words were not enough (ADR-0017).  So a script reads every
+commit before it is made and again before it is pushed, and refuses it with the reason: `tools/adr-gate.py`.
+
+1. **The last line of the message names the yes that the commit rests on:** an accepted ADR, `ADR: 0016`, or
+   the owner's own words, `Owner-said: "streams yes"`.  So `git log` shows for each commit which yes it rests
+   on.  An ADR that is named must be there and accepted.
+2. **A commit that changes the ABI needs the first form.**  The ABI is: the system call numbers
+   (`include/kappara/abi/`), what a program can call (`lib/libc/include/`), the device numbers
+   (`include/kappara/io/cdevsw.h`, `include/kappara/fs/bdevsw.h`), the format on disk (`include/kappara/fs/kfs.h`),
+   what the kernel and the app's model device say to each other (`include/kappara/io/model_req.h`), and which
+   registers are saved (`uts/aarch64/switch.S`, `uts/aarch64/vectors.S`).
+3. **A commit that accepts an ADR needs the second form.**  It is one that sets a status to `accepted` or adds a
+   link in `.claude/rules/`.  When it also changes the ABI it is refused: accept in one commit, build in the next.
+
+Claude Code runs the script by itself.  `.claude/settings.json` names it as a hook: a command that the app runs
+before each shell command of Claude, and that can refuse the command.  Tried in a cloud session on 2026-12-27:
+the app ran the hook a few seconds after the file was there, and a commit without the line was refused.
+
+- **A push** is checked on the commits themselves: all that it would send and that GitHub does not have yet.
+  The commits from before that day have no such line, and are not looked at again.
+- **A commit** does not exist yet when the script runs.  It reads the message and what is staged.  That is only
+  right when both are final, so a commit is a call of its own: `git add` in one call, `git commit -F FILE` in
+  the next, `git push` in a third.  A command that it cannot read is refused, with the way to write it.
+
+What the script does not see: a commit that is made on GitHub itself, and a commit or push that another script
+makes.  It runs in the same machine as Claude does, so it stops forgetting and not bad intent.  The owner's hard
+stop is Plan mode in the app.
+
+By hand:
+
+```
+python3 tools/adr-gate.py origin/main..HEAD     the commits that main does not have
+python3 tools/adr-gate.py --staged FILE         what is staged, with the message in FILE
+```
+
 ## What tellme does with them
 
 `tellme` searches the accepted ones like the other documents.  A paragraph under "Alternatives" is
