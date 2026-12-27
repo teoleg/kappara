@@ -3407,6 +3407,95 @@ static int test_tcpfind(void)
 	return 0;
 }
 
+/* ---- tcpidle: a connection of kappara to itself that rests (ADR-0026) ------
+ *
+ * 4 KB go through a connection to 127.0.0.1, it rests, and 4 KB more go.  To
+ * itself the confirmation of data is there before the send returns.  TCP
+ * counted the data as sent only after the send, so the confirmation left its
+ * timer running with nothing on the way: after a second the timer ended, TCP
+ * took that for a loss, and after a minute it closed the connection.
+ */
+#define IDLE_REST_MS	3000
+
+static void idle_nap(unsigned ms)
+{
+	int p[2];
+	char c;
+	if (pipe(p) < 0) return;
+	if (ioctl(p[0], I_SRDTMO, (long)ms) == 0) (void)read(p[0], &c, 1);
+	close(p[0]);
+	close(p[1]);
+}
+
+/* What /proc/tcp says of the stream with the port `lport` whose peer has `pport`. */
+static int idle_row(unsigned lport, unsigned pport, char *state, unsigned *ssthresh, unsigned *rto)
+{
+	static char text[16384];
+	char needle[64];
+	int fd = open("/proc/tcp", 0), n = 0, got;
+	if (fd < 0) return -1;
+	while (n < (int)sizeof(text) - 1
+	    && (got = (int)read(fd, text + n, sizeof(text) - 1 - (unsigned)n)) > 0)
+		n += got;
+	close(fd);
+	text[n] = 0;
+	snprintf(needle, sizeof(needle), " %u  127.0.0.1:%u  sbuf=", lport, pport);
+	char *at = strstr(text, needle);
+	if (!at) return -1;
+	char *line = at;
+	while (line > text && line[-1] != '\n') line--;
+	int i = 0;
+	while (line[i] && line[i] != ' ' && i < 15) { state[i] = line[i]; i++; }
+	state[i] = 0;
+	char *st = strstr(at, "ssthresh="), *r = strstr(at, "rto=");
+	if (!st || !r) return -1;
+	*ssthresh = (unsigned)atoi(st + 9);
+	*rto = (unsigned)atoi(r + 4);
+	return 0;
+}
+
+static int idle_run(unsigned rest_ms)
+{
+	uint16_t port = 0, cport = 0;
+	int c = -1, r = -1, fails = 0;
+	int L = find_listen(&port);
+	char state[16] = "";
+	unsigned ssthresh = 0, rto = 0;
+
+	if (L < 0 || find_pair(L, port, &c, &r, &cport)) {
+		printf("tcpidle: FAIL no connection\n");
+		fails++;
+	} else if (find_carry(c, r, 1, 0, FIND_PIECE)) {
+		printf("tcpidle: FAIL the first 4 KB did not arrive\n");
+		fails++;
+	} else {
+		idle_nap(rest_ms);
+		if (idle_row(cport, port, state, &ssthresh, &rto) < 0) {
+			printf("tcpidle: FAIL /proc/tcp does not show the connection\n");
+			fails++;
+		} else if (strcmp(state, "ESTABLISHED") || ssthresh != 65535 || rto != 1000) {
+			printf("tcpidle: FAIL after %u s of rest the end that sent is %s, with "
+			       "ssthresh=%u and rto=%u ms: its timer ran with nothing on the way\n",
+			       rest_ms / 1000, state, ssthresh, rto);
+			fails++;
+		}
+		int rc = find_carry(c, r, 1, FIND_PIECE, FIND_PIECE);
+		if (rc) {
+			printf("tcpidle: FAIL after the rest the connection carries nothing (%d)\n", rc);
+			fails++;
+		}
+	}
+	find_close(&c);
+	find_close(&r);
+	find_close(&L);
+	if (!fails)
+		printf("tcpidle: PASS (4 KB to itself, %u s of rest, 4 KB more; after the rest "
+		       "ssthresh=%u and rto=%u ms, as at the start)\n", rest_ms / 1000, ssthresh, rto);
+	return fails ? 1 : 0;
+}
+
+static int test_tcpidle(void) { return idle_run(IDLE_REST_MS); }
+
 /* ---- turn: a thread that waits for the kernel gets its turn (ADR-0025) -----
  *
  * Eight threads pass four bytes round through two pipes.  Each of them sleeps
@@ -3539,6 +3628,7 @@ static const struct test_entry tests[] = {
 	{ "threads",  test_threads },
 	{ "tcpfind",  test_tcpfind },
 	{ "turn",     test_turn },
+	{ "tcpidle",  test_tcpidle },
 };
 
 #define N_TESTS (sizeof(tests) / sizeof(tests[0]))

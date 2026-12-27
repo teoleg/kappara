@@ -1449,6 +1449,17 @@ until cwnd or snd_wnd run out.  snd_buf may hold more bytes than
 snd_nxt has sent: the segmenter walks from `snd_buf_seq +
 (snd_nxt - snd_buf_seq)` forward.
 
+`tcp_try_send_pending` counts a chunk as sent (`snd_nxt`) and starts the timer
+before it hands the segment to IP, as 4.2BSD's `tcp_output` does, and as kappara
+does for a SYN and a FIN (ADR-0026).  When the send fails, the bytes stay counted,
+and the timer sends them like a segment that got lost.
+
+A segment that confirms more than `snd_nxt` is dropped, as 4.2BSD's `tcp_input`
+does at `dropafterack` (RFC 793; ADR-0026).  Nothing of it is taken, not its window
+either.  When it has data or a FIN, TCP answers with an ACK that says where it is;
+an empty one gets no answer (ADR-0010).  The one byte with which TCP asks a full
+receiver is not in `snd_nxt`, and its confirmation is still taken (ADR-0012).
+
 Every ACK that advances snd_una calls `tcp_cwnd_on_ack`:
 
 - Below ssthresh, `cwnd += MSS` per ACK -> cwnd doubles per RTT
@@ -1596,6 +1607,14 @@ back into IP demux on the calling thread's stack, which re-enters
 returned.  If the state hasn't been updated by then, the recursive
 callback sees stale state and drops the response.  Same shape ICMP
 already had to work around in N2c (`icmp_wq_putp` sets `ping_armed` before it sends).
+
+The data path follows this rule since ADR-0026.  Before, data was counted as sent
+after the send.  To itself the peer's confirmation came back inside the send, of
+bytes that were not counted yet; TCP took it, saw `snd_una` and `snd_nxt` differ,
+and started its timer, which then ran on with nothing on the way.  After a second
+of rest such a connection was cut to one segment (`ssthresh` 2920, `rto` 2000 ms),
+and after a minute it was closed.  `test tcpidle` rests a connection for 3 seconds
+and looks at both numbers.
 
 (Major 15 was a leaf-driver `/dev/lo0` for raw-IP user injection.
 Removed in N2b; the role belongs to a future `/dev/ip` once we

@@ -3,7 +3,6 @@ id: ADR-0026
 title: "TCP counts data as sent before it sends it, and takes no confirmation of bytes it never sent"
 status: accepted
 date: 2026-12-27
-built: no
 paths:
   - "uts/os/net/tcp.c"
 ---
@@ -77,6 +76,19 @@ taken (confirmed 74583 -> 74583), and the 28 bytes after it arrive. `test tcp`, 
 9.2 to 11.7 with 13 (8 runs); the kernel of ADR-0022 in the same hour, 9.8 to 10.2 (3 runs) and
 9.7 to 12.0 (7 runs). `smoke-tcp`, `smoke-telnet`, `smoke-ftp` and `smoke-loss` pass. The whole
 `make test` was not run on the copy.
+
+*Measured when it was built, in QEMU with 4 CPUs.  `test tcpidle` passes: after 3 seconds of rest
+the end that sent has `ssthresh=65535` and `rto=1000 ms`, and 4 KB more go.  TCP's boot self-test
+lets the other end confirm 1000 bytes too many, sees that nothing of it was taken, and sends 28
+bytes after it, which arrive.  On a copy outside the repository with the code before and the two
+new checks, both fail: `tcpidle` shows `ssthresh=2920` and `rto=2000 ms`, and the boot self-test
+says that the confirmation was taken.  A rest of 70 seconds, once, on a copy with the repository's
+`tcp.c`: the connection is ESTABLISHED after it, with 65535 and 1000, and carries 4 KB more.
+`test tcp`, `tcpmulti`, `tcpbig` and `tcpfind` pass.  `load net` carries 9.1 to 9.9 MB/s with 4
+connections and 9.4 to 9.8 with 13 (3 runs each); the code before, in the same hour, 9.3 to 9.8
+and 8.6 to 10.4.  The machine was slower in that hour than when ADR-0022 was measured (10 to 12
+MB/s); between the code before and after no difference shows.  `smoke-tcp`, `smoke-telnet`,
+`smoke-ftp` and `smoke-loss` pass, and `make test` passes whole, with 30 self-tests.*
 
 ## Consequences
 

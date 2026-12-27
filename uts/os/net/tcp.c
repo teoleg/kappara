@@ -1132,14 +1132,17 @@ static void tcp_try_send_pending(struct tcp_tcb *s)
 		uint32_t chunk = unsent < room ? unsent : room;
 		if (chunk > s->mss) chunk = s->mss;
 
-		int gathered = tcp_send_from_buf(s, sent, chunk);
-		if (gathered < 0) break;
-		s->snd_nxt += (uint32_t)gathered;
-		/* Arm RTO if not already running (first segment of a
-		 * fresh send burst).  ACKs that fully drain snd_buf
-		 * cancel it. */
+		/* Counted as sent, and the timer started, before the segment
+		 * goes to IP, as for a SYN and a FIN (ADR-0026; 4.2BSD's
+		 * tcp_output has this order).  On lo0 the peer's confirmation
+		 * is here before the send returns.  Counted after, it confirmed
+		 * bytes that were not counted yet, and the timer ran on with
+		 * nothing on the way.  When the send fails the bytes stay in
+		 * snd_buf, and the timer sends them. */
+		s->snd_nxt += chunk;
 		if (s->rto_expires == 0)
 			tcp_arm_rto(s, TCP_FLAG_ACK | TCP_FLAG_PSH);
+		if (tcp_send_from_buf(s, sent, chunk) < 0) break;
 	}
 	s->in_send = 0;
 	if (s->fin_wanted && !tcp_unsent(s))
@@ -1420,6 +1423,17 @@ static void tcp_input(uint32_t src_ip, uint32_t dst_ip, mblk_t *body)
 		 * Compare via int32 subtraction so wraparound is handled
 		 * the canonical RFC 793 way. */
 		if (flags & TCP_FLAG_ACK) {
+			/* A confirmation of bytes that were never sent (RFC 793;
+			 * ADR-0026).  As 4.2BSD does at dropafterack: nothing of
+			 * the segment is taken, not its window either, and when
+			 * it has data or a FIN we say where we are.  The one byte
+			 * of a window probe is not in snd_nxt (ADR-0012). */
+			if ((int32_t)(seg_ack - (s->snd_nxt + (s->probing ? 1 : 0))) > 0) {
+				s->snd_wnd = old_wnd;
+				if (data_len || (flags & TCP_FLAG_FIN))
+					(void)tcp_send_segment(s, TCP_FLAG_ACK, NULL);
+				break;
+			}
 			if (s->probing) {
 				s->retransmit_count = 0;	/* it is still there */
 				if (seg_ack == s->snd_nxt + 1) s->snd_nxt++;
@@ -2462,10 +2476,9 @@ int tcp_selftest_run(void)
 	if (stream_push_kernel(C, "tcp") < 0) goto out;
 	if (stream_push_kernel(R, "tcp") < 0) goto out;
 
-	/* Bind L (listener) and C (client).  R stays unbound -- accept
-	 * grafts the connection state onto it without going through IP
-	 * bind, since R receives inbound segments via the listener's
-	 * fan-out. */
+	/* Bind L (listener) and C (client).  R stays unbound: accept gives
+	 * it the listener's port, and from then on TCP finds it by its four
+	 * numbers (ADR-0022). */
 	if (send_bind_req(L, 12345) < 0) goto out;
 	if (send_bind_req(C, 0) < 0)     goto out;
 
@@ -2527,6 +2540,30 @@ int tcp_selftest_run(void)
 
 	if (send_data_req(R, msg_r2c, sizeof(msg_r2c) - 1) < 0) goto out;
 	if (drain_data_ind(C, msg_r2c, sizeof(msg_r2c) - 1) < 0) goto out;
+
+	/* A confirmation of bytes that were never sent (ADR-0026): R says
+	 * that it has 1000 more than C has sent.  C takes nothing of it, and
+	 * what C sends after it arrives.  To itself the segment is in C
+	 * before the send returns. */
+	{
+		struct tcp_tcb *c = C->sd_wq->q_next->q_ptr;
+		struct tcp_tcb *r = R->sd_wq->q_next->q_ptr;
+		static const char msg_after[] = "after-the-wrong-confirmation";
+		unsigned long f;
+		__asm__ volatile ("mrs %0, daif\n msr daifset, #2" : "=r"(f) :: "memory");
+		uint32_t una = c->snd_una;
+		r->rcv_nxt += 1000;
+		(void)tcp_emit_segment(r, r->snd_nxt, TCP_FLAG_ACK, NULL, 0);
+		r->rcv_nxt -= 1000;
+		int took = c->snd_una != una;
+		__asm__ volatile ("msr daif, %0" :: "r"(f) : "memory");
+		if (took) {
+			kprintf("tcp: a confirmation of bytes that were never sent was taken\n");
+			goto out;
+		}
+		if (send_data_req(C, msg_after, sizeof(msg_after) - 1) < 0) goto out;
+		if (drain_data_ind(R, msg_after, sizeof(msg_after) - 1) < 0) goto out;
+	}
 
 	/* T1e graceful close on the accepted connection. */
 	{

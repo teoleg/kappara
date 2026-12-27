@@ -30,6 +30,9 @@ As receiver kappara answers every segment with data. If it has the data already,
 something before it is missing, the answer says which byte it waits for. Data that comes
 too early is thrown away, and the other side sends it again.
 
+A confirmation of bytes that kappara never sent is not taken. Nothing of such a segment
+is used, and when it carries data kappara answers with the place where it really is.
+
 A segment has up to 1460 bytes on Ethernet.
 
 Congestion control limits how much is on the way. TCP begins with ten segments (the
@@ -62,6 +65,11 @@ Here they are apart so that each can be read and replaced alone.
 One list of all connections, searched by the four numbers of a segment, is from 4.2BSD
 (in_pcblookup). Taking a caller into a second open stream is how TLI of System V
 accepts a connection.
+
+TCP counts data as sent, and starts its timer, before it hands the segment to IP, as
+4.2BSD does. A connection of kappara to itself has its answer back before the send
+returns, and counted in the other order such a connection lost its speed after a second
+of rest and was closed after a minute.
 
 In the source
 
