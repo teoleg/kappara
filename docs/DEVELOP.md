@@ -324,7 +324,11 @@ linker cannot write the ELF files that kappara runs.  So `make cross` fetches a 
 browser downloaded and refuses to start the programs in it.  What `curl` fetched has no mark.
 
 `make cross` and `make sdk` work with the `make` of a Mac, GNU make 3.81.  Building kappara
-itself, plain `make`, needs GNU make 4, which a Mac does not have.
+itself, plain `make`, needs GNU make 4, which a Mac does not have.  Homebrew has it ready-made:
+`brew install make`, and then it is called `gmake`.  Starting kappara on the Mac needs QEMU
+(`brew install qemu`).  For a Mac with an Intel processor Homebrew has no ready-made QEMU: it
+compiles QEMU and 19 things that QEMU needs, and on GitHub's Mac it had 4 of the 20 after 20
+minutes.  kappara in the iPhone app, or in UTM on the phone, needs none of this.
 
 What was tried.  On a Linux PC: `make cross`, `make sdk` and `make smoke-sdk` with the Linux
 archive of the same compiler, and all of `make test` with a kernel built by it.  With the `make`
@@ -334,8 +338,9 @@ Intel and for an ARM processor and ask for macOS 11.
 On a Mac itself the steps are run by GitHub, at every push with code: the workflow "Mac"
 (`.github/workflows/mac.yml`) does them on a Mac with an Intel processor and macOS 15, and its
 badge on `README.md` says whether they pass.  It also builds the kernel there, with GNU make 4
-from Homebrew, and starts it in QEMU.  On macOS 12, which the owner's Mac has, nothing was
-tried.
+from Homebrew, and does not start it: that the kernel starts and passes its tests is shown on a
+Linux PC (`docs/BUILDING.md`, "What a push starts at GitHub").  On macOS 12, which the owner's
+Mac has, nothing was tried.
 
 ## A shared library of your own
 

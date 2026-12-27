@@ -93,7 +93,7 @@ A shallow clone cannot count commits and gives `0.0`; run
 | `make ami`      | Build a GPT+ESP raw disk image at `build/kappara-ami.img` (AWS.md stage G) -- requires `parted`, `dosfstools`, `mtools` |
 | `make ami-run`  | Smoke-boot that image under QEMU + AAVMF -- requires `qemu-efi-aarch64` |
 | `make smoke-ami` | Test that image: it is started twice under QEMU + AAVMF, as EC2 starts it.  The firmware has to load the kernel, `/home` on an NVMe disk has to keep a file from the first start to the second, and `test all` has to pass.  Not part of `make test`; the workflow "AWS image" runs it |
-| `make smoke-boot` | The shortest test: kappara starts in QEMU and passes `test all`.  It needs QEMU and a shell and nothing else; the workflow "Mac" runs it on a Mac |
+| `make smoke-boot` | The shortest test: kappara starts in QEMU and passes `test all`.  It needs QEMU and a shell and nothing else.  Not part of `make test`, which starts kappara many times |
 | `make phone`    | Pack the kernel as a ready-made UTM virtual machine for iPhone, `build/kappara.utm.zip` (see `docs/PHONE.md`).  It has no language model (ADR-0014) |
 | `make model`    | Make the big model of `tellme`, `build/gemma4.model`, from Google's weights (`models/gemma4/README.md`).  Not part of `make`: it downloads 10 GB once, needs python3 with NumPy 2.5.5 and 16 GB of memory, and takes an hour and a half on 4 CPUs |
 | `make fetch-model` | Take the published model instead: two files, 3 GB, checked against `models/gemma4/sha256`.  When they are not that model, it says which release is published and which one this source wants: after a change of the model CI publishes the new one at the end of its run |
@@ -122,7 +122,7 @@ showed "failing" so, and "no status" with `?branch=main`.
 |----------|------|---------------|
 | Linux QEMU | `build.yml` | kappara builds on a Linux PC and passes `make test` in QEMU |
 | AWS image | `aws.yml` | The image for EC2 starts by UEFI and keeps `/home` on NVMe (`make smoke-ami`) |
-| Mac | `mac.yml` | On a Mac: the SDK is built and a program compiled; the kernel is built and passes `make smoke-boot` in QEMU |
+| Mac | `mac.yml` | On a Mac: the SDK is built and a program compiled; the kernel is built, and not started |
 | iPhone app | `iphone.yml` | The app's emulator on an ARM server, the app in the simulated iPhone, and TestFlight |
 
 The first job of each, `changed`, says what the push changed (`tools/ci-changed.sh`), and the
@@ -131,26 +131,34 @@ other jobs start by that:
 | Workflow | Job | What it does | Minutes | Starts |
 |----------|-----|--------------|---------|--------|
 | each | `changed` | Code, or only documents?  Did the app change, and what fetches the model? | under 1 | always |
-| Linux QEMU | `build-and-test` | Builds on a PC and runs `make test` | 8 | always; for documents it runs the short test |
+| Linux QEMU | `build-and-test` | Builds on a PC and runs `make test` | 9 | always; for documents it runs the short test |
 | Linux QEMU | `big`, `phone` | Make the model and publish it with the bundle | hours | when the number in `models/gemma4/release` is new |
 | AWS image | `image` | Builds on a PC, makes the image and runs `make smoke-ami` | | not for documents |
-| Mac | `sdk` | `make cross`, `make sdk` and a program compiled, with the `make` of the Mac | | not for documents |
-| Mac | `kernel` | `gmake` and `gmake smoke-boot`, with GNU make 4 and QEMU from Homebrew | | not for documents |
-| iPhone app | `emulator-on-arm` | The app's emulator and the model's numbers on an ARM server | 5 | not for documents |
-| iPhone app | `app-on-mac` | The app in the simulated iPhone, with pictures; after `emulator-on-arm` | | only when the app changed |
-| iPhone app | `kernel-tests` | Waits for Linux QEMU of the same commit | | when there is something to send |
-| iPhone app | `testflight` | Sends the app to TestFlight; after the three before | | when the number in `ios/release` is new (`docs/APP.md`) |
+| Mac | `sdk` | `make cross`, `make sdk` and a program compiled, with the `make` of the Mac | under 1 | not for documents |
+| Mac | `kernel` | `make cross` and `gmake`, with GNU make 4 from Homebrew: the kernel is built, not started | | not for documents |
+| iPhone app | `emulator-on-arm` | The app's emulator and the model's numbers on an ARM server | 6 | not for documents |
+| iPhone app | `app-on-mac` | The app in the simulated iPhone, with pictures; after `emulator-on-arm` | 23 | only when the app changed |
+| iPhone app | `kernel-tests` | Waits for Linux QEMU of the same commit | 3 | when there is something to send |
+| iPhone app | `testflight` | Sends the app to TestFlight; after the three before | 2 | when the number in `ios/release` is new (`docs/APP.md`) |
 
-The minutes are those of the runs for the commits `6406863` and `fac4caf`, when all of this was
-one workflow; the jobs without a number are new, or were changed since.  The result for the
-kernel is there after about 8 minutes.  The Mac comes after the ARM server, so the iPhone app
-takes the minutes of both when the app changed.
+The minutes are those of the run for the commit `140c163`, version 0.21 of the app.  The two
+jobs without a number have not passed as they are now.  `image` has not passed at GitHub yet:
+the UEFI firmware of Ubuntu 26.04, which GitHub has, does not start the kernel, and that of
+Ubuntu 24.04 does.  `kernel` was changed after that run.  The result for the kernel is there
+after about 9 minutes.  The Mac comes after the ARM server, so the iPhone app takes the minutes
+of both when the app changed: version 0.21 was sent 36 minutes after its push.  A job for a Mac
+also waits until GitHub has a Mac free, which took 5 to 10 minutes for three of the four such
+jobs of that push.
 
 **What the AWS image and the Mac do not show.**  QEMU has no ENA card, the network card of EC2,
 and no Graviton chip, so "AWS image" says that the image is made and starts as EC2 would start
 it, not that it runs on EC2 ([`AWS.md`](AWS.md) is parked, and its first lines say what has to
 change before the image is deployed again).  The Mac of GitHub has macOS 15 and an Intel
-processor.
+processor.  The kernel is built there and not started.  For a Mac with an Intel processor
+Homebrew has no ready-made QEMU: it compiles QEMU and 19 things that QEMU needs, and after the
+20 minutes that the job gave it, it had 4 of the 20, in both runs that tried.  That the kernel
+starts and passes its tests is what "Linux QEMU" shows; the same kernel, built on a PC with the
+compiler that the Mac fetches, passes `make smoke-boot` there.
 
 **A push that changes only documents gets the short test.**  A document is a file under `docs/`
 or `.claude/`, a manual page (`man/*.txt`), and every file whose name ends in `.md`.  Manual
@@ -170,6 +178,12 @@ and the model is asked one question: what it computes is tested on the ARM serve
 fetches the model itself, as on a phone, only when the push changed what does that
 (`changed`, fetch): `ios/app/ModelDownload.m` and its header, the project file
 `ios/kappara.xcodeproj`, or the sums of the model in `models/gemma4/sha256`.
+
+For version 0.21 the job took 23 minutes, not the 31 of before: 1 to build the app, 10 until
+curl had fetched the two parts of the model and their sums were checked, 3 for the one question,
+and 8 for the other starts of the app.  So the starts of the app are 11 minutes now and were 17.
+The 10 minutes for the model are spent at every run of the job, although the model is the same
+file each time.
 
 The app is the code under `ios/` and the three files from
 outside that it is compiled with: `cmd/bigmodel.h`, `cmd/maths.h` and

@@ -2,9 +2,11 @@
 #
 #   sdk      the steps of docs/DEVELOP.md, "On a Mac", with the `make` that a Mac has (3.81): the
 #            cross compiler is fetched, the SDK is built, and a program is compiled with it
-#   kernel   the kernel is built on the Mac and started in QEMU there, where it has to pass
-#            `test all` (`make smoke-boot`).  Building the kernel needs GNU make 4, which a Mac
-#            does not have: Homebrew brings it as `gmake`, and QEMU too.
+#   kernel   the kernel is built on the Mac.  That needs GNU make 4, which a Mac does not have:
+#            Homebrew brings it ready-made, as `gmake`.  The kernel is not started there.  For a
+#            Mac with an Intel processor Homebrew has no ready-made QEMU: it compiles QEMU and 19
+#            things that QEMU needs, and had 4 of the 20 after 20 minutes, twice.  That the kernel
+#            starts and passes its tests is what the workflow "Linux QEMU" shows.
 #
 # The Mac of GitHub has macOS 15.  It sees no secrets and sends nothing.
 #
@@ -74,17 +76,17 @@ jobs:
     concurrency:              # a newer push to the branch stops this job of the run before it
       group: mac-kernel-${{ github.ref }}
       cancel-in-progress: true
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # the version is the commit count
 
-      - name: GNU make 4 and QEMU, from Homebrew
-        timeout-minutes: 20
+      - name: GNU make 4, from Homebrew
+        timeout-minutes: 10
         run: |
-          brew install make qemu
-          gmake --version | head -1; qemu-system-aarch64 --version | head -1
+          brew install make
+          gmake --version | head -1
 
       - name: Fetch the cross compiler
         run: tools/ci-run.sh make cross
@@ -92,5 +94,8 @@ jobs:
       - name: Build
         run: tools/ci-run.sh gmake -j$(sysctl -n hw.ncpu)
 
-      - name: kappara in QEMU on this Mac
-        run: tools/ci-run.sh gmake smoke-boot
+      - name: The kernel that was built
+        run: |
+          ls -l build/kernel.img
+          file build/kernel.elf
+          file build/kernel.elf | grep -q 'ELF 64-bit.*aarch64'

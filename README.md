@@ -6,10 +6,11 @@
 [![iPhone app](https://github.com/teoleg/kappara/actions/workflows/iphone.yml/badge.svg)](https://github.com/teoleg/kappara/actions/workflows/iphone.yml)
 [![AMI deploy](https://github.com/teoleg/kappara/actions/workflows/deploy.yml/badge.svg)](https://github.com/teoleg/kappara/actions/workflows/deploy.yml)
 
-The first four say whether the last push passed its tests where kappara runs: in QEMU on a
-Linux PC, as the image for AWS, on a Mac, and in the iPhone app
-([`docs/BUILDING.md`](docs/BUILDING.md), "What a push starts at GitHub").  No branch is named
-in them: each shows the last run of its workflow, on whichever branch that push was.
+The first four say whether the last push passed its tests where kappara runs or is built: in
+QEMU on a Linux PC, as the image for AWS, on a Mac, where the SDK and the kernel are built, and
+in the iPhone app ([`docs/BUILDING.md`](docs/BUILDING.md), "What a push starts at GitHub").  No
+branch is named in them: each shows the last run of its workflow, on whichever branch that push
+was.
 
 kappara began as a small SVR4-flavored Unix-like operating system for AArch64, written from
 scratch.  It still is one.
