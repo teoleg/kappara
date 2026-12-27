@@ -98,16 +98,15 @@
 #define SPAWN_STACK_SIZE	0x10000UL
 
 /* R6: per-process exec state lives on the current thread's vm_map.
- * Helper returns a pointer at the vm_map's spawn-slot counter, or
- * NULL if the caller isn't on a per-process vm_map (init shell on
- * the boot map). */
-static unsigned *cur_exec_spawn_next(void)
+ * Returns that map, or NULL if the caller isn't on a per-process
+ * vm_map (a shell or a thread of the kernel, on the boot map). */
+static struct vm_map *cur_exec_vm(void)
 {
 	struct kthread *t = curthread;
 	if (!t || !t->t_proc || !t->t_proc->vm) return 0;
 	struct vm_map *vm = t->t_proc->vm;
 	if (vm->heap_brk == 0) return 0;	/* boot vm_map, no per-proc state */
-	return &vm->spawn_next;
+	return vm;
 }
 
 /*
@@ -170,9 +169,6 @@ void user_init(void)
 #include "kappara/proc/user.h"
 #include "kappara/fs/vfs.h"
 
-/* Forward decl -- defined later, near sys_spawn_impl. */
-static unsigned spawn_next;
-
 /* Per-init-shell launch args.  Each entry of the multi-shell pool
  * spawned by user_spawn carries the same EL0 entry point but a
  * different stack slot + tty number (in user x0). */
@@ -201,8 +197,9 @@ void user_spawn(void)
 	 * currently-active tty drives output to UART; inactive shells
 	 * paint into their cell buffer and surface on tty_switch.
 	 *
-	 * Bump spawn_next past the multi-shell slots so any future
-	 * sys_spawn-ed workers don't collide with the shell stacks. */
+	 * The shells have the stack places 0 to NTTY-1 for ever, so the
+	 * workers that sys_spawn starts for them get the places below
+	 * (stack_place_take). */
 	for (unsigned i = 0; i < NTTY; i++) {
 		struct init_args *a = kmalloc(sizeof(*a));
 		if (!a) {
@@ -224,9 +221,7 @@ void user_spawn(void)
 		if (!t) { kfree(a); continue; }
 		kthread_setclass(t, SCLASS_TS);
 	}
-	/* spawn_next is incremented BEFORE use in sys_spawn_impl, so the
-	 * first sys_spawn worker wants `++spawn_next` to equal NTTY. */
-	spawn_next = NTTY - 1;
+	init_vm_map.stack_used = (1u << NTTY) - 1;
 }
 
 /*
@@ -244,8 +239,12 @@ void user_spawn(void)
  *                            |  64 KB  spawn[1] stack
  *                            +-- ...
  *
- * With 64 KB stacks we get (USER_SIZE / 64 KB) - 1 = 31 spawn slots.
- * Plenty for a learning OS.
+ * With 64 KB stacks there are USER_SIZE / 64 KB = 32 places.  The eight
+ * shells have the first eight, so their workers have 24 at one time.  A
+ * program of its own has the same 32 places in its own 2 MB of stack
+ * (EXEC_STACK_VA): one for its first thread and 31 for the threads it
+ * starts.  "The places for the stacks of threads" below says who has
+ * which.
  */
 
 /*
@@ -266,9 +265,9 @@ void user_spawn(void)
 #define EXEC_HEAP_SIZE 0x00400000UL	/* 4 MB ceiling */
 
 /* INDIE.md Path B stage 3: anonymous mmap window.  SYS_mmap with
- * MAP_ANONYMOUS allocates pages here; vm->anon_next is the high-water
- * mark.  Sits between the exec range and LD_VA so cmd binaries and
- * Linux-ABI programs share the same anon allocator. */
+ * MAP_ANONYMOUS allocates pages here; vm->anon_map says which of its
+ * pages are taken (ADR-0021).  Sits between the exec range and LD_VA
+ * so cmd binaries and Linux-ABI programs share the same anon allocator. */
 #define ANON_VA        0x22000000UL
 #define ANON_SIZE      0x08000000UL	/* 128 MB */
 
@@ -303,9 +302,38 @@ void user_spawn(void)
 /* SPAWN_STACK_SIZE is defined near the top of the file. */
 #define SPAWN_MAX		((USER_SIZE / SPAWN_STACK_SIZE) - 1)
 
-/* spawn_next forward-declared earlier so user_spawn can reset it.
- * exec_spawn_next_per_slot[] is defined further down with the
- * per-process exec backing pool. */
+/*
+ * The places for the stacks of threads (ADR-0021).
+ *
+ * A program has 2 MB for stacks and a thread gets 64 KB of them, so there
+ * are 32 places.  Place s ends s times 64 KB below the top.  Place 0 is the
+ * first thread's.  sys_spawn takes the lowest of the places 1 to 31 that is
+ * free, and a thread that ends gives its place back (sys_exit_impl): 31
+ * threads beside the first at one time, any number in the life of a
+ * program.  Before, a counter went up and never down, and a program could
+ * start 31 threads in its life.
+ *
+ * vm->stack_used has one bit for each place.  The shells are on the boot
+ * map and have their 2 MB at USER_VA; their note is in init_vm_map, and
+ * user_spawn takes the places 0 to 7 for the eight shells for ever.
+ *
+ * Only the first CPU runs this, and a thread in the kernel is interrupted
+ * by nothing that comes here (ADR-0006), so the note needs no lock.
+ */
+static int stack_place_take(struct vm_map *vm)
+{
+	for (unsigned s = 1; s <= SPAWN_MAX; s++) {
+		if (vm->stack_used & (1u << s)) continue;
+		vm->stack_used |= 1u << s;
+		return (int)s;
+	}
+	return -1;
+}
+
+static void stack_place_give(struct vm_map *vm, unsigned s)
+{
+	vm->stack_used &= ~(1u << s);
+}
 
 struct spawn_args {
 	uint64_t entry;
@@ -323,46 +351,45 @@ static void spawn_thread_main(void *p)
 
 long sys_spawn_impl(uint64_t entry, uint64_t arg)
 {
-	uint64_t stack_top;
-	unsigned *sn;	/* the counter of stack places that this start takes one from */
+	struct vm_map *vm = cur_exec_vm();	/* whose stack places these are */
+	uint64_t top;				/* where its 2 MB of stacks end */
 
-	if (entry >= USER_VA && entry < USER_VA + USER_SIZE && !cur_exec_spawn_next()) {
-		if (spawn_next >= SPAWN_MAX) {
-			kprintf("sys_spawn: init pool exhausted\n");
-			return -1;
-		}
-		sn = &spawn_next;
-		unsigned slot = ++spawn_next;
-		stack_top = USER_VA + USER_SIZE - (uint64_t)slot * SPAWN_STACK_SIZE;
+	if (entry >= USER_VA && entry < USER_VA + USER_SIZE && !vm) {
+		vm  = &init_vm_map;		/* a shell starts a worker */
+		top = USER_VA + USER_SIZE;
 	} else if (entry >= EXEC_VA && entry < EXEC_VA + EXEC_SIZE) {
-		sn = cur_exec_spawn_next();
-		if (!sn) {
+		if (!vm) {
 			kprintf("sys_spawn: no per-process spawn counter\n");
 			return -1;
 		}
-		if (*sn >= SPAWN_MAX) {
-			kprintf("sys_spawn: exec pool exhausted\n");
-			return -1;
-		}
-		unsigned slot = ++*sn;
-		/* slot 1 = EXEC_STACK_TOP - 64KB; main exec thread owns the top 64KB */
-		stack_top = EXEC_STACK_TOP - (uint64_t)slot * SPAWN_STACK_SIZE;
+		top = EXEC_STACK_TOP;
 	} else {
 		kprintf("sys_spawn: entry 0x%lx not in user range\n",
 			(unsigned long)entry);
 		return -1;
 	}
 
+	int slot = stack_place_take(vm);
+	if (slot < 0) {
+		kprintf("sys_spawn: every place for a stack is taken\n");
+		return -1;
+	}
+	/* place 1 ends 64 KB below the top; the first thread owns the top 64 KB */
+	uint64_t stack_top = top - (uint64_t)slot * SPAWN_STACK_SIZE;
+
 	/* A start that is refused leaves nothing behind (ADR-0020): the stack place
-	 * goes back too.  Nothing else ran in the kernel since it was taken. */
+	 * goes back too. */
 	struct spawn_args *a = kmalloc(sizeof(*a));
-	if (!a) { --*sn; return -1; }
+	if (!a) { stack_place_give(vm, (unsigned)slot); return -1; }
 	a->entry = entry;
 	a->sp    = stack_top;
 	a->arg   = arg;
 
 	struct kthread *t = kthread_create(curthread->name, spawn_thread_main, a);
-	if (!t) { kfree(a); --*sn; return -1; }
+	if (!t) { kfree(a); stack_place_give(vm, (unsigned)slot); return -1; }
+	/* The new thread runs kernel code first, and that waits until this call
+	 * has left the kernel: it cannot end before its place is noted. */
+	t->t_ustack = (unsigned)slot;
 
 	/* Hand the child a copy of the parent's fd table so it inherits
 	 * pipes, the console, and anything else the parent had open --
@@ -379,6 +406,16 @@ long sys_spawn_impl(uint64_t entry, uint64_t arg)
 void sys_exit_impl(int status) __attribute__((noreturn));
 void sys_exit_impl(int status)
 {
+	struct kthread *me = curthread;
+
+	/* The place of its stack is free for the next thread (ADR-0021).  This
+	 * thread does not go back to its program, so nothing uses that stack
+	 * any more.  Every end of a thread of a program comes through here:
+	 * exit, a signal that ends it, a fault. */
+	if (me && me->t_ustack && me->t_proc && me->t_proc->vm) {
+		stack_place_give(me->t_proc->vm, me->t_ustack);
+		me->t_ustack = 0;
+	}
 	kthread_exit(status);
 	for (;;)
 		;
@@ -420,8 +457,8 @@ void sys_exit_impl(int status)
  *     full stack region (512 pages = 2 MB), and zero heap pages.
  *     The heap break starts at EXEC_HEAP_VA and grows via sys_brk.
  *   - sys_fork allocates fresh pages for every user page in the
- *     parent's vm_map and kmemcpys content; child's heap_brk and
- *     spawn_next inherit from parent.
+ *     parent's vm_map and kmemcpys content; the child inherits
+ *     heap_brk and the note of the taken mmap addresses.
  *   - On process exit, vm_map_put -> mmu_vmap_destroy walks L3
  *     tables, pmm_free's user pages, then frees the L3s + L0/L1/L2.
  */
@@ -495,6 +532,75 @@ static long mmap_device(struct vm_map *vm, uint64_t length, int prot, int fd,
 	return (long)(MODEL_VA + offset);
 }
 
+/* ---- which addresses of mmap are taken (ADR-0021) ------------------------ */
+
+#define ANON_PAGES	((unsigned)(ANON_SIZE / PAGE_SIZE))	/* 32768 */
+
+/*
+ * A program has 128 MB of addresses for mmap, from ANON_VA on.  vm->anon_map
+ * has one bit for each page of them: 1, the page is taken.  That is 4 KB,
+ * one page, which the program gets at its first mmap.
+ *
+ * mmap takes the lowest free stretch that is long enough, and munmap makes
+ * the addresses free again, also those of a part of what one mmap took.
+ * Before, a counter went up and never down: a program that had taken 128 MB
+ * in sum got no more, however much it had given back.
+ *
+ * mmap and munmap in this form are from SunOS 4, and System V Release 4 took
+ * them over.  There the kernel keeps a list of segments for the addresses of
+ * a program.  kappara has one window of a fixed size and no segments, so a
+ * bit for a page says all there is to say (ADR-0021, "Alternatives").
+ *
+ * Nothing here sleeps, and only the first CPU runs it (ADR-0006): no lock.
+ */
+
+/* Take the lowest n free pages in a row.  Returns the number of the first, or
+ * -1 when there is no such stretch. */
+static long anon_take(struct vm_map *vm, unsigned n)
+{
+	uint64_t *map = vm->anon_map;
+	unsigned i = 0, run = 0;	/* run: free pages in a row, up to page i */
+
+	while (i < ANON_PAGES) {
+		uint64_t wd = map[i >> 6];
+		if (!(i & 63) && wd == ~(uint64_t)0) {		/* 64 taken */
+			run = 0;
+			i += 64;
+		} else if (!(i & 63) && !wd) {			/* 64 free */
+			run += 64;
+			i += 64;
+		} else if (wd >> (i & 63) & 1) {
+			run = 0;
+			i++;
+		} else {
+			run++;
+			i++;
+		}
+		if (run >= n) {
+			unsigned first = i - run;
+			for (unsigned k = first; k < first + n; k++)
+				map[k >> 6] |= (uint64_t)1 << (k & 63);
+			return (long)first;
+		}
+	}
+	return -1;
+}
+
+/* Give back n pages from page `first` on: the memory, where there is some, and
+ * the addresses.  For munmap, and for an mmap that could not be finished. */
+static void anon_give(struct vm_map *vm, unsigned first, unsigned n)
+{
+	for (unsigned k = first; k < first + n; k++) {
+		mmu_vmap_unmap_user_4k(vm, ANON_VA + (uint64_t)k * PAGE_SIZE);
+		vm->anon_map[k >> 6] &= ~((uint64_t)1 << (k & 63));
+	}
+	__asm__ volatile (
+		"dsb	ishst\n"
+		"tlbi	vmalle1is\n"
+		"dsb	ish\n"
+		"isb\n" ::: "memory");
+}
+
 /* INDIE.md Path B stage 3 + LLM-on-kappara stage 1: SYS_mmap.
  *
  * mmap(addr, length, prot, flags, fd, offset) -> user VA or -1
@@ -520,10 +626,10 @@ static long mmap_device(struct vm_map *vm, uint64_t length, int prot, int fd,
  * proper PROT_READ-only / PROT_NONE landing is a follow-up that
  * needs vmap_map_user_4k to take an AP override.
  *
- * VA allocation: shared bump cursor (vm->anon_next) walks from
- * ANON_VA forward.  No free-range tracking yet, no coalescing.
- * Enough for the LLM-weights case where you mmap once and keep
- * it for the process lifetime.
+ * The addresses: the lowest free stretch of the window at ANON_VA that
+ * is long enough (anon_take above).  munmap makes them free again.  A
+ * call that fails leaves nothing behind: no memory and no taken
+ * address (ADR-0021).
  */
 long sys_mmap_impl(uint64_t addr, uint64_t length, int prot,
 		   int flags, int fd, uint64_t offset)
@@ -556,22 +662,49 @@ long sys_mmap_impl(uint64_t addr, uint64_t length, int prot,
 		}
 	}
 
-	/* Initialise anon_next on first use.  Pre-stage-3 vm_maps don't
-	 * touch this field (kmemset zeros it), so check against 0. */
-	if (vm->anon_next == 0) vm->anon_next = ANON_VA;
+	if (length > ANON_SIZE) {
+		kprintf("mmap: %lu KB is more than the window has\n",
+			(unsigned long)(length / 1024));
+		return -1;
+	}
+	/* The note of the taken addresses comes with the first mmap. */
+	if (!vm->anon_map) {
+		void *note = pmm_alloc();
+		if (!note) {
+			kprintf("mmap: PMM exhausted\n");
+			return -1;
+		}
+		kmemset(note, 0, PAGE_SIZE);
+		vm->anon_map = note;
+	}
 
 	uint64_t aligned = (length + PAGE_SIZE - 1) & ~(uint64_t)PAGE_MASK;
-	uint64_t base    = vm->anon_next;
-	if (base + aligned > ANON_VA + ANON_SIZE) {
-		kprintf("mmap: ANON window exhausted (asking %lu KB)\n",
+	unsigned n_pages = (unsigned)(aligned / PAGE_SIZE);
+	/* More than is free cannot work, and the call says so before it takes
+	 * the first page.  Taking all that is free and giving it back would
+	 * leave the kernel without memory for that time, and a kernel stack
+	 * can be made only of pages that nobody has used yet
+	 * (pmm_alloc_run). */
+	if (n_pages > pmm_free_count()) {
+		kprintf("mmap: PMM exhausted (asked %lu KB)\n",
 			(unsigned long)(aligned / 1024));
 		return -1;
 	}
-	vm->anon_next = base + aligned;	/* ours, also if the read below sleeps */
-	unsigned n_pages = (unsigned)(aligned / PAGE_SIZE);
+	long first = anon_take(vm, n_pages);
+	if (first < 0) {
+		kprintf("mmap: no %lu KB of addresses free in a row\n",
+			(unsigned long)(aligned / 1024));
+		return -1;
+	}
+	/* The addresses are this call's from here on, also if the read below
+	 * sleeps and another thread of the program maps meanwhile. */
+	uint64_t base = ANON_VA + (uint64_t)first * PAGE_SIZE;
 	if (vmap_alloc_pages(vm, base, n_pages, /*zero=*/1) < 0) {
 		kprintf("mmap: PMM exhausted (asked %lu KB)\n",
 			(unsigned long)(aligned / 1024));
+		/* The pages that were there go back, and the addresses are
+		 * free for the next call. */
+		anon_give(vm, (unsigned)first, n_pages);
 		return -1;
 	}
 
@@ -589,6 +722,7 @@ long sys_mmap_impl(uint64_t addr, uint64_t length, int prot,
 		vfs_iget(uf->f_inode);
 		if (tmp.f_ops->open && tmp.f_ops->open(&tmp) < 0) {
 			vfs_iput(uf->f_inode);
+			anon_give(vm, (unsigned)first, n_pages);
 			return -1;
 		}
 		/* Seek to the requested offset.  f_ops->seek returns the
@@ -627,17 +761,21 @@ long sys_munmap_impl(uint64_t addr, uint64_t length)
 	struct kthread *t = curthread;
 	if (!t || !t->t_proc || !t->t_proc->vm) return -1;
 	struct vm_map *vm = t->t_proc->vm;
-	if (length == 0) return -1;
-	if (addr < ANON_VA || addr + length > ANON_VA + ANON_SIZE) return -1;
+	if (length == 0 || length > ANON_SIZE) return -1;
+	if (addr < ANON_VA || addr - ANON_VA > ANON_SIZE - length) return -1;
+	/* System V refuses an address that is not the start of a page
+	 * (EINVAL), and so does kappara now that an address is given out
+	 * again: it has to be clear which pages a call means. */
+	if (addr & PAGE_MASK) return -1;
+	if (!vm->anon_map) return 0;	/* the program never took any */
 
-	uint64_t aligned = (length + PAGE_SIZE - 1) & ~(uint64_t)PAGE_MASK;
-	for (uint64_t v = addr; v < addr + aligned; v += PAGE_SIZE)
-		mmu_vmap_unmap_user_4k(vm, v);
-	__asm__ volatile (
-		"dsb	ishst\n"
-		"tlbi	vmalle1is\n"
-		"dsb	ish\n"
-		"isb\n" ::: "memory");
+	/* Every page from addr to the last byte of the stretch: its memory
+	 * goes back to kappara, and its address is free for a later mmap
+	 * (ADR-0021).  A part of what one mmap took can go, and the rest
+	 * stays. */
+	unsigned first = (unsigned)((addr - ANON_VA) / PAGE_SIZE);
+	unsigned last  = (unsigned)((addr - ANON_VA + length - 1) / PAGE_SIZE);
+	anon_give(vm, first, last - first + 1);
 	return 0;
 }
 
@@ -789,6 +927,16 @@ long sys_fork_impl(struct trap_frame *parent_tf)
 		vm_map_put(cvm);	/* destroy frees the partial mappings */
 		return -1;
 	}
+	/* The note of the taken mmap addresses goes with the pages (ADR-0021). */
+	if (pvm->anon_map) {
+		cvm->anon_map = pmm_alloc();
+		if (!cvm->anon_map) {
+			kprintf("fork: PMM exhausted during page clone\n");
+			vm_map_put(cvm);
+			return -1;
+		}
+		kmemcpy(cvm->anon_map, pvm->anon_map, PAGE_SIZE);
+	}
 
 	/* Inherit the dlopen slot table so the child can dlsym/dlclose the
 	 * parent's handles.  Each slot's path is a fixed embedded buffer
@@ -805,8 +953,10 @@ long sys_fork_impl(struct trap_frame *parent_tf)
 	cvm->dlerror_msg[0] = '\0';
 
 	cvm->heap_brk   = pvm->heap_brk;
-	cvm->spawn_next = pvm->spawn_next;
-	cvm->anon_next  = pvm->anon_next;	/* INDIE.md stage 3 */
+	/* The child has one thread, the one that forks, on the stack that it
+	 * has in the parent.  The places of the parent's other threads are
+	 * free in the child (ADR-0021). */
+	cvm->stack_used = parent_t->t_ustack ? 1u << parent_t->t_ustack : 0;
 
 	/* Flush D-cache + invalidate I-cache for the freshly-copied
 	 * code pages so the child fetches them cleanly. */
@@ -858,6 +1008,7 @@ long sys_fork_impl(struct trap_frame *parent_tf)
 	ct->t_proc = cp;
 	ct->t_fp   = cfp;
 	ct->t_sve  = csve;
+	ct->t_ustack = parent_t->t_ustack;	/* its place, given back at its end */
 
 	/* Inherit fds from the parent thread (same SVR4 fork shape). */
 	kthread_inherit_fds(ct, parent_t);
@@ -1768,9 +1919,9 @@ long sys_execve_impl(const char *path, int argc, const char *const argv[])
 		"isb\n"
 		::: "memory");
 
-	/* (4) Initialise heap break + per-process spawn counter. */
+	/* (4) Initialise heap break; no place for a thread's stack is taken yet. */
 	vm->heap_brk   = EXEC_HEAP_VA;
-	vm->spawn_next = 0;
+	vm->stack_used = 0;
 
 	/* (5) exec stack setup -- write argv/envp/auxv onto the mapped
 	 * stack via vmap_copyin (which walks vm's L3 to find each page).

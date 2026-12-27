@@ -101,11 +101,15 @@
 				 * the file's [off, off+len) into fresh    *
 				 * PMM pages mapped at the same VA -- the  *
 				 * eager-load shape llama-class weights    *
-				 * want.  Caller-provided addr ignored.    */
+				 * want.  Caller-provided addr ignored:    *
+				 * the kernel takes the lowest free        *
+				 * stretch of its 128 MB (ADR-0021).       */
 #define SYS_munmap	45	/* (addr, len) -> 0 / -1                    *
 				 * Unmap + pmm_free the pages covering     *
-				 * [addr, addr+len).  No VA reclamation    *
-				 * yet -- anon_next bump never rewinds.    */
+				 * [addr, addr+len), a part of a mapping   *
+				 * too.  Their addresses are free for a    *
+				 * later mmap (ADR-0021).  addr has to be  *
+				 * the start of a page, as in System V.    */
 
 #define SYS_mknod	46	/* (path, mode, dev) -> 0 / -1              *
 				 * Make a device file, in /dev only.  The  *

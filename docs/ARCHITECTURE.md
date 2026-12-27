@@ -98,6 +98,7 @@ programs is a courtesy to programs that exist.  kappara's ideas do not come from
 | Disk | buffer cache, `bread`/`bwrite`, written at once | Unix, SVR4 | Linux, Solaris: page cache, written later |
 | Small pieces of memory | slab, eight sizes | Solaris | Linux: slab too |
 | `fork`, memory | copies all; no swap | Unix before copy-on-write | nearly all: copy-on-write, swap |
+| Memory from `mmap` | the kernel picks the addresses in one window of 128 MB; any part can be given back and is taken again (ADR-0021) | SunOS 4, planned in 4.2BSD; SVR4 took it over | they keep a list of segments for each program, for shared memory and mapped files |
 | Signals | reliable, `sigaction` | BSD, POSIX | the same |
 | `/proc` | text, each file a STREAMS device | Unix 8th Edition; text as in Plan 9 | SVR4, Solaris: binary data.  Linux: text too, in a file system with a directory per process |
 | Programs | ELF, one shared C library, a dynamic linker ([`DEVELOP.md`](DEVELOP.md)) | SVR4 | Solaris, BSD, Linux: the same |
@@ -288,10 +289,12 @@ VA              Size    Purpose
                         Stack top = 0x10200000, 64 KB per thread
 0x20000000     16 MB    exec code + data   (EXEC_VA)
 0x21000000      2 MB    exec stack         (EXEC_STACK_VA)
-                        Stack top = 0x21200000
+                        Stack top = 0x21200000, 64 KB per thread once there
+                        is more than one, at 32 places (ADR-0021)
 0x21200000      4 MB    exec heap          (EXEC_HEAP_VA)
                         Grows up, controlled by SYS_brk
 0x22000000    128 MB    anonymous mmap     (ANON_VA, INDIE.md stage 3)
+                        One bit per page says which are taken (ADR-0021)
 0x2000000000  up to 4 GB  /dev/model, read-only  (MODEL_VA, ADR-0005)
                         `tellme` keeps its model here
 0x30000000      1 MB    ld-kappara.so      (LD_VA, ET_EXEC loader,
@@ -386,14 +389,22 @@ Exec-space programs can call `sys_spawn` to create sub-threads.
 `sys_spawn_impl` detects the entry-point range and chooses the correct
 stack pool:
 
-- Entry in `[0x10000000, 0x10200000)` → init-space stacks, counter
-  `spawn_next`.
-- Entry in `[0x20000000, 0x21000000)` → a slot in the process's own 2 MB
-  exec stack, counter `vm_map.spawn_next`.  Slot 1 gets SP = `0x211F0000`,
-  slot 2 `0x211E0000`, etc.
+- Entry in `[0x10000000, 0x10200000)` → a place in the 2 MB of the shells,
+  noted in `init_vm_map.stack_used`.  The eight shells have the first eight
+  places for ever, so their workers have 24.
+- Entry in `[0x20000000, 0x21000000)` → a place in the process's own 2 MB
+  exec stack, noted in its `vm_map.stack_used`.  Place 1 gets SP =
+  `0x211F0000`, place 2 `0x211E0000`, etc.
 
-The counter belongs to the process and starts at 0 with each `exec`, so
-programs that run at the same time do not take each other's slots.
+There are 32 places of 64 KB, and a bit for each says whether it is taken.
+Place 0 is the first thread's.  `sys_spawn_impl` takes the lowest free place
+and notes it in the thread (`t_ustack`); `sys_exit_impl`, through which every
+end of a user thread goes, gives it back.  So a program has 31 threads beside
+its first at one time, and any number one after the other (ADR-0021); with all
+places taken `sys_spawn` answers -1.  The note belongs to the process: a new
+program starts with all places free, and the child of a `fork` with the place
+of the thread that forked, since it is that thread and no other.  Nothing
+stands between two stacks: one that grows past its 64 KB writes into the next.
 
 ### lib/libc — freestanding C library
 
@@ -462,6 +473,21 @@ reference.
 Growing the break allocates PMM pages and installs 4 KB mappings;
 shrinking unmaps + frees them.  malloc and friends just call
 `brk(0)` / `brk(addr)` as before; the libc layer is unchanged.
+
+`sys_mmap` gives whole pages from the 128 MB window at `ANON_VA`.  Which of
+them are taken is noted for each process in `vm_map.anon_map`: one bit for a
+page, so one page of 4 KB for the window, taken from PMM at the first `mmap`.
+`mmap` takes the lowest free stretch that is long enough (`anon_take`).
+`munmap` unmaps and frees every page of its stretch and clears their bits
+(`anon_give`), also for a part of what one `mmap` gave; its address has to
+be the start of a page, as in System V.  `fork`
+copies the note with the pages, and `vm_map_put` frees it.  A call that fails
+gives back what it took, and one that asks for more pages than PMM has free
+is refused before it takes the first (ADR-0021).  `mmap` and `munmap` in this
+shape are from SunOS 4 (planned in 4.2BSD), and System V Release 4 took them
+over.  There an address space is a list of segments, which shared memory and
+really mapped files need.  kappara copies a file into the memory, so one
+window with a bit for each page does the same.
 
 The init window (USER_VA at 0x10000000) is still mapped once at
 boot as a single shared 2 MB block (all eight shells share

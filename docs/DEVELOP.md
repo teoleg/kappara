@@ -59,12 +59,20 @@ the other programs go on.
 |---|---|
 | The file of a program | 256 KB |
 | Its code and data in memory | 16 MB |
-| The stack | 2 MB |
+| The stack | 2 MB; 64 KB for each thread, also the first, once the program has more than one |
 | The heap of `malloc` | 4 MB |
-| Memory from `mmap` | 128 MB |
+| Memory from `mmap` | 128 MB at one time |
+| Threads of one program at one time | 31 beside the first |
 | Programs and threads at one time, in all of kappara | 256 |
 | Words on the command line, with the name | 32, each shorter than 128 characters |
 | Shared libraries loaded with `dlopen` | 4 at a time, each file at most 64 KB |
+
+What a program gives back it can take again (ADR-0021).  `mmap` takes the lowest free stretch of
+its 128 MB that is long enough, and `munmap` makes the addresses free, also for a part of a
+block.  The place of a thread's stack is free when the thread has ended.  So a program can run
+as long as it likes, take memory for each piece of work and start a thread for it.  An address
+that was given back names new memory soon: a pointer that is still used after `munmap` reads
+other data and gets no fault, as in Unix.
 
 ## The C library
 
@@ -423,7 +431,8 @@ The directory `/usr/bin` has 27 programs, and its one block of names is full.  S
 goes into `/bin`, as `tellme`, `modeld` and `load` did.
 
 A program in `cmd/` can use more than the C library.  With `user/syscall.h` it makes system calls that
-the library does not wrap, such as `sys_spawn`, which starts a thread in the same program.  With
+the library does not wrap, such as `sys_spawn`, which starts a thread in the same program: 31 at
+one time beside the first, each on a stack of 64 KB.  With
 the kernel's headers in `include/kappara` it knows the layouts of the devices.
 
 `load` (`cmd/load.c`, `man load`) is such a program, and the biggest example: threads, memory,

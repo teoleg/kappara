@@ -27,7 +27,8 @@ When a program ends, the kernel closes its files, takes its memory back and wake
 whoever waited for it.
 
 A program can run several threads that share its memory, with spawn. They may run on
-different CPU cores at the same time.
+different CPU cores at the same time. A program has 31 threads beside its first at one
+time, each on a stack of 64 KB, and any number one after the other.
 
 Why it is made this way
 

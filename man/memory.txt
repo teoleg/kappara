@@ -22,7 +22,15 @@ The shells are an exception: they share 2 MB of memory with each other. Programs
 reach it.
 
 A program gets 2 MB for its stack at the start, and more memory for its data when it
-asks for it (malloc).
+asks for it (malloc). For big blocks it asks for whole pages with mmap, up to 128 MB at
+one time, and gives them back with munmap, also a part of a block. The kernel notes for
+each program which of these addresses are taken, and the next mmap takes the lowest free
+stretch that is long enough. So a program can take and give back memory as long as it
+runs.
+
+Each thread of a program beyond the first has a stack of 64 KB, at one of 31 places in
+those 2 MB. A place is free again when its thread has ended. Once a program has threads,
+its first thread has 64 KB as well.
 
 Pages that were given back are the first to be used again. Memory that was never used is
 not touched at all, which saves the phone real memory.

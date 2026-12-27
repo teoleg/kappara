@@ -2350,6 +2350,396 @@ static int test_push(void)
 	return 0;
 }
 
+/* ---- munmap (the addresses of mmap come back; ADR-0021) ------------- */
+
+#define MAP_PAGE	4096ul
+#define MAP_BLOCK	(64 * MAP_PAGE)		/* 256 KB */
+#define MAP_PART	(16 * MAP_PAGE)
+#define MAP_ROUNDS	10000
+#define MAP_FILLERS	256
+/* What the free memory may differ by when nothing was lost: a cache of the kernel
+ * that grew by some pages meanwhile. */
+#define MAP_SLACK_KB	64
+static uint8_t *map_take(size_t n)
+{
+	void *p = mmap(0, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	return p == MAP_FAILED ? 0 : p;
+}
+
+static int map_all(const uint8_t *p, size_t n, uint8_t v)
+{
+	for (size_t i = 0; i < n; i++)
+		if (p[i] != v) return 0;
+	return 1;
+}
+
+/* Not enough memory: mmap says no, and neither memory nor addresses are lost.  One
+ * program has 128 MB of addresses, so on a machine with much free memory it cannot ask
+ * for more than there is, not even while a second program holds 120 MB.  Then this is
+ * not tried.  Returns 0: as it has to be, 1: wrong, 2: not tried.
+ *
+ * The call asks for more than is free, and kappara says no before it takes a page.  The
+ * other case, memory that runs out in the middle of the call, is not in this test: it
+ * uses up all memory once, and after that kappara can make no kernel stack for a new
+ * thread (pmm_alloc_run).  It was tried by hand when this was built. */
+static int map_without_memory(long *free_mb)
+{
+	long kb = meminfo("pmm_free_KiB:");
+	*free_mb = kb >> 10;
+	if (kb <= 0 || kb > 224l << 10) return 2;
+
+	/* A second program holds memory until 64 MB are left. */
+	long hold_kb = kb > 72l << 10 ? kb - (64l << 10) : 0;
+	if (hold_kb > 120l << 10) hold_kb = 120l << 10;
+	int up[2], down[2];
+	pid_t holder = 0;
+	char c = 'n';
+	if (hold_kb) {
+		if (pipe(up) < 0 || pipe(down) < 0) { puts("munmap: FAIL pipe"); return 1; }
+		holder = fork();
+		if (holder == 0) {
+			c = map_take((size_t)hold_kb << 10) ? 'y' : 'n';
+			close(up[0]); close(down[1]);
+			(void)write(up[1], &c, 1);
+			(void)read(down[0], &c, 1);	/* until the parent closes its end */
+			_exit(0);
+		}
+		close(up[1]); close(down[0]);
+		if (holder < 0 || read(up[0], &c, 1) != 1 || c != 'y') {
+			close(up[0]); close(down[1]);
+			if (holder > 0) (void)wait((int)holder);
+			printf("munmap: FAIL a second program did not get %ld MB of %ld MB\n",
+			       hold_kb >> 10, kb >> 10);
+			return 1;
+		}
+	}
+
+	long before = meminfo("pmm_free_KiB:");
+	size_t ask = ((size_t)before << 10) + (16ul << 20);
+	uint8_t *lo = map_take(MAP_BLOCK), *no, *lo2;
+	if (lo) munmap(lo, MAP_BLOCK);
+	no = map_take(ask);
+	long after = meminfo("pmm_free_KiB:");
+	lo2 = map_take(MAP_BLOCK);
+	if (lo2) munmap(lo2, MAP_BLOCK);
+	if (no) munmap(no, ask);
+	if (holder > 0) {
+		close(up[0]); close(down[1]);
+		(void)wait((int)holder);
+	}
+
+	if (no) {
+		printf("munmap: FAIL mmap gave %lu MB when %ld MB were free\n",
+		       (unsigned long)(ask >> 20), before >> 10);
+		return 1;
+	}
+	if (after < before - MAP_SLACK_KB) {
+		printf("munmap: FAIL an mmap that was refused kept memory: %ld KB free before "
+		       "and %ld after\n", before, after);
+		return 1;
+	}
+	if (!lo || lo2 != lo) {
+		printf("munmap: FAIL an mmap that was refused kept addresses: a block was at "
+		       "%lx before and is at %lx after\n", (unsigned long)lo, (unsigned long)lo2);
+		return 1;
+	}
+	return 0;
+}
+
+static int test_munmap(void)
+{
+	/* 1. Three blocks, and the middle one is given back: the next block of that size
+	 *    gets its addresses.  Each block took the lowest stretch that was long enough,
+	 *    so nothing below the middle one has room for it. */
+	uint8_t *a = map_take(MAP_BLOCK), *b = map_take(MAP_BLOCK), *c = map_take(MAP_BLOCK);
+	if (!a || !b || !c) { puts("munmap: FAIL no three blocks"); return 1; }
+	memset(a, 0xA1, MAP_BLOCK);
+	memset(b, 0xB2, MAP_BLOCK);
+	memset(c, 0xC3, MAP_BLOCK);
+	if (munmap(b, MAP_BLOCK) < 0) { puts("munmap: FAIL munmap of the middle block"); return 1; }
+
+	/* A child has the note of its parent, and from then on one of its own. */
+	pid_t kid = fork();
+	if (kid == 0) {
+		uint8_t *d = map_take(MAP_BLOCK);
+		if (d != b) _exit(11);
+		if (!map_all(d, MAP_BLOCK, 0)) _exit(12);
+		if (!map_all(a, MAP_BLOCK, 0xA1) || !map_all(c, MAP_BLOCK, 0xC3)) _exit(13);
+		if (munmap(a, MAP_BLOCK) < 0) _exit(14);
+		if (map_take(MAP_BLOCK) != a) _exit(15);
+		_exit(0);
+	}
+	int rc = kid > 0 ? wait((int)kid) : -1;
+	if (rc) {
+		printf("munmap: FAIL the child ended with %d (11: its next block is not where the "
+		       "middle one was, 12: it is not empty, 13: the other two changed, 14: munmap, "
+		       "15: what the child gave back does not come back)\n", rc);
+		return 1;
+	}
+	uint8_t *d = map_take(MAP_BLOCK);
+	if (d != b) {
+		printf("munmap: FAIL the middle block was at %lx, and the next block is at %lx\n",
+		       (unsigned long)b, (unsigned long)d);
+		return 1;
+	}
+	if (!map_all(d, MAP_BLOCK, 0) || !map_all(a, MAP_BLOCK, 0xA1) || !map_all(c, MAP_BLOCK, 0xC3)) {
+		puts("munmap: FAIL the block that came back is not empty, or the other two changed");
+		return 1;
+	}
+
+	/* An address in the middle of a page is refused, as in System V, and takes nothing. */
+	if (munmap(a + 1, MAP_PAGE) != -1 || munmap(a + MAP_PAGE - 1, 2) != -1
+	    || !map_all(a, MAP_BLOCK, 0xA1)) {
+		puts("munmap: FAIL munmap took an address in the middle of a page");
+		return 1;
+	}
+
+	/* 2. A part of a block goes, and the rest stays.  First every lower stretch that
+	 *    has room for 16 pages is taken, so that the hole in the block is the lowest. */
+	static uint8_t *filler[MAP_FILLERS];
+	int n_fill = 0, wrong = 0;
+	uint8_t *q;
+	while ((q = map_take(MAP_PART)) != 0 && q < a && n_fill < MAP_FILLERS) filler[n_fill++] = q;
+	if (q) munmap(q, MAP_PART);
+	if (!q || q < a) { puts("munmap: FAIL the stretches below the block do not end"); return 1; }
+	if (munmap(a + MAP_PART, MAP_PART) < 0) { puts("munmap: FAIL munmap of a part"); return 1; }
+	uint8_t *big  = map_take(MAP_PART + MAP_PAGE);	/* 17 pages do not fit into 16 */
+	uint8_t *part = map_take(MAP_PART);
+	if (!big || big < a + MAP_BLOCK) {
+		printf("munmap: FAIL 17 pages are at %lx, where 16 were free\n", (unsigned long)big);
+		wrong = 1;
+	} else if (part != a + MAP_PART) {
+		printf("munmap: FAIL 16 pages of a block were given back at %lx, and the next 16 "
+		       "pages are at %lx\n", (unsigned long)(a + MAP_PART), (unsigned long)part);
+		wrong = 1;
+	} else if (!map_all(part, MAP_PART, 0) || !map_all(a, MAP_PART, 0xA1)
+	        || !map_all(a + 2 * MAP_PART, MAP_BLOCK - 2 * MAP_PART, 0xA1)) {
+		puts("munmap: FAIL the part that came back is not empty, or the rest of the block changed");
+		wrong = 1;
+	}
+	if (big) munmap(big, MAP_PART + MAP_PAGE);
+	if (part && part != a + MAP_PART) munmap(part, MAP_PART);
+	for (int i = 0; i < n_fill; i++) munmap(filler[i], MAP_PART);
+	munmap(a, MAP_BLOCK);	/* with the part in it */
+	munmap(c, MAP_BLOCK);
+	munmap(d, MAP_BLOCK);
+	if (wrong) return 1;
+
+	/* 3. 2.5 GB in sum, where a program had 128 MB in its life. */
+	uint8_t *first = map_take(MAP_BLOCK);
+	if (!first || munmap(first, MAP_BLOCK) < 0) { puts("munmap: FAIL a first block"); return 1; }
+	long before = meminfo("pmm_free_KiB:");
+	for (int i = 0; i < MAP_ROUNDS; i++) {
+		uint8_t *p = map_take(MAP_BLOCK);
+		if (p != first) {
+			printf("munmap: FAIL block %d of %d is at %lx, and the first was at %lx\n",
+			       i, MAP_ROUNDS, (unsigned long)p, (unsigned long)first);
+			return 1;
+		}
+		for (size_t at = 0; at < MAP_BLOCK; at += MAP_PAGE) {
+			uint64_t *x = (uint64_t *)(void *)(p + at);
+			if (*x) { printf("munmap: FAIL a page of block %d is not empty\n", i); return 1; }
+			*x = (uint64_t)i + 1;
+		}
+		if (munmap(p, MAP_BLOCK) < 0) { printf("munmap: FAIL munmap of block %d\n", i); return 1; }
+	}
+	long after = meminfo("pmm_free_KiB:");
+	if (before < 0 || after < before - MAP_SLACK_KB || after > before + MAP_SLACK_KB) {
+		printf("munmap: FAIL %ld KB were free before %d blocks, and %ld KB after\n",
+		       before, MAP_ROUNDS, after);
+		return 1;
+	}
+
+	/* 4. An mmap that is refused. */
+	long free_mb;
+	int nomem = map_without_memory(&free_mb);
+	if (nomem == 1) return 1;
+	printf("munmap: PASS (%d times %lu KB taken and given back, %ld KB free before and %ld "
+	       "after; the middle of three blocks and a part of one come back, in a child too; ",
+	       MAP_ROUNDS, MAP_BLOCK >> 10, before, after);
+	if (nomem) printf("an mmap without memory was not tried, %ld MB are free)\n", free_mb);
+	else puts("an mmap without memory keeps nothing)");
+	return 0;
+}
+
+/* ---- threads (the place of a stack comes back; ADR-0021) ------------ */
+
+#define THR_ROUNDS	1000
+#define THR_MOST	31	/* threads beside the first, at one time */
+
+static volatile int thr_go;				/* the waiting threads may end */
+static volatile int thr_end[THR_MOST + 1];		/* this one may end */
+static volatile uintptr_t thr_at[THR_MOST + 1];	/* where its stack is */
+
+static void thr_quick(long with)
+{
+	sys_exit((int)with);
+}
+
+/* Writes on its stack, waits, and says with 0 that nobody else wrote there. */
+static void thr_waiter(long me)
+{
+	volatile uint8_t mark[512];
+	for (unsigned i = 0; i < sizeof(mark); i++) mark[i] = (uint8_t)(me * 7 + (long)i);
+	thr_at[me] = (uintptr_t)mark;
+	while (!thr_go && !thr_end[me]) sys_yield();
+	for (unsigned i = 0; i < sizeof(mark); i++)
+		if (mark[i] != (uint8_t)(me * 7 + (long)i)) sys_exit(1);
+	sys_exit(0);
+}
+
+/* Start the waiters 0 to n-1, until kappara says no, and wait until each has said where
+ * its stack is.  Returns how many were started. */
+static int thr_start(long *tid, int n)
+{
+	int k = 0;
+	for (; k < n; k++) {
+		thr_at[k] = 0;
+		thr_end[k] = 0;
+		tid[k] = sys_spawn(thr_waiter, k);
+		if (tid[k] < 0) break;
+	}
+	for (int i = 0; i < k; i++)
+		while (!thr_at[i]) sys_yield();
+	return k;
+}
+
+/* Let the waiters go.  Returns how many did not end with 0. */
+static int thr_finish(const long *tid, int n)
+{
+	int bad = 0;
+	thr_go = 1;
+	for (int i = 0; i < n; i++)
+		if (sys_wait((int)tid[i]) != 0) bad++;
+	thr_go = 0;
+	return bad;
+}
+
+/* A program that starts as many waiters as kappara gives it, and ends with their number;
+ * above 100 when one of them found another thread's bytes on its stack. */
+static void thr_count(void)
+{
+	long tid[THR_MOST + 1];
+	thr_go = 0;
+	int n = thr_start(tid, THR_MOST + 1);
+	int bad = thr_finish(tid, n);
+	_exit(bad ? 100 + bad : n);
+}
+
+/* A thread forks.  Its child has that one thread, on the stack of its place. */
+static void thr_forker(long unused)
+{
+	(void)unused;
+	pid_t kid = fork();
+	if (kid == 0) thr_count();
+	sys_exit(kid > 0 ? wait((int)kid) : 99);
+}
+
+static int test_threads(void)
+{
+	long tid[THR_MOST + 1], more;
+	int rc, n;
+
+	/* 1. One after the other, many more than the 31 that a program had in its life.
+	 *    They leave nothing behind.  The first one comes before the memory is looked
+	 *    at: the kernel keeps the stack that it made for it and uses it for the next. */
+	more = sys_spawn(thr_quick, 0);
+	if (more < 0 || sys_wait((int)more) != 0) { puts("threads: FAIL a first thread"); return 1; }
+	long before = meminfo("pmm_free_KiB:");
+	for (int i = 0; i < THR_ROUNDS; i++) {
+		int with = 1 + i % 100;
+		long t = sys_spawn(thr_quick, with);
+		rc = t < 0 ? -1 : (int)sys_wait((int)t);
+		if (rc != with) {
+			printf("threads: FAIL thread %d of %d %s (%d)\n", i + 1, THR_ROUNDS,
+			       t < 0 ? "was not started" : "did not end with its number", rc);
+			return 1;
+		}
+	}
+	long after = meminfo("pmm_free_KiB:");
+	if (before < 0 || after < before - MAP_SLACK_KB) {
+		printf("threads: FAIL %ld KB were free before %d threads, and %ld KB after\n",
+		       before, THR_ROUNDS, after);
+		return 1;
+	}
+
+	/* 2. 31 at one time, each on a place of its own, and no 32nd. */
+	thr_go = 0;
+	n = thr_start(tid, THR_MOST);
+	if (n != THR_MOST) {
+		printf("threads: FAIL of %d threads at one time, number %d was not started\n",
+		       THR_MOST, n + 1);
+		thr_finish(tid, n);
+		return 1;
+	}
+	more = sys_spawn(thr_quick, 0);
+	if (more >= 0) {
+		sys_wait((int)more);
+		puts("threads: FAIL a 32nd thread was started");
+		thr_finish(tid, n);
+		return 1;
+	}
+	for (int i = 0; i < n; i++) {
+		for (int j = 0; j < i; j++) {
+			uintptr_t far = thr_at[i] > thr_at[j] ? thr_at[i] - thr_at[j] : thr_at[j] - thr_at[i];
+			if (far >= 60000) continue;
+			printf("threads: FAIL the threads %d and %d have one place for a stack\n", j, i);
+			thr_finish(tid, n);
+			return 1;
+		}
+	}
+
+	/* A child of the first thread has none of the 31, so it can start 31 itself. */
+	pid_t kid = fork();
+	if (kid == 0) thr_count();
+	rc = kid > 0 ? wait((int)kid) : -1;
+	if (rc != THR_MOST) {
+		printf("threads: FAIL a child of a program with 31 threads started %d threads\n", rc);
+		thr_finish(tid, n);
+		return 1;
+	}
+
+	/* 3. One of the 31 ends, and the next thread has its place. */
+	uintptr_t was = thr_at[7];
+	thr_end[7] = 1;
+	rc = (int)sys_wait((int)tid[7]);
+	thr_end[7] = 0;
+	thr_at[7] = 0;
+	tid[7] = sys_spawn(thr_waiter, 7);
+	if (rc || tid[7] < 0) {
+		printf("threads: FAIL one of 31 threads ended with %d, and the start after it says "
+		       "%ld\n", rc, tid[7]);
+		tid[7] = tid[n - 1];	/* the others still have to end */
+		thr_finish(tid, n - 1);
+		return 1;
+	}
+	while (!thr_at[7]) sys_yield();
+	uintptr_t far = thr_at[7] > was ? thr_at[7] - was : was - thr_at[7];
+	more = sys_spawn(thr_quick, 0);
+	if (more >= 0) sys_wait((int)more);
+	rc = thr_finish(tid, n);
+	if (far >= 60000 || more >= 0 || rc) {
+		printf("threads: FAIL after one of 31 ended: the next thread is %lu bytes from its "
+		       "place, a 32nd %s, %d threads found the bytes of another on their stack\n",
+		       (unsigned long)far, more >= 0 ? "was started" : "was refused", rc);
+		return 1;
+	}
+
+	/* 4. A thread forks: its child has one place taken, its own. */
+	more = sys_spawn(thr_forker, 0);
+	rc = more < 0 ? -1 : (int)sys_wait((int)more);
+	if (rc != THR_MOST - 1) {
+		printf("threads: FAIL the child of a thread started %d threads, not %d\n", rc, THR_MOST - 1);
+		return 1;
+	}
+
+	printf("threads: PASS (%d threads one after the other, %ld KB free before and %ld after; "
+	       "%d at one time, each on a place of its own, and no 32nd; a place is used again; "
+	       "a child has all %d places and the child of a thread %d)\n",
+	       THR_ROUNDS, before, after, THR_MOST, THR_MOST, THR_MOST - 1);
+	return 0;
+}
+
 static const struct test_entry tests[] = {
 	{ "fork",     test_fork },
 	{ "wait",     test_wait },
@@ -2376,6 +2766,8 @@ static const struct test_entry tests[] = {
 	{ "mknod",    test_mknod },
 	{ "tid",      test_tid },
 	{ "push",     test_push },
+	{ "munmap",   test_munmap },
+	{ "threads",  test_threads },
 };
 
 #define N_TESTS (sizeof(tests) / sizeof(tests[0]))

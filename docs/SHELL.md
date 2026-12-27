@@ -67,7 +67,7 @@ in one shell at a time.
 |----------------------------|-------------------------------------------------------------|
 | `help`                     | List the commands.                                          |
 | `pid`                      | Print the current thread id.                                |
-| `spawn [arg]`              | Spawn a long-running worker thread in init space (returns its tid). |
+| `spawn [arg]`              | Spawn a long-running worker thread in init space (returns its tid).  The eight shells have 24 such workers at one time; the place of one that has ended is used again (ADR-0021). |
 | `kill <tid> [sig]`         | Send a signal (POSIX numbers).  Default is `SIGTERM=15`.    |
 | `exec <path> [args...]`    | Load an ELF64 executable into the exec address space (VA 0x20000000), spawn an exec thread, and `sys_wait` for it.  The exec'd program inherits the shell's fd table so stdout (fd 1) goes to the same tty.  Trailing words are passed through as `argv` to the child's `main(argc, argv)`; `argv[0]` is the name as it was typed.  How to write such a program: [`DEVELOP.md`](DEVELOP.md). |
 | `halt`                     | Switch the machine off.  Everything in `/home` is already on the disk, if there is one. |
@@ -169,13 +169,16 @@ registry, not a new ELF -- the registry shares one slab.
 | `mknod`        | device files (ADR-0018): `mknod` makes them, a file with a wrong number is refused when it is opened, `rm` removes one, and `strsetup -i` brings back a file of the kernel's own. |
 | `tid`          | the numbers of threads (ADR-0020): 1000 programs one after the other each end with the right value, an end is kept until `wait` asks for it and is given once, 256 threads are there at one time, the next start is refused and leaves nothing behind, and a start works again after one thread has ended. |
 | `push`         | a module goes on a stream and off (ADR-0023): a stream is closed, and a module popped, 200 times each while its queue waits for its service routine (when a clock tick was faster than a pop, the byte comes back first, and the test counts that pop); `ldterm` goes on and off 1000 times and the kernel has as much memory in use as before; a module that says no at its open is not on the stream; a write into a pipe that nobody reads answers -1; a module on one end of a pipe goes with its end. |
+| `munmap`       | the addresses of `mmap` come back (ADR-0021): 256 KB are taken, written and given back 10000 times, 2.5 GB in sum, and as much memory is free as before; of three blocks the middle one is given back and the next block gets its addresses, in a child of `fork` too; a part of a block is given back and taken again; `munmap` refuses an address in the middle of a page; an `mmap` for more memory than there is answers -1 and keeps nothing. |
+| `threads`      | the places for the stacks of threads come back (ADR-0021): 1000 threads start and end one after the other; 31 run at one time, each on a place of its own, and a 32nd is refused; after one has ended, the next thread has its place; a child of `fork` has all 31 places, and the child of a thread 30.  The console lines "sys_spawn: every place for a stack is taken" belong to it. |
 
 To see what the kernel does with a crashing program, run `test segv`.  `test spin` only computes and never
 ends by itself, to try Ctrl-C or `kill`.
 
 Exec-space programs can call `sys_spawn` to create sub-threads.  Their
 stacks are 64 KB apart in the program's own 2 MB stack area, below
-`EXEC_STACK_TOP`.
+`EXEC_STACK_TOP`.  A program has 31 such places beside its first thread's,
+and a place is free again when its thread has ended (ADR-0021).
 
 `/usr/bin` programs are linked against the freestanding `lib/libc` (see
 `docs/ARCHITECTURE.md`).  `crt0.S` parses the exec stack and calls

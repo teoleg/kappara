@@ -56,10 +56,10 @@ load net has at most 13 connections at once, and says "kappara gave no port" whe
 for more. kappara's IP knows 16 ports for all programs together, telnet and ftp hold two
 of them, and load net takes one to listen and one for each connection.
 
-A program in kappara has at most 31 threads in its life, so -j is at most 31. load net
-uses two threads for each connection. A program also has 128 MB of addresses for the
-memory it asks for, and gets no address back when it gives memory back: load mem goes on
-in a new program after each 96 MB.
+A program in kappara has at most 31 threads at one time beside its first, so -j is at
+most 31. load net uses two threads for each connection. A program also has 128 MB of
+addresses for the memory it asks for, and takes them again after it gave the memory back:
+load mem stays in one program however long it runs, and holds at most 64 MB at one time.
 
 How it works
 

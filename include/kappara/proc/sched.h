@@ -268,6 +268,12 @@ struct kthread {
 	struct wait_queue  sigwait_wq;
 	/* Exit status set by kthread_exit(status); read by sys_wait. */
 	int            t_exit_status;
+	/* The place of this thread's stack among the 32 of its program:
+	 * 1 to 31, taken by sys_spawn and free again when the thread
+	 * ends (ADR-0021; stack_used in struct vm_map).  0: it has none
+	 * to give back, as the first thread of a program, a shell and a
+	 * thread of the kernel. */
+	unsigned       t_ustack;
 	/* Per-thread open files.  Each entry is either NULL or a
 	 * struct file * whose f_refs counts how many fd slots (across
 	 * all threads) still point at it.  See uts/os/fs/vfs.c. */

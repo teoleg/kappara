@@ -15,8 +15,8 @@
  *
  * Each scenario is a program of its own (fork), whose first thread starts the others,
  * watches them and stops them.  So a fault in one scenario ends only that one, and each
- * has all the threads that kappara gives a program: 31 in its life, since the stack of a
- * thread that has ended is not used again (SPAWN_MAX in uts/os/user/user.c).
+ * has all the threads that kappara gives a program: 31 at one time beside the first
+ * (SPAWN_MAX in uts/os/user/user.c).
  *
  * load is written with the C library that the SDK has (docs/DEVELOP.md).  Two things it
  * takes from kappara's source, because the SDK has no threads and no messages of TCP yet:
@@ -343,15 +343,10 @@ static int load_cpu(unsigned seconds)
 /* ---- mem: pages mapped, written, checked and given back ------------------ */
 
 #define MEM_HELD	4		/* blocks that a thread has at the same time */
-/* What one program maps in its life.  kappara gives a program 128 MB of addresses for
- * mmap, and munmap gives back the pages but not the addresses (sys_munmap_impl).  So
- * this scenario goes on in a new program each time. */
-#define MEM_LIFE	(96ul << 20)
-
-struct mem_report {
-	uint64_t took, blocks, bytes;
-	char     why[160];
-};
+/* The addresses that a program has for mmap at one time.  What it gives back with munmap
+ * it can take again (ADR-0021), so the scenario stays in one program however long it
+ * runs.  Before, it went on in a new program for every 96 MB. */
+#define MEM_WINDOW	(128ul << 20)
 
 /* Eight numbers in each page.  Returns 0 when a page of a new block was not empty. */
 static int mem_write(unsigned char *p, unsigned long len, unsigned who, unsigned round)
@@ -411,69 +406,29 @@ static void mem_thread(long me)
 static int load_mem(unsigned seconds)
 {
 	unsigned n = opt_j ? opt_j : cores;
-	uint64_t t0 = now_us(), took = 0, blocks = 0, bytes = 0;
-	static struct mem_report r;
-	const char *why = 0;
+	uint64_t blocks = 0, bytes = 0;
 	char text[200];
 
-	/* A thread gets at least two times what it holds in the life of a program, and all
-	 * threads together hold at most half of the memory that is free. */
+	/* All threads together hold at most half of the addresses that a program has, and
+	 * at most half of the memory that is free. */
 	long room = free_kb();
-	unsigned long most = MEM_LIFE / 2 / (n * MEM_HELD);
+	unsigned long most = MEM_WINDOW / 2 / (n * MEM_HELD);
 	if (room > 0 && most > (unsigned long)room * 1024 / 2 / (n * MEM_HELD))
 		most = (unsigned long)room * 1024 / 2 / (n * MEM_HELD);
 	piece = opt_s ? opt_s : 256 * 1024;
 	if (piece > most) piece = most;
 	piece = piece / PAGE * PAGE;
 	if (!piece) piece = PAGE;
-	unsigned in_a_life = (unsigned)(MEM_LIFE / n / piece);
 
-	while (!why && !stop) {
-		uint64_t spent = (now_us() - t0) / 1000u;
-		unsigned done = (unsigned)(blocks / n);
-		int p[2];
-		if (opt_n ? done >= opt_n : spent + 50 > seconds * 1000u) break;
-		limit = opt_n && opt_n - done < in_a_life ? opt_n - done : in_a_life;
-		if (pipe(p) < 0) {
-			why = "pipe said no";
-			break;
-		}
-		long pid = fork();
-		if (pid == 0) {
-			listen_for_ctrl_c();
-			close(p[0]);
-			memset(&r, 0, sizeof(r));
-			r.took = run(mem_thread, n, opt_n ? 0 : seconds * 1000u - spent);
-			for (unsigned i = 0; i < n; i++) {
-				r.blocks += w[i].rounds;
-				r.bytes  += w[i].out;
-			}
-			const char *bad = verdict(r.took, n);
-			if (bad) snprintf(r.why, sizeof(r.why), "%s", bad);
-			(void)write(p[1], &r, sizeof(r));
-			_exit(0);
-		}
-		close(p[1]);
-		below[0] = pid;
-		size_t got = 0;
-		long k;
-		while (pid > 0 && got < sizeof(r) && (k = read(p[0], (char *)&r + got, sizeof(r) - got)) != 0)
-			if (k > 0) got += (size_t)k;
-		close(p[0]);
-		int rc = pid > 0 ? wait_for(pid) : -1;
-		below[0] = 0;
-		if (pid < 0) why = "fork said no";
-		else if (got != sizeof(r) || rc) why = "the program that takes the memory ended by itself";
-		else if (r.why[0]) why = r.why;
-		else {
-			took   += r.took;
-			blocks += r.blocks;
-			bytes  += r.bytes;
-		}
+	limit = opt_n;
+	uint64_t took = run(mem_thread, n, opt_n ? 0 : seconds * 1000u);
+	for (unsigned i = 0; i < n; i++) {
+		blocks += w[i].rounds;
+		bytes  += w[i].out;
 	}
 	snprintf(text, sizeof(text), "%u thread%s, blocks of %lu KB\n%lu blocks a second, %s MB/s",
 	         n, s_of(n), piece >> 10, (unsigned long)a_second(blocks, took), tenths(mb_s10(bytes, took)));
-	return say("mem", why, text);
+	return say("mem", verdict(took, n), text);
 }
 
 /* ---- fs: files written, read back and removed ---------------------------- */

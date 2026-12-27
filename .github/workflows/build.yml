@@ -1,7 +1,7 @@
 # CI: build + test on every push and pull request.
 #
 # Runs the cross-compiler + QEMU smoke suite (smoke-ftp, smoke-sdk,
-# smoke-linux, smoke-linux-mmap, smoke-tcp, smoke-telnet, smoke-loss, smoke-tellme, smoke-disk, smoke-files, smoke-load, smoke-model, smoke-emu, cmd/test all 25/25) on x86 GitHub
+# smoke-linux, smoke-linux-mmap, smoke-tcp, smoke-telnet, smoke-loss, smoke-tellme, smoke-disk, smoke-files, smoke-load, smoke-model, smoke-emu, cmd/test all 27/27) on x86 GitHub
 # runners.  No AWS secrets required.
 #
 # A push that changes only documents gets the short test, a few minutes: the build, which checks
@@ -77,7 +77,7 @@ jobs:
       - name: Build
         run: tools/ci-run.sh make -j$(nproc)
 
-      # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-telnet + smoke-loss + smoke-tellme + smoke-disk + smoke-files + smoke-load + smoke-model + smoke-emu + cmd/test 25/25
+      # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-telnet + smoke-loss + smoke-tellme + smoke-disk + smoke-files + smoke-load + smoke-model + smoke-emu + cmd/test 27/27
       - name: Test
         if: needs.changed.outputs.code != 'no'
         run: tools/ci-run.sh make test

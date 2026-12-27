@@ -72,6 +72,11 @@ kappara copies everything at fork, gives memory at once, and has no swap. That i
 for big programs, but simple. The slab allocator for small pieces is an idea of Solaris
 that Linux has too; kappara's has eight sizes.
 
+mmap and munmap are as SunOS 4 made them, after a plan in 4.2BSD, and as SVR4 took them
+over: the kernel picks the addresses, a program can give back any part, and what it gave
+back is taken again. Those systems keep a list of segments for each program. kappara has
+one window of 128 MB for each program and notes with one bit for a page what is taken.
+
 Vnodes, compared with Linux: a vnode stands for an open file whatever the file system
 behind it. The idea is from SunOS, and SVR4 and BSD have it; Linux calls its own kind
 inode. kappara's structure is called inode too, but it lives like a vnode of SVR4: it is
