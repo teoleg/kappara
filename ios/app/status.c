@@ -64,18 +64,11 @@ int status_tellme(struct status *s, const char *text)
 {
 	struct status_answers *a = &s->answers;
 	a->questions = number(text, "\nquestions:");
-	a->model     = number(text, "\nby the model:");
-	a->manual    = number(text, "\nfrom the manual:");
+	a->model     = number(text, "\nby the model, with texts:");
+	a->learned   = number(text, "\nby the model, learned:");
 	a->taught    = number(text, "\ntaught:");
 	a->live      = number(text, "\nfrom /proc:");
-	a->unknown   = number(text, "\nnot known:");
-	a->asked     = number(text, "\nmodel asked:");
-	a->whole     = number(text, "\nhit, whole answer:");
-	a->cut       = number(text, "\nhit, then cut:");
-	a->declined  = number(text, "\nmiss, notes lack it:");
-	a->no_idea   = number(text, "\nmiss, does not know:");
-	a->stopped   = number(text, "\nmiss, sentence stopped:");
-	a->not_asked = number(text, "\nmodel not asked:");
+	a->without   = number(text, "\nwithout a model:");
 	a->alone     = number(text, "\nmodel alone:");
 	return strstr(text, "\nquestions:") != NULL;
 }

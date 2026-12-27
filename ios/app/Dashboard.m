@@ -111,7 +111,7 @@ void keep_awake(Machine *machine)
 	UILabel       *_modelState, *_reads, *_writes, *_modelText;
 	UIView        *_speeds;
 	UIButton      *_fetch;
-	UILabel       *_questions, *_byModel, *_byManual, *_hits, *_misses, *_answerText;
+	UILabel       *_questions, *_byModel, *_byLearned, *_answerText;
 	UIStackView   *_answerRows;
 	long           _counted;		/* questions, when that was last written for a test */
 	UIStackView   *_chip;
@@ -222,18 +222,15 @@ static UIView *tile_of(NSString *what, UIColor *colour, UILabel *value)
 	_modelText.numberOfLines = 0;		/* it has the whole width of the card */
 	_fetch = [self button:@"" does:@selector(fetchPressed) colour:text_colour()];
 
-	/* What became of the questions to tellme: how often the model answered, and how often the
-	 * manual's text was shown.  kappara counts that (/proc/tellme). */
+	/* What became of the questions to tellme: how often the model answered with kappara's
+	 * texts, and how often from what it learned (ADR-0027).  kappara counts that
+	 * (/proc/tellme). */
 	_questions = label(15, UIFontWeightRegular, quiet_colour());
 	_byModel   = label(26, UIFontWeightSemibold, text_colour());
-	_byManual  = label(26, UIFontWeightSemibold, text_colour());
-	_hits      = label(26, UIFontWeightSemibold, text_colour());
-	_misses    = label(26, UIFontWeightSemibold, text_colour());
-	UIStackView *shares = across(@[tile(@"Answered by the model", _byModel),
-	                               tile(@"Straight from the manual", _byManual)]);
-	UIStackView *ratio  = across(@[tile(@"Model asked: hit", _hits),
-	                               tile(@"Model asked: miss", _misses)]);
-	shares.distribution = ratio.distribution = UIStackViewDistributionFillEqually;
+	_byLearned = label(26, UIFontWeightSemibold, text_colour());
+	UIStackView *shares = across(@[tile(@"With kappara's texts", _byModel),
+	                               tile(@"From what it learned", _byLearned)]);
+	shares.distribution = UIStackViewDistributionFillEqually;
 	_answerRows = down(8, @[]);
 	_answerText = label(13, UIFontWeightRegular, quiet_colour());
 	_answerText.adjustsFontSizeToFitWidth = NO;
@@ -242,7 +239,7 @@ static UIView *tile_of(NSString *what, UIColor *colour, UILabel *value)
 	rule.backgroundColor = line_colour();
 	[rule.heightAnchor constraintEqualToConstant:1].active = YES;
 	return card(@[line(title(@"Language model"), _modelState), _speeds, _modelText, _fetch, rule,
-	              line(title(@"Answers of tellme"), _questions), shares, ratio, _answerRows,
+	              line(title(@"Answers of tellme"), _questions), shares, _answerRows,
 	              _answerText]);
 }
 
@@ -507,7 +504,7 @@ static UIView *tile_of(NSString *what, UIColor *colour, UILabel *value)
 		p.view.hidden = YES;
 		[p.chart clear];
 	}
-	_questions.text = _byModel.text = _byManual.text = _hits.text = _misses.text = @"–";
+	_questions.text = _byModel.text = _byLearned.text = @"–";
 	_answerText.text = @"kappara counts these while it is on.";
 	for (UIStackView *rows in @[_memory, _slabs, _network, _services, _peers, _answerRows])
 		fill(rows, @[]);
@@ -741,35 +738,29 @@ static NSString *percent(long n, long of)
 {
 	_questions.text = a.questions == 1 ? @"1 question"
 	                : [NSString stringWithFormat:@"%ld questions", a.questions];
-	_byModel.text  = percent(a.model, a.questions);
-	_byManual.text = percent(a.manual, a.questions);
-	_hits.text     = percent(a.whole + a.cut, a.asked);
-	_misses.text   = percent(a.declined + a.no_idea + a.stopped, a.asked);
+	_byModel.text   = percent(a.model, a.questions);
+	_byLearned.text = percent(a.learned, a.questions);
 	NSMutableArray *rows = [NSMutableArray array];
 	void (^row)(NSString *, long) = ^(NSString *what, long n) {
 		if (n) [rows addObject:@[what, [NSString stringWithFormat:@"%ld", n]]];
 	};
-	row(@"Model asked", a.asked);
-	row(@"Hit: its whole answer", a.whole);
-	row(@"Hit: its answer, cut after a sentence", a.cut);
-	row(@"Miss: it said the notes lack the answer", a.declined);
-	row(@"Miss: it said it does not know", a.no_idea);
-	row(@"Miss: its sentence did not pass the check", a.stopped);
-	row(@"Manual, the model was not asked", a.not_asked);
+	row(@"Model, with kappara's texts", a.model);
+	row(@"Model, from what it learned", a.learned);
 	row(@"Taught answer", a.taught);
 	row(@"Value from /proc", a.live);
-	row(@"Not known to tellme", a.unknown);
+	row(@"Without a model", a.without);
 	row(@"tellme -m, the model alone", a.alone);
 	fill(_answerRows, rows);
 	_answerRows.hidden = !rows.count;
 	_answerText.text = !a.questions && !a.alone
 		? @"No question since kappara started.  Ask tellme something."
-		: @"Since kappara started.  A hit: the model was asked and its answer was shown.  A miss: "
-		   "it was asked, and the manual's text was shown instead.";
+		: @"Since kappara started.  The model answers every question: with what tellme found in "
+		   "kappara's manual and source, or, when nothing there is near the question, from what "
+		   "it learned.";
 	if (a.questions == _counted) return;
 	_counted = a.questions;				/* for tools/test-app.sh */
-	fprintf(stderr, "\nanswers: %ld questions, %ld by the model, %ld from the manual, %ld of %ld hits\n",
-	        a.questions, a.model, a.manual, a.whole + a.cut, a.asked);
+	fprintf(stderr, "\nanswers: %ld questions, %ld with texts, %ld learned, %ld without a model\n",
+	        a.questions, a.model, a.learned, a.without);
 }
 
 /* What iOS says about the chip; -1: it has no such name, as for a feature that no iPhone has. */

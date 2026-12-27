@@ -104,19 +104,19 @@ start dashboard 120 '^dashboard: 4 cores' "@restart;tellme how do i delete a fol
 [ "$(grep -ac 'pages free' "$out/dashboard.txt")" = 2 ] ||
     { echo "test-app: no restart"; tail -30 "$out/dashboard.txt"; exit 1; }
 # tellme tells kappara what became of a question (/proc/tellme), and the dashboard, still open,
-# shows it: one question since the restart, answered by the model or with the manual's text.
+# shows it: one question since the restart, which the model answered with kappara's texts.
 for _ in $(seq 600); do
 	grep -aq '^answers: 1 questions' "$out/dashboard.txt" && break
 	sleep 1
 done
 picture answers
 grep -a '^answers: ' "$out/dashboard.txt" | tail -1
-grep -aq '^answers: 1 questions, [01] by the model, [01] from the manual' "$out/dashboard.txt" ||
+grep -aq '^answers: 1 questions, 1 with texts, 0 learned, 0 without a model' "$out/dashboard.txt" ||
     { echo "test-app: the dashboard did not count the question"; tail -30 "$out/dashboard.txt"; exit 1; }
 # The key tellme types the word, so only the question follows.  Nothing in kappara is about the
-# sky, so this one is not known, and the model is not asked.
-start key 90 '^answers: 1 questions, 0 by the model, 0 from the manual' "uptime;@tellme;why is the sky blue;@dashboard"
-grep -aq 'I do not know that' "$out/key.txt" || { echo "test-app: the key tellme"; tail -30 "$out/key.txt"; exit 1; }
+# sky, so the model gets no notes and answers from what it learned (ADR-0027).
+start key 600 '^answers: 1 questions, 0 with texts, 1 learned' "uptime;@tellme;why is the sky blue;@dashboard"
+grep -aq 'from what the model learned' "$out/key.txt" || { echo "test-app: the key tellme"; tail -30 "$out/key.txt"; exit 1; }
 # Opening the dashboard again and again: its layout depends on the numbers, and once it never ended.
 looks=$(printf '@look;%.0s' $(seq 12))
 start looks 120 '^last' "@restart;${looks}uptime;touch /home/last;ls /home"

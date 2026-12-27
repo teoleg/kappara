@@ -13,7 +13,7 @@ That is how the numbers about tellme's answers in docs/BENCHMARK.md were made.
                close     how sure the search was of its text
                shown     what a person sees
                outcome   what the model did, in tellme -v's words; nothing when it was not asked
-               stopped   the word that is in no note, and the sentence that was not shown for it
+               stopped   tellme -v's remark: a word that is in no note, and the sentence with it
                tokens    read, in ms, written, in ms
 
 Nothing here judges an answer: a reader does that, with the notes beside it.
@@ -69,7 +69,7 @@ def together(lines):
 
 NOTES = r'\(closeness (\d\.\d\d): [^)]*\)|The model gets no notes for this question\.'
 END = r'\[(how|using it, not how) it is made\]'
-ASIDE = r'\[\d\.\d\d |\[read \d|\[the model|\[not shown, |\[how it is made|\[using it, not how'
+ASIDE = r'\[\d\.\d\d |\[read \d|\[the model|\[a remark: |\[how it is made|\[using it, not how'
 
 if not wait('listening on TCP port 21', 60):
     sys.exit('ask-questions.py: kappara did not start')
@@ -98,7 +98,7 @@ for q in [l.strip() for l in open(questions) if l.strip()]:
     stats = re.search(r'\[read (\d+) tokens in (\d+) ms, wrote (\d+) in (\d+) ms\]', whole)
     joined = ' '.join(whole.split())
     outcome = re.search(r'\[the model[^\]]*\]', joined)
-    stopped = re.search(r'\[not shown, since "(.+?)" is in no note: (.+?)\](?= \[|$)', joined)
+    stopped = re.search(r'\[a remark: "(.+?)" is in no note: (.+?)\](?= \[|$)', joined)
     results.append(dict(question=q, notes=notes, close=float(m.group(1)) if m and m.group(1) else None,
                         shown=together(seen), outcome=outcome.group()[1:-1] if outcome else None,
                         stopped=list(stopped.groups()) if stopped else None,

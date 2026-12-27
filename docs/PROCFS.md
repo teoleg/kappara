@@ -624,42 +624,40 @@ device + path arguments) isn't wired yet -- the kernel's
 ### /proc/tellme
 
 What became of the questions that `tellme` was asked since kappara started: how often the
-language model wrote the answer, and how often the text of the manual was shown.  Major 32.
+language model answered with kappara's texts, and how often from what it learned.  Major 32.
 
 ```
 kappara:/# cat - /proc/tellme
 
 questions:                      12
-by the model:                    7
-from the manual:                 4
+by the model, with texts:        9
+by the model, learned:           2
 taught:                          0
 from /proc:                      1
-not known:                       0
+without a model:                 0
 
-model asked:                     9
-hit, whole answer:               6
-hit, then cut:                   1
-miss, notes lack it:             1
-miss, does not know:             0
-miss, sentence stopped:          1
-model not asked:                 2
 model alone:                     0
 ```
 
 - `questions` is the sum of the five rows under it.
-- `by the model` is the two kinds of hit.  A **hit** is a question where the model was asked and
-  its answer was shown, whole or cut after a sentence that did not pass the check.
-- `from the manual` is the three kinds of miss and `model not asked`.  A **miss** is a question
-  where the model was asked and the text was shown instead: it said that its notes do not answer
-  the question, or that it does not know, or its first sentence had a name or a number that is in
-  no note ([`TELLME.md`](TELLME.md)).
-- `model not asked`: there is no model, as after a plain `make`, or the notes were too long.
+- `by the model, with texts`: the language model answered, and it had what the search of
+  `tellme` found in the manual and the source ([`TELLME.md`](TELLME.md)).
+- `by the model, learned`: the search found nothing near the question, so the model answered from
+  what it learned when it was trained.
+- `taught` and `from /proc`: a taught answer or a value from `/proc` was shown as it is.  The
+  model is not asked for these.
+- `without a model`: no model answered, and `tellme` showed the text it found or said that it
+  does not know.  That is every question after a plain `make`, where kappara has no language
+  model.
 - `model alone` counts `tellme -m`, which is not among the questions.
+
+The model answers every question since ADR-0027.  Before it this file counted hits and misses:
+whether the model's answer was shown, or the text of the manual in its place.
 
 Only `tellme` knows what became of a question, so it tells the kernel: after each answer it
 opens this file and writes one word (`count_as` in `cmd/tellme.c`), as the shell writes `off`
-to `/proc/ftrace`.  The words are `model`, `cut`, `declined`, `unknown`, `stopped`, `text`,
-`taught`, `live`, `none` and `alone`; anything else is dropped.  `tellme -n`, which only shows
+to `/proc/ftrace`.  The words are `model`, `learned`, `taught`, `live`, `without` and `alone`;
+anything else is dropped.  `tellme -n`, which only shows
 the notes, writes nothing.  The kernel only counts (`proc_tellme_wq_putp` in
 `uts/os/fs/procfs.c`), in plain counters: only the first CPU runs kernel code.  Nothing is
 stored, so a restart begins at 0, like the network card's totals.

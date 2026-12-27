@@ -3,7 +3,6 @@ id: ADR-0027
 title: "The model answers every question, from kappara's texts and from what it learned"
 status: accepted
 date: 2026-12-27
-built: no
 paths:
   - "cmd/tellme.c"
   - "cmd/wording.h"
@@ -129,6 +128,22 @@ Done means, measured and written into `docs/BENCHMARK.md`:
 - 20 further questions that were never asked before: at most 2 false.
 - The owner's three questions of 2026-12-27 get an answer of the model.
 - On the owner's phone an answer takes about 10 seconds at most.
+
+*Built on 2026-12-27, except point 7.  Not measured: the run of the questions through the
+repository's build was stopped on the owner's word, so `docs/BENCHMARK.md` has no numbers for it and
+the trial's numbers above stand as what is known.  The owner's three questions get an answer of the
+model in the build.*
+
+*Found when it was built:*
+
+- *Point 7 was written and taken out again.  It is a rule of spelling in code, which the owner
+  ruled out on that day (`CLAUDE.md`, "No code that works out what a person means").*
+- *The search still chooses the texts, and it chooses wrong for some questions: "is kappara has
+  any test gear" gets the pages `plans`, `kappara` and `compare`, because the word "kappara" pulls
+  the general pages; without that word the page `test` is found.  The model then answers from the
+  wrong texts.  ADR-0028 proposes to let the model choose.*
+- *A misspelled word that a page, a document or a comment quotes becomes a word that the repair
+  knows.*
 
 ## Consequences
 

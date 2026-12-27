@@ -1269,10 +1269,9 @@ static struct streamtab ftrace_streamtab = {
  *
  * Plain counters: only the first CPU runs kernel code (uts/os/proc/sched.c).
  */
-enum { TOLD_MODEL, TOLD_CUT, TOLD_DECLINED, TOLD_UNKNOWN, TOLD_STOPPED, TOLD_TEXT, TOLD_TAUGHT,
-       TOLD_LIVE, TOLD_NONE, TOLD_ALONE, TOLD_KINDS };
-static const char *const told_word[TOLD_KINDS] = { "model", "cut", "declined", "unknown",
-	"stopped", "text", "taught", "live", "none", "alone" };
+enum { TOLD_MODEL, TOLD_LEARNED, TOLD_TAUGHT, TOLD_LIVE, TOLD_WITHOUT, TOLD_ALONE, TOLD_KINDS };
+static const char *const told_word[TOLD_KINDS] = { "model", "learned", "taught", "live",
+	"without", "alone" };
 static unsigned long told[TOLD_KINDS];
 
 static struct procbuf tellme_pb;
@@ -1286,39 +1285,28 @@ static void told_row(const char *name, unsigned long n)
 
 static int proc_tellme_qopen(queue_t *q)
 {
-	const unsigned long hits   = told[TOLD_MODEL] + told[TOLD_CUT];
-	const unsigned long misses = told[TOLD_DECLINED] + told[TOLD_UNKNOWN] + told[TOLD_STOPPED];
-	const unsigned long manual = misses + told[TOLD_TEXT];
-
 	pb_reset(&tellme_pb);
 	pb_about(&tellme_pb,
 	    "tellme -- what became of the questions that tellme was asked\n"
-	    "since kappara started.  'by the model' means that the language\n"
-	    "model wrote the answer in its own words.  'from the manual'\n"
-	    "means that tellme showed the text it found, as it stands in\n"
-	    "the manual or the source.  A hit is a question where the model\n"
-	    "was asked and its answer was shown.  A miss is a question where\n"
-	    "the model was asked and the text was shown instead: the model\n"
-	    "said that its notes do not answer the question, or that it does\n"
-	    "not know, or its first sentence had a name or a number that is\n"
-	    "in no note.  'cut' means that the answer began and a later\n"
-	    "sentence was stopped in that way.  'model alone' counts\n"
-	    "tellme -m, which is not among the questions above it.");
+	    "since kappara started.  The language model answers every\n"
+	    "question (ADR-0027).  'by the model, with texts' means that it\n"
+	    "had what tellme's search found in the manual and the source.\n"
+	    "'by the model, learned' means that the search found nothing\n"
+	    "near the question, and the model answered from what it learned\n"
+	    "when it was trained.  'without a model' means that no model\n"
+	    "answered: tellme showed the text it found, or said that it does\n"
+	    "not know.  That is so where kappara has no language model.\n"
+	    "'model alone' counts tellme -m, which is not among the\n"
+	    "questions above it.");
 
-	told_row("questions:", hits + manual + told[TOLD_TAUGHT] + told[TOLD_LIVE] + told[TOLD_NONE]);
-	told_row("by the model:", hits);
-	told_row("from the manual:", manual);
+	told_row("questions:", told[TOLD_MODEL] + told[TOLD_LEARNED] + told[TOLD_TAUGHT]
+	                       + told[TOLD_LIVE] + told[TOLD_WITHOUT]);
+	told_row("by the model, with texts:", told[TOLD_MODEL]);
+	told_row("by the model, learned:", told[TOLD_LEARNED]);
 	told_row("taught:", told[TOLD_TAUGHT]);
 	told_row("from /proc:", told[TOLD_LIVE]);
-	told_row("not known:", told[TOLD_NONE]);
+	told_row("without a model:", told[TOLD_WITHOUT]);
 	pb_putc(&tellme_pb, '\n');
-	told_row("model asked:", hits + misses);
-	told_row("hit, whole answer:", told[TOLD_MODEL]);
-	told_row("hit, then cut:", told[TOLD_CUT]);
-	told_row("miss, notes lack it:", told[TOLD_DECLINED]);
-	told_row("miss, does not know:", told[TOLD_UNKNOWN]);
-	told_row("miss, sentence stopped:", told[TOLD_STOPPED]);
-	told_row("model not asked:", told[TOLD_TEXT]);
 	told_row("model alone:", told[TOLD_ALONE]);
 
 	pb_flush_to_q(&tellme_pb, q);

@@ -15,6 +15,10 @@ one, or have a function of its own called, a handler (sigaction). Then the kerne
 the registers on the program's stack and jumps to the handler. After it, the program
 goes on where it was. SIGKILL, number 9, cannot be caught or ignored.
 
+A program can block a signal for a while with sigprocmask, which takes the set of signals
+to hold back. A blocked signal is not lost: it waits, and arrives when the program lets
+it through again with sigprocmask. SIGKILL cannot be blocked.
+
 A program that touches memory that is not its own gets SIGSEGV, and only this program
 ends. The rest of the system goes on.
 

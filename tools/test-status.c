@@ -98,19 +98,19 @@ int main(int argc, char **argv)
 		printf("check-status: %d threads, %ld KB free, %.2f s of work in 1 s\n",
 		       later.threads, later.ram_free_kb, busy);
 		CHECK(busy > 0.02 && busy < 4 * 1.2);
-		/* tellme says what became of a question, and /proc/tellme counts it.  Without a
-		 * language model here, one is the manual's text and one is not known. */
-		CHECK(!later.answers.questions && !later.answers.asked);
+		/* tellme says what became of a question, and /proc/tellme counts it.  There is no
+		 * language model here, so both are counted as answered without one. */
+		CHECK(!later.answers.questions && !later.answers.alone);
 		if (!time) {
 			static const char ask2[] = "tellme how do i delete a folder\rtellme why is the sky blue\r";
 			serial_input((const uint8_t *)ask2, sizeof ask2 - 1);
 			for (int i = 0; i < 300 && !(ask_all(&later) && later.answers.questions == 2); i++)
 				usleep(100000);
 			const struct status_answers a = later.answers;
-			printf("check-status: %ld questions, %ld from the manual, %ld not known\n",
-			       a.questions, a.manual, a.unknown);
-			CHECK(a.questions == 2 && a.manual == 1 && a.unknown == 1 && a.not_asked == 1);
-			CHECK(!a.model && !a.asked && !a.taught && !a.live && !a.alone);
+			printf("check-status: %ld questions, %ld without a model\n",
+			       a.questions, a.without);
+			CHECK(a.questions == 2 && a.without == 2);
+			CHECK(!a.model && !a.learned && !a.taught && !a.live && !a.alone);
 		}
 		/* What kappara sends to itself is counted on lo0, each packet once out and once in.
 		 * A sum of the network cards alone stood still while load ran. */

@@ -219,53 +219,57 @@ must be empty. For example, you would use `rmdir work`.
 
 [Gemma 4 E2B](../models/gemma4/README.md), which Google made, writes the answers in the iPhone app
 ([`APP.md`](APP.md)).  A kernel from plain `make` and the bundle for UTM do without: there `tellme`
-shows the text it found.  The model knows a lot about computers and next to nothing about kappara,
-so left alone it would make things up.  Therefore (ADR-0014):
+shows the text it found.  The model knows a lot about computers and next to nothing about kappara.
+So (ADR-0014, ADR-0027):
 
-- **kappara is the source of every fact.**  `tellme` searches as always and fills in the live
-  values.  The model gets what was found, as notes: the part of the page around the best paragraph,
-  up to 1900 characters, the best paragraphs of two other pages, and two texts from the source or
-  the documents.  It never answers without notes.  What was taught, what comes from `/proc`, "not
-  sure" and "I do not know" stay as they are.
-- **It writes the answer itself**, in two to four sentences, from all the notes.
-- **Only when the notes hold the answer.**  That is when the search is sure of its text, which is a
-  closeness of 0.63 or more, or when the model, asked first, says that the notes answer the question:
-  one word, yes or no.  Otherwise `tellme` shows the text it found, as without a model.  On 50
-  questions the model said no 13 times.  Made to answer those all the same, it had been false
-  twice and right three times ([`BENCHMARK.md`](BENCHMARK.md)).
-- **Each sentence is checked before it is shown.**  One with a number, a name, an option such as
-  `-l` or a quoted word that is in no note and not in the question ends the answer there, and the
-  text that was found follows.  The check compares spellings, not meanings: it stops "process ID"
-  when the notes say "number (pid)".  On the 50 questions it stopped 6 sentences, and all 6 were
-  true.
+- **The model answers every question**, once, in two to four sentences of its own.  Only a taught
+  answer and a value from `/proc` are shown as they are.
+- **kappara is the source of every fact about kappara.**  `tellme` searches as always and fills in
+  the live values.  The model gets what was found, as notes: the part of the page around the best
+  paragraph, up to 1900 characters, the best paragraphs of two other pages, and two texts from the
+  source or the documents.  It is told to use them for everything about kappara, and to copy
+  commands, keys, file names and numbers from them exactly.
+- **General ideas of computing it explains from what it learned.**  "What is a mutex" gets an
+  explanation, and what kappara's pages say about locks goes into it.
+- **When the search finds nothing near the question**, the model gets no notes and answers from
+  what it learned.  A grey line under the answer says so: `(from what the model learned: kappara's
+  texts have nothing near this)`.
+- **Nothing is cut from an answer.**  Until ADR-0027 the model was asked first whether the notes
+  hold the answer, and a sentence with a name or a number that is in no note ended the answer.
+  Both kept a false answer away now and then, and far more good ones
+  ([`BENCHMARK.md`](BENCHMARK.md)).
 - **Under the answer stands where it is from**: the pages and the places in the source of all the
   notes, so that it can be checked.  `more` shows the texts themselves.
+- **A wrong answer about kappara is repaired in the manual.**  The page gets the sentence that was
+  missing, and `teach` works on the spot.
 
 There are no answers and no questions in the code.  What the model is told is in `cmd/rules.h`, the
-same for every question.  The question stands before the notes and again after them.  How the model
-is told matters more than the checks: with the first wording 24 of its 50 answers were right and 5
-false, with the wording of today 33 and 3, from the same notes ([`BENCHMARK.md`](BENCHMARK.md)).
+same for every question: five sentences.  Longer rules made the answers worse.  Told to say so when
+the manual lacks the answer, the model said that of things the manual has.  The question stands
+before the notes and again after them.
 
-A sentence can still be wrong with only words from the notes, and nothing checks that.  That is
-why the places are named.
+An answer can be wrong and read as well as a right one.  That is why the places are named.
 
-`tellme -n` shows the notes for a question as the model gets them, and whether it would be asked
-first if they hold the answer.  `tellme -v` also shows what the model did: `[read 445 tokens in 1830 ms, wrote 36 in 1516 ms]` and
-`[the model answered]`, or that it said that the notes do not answer the question, or that a
-sentence did not pass the check.  Then it also shows that sentence and the word in it that is in no
-note: `[not shown, since "ID" is in no note: You can stop a running program by its process ID ...]`.
+`tellme -n` shows the notes for a question as the model gets them, or says that it gets none.
+`tellme -v` also shows what the model did: `[read 445 tokens in 1830 ms, wrote 36 in 1516 ms]` and
+`[the model answered, with the notes]` or `[the model answered from what it learned, without
+notes]`.  It also remarks on the first sentence with a number, a name, an option such as `-l` or a
+quoted word that is in no note and not in the question: `[a remark: "ID" is in no note: You can
+stop a running program by its process ID ...]`.  The sentence is shown all the same.  The remark
+compares spellings, not meanings: of seven such sentences in 105 answers, six were true.
 
-**How often does the model answer?**  `tellme` tells the kernel what became of each question, and
-`cat /proc/tellme` shows the counts since kappara started ([`PROCFS.md`](PROCFS.md)): answered by
-the model, or the text of the manual; and for the questions where the model was asked, hits, when
-its answer was shown, and misses, when the text was shown instead, with the reason.  The dashboard
-of the iPhone app shows them as shares ([`APP.md`](APP.md)).  They say how often the model
-answers, not whether an answer is right: that is in [`BENCHMARK.md`](BENCHMARK.md).
+**How often does the model use kappara's texts?**  `tellme` tells the kernel what became of each
+question, and `cat /proc/tellme` shows the counts since kappara started
+([`PROCFS.md`](PROCFS.md)): answered by the model with kappara's texts, answered from what the
+model learned, taught, from `/proc`, and without a model.  The dashboard of the iPhone app shows
+them as shares ([`APP.md`](APP.md)).  They do not say whether an answer is right: that is in
+[`BENCHMARK.md`](BENCHMARK.md).
 
-`tellme -m` asks the model alone, without notes: `tellme -m what is a mutex`.  It answers from
+`tellme -m` asks the model alone, without the search: `tellme -m what is a mutex`.  It answers from
 what it learned, in two to four sentences and at most 150 tokens, and nothing checks what it says.
 In a trial it answered seven of eight textbook questions about computers well and was wrong about
-STREAMS.  About kappara it makes things up, which is why `tellme` itself never asks it this way.
+STREAMS.  About kappara it makes things up, which is why `tellme` itself gives it notes whenever
+the search finds something near.
 
 How good it is, and how fast, is in [`BENCHMARK.md`](BENCHMARK.md).
 

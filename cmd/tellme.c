@@ -21,10 +21,10 @@
  * (cmd/meaning.h); that of each text was worked out when kappara was built.
  * The words that both have count a little too.
  *
- * In the iPhone app there is a second, big model (cmd/bigmodel.h).  It writes the
- * answer itself from the texts that were found, when they hold the answer: see
- * ask_model() and cmd/wording.h.  Without it, or when they do not, tellme shows
- * the text itself.
+ * In the iPhone app there is a second, big model (cmd/bigmodel.h).  It answers
+ * every question itself (ADR-0027): with the texts that were found, and from what
+ * it learned when nothing is near the question: see ask_model() and
+ * cmd/wording.h.  Without it tellme shows the text itself.
  *
  * Some questions are about using a thing, which wants the manual, and some about
  * how it is made, which wants the source.  The model can tell those apart: see
@@ -57,7 +57,6 @@
 #define SURE_SOURCE	0.50f	/* there are far more texts to be close to by chance */
 #define MAKING		0.20f	/* clearly about how it is made: no need for /proc */
 #define SURE_TAUGHT	0.60f	/* two questions are closer than question and answer */
-#define SURE_NOTES	0.63f	/* the texts hold the answer: the big model need not be asked */
 #define USAGE		0.10f	/* less for how it works, when asked how to use it */
 #define SHARED		0.10f	/* what sharing all words adds */
 #define LEAD		0.10f	/* a sentence this much closer than the first leads */
@@ -790,8 +789,8 @@ static int in_manual(const char *s)
 }
 
 /* Say what became of a question: /proc/tellme counts it, and the dashboard of the iPhone
- * app shows how often the model answered and how often the manual's text was shown
- * (docs/PROCFS.md).  The words are those of uts/os/fs/procfs.c. */
+ * app shows how often the model answered with kappara's texts and how often from what it
+ * learned (docs/PROCFS.md).  The words are those of uts/os/fs/procfs.c. */
 static void count_as(const char *what)
 {
 	int fd = open("/proc/tellme", 1);
@@ -1078,16 +1077,16 @@ static void make_notes(void)
 	}
 }
 
-/* Let the big model answer from the notes, when they hold the answer.  Returns what
- * big_answer() does. */
-static int ask_model(const char *question)
+/* Let the big model answer: with notes when the search found something near the question
+ * (any), and without when it did not.  Returns what big_answer() does. */
+static int ask_model(const char *question, int any)
 {
-	float close = page_best[0].close > other_best[0].close ? page_best[0].close
-	                                                       : other_best[0].close;
 	big_asked = NOT_ASKED;
-	if ((page_best[0].at < 0 && other_best[0].at < 0) || !big_start()) return NOT_ASKED;
-	make_notes();
-	return big_asked = big_answer(question, noted, close >= SURE_NOTES);
+	if (!big_start()) return NOT_ASKED;
+	noted_len = 0;
+	noted[0] = 0;
+	if (any && (page_best[0].at >= 0 || other_best[0].at >= 0)) make_notes();
+	return big_asked = big_answer(question, noted);
 }
 
 /* Name the places of the notes under an answer, so that it can be checked. */
@@ -1111,8 +1110,8 @@ static void show_notes_places(void)
 	paper.pen = PEN_PLAIN;
 }
 
-/* tellme -n: what the big model would get to read for this question, and whether it would
- * be asked first if that holds the answer.  The model itself is not asked. */
+/* tellme -n: what the big model would get to read for this question.  The model itself is
+ * not asked. */
 static void show_notes(int any)
 {
 	float close = page_best[0].close > other_best[0].close ? page_best[0].close
@@ -1126,9 +1125,7 @@ static void show_notes(int any)
 		put(noted, noted_len);
 		put_char('\n');
 		paper.pen = PEN_GREY;
-		print("(closeness %d.%02d: %s)\n", c / 100, c % 100, close >= SURE_NOTES
-		      ? "the search is sure, the model would answer at once"
-		      : "the model would be asked first whether these notes answer the question");
+		print("(closeness %d.%02d: the model answers with these notes)\n", c / 100, c % 100);
 		paper.pen = PEN_PLAIN;
 	}
 	paper_close();
@@ -1186,17 +1183,17 @@ static void answer(const char *text, int verbose)
 		                                : about_making <= MAKING))
 			second = (page_first ? other_best : page_best)[0].at;
 	}
-	/* The big model, for a question that has texts to show at all. */
-	int notes = t < 0 && file < 0 && (first >= 0 || page >= SURE / 2);
+	/* The big model answers every question that was not taught and is not for /proc
+	 * (ADR-0027).  It gets notes when the search found something near the question. */
+	int notes = first >= 0 || page >= SURE / 2;
 	if (noting) {
-		show_notes(notes);
+		show_notes(t < 0 && file < 0 && notes);
 		return;
 	}
-	if (notes) done = ask_model(question);
-	int answered = done == ANSWERED || done == CUT;
+	if (t < 0 && file < 0) done = ask_model(question, notes);
 	thought();
 
-	if (file < 0 && !answered) {	/* /proc is searched as typed */
+	if (file < 0 && done == NOT_ASKED) {	/* /proc is searched as typed */
 		paper.pen = PEN_GREY;
 		print("%s", repaired);
 		paper.pen = PEN_PLAIN;
@@ -1208,11 +1205,14 @@ static void answer(const char *text, int verbose)
 		look_show(file);
 	} else if (done == ANSWERED) {
 		show_notes_places();	/* "more" shows the texts */
-	} else if (first >= 0) {
-		if (answered) put_char('\n');
-		int whole = show(first, !answered) || answered;
+	} else if (done == LEARNED) {
+		paper.pen = PEN_GREY;
+		print("(from what the model learned: kappara's texts have nothing near this)\n");
+		paper.pen = PEN_PLAIN;
+	} else if (first >= 0) {	/* from here on: there is no model */
+		int whole = show(first, 1);
 		was_shown(first);
-		/* After a whole page or an answer, only where the second is; "more" shows it. */
+		/* After a whole page, only where the second is; "more" shows it. */
 		if (second >= 0 && whole) {
 			show_place(second, "see also ");
 		} else if (second >= 0) {
@@ -1223,8 +1223,7 @@ static void answer(const char *text, int verbose)
 	} else if (page >= SURE / 2) {
 		int i = 0;
 		if (page >= CLOSEST) {
-			if (answered) put_char('\n');
-			else print("I am not sure. This is the closest I found:\n");
+			print("I am not sure. This is the closest I found:\n");
 			show(page_best[0].at, 0);
 			was_shown(page_best[0].at);
 			print("\nOr is it on one of these pages?\n");
@@ -1244,9 +1243,7 @@ static void answer(const char *text, int verbose)
 	}
 	paper_close();
 	count_as(t >= 0 ? "taught" : file >= 0 ? "live" : done == ANSWERED ? "model"
-	         : done == CUT ? "cut" : first < 0 && page < SURE / 2 ? "none"
-	         : done == NOT_HELD ? "declined" : done == NOT_KNOWN ? "unknown"
-	         : done == NOT_WORDED ? "stopped" : "text");
+	         : done == LEARNED ? "learned" : "without");
 	paper.as_is = 1;
 	for (int i = 0; verbose && i < 2 * 3; i++) {
 		struct match m = i < 3 ? page_best[i] : other_best[i - 3];

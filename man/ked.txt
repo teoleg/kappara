@@ -4,3 +4,8 @@ ked edits a file line by line, for terminals where vi does not work: ked notes. 
 adds lines, a period alone ends that, w saves and q quits, or q! without saving. ked is
 for small files: 64 lines of up to 119 letters. It does not open a bigger one, because
 saving would throw the rest away.
+
+The commands of ked are one letter, with a line number before it when another line than
+the current one is meant. d deletes the current line, 3d deletes line 3, and 2,4d deletes
+lines 2 to 4. p prints the current line, 3p line 3, and ,p the whole file. a adds lines
+after the current line and i before it. ked has no dd, which is a command of vi.

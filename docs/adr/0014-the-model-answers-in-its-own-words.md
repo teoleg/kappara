@@ -93,14 +93,18 @@ would need 22 seconds for the reading alone.
    Its licence is Apache 2.0.
 2. **kappara stays the source of every fact.**  `tellme` finds the texts as today, fills in the live
    values, and names the pages under the answer.  The model never answers without texts.
+   *Changed by ADR-0027: the model answers from what it learned when the search finds nothing
+   near the question.*
 3. **The model writes the answer itself**, in two to four sentences, from all the texts found: the part of
    the page around the best paragraph, the other close paragraphs, and two texts from the source.
    Today it gets one paragraph.
 4. **Only when the texts hold the answer.**  That is when the search is sure of its text, or when the model,
    asked first, says that the texts answer the question.  Otherwise `tellme` shows the text it found,
    as today.  It never shows an answer that the model made up alone.
+   *Changed by ADR-0027: the model answers every question, once, and is not asked first.*
 5. **The check of each sentence stays**: a number, a name, an option or a quoted word that is in no text
    ends the answer.
+   *Changed by ADR-0027: nothing is cut.  The check is a remark in `tellme -v`.*
 6. **No answers, sentences or lists of questions in the code**, as today.
 7. **The file has the weights in the order they are read**, with one scale for each row.  The model never
    runs on more threads than the machine has CPUs.

@@ -2283,8 +2283,8 @@ multiplied.  Everything else is ordinary program code, and it is in `tellme` in 
   |  notes   cmd/tellme.c    those texts, with the values  |
   |                          of /proc filled in            |
   |  rules   cmd/rules.h     what the model is told        |
-  |  checks  cmd/wording.h   ask first, check each         |
-  |                          sentence, name the pages      |
+  |  wording cmd/wording.h   ask once, show all of the     |
+  |                          answer, name the pages        |
   |  engine  cmd/bigmodel.h  the five steps                |
   |  device  cmd/devmodel.h  open, mmap, putmsg, getmsg    |
   +------------------|-------------------------------------+

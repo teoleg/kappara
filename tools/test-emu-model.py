@@ -81,10 +81,11 @@ def in_streams(what, seconds=30):
 
 
 def counts():
-    """How many questions tellme has counted, and how many of them the model answered."""
+    """How many questions tellme has counted, and how many of them the model answered with
+    kappara's texts."""
     say('cat /proc/tellme\n')
     return (int(wait(r'questions:\s+(\d+)').group(1)),
-            int(wait(r'by the model:\s+(\d+)').group(1)))
+            int(wait(r'by the model, with texts:\s+(\d+)').group(1)))
 
 
 def until_counted(want, seconds=120):

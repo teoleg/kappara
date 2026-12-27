@@ -63,8 +63,8 @@ It works in two steps, and only the second one writes:
 | | 1. Find the texts | 2. Answer |
 |---|---|---|
 | Who | a search index, made with the small neural network [all-MiniLM-L6-v2](models/minilm/README.md) | the language model, [Gemma 4 E2B](models/gemma4/README.md) |
-| What it does | compares the meaning of the question with that of about 3600 passages | writes the answer itself, from the passages that were found, when they hold the answer |
-| Can it write? | no, it only turns a text into 384 numbers | yes; each sentence is checked against the passages before it is shown |
+| What it does | compares the meaning of the question with that of about 3600 passages | writes the answer itself: what is about kappara from the passages that were found, general ideas of computing from what it learned |
+| Can it write? | no, it only turns a text into 384 numbers | yes, an answer to every question; the passages it used are named under it |
 | Size | 22 MB, in every kernel | 3 GB at 4 bits per weight, 1.2 GB of it in memory; in the iPhone app |
 | Code | `cmd/meaning.h`, `cmd/maths.h` | `cmd/bigmodel.h`, `cmd/wording.h`, `/dev/weights`, `/dev/model` |
 
@@ -117,10 +117,12 @@ a model that chooses commands for kappara to run.
 
 How it works:
 
-- **It does not answer from memory.**  The model gets the passages that the search found, with
-  the live numbers filled in, and writes only when they hold the answer
-  ([ADR-0014](docs/adr/0014-the-model-answers-in-its-own-words.md)).  Where they are from stands
-  under the answer.  The search can pick the wrong ones, and says so when nothing is close.
+- **About kappara it answers from kappara's texts, not from memory.**  The model gets the
+  passages that the search found, with the live numbers filled in, and answers every question
+  ([ADR-0027](docs/adr/0027-the-model-answers-every-question.md)).  Where they are from stands
+  under the answer.  General ideas of computing it explains from what it learned, and when the
+  search finds nothing near a question, a grey line under the answer says that it is from what
+  the model learned.
 - **Nobody lists questions.**  Every build collects the documents and the source comments and
   works out what each passage means.  A better comment in the source is a better answer.
 - **It learns from you.**  `teach` adds an answer, which also serves other questions that
@@ -338,7 +340,7 @@ make test       # smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke
 | `/proc/mounts`    | Mounted disks: device, mountpoint, type                        |
 | `/proc/netif`     | Registered network interfaces + IP/netmask                     |
 | `/proc/arp`       | ARP cache: IP, MAC, interface, age                             |
-| `/proc/tellme`    | What became of the questions to `tellme`: answered by the model, or the manual's text (read); one word per question (write) |
+| `/proc/tellme`    | What became of the questions to `tellme`: answered by the model with kappara's texts, or from what it learned (read); one word per question (write) |
 | `/proc/slip`      | "not initialised": the SLIP driver needs a Raspberry Pi 3      |
 | `/proc/tcp`       | Every TCP stream: state, ports, srtt, cwnd, ...                |
 | `/proc/acpi`      | ACPI RSDP / GIC bases / CPU MPIDRs / PCIe ECAM / timer GSIVs   |
