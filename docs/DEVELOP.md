@@ -331,7 +331,11 @@ archive of the same compiler, and all of `make test` with a kernel built by it. 
 of a Mac, built on that PC from the source that Apple publishes: `make sdk`.  The two archives
 for the Mac were fetched, their sums checked and their programs looked into: they are for an
 Intel and for an ARM processor and ask for macOS 11.
-On a Mac itself the steps have not been tried yet.
+On a Mac itself the steps are run by GitHub, at every push with code: the workflow "Mac"
+(`.github/workflows/mac.yml`) does them on a Mac with an Intel processor and macOS 15, and its
+badge on `README.md` says whether they pass.  It also builds the kernel there, with GNU make 4
+from Homebrew, and starts it in QEMU.  On macOS 12, which the owner's Mac has, nothing was
+tried.
 
 ## A shared library of your own
 

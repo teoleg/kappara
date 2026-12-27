@@ -1,7 +1,7 @@
 #!/bin/bash
 # ci-run.sh COMMAND...
 #
-# Run one step of .github/workflows/build.yml.  When it fails at GitHub, its last lines become a
+# Run one step of a workflow in .github/workflows.  When it fails at GitHub, its last lines become a
 # note on the job (an "annotation"), under the name of the command.  So the reason of a failure
 # can be read from the list of jobs, also where the job's log cannot be fetched:
 #

@@ -336,7 +336,9 @@ changes.  From April 2027 on App Store Connect takes only apps built with the SD
 ### Sending it to the phone
 
 A push sends the app to TestFlight when the number in `ios/release` is another one than in the last run that
-succeeded, after all tests passed (job `testflight`, `tools/send-app.sh`).  So a number whose tests failed is sent
+succeeded, after all tests passed (job `testflight` of `.github/workflows/iphone.yml`, `tools/send-app.sh`).  The
+tests are the two jobs of that workflow before it, and `make test` on a PC, which the workflow "Linux QEMU" runs
+for the same commit: the job `kernel-tests` waits for its result.  So a number whose tests failed is sent
 with the next push that passes.  6 there is version 0.6 on the phone, in TestFlight and on the
 dashboard.  It is for the owner's own team only, so Apple does not
 review it.  Four secrets of the repository are needed: `ASC_KEY`, `ASC_KEY_ID`, `ASC_ISSUER_ID` and

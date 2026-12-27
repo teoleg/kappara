@@ -699,6 +699,62 @@ smoke-load: $(KERNEL)
 	     || { echo "smoke-load: FAIL"; tr -d '\0\r' < $$D/out | tail -40; exit 1; }; \
 	 echo "==> smoke-load PASS"
 
+# The shortest test of all: kappara starts in QEMU and passes `test all`.  It asks nothing of
+# the machine but QEMU and a shell, not even `timeout`, which a Mac does not have: the keys
+# Ctrl-A x end QEMU when the waiting is over.  A Mac runs it (.github/workflows/mac.yml).
+.PHONY: smoke-boot
+smoke-boot: $(KERNEL)
+	@echo "==> kappara starts in QEMU and passes test all"; \
+	 D=$$(mktemp -d); trap "rm -rf $$D" EXIT; : > $$D/out; \
+	 seen() { i=0; while [ $$i -lt $$2 ] && ! grep -aq "$$1" $$D/out; do sleep 1; i=$$((i + 1)); done; }; \
+	 ( seen 'kappara:/# ' 180; sleep 2; echo "test all"; seen '^test: ' 300; sleep 1; printf '\001x' ) \
+	 | $(QEMU) $(QEMU_ARGS) -kernel $(KERNEL) > $$D/out 2>&1; \
+	 grep -a '^test: ' $$D/out | tail -1; \
+	 grep -aq '^test: 30 passed, 0 failed' $$D/out \
+	     || { echo "smoke-boot: test all did not pass 30/30"; \
+	          tr -d '\0\r' < $$D/out | grep -a 'FAIL' | cut -c1-300; tr -d '\0\r' < $$D/out | tail -5; exit 1; }; \
+	 echo "==> smoke-boot PASS"
+
+# The image for AWS (docs/AWS.md), started as EC2 starts it: the firmware (UEFI) loads the
+# kernel from the EFI partition of the image, and /home is a second disk on NVMe.  It is
+# started twice: the first time /home is empty, gets its format and a file, and `test all`
+# runs; the second time the file has to be there, and nothing is formatted.  What this cannot
+# show: QEMU has no ENA card, the network card of EC2, and here the kernel and /home are on
+# two disks (the note at the top of docs/AWS.md is about the one disk of EC2).
+.PHONY: smoke-ami
+smoke-ami: $(AMI_IMG)
+	@echo "==> the AWS image starts by UEFI, keeps /home on an NVMe disk, passes test all"; \
+	 D=$$(mktemp -d); trap "rm -rf $$D" EXIT; truncate -s 64M $$D/home; \
+	 seen() { i=0; while [ $$i -lt $$2 ] && ! grep -aq "$$1" $$3; do sleep 1; i=$$((i + 1)); done; }; \
+	 boot() { cp $(AAVMF_VARS) $$D/vars; \
+	     timeout 420 $(QEMU) -M virt,gic-version=3 -cpu cortex-a72 -smp 2 -nographic -m 256 \
+	         -global virtio-mmio.force-legacy=false \
+	         -drive if=pflash,format=raw,readonly=on,file=$(AAVMF_CODE) \
+	         -drive if=pflash,format=raw,file=$$D/vars \
+	         -drive id=ami,format=raw,if=none,readonly=on,file=$(AMI_IMG) \
+	         -device virtio-blk-device,drive=ami,bootindex=1 \
+	         -drive id=home,format=raw,if=none,file=$$D/home \
+	         -device nvme,drive=home,serial=kappara-home \
+	         -netdev user,id=n0 -device virtio-net-device,netdev=n0 > $$1 2>&1; }; \
+	 : > $$D/1; ( seen 'kappara:/# ' 180 $$D/1; sleep 2; echo "cp /etc/motd /home/kept"; sleep 1; \
+	     echo "test all"; seen '^test: ' 240 $$D/1; echo halt; sleep 3 ) | boot $$D/1; \
+	 : > $$D/2; ( seen 'kappara:/# ' 180 $$D/2; sleep 2; echo "ls /home"; sleep 1; echo "mount"; \
+	     sleep 1; echo halt; sleep 3 ) | boot $$D/2; \
+	 bad=0; \
+	 grep -aq 'kappara: efi_main' $$D/1 && grep -aq 'kappara: ExitBootServices' $$D/1 \
+	     || { echo "smoke-ami: the firmware did not start the kernel"; tr -d '\0\r' < $$D/1 | tail -20; exit 1; }; \
+	 grep -aq 'nvme: selftest PASS' $$D/1 && grep -aq 'exec: nvme0n1p1 formatted' $$D/1 \
+	     && grep -aq '/home mounted from nvme0n1' $$D/1 \
+	     || { echo "smoke-ami: no /home on the NVMe disk"; tr -d '\0\r' < $$D/1 | grep -a 'nvme\|kfs\|home' | tail -20; bad=1; }; \
+	 grep -aq '^kept' $$D/2 && grep -aq '^nvme0n1p1  on  /home' $$D/2 \
+	     && ! grep -aq 'nvme0n1p1 formatted\|new format' $$D/2 \
+	     || { echo "smoke-ami: the file in /home did not survive"; tr -d '\0\r' < $$D/2 | tail -20; bad=1; }; \
+	 grep -a '^test: ' $$D/1 | tail -1; \
+	 grep -aq '^test: 30 passed, 0 failed' $$D/1 \
+	     || { echo "smoke-ami: test all did not pass 30/30"; tr -d '\0\r' < $$D/1 | grep -a 'FAIL' | cut -c1-300; bad=1; }; \
+	 [ $$bad = 0 ] || exit 1; \
+	 echo "==> smoke-ami PASS"
+
 # The emulator of the iPhone app (docs/APP.md), as a program for a PC.  It needs
 # clang: gcc does not promise the tail calls that it is made of.
 EMU     := $(BUILD)/emu

@@ -1,0 +1,225 @@
+# The iPhone app (docs/APP.md): its emulator and the model on an ARM chip, as in the iPhone; the
+# app itself in the simulated iPhone on a Mac; and TestFlight.  It is a workflow of its own, so
+# that the result for the kernel (build.yml, "Linux QEMU") does not wait for the Mac, which
+# takes half an hour.
+#
+# What a push starts depends on what it changed.  The job `changed` decides (tools/ci-changed.sh,
+# docs/BUILDING.md "What a push starts at GitHub"):
+#   - only documents: nothing here.
+#   - code, and nothing of the app: the emulator on ARM.  About 5 minutes.
+#   - the app (ios/, or what the Mac job runs): the app on a Mac too, 25 minutes more.  A new
+#     number in ios/release is such a change, so the Mac always runs before TestFlight.
+#
+# A newer push to a branch stops the two test jobs of the run before it.  The job that sends
+# (testflight) is never stopped in the middle.
+#
+# TestFlight gets the app only after every test: the two jobs here, and `make test` on a PC,
+# which the workflow "Linux QEMU" runs for the same commit (job `kernel-tests`).
+
+name: iPhone app
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+jobs:
+  # Code, or only documents?  And did the app change?  Compared with the commit of the last run
+  # of this workflow that passed.  The jobs after it ask for `!= 'no'`: without an answer every test runs.
+  changed:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      code: ${{ steps.what.outputs.code }}
+      app: ${{ steps.what.outputs.app }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the commit of the last run that passed has to be there
+
+      - name: Code, or only documents?  The app?
+        id: what
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tools/ci-changed.sh >> "$GITHUB_OUTPUT"
+
+  # The emulator of the iPhone app on an ARM chip, as in the iPhone, and the model with its
+  # loops for ARM (docs/APP.md).  The model is the published one.  When models/gemma4/sha256 is
+  # new, the job `big` of the same run makes and publishes it, which takes hours: this job then
+  # fails at "Get the model" and is to be run again after `phone`.
+  emulator-on-arm:
+    needs: changed
+    if: ${{ !cancelled() && needs.changed.outputs.code != 'no' }}
+    runs-on: ubuntu-24.04-arm
+    concurrency:              # a newer push to the branch stops this job of the run before it
+      group: arm-${{ github.ref }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      send: ${{ steps.send.outputs.wanted }}
+      number: ${{ steps.send.outputs.number }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install build + test deps
+        timeout-minutes: 12
+        run: |
+          pkgs="gcc qemu-system-arm python3 clang"
+          for try in 1 2 3; do
+            sudo timeout 60 apt-get update &&
+            sudo timeout 150 apt-get install -y -d --no-install-recommends $pkgs && break
+            echo "download failed or hung, try $try"
+          done
+          sudo apt-get install -y --no-install-recommends $pkgs
+
+      - name: Build
+        run: tools/ci-run.sh make -j$(nproc)
+
+      - name: Test
+        run: tools/ci-run.sh make smoke-emu
+
+      - name: Speed
+        run: tools/ci-run.sh make emu-speed
+
+      - name: Get the model
+        run: tools/ci-run.sh make fetch-model
+
+      - name: The model, computed by this chip
+        run: |
+          grep -m1 'CPU part' /proc/cpuinfo; nproc
+          make -o build/gemma4.model model-check smoke-emu-model
+
+      # A new number in ios/release sends the app to TestFlight.  New means other
+      # than in the last run of this workflow that succeeded: one that failed has sent nothing.
+      - name: Is this one for TestFlight?
+        id: send
+        env:
+          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          good=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/iphone.yml/runs?branch=$GITHUB_REF_NAME&event=push&status=success&per_page=1" \
+                    --jq '.workflow_runs[0].head_sha' || true)
+          if git cat-file -e "$good^{commit}" 2> /dev/null; then BEFORE=$good; fi
+          echo "number=$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
+          old=$(git show "$BEFORE:ios/release" 2> /dev/null || echo 0)
+          if [ "$(cat ios/release)" != "$old" ]; then echo "wanted=yes" >> "$GITHUB_OUTPUT"; fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-for-mac
+          path: |
+            build/kernel.img
+            build/emu-speed.elf
+          retention-days: 1
+
+  # The app in the simulated iPhone, with pictures.  GitHub has few Macs with an Apple chip:
+  # jobs for them were dropped after 15 minutes in the queue.  An Intel Mac builds the same app.
+  # It takes 25 minutes: 2 to build the app, 9 until the simulated iPhone has started and the app
+  # has fetched the model, the rest for a dozen starts of the app.  So it runs only when the
+  # push changed the app or what this job runs (`changed`, app), and never when
+  # `emulator-on-arm` did not pass.
+  app-on-mac:
+    needs: [changed, emulator-on-arm]
+    if: >-
+      !cancelled() &&
+      needs.emulator-on-arm.result == 'success' &&
+      needs.changed.outputs.app != 'no'
+    runs-on: macos-15-intel
+    concurrency:              # a newer push to the branch stops this job of the run before it
+      group: mac-${{ github.ref }}
+      cancel-in-progress: true
+    timeout-minutes: 60   # it fetches the model, 3 GB
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-for-mac
+          path: build
+
+      - name: The app
+        run: |
+          ls -d /Applications/Xcode*.app
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          tools/test-app.sh build/pictures
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: pictures
+          path: build/pictures
+          retention-days: 14
+
+  # `make test` on a PC is in another workflow, "Linux QEMU" (build.yml), which the same push
+  # started.  This job waits for the result of its job `build-and-test` for this commit, so
+  # that `testflight` can ask for it.  It runs only when there is something to send.
+  kernel-tests:
+    needs: emulator-on-arm
+    if: >-
+      !cancelled() &&
+      needs.emulator-on-arm.outputs.send == 'yes' &&
+      github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      actions: read
+    steps:
+      - name: Wait for build-and-test of "Linux QEMU" for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs"
+          for try in $(seq 170); do
+            job=
+            id=$(gh api "$runs?head_sha=$GITHUB_SHA&event=push&per_page=1" \
+                    --jq '.workflow_runs[0].id // empty' || true)
+            if [ -n "$id" ]; then
+              job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" \
+                       --jq '.jobs[] | select(.name == "build-and-test") | "\(.status) \(.conclusion)"' || true)
+            fi
+            echo "build-and-test: ${job:-no answer yet}"
+            case $job in
+            "completed success") exit 0 ;;
+            completed*) exit 1 ;;
+            esac
+            sleep 30
+          done
+          exit 1
+
+  # Only this job sees the secrets for Apple, and only after the tests.  It needs the Mac job:
+  # a new number in ios/release is a change of the app, so that job has run.
+  testflight:
+    needs: [kernel-tests, emulator-on-arm, app-on-mac]
+    if: >-
+      !cancelled() &&
+      needs.kernel-tests.result == 'success' &&
+      needs.app-on-mac.result == 'success' &&
+      needs.emulator-on-arm.outputs.send == 'yes' &&
+      github.event_name == 'push' &&
+      github.ref_name == 'claude/custom-os-build-kUWVJ'
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-for-mac
+          path: build
+
+      - name: Send it
+        env:
+          ASC_KEY: ${{ secrets.ASC_KEY }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          NUMBER: ${{ needs.emulator-on-arm.outputs.number }}
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          tools/send-app.sh "$NUMBER"

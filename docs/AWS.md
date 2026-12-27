@@ -512,6 +512,29 @@ the boot disk + a small blank file as the second NVMe volume;
 verified to reach the `kappara:/#` prompt and persist a write
 to `/home`.
 
+`make smoke-ami` is the same as a test: it starts the image twice
+that way and checks that the firmware loaded the kernel, that
+`/home` on the NVMe disk got its format at the first start and
+kept a file to the second, and that `test all` passes.  GitHub
+runs it at every push with code (`.github/workflows/aws.yml`, the
+badge "AWS image" on `README.md`).  It cannot show what only EC2
+has: QEMU has no ENA card and no Graviton chip, and here the
+kernel and `/home` are on two disks, so the note at the top of
+this document stands.
+
+Today the test does not pass.  The firmware starts the kernel,
+`/home` keeps its file, and 29 of the 30 self-tests pass; `cpus`
+fails with "two threads do not run together".  Started by UEFI,
+kappara leaves the interrupt registers of every CPU but the first
+as the firmware left them (`gic_cpu_init` in `uts/virt/gic.c`,
+which was written so for EC2), and AAVMF set up only the CPU that
+it ran on.  The interrupt with which the first CPU wakes another
+one therefore never arrives: `/proc/cpuload` shows the second CPU
+idle with no time at all, and every program runs on the first.
+Started with `-kernel`, kappara sets these registers itself and
+the same test passes.  Whether EC2's firmware prepares the other
+CPUs is not known.
+
 The tool that builds the image is `tools/make-ami.sh`; it uses
 `parted` + `dosfstools` + `mtools`.  None of these run during a
 normal `make`; only when you explicitly ask for an AMI.

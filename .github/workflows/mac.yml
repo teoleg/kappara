@@ -1,0 +1,96 @@
+# kappara on a Mac, with an Intel processor as the owner's has:
+#
+#   sdk      the steps of docs/DEVELOP.md, "On a Mac", with the `make` that a Mac has (3.81): the
+#            cross compiler is fetched, the SDK is built, and a program is compiled with it
+#   kernel   the kernel is built on the Mac and started in QEMU there, where it has to pass
+#            `test all` (`make smoke-boot`).  Building the kernel needs GNU make 4, which a Mac
+#            does not have: Homebrew brings it as `gmake`, and QEMU too.
+#
+# The Mac of GitHub has macOS 15.  It sees no secrets and sends nothing.
+#
+# It runs when code changed, not for documents (tools/ci-changed.sh).  A newer push to a branch
+# stops the jobs of the run before it.
+
+name: Mac
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+jobs:
+  # Code, or only documents?  Compared with the commit of the last run of this workflow that
+  # passed.  The job after it asks for `!= 'no'`: without an answer every test runs.
+  changed:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      code: ${{ steps.what.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the commit of the last run that passed has to be there
+
+      - name: Code, or only documents?
+        id: what
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tools/ci-changed.sh >> "$GITHUB_OUTPUT"
+
+  sdk:
+    needs: changed
+    if: ${{ !cancelled() && needs.changed.outputs.code != 'no' }}   # also when `changed` failed
+    runs-on: macos-15-intel
+    concurrency:              # a newer push to the branch stops this job of the run before it
+      group: mac-sdk-${{ github.ref }}
+      cancel-in-progress: true
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The make and the processor of this Mac
+        run: |
+          sw_vers | tr '\n' ' '; echo; uname -m; make --version | head -1
+
+      - name: Fetch the cross compiler
+        run: tools/ci-run.sh make cross
+
+      - name: Build the SDK
+        run: tools/ci-run.sh make sdk
+
+      - name: Compile a program for kappara
+        run: |
+          printf '#include <stdio.h>\nint main(void) { puts("made on a Mac"); return 0; }\n' > hello.c
+          build/sdk/bin/kappara-cc hello.c -o hello
+          file hello
+          file hello | grep -q 'ELF 64-bit.*aarch64'
+
+  kernel:
+    needs: changed
+    if: ${{ !cancelled() && needs.changed.outputs.code != 'no' }}   # also when `changed` failed
+    runs-on: macos-15-intel
+    concurrency:              # a newer push to the branch stops this job of the run before it
+      group: mac-kernel-${{ github.ref }}
+      cancel-in-progress: true
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the version is the commit count
+
+      - name: GNU make 4 and QEMU, from Homebrew
+        timeout-minutes: 20
+        run: |
+          brew install make qemu
+          gmake --version | head -1; qemu-system-aarch64 --version | head -1
+
+      - name: Fetch the cross compiler
+        run: tools/ci-run.sh make cross
+
+      - name: Build
+        run: tools/ci-run.sh gmake -j$(sysctl -n hw.ncpu)
+
+      - name: kappara in QEMU on this Mac
+        run: tools/ci-run.sh gmake smoke-boot
