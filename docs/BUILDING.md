@@ -128,21 +128,21 @@ other jobs start by that:
 
 | Workflow | Job | What it does | Minutes | Starts |
 |----------|-----|--------------|---------|--------|
-| each | `changed` | Code, or only documents?  Did the app change? | under 1 | always |
+| each | `changed` | Code, or only documents?  Did the app change, and what fetches the model? | under 1 | always |
 | Linux QEMU | `build-and-test` | Builds on a PC and runs `make test` | 8 | always; for documents it runs the short test |
 | Linux QEMU | `big`, `phone` | Make the model and publish it with the bundle | hours | when the number in `models/gemma4/release` is new |
 | AWS image | `image` | Builds on a PC, makes the image and runs `make smoke-ami` | | not for documents |
 | Mac | `sdk` | `make cross`, `make sdk` and a program compiled, with the `make` of the Mac | | not for documents |
 | Mac | `kernel` | `gmake` and `gmake smoke-boot`, with GNU make 4 and QEMU from Homebrew | | not for documents |
 | iPhone app | `emulator-on-arm` | The app's emulator and the model's numbers on an ARM server | 5 | not for documents |
-| iPhone app | `app-on-mac` | The app in the simulated iPhone, with pictures; after `emulator-on-arm` | 25 | only when the app changed |
+| iPhone app | `app-on-mac` | The app in the simulated iPhone, with pictures; after `emulator-on-arm` | | only when the app changed |
 | iPhone app | `kernel-tests` | Waits for Linux QEMU of the same commit | | when there is something to send |
 | iPhone app | `testflight` | Sends the app to TestFlight; after the three before | | when the number in `ios/release` is new (`docs/APP.md`) |
 
 The minutes are those of the runs for the commits `6406863` and `fac4caf`, when all of this was
-one workflow; the jobs without a number are new.  The result for the kernel is there after
-about 8 minutes.  The iPhone app takes about half an hour when the app changed, because the Mac
-comes after the ARM server.
+one workflow; the jobs without a number are new, or were changed since.  The result for the
+kernel is there after about 8 minutes.  The Mac comes after the ARM server, so the iPhone app
+takes the minutes of both when the app changed.
 
 **What the AWS image and the Mac do not show.**  QEMU has no ENA card, the network card of EC2,
 and no Graviton chip, so "AWS image" says that the image is made and starts as EC2 would start
@@ -160,10 +160,16 @@ leaves out: the ARM server and the simulated iPhone ask the model questions too
 (`tools/test-emu-model.py`, `tools/test-app.sh`).  When a changed page changes one of those
 answers, that shows at the next push with code.
 
-**The simulated iPhone, `app-on-mac`, runs only when the app changed.**  Of its 25 minutes, 2
-build the app.  Nine pass
-until the simulated iPhone has started and the app has fetched the model, 3 GB, and the rest
-goes into a dozen starts of the app.  The app is the code under `ios/` and the three files from
+**The simulated iPhone, `app-on-mac`, runs only when the app changed.**  For version 0.20 it
+took 31 minutes: 2 to build the app, 12 until the simulated iPhone had started and the app had
+fetched the model, 3 GB, 9 for three questions to the model, which is slow there, and 8 for
+the other starts of the app.  Since then curl puts the published model into the app's folder,
+and the model is asked one question: what it computes is tested on the ARM server.  The app
+fetches the model itself, as on a phone, only when the push changed what does that
+(`changed`, fetch): `ios/app/ModelDownload.m` and its header, the project file
+`ios/kappara.xcodeproj`, or the sums of the model in `models/gemma4/sha256`.
+
+The app is the code under `ios/` and the three files from
 outside that it is compiled with: `cmd/bigmodel.h`, `cmd/maths.h` and
 `include/kappara/io/model_req.h`.  The job also runs when one of its own files changed:
 `tools/test-app.sh`, `tools/send-app.sh`, `tools/model-parts.sh`, `tools/echo-server.py`,

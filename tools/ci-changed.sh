@@ -8,8 +8,11 @@
 #     code=no    only documents changed: the short test in build.yml, nothing in the others
 #                (docs/BUILDING.md, "What a push starts")
 #     app=yes    the app changed, or what the job for it runs: the app is built on a Mac and
-#                tested in the simulated iPhone, 25 minutes
+#                tested in the simulated iPhone
 #     app=no     nothing of the app changed: that job, app-on-mac, does not run
+#     fetch=yes  the app's code that fetches the model changed, or the model: in the simulated
+#                iPhone the app fetches the model itself, as on a phone, some 8 minutes more
+#     fetch=no   it did not: curl puts the published model into the app's folder
 #
 # A document is a file under docs/ or .claude/, a manual page (man/*.txt), and every file whose
 # name ends in .md.  Manual pages and documents are in the kernel file, as the manual and as what
@@ -31,9 +34,13 @@
 # emulator runs that kernel on the ARM server in every run, and before a version goes to
 # TestFlight the job runs, because the number is under ios/.
 #
-# Whenever something is not clear the answers are code=yes and app=yes: a run that was started
-# by hand, a pull request, a branch without a run that passed, a commit that is not here any
-# more, GitHub without an answer.
+# What fetches the model is ios/app/ModelDownload.m with its header, and the project file,
+# which says what the app may do while it is not in front.  The sums of the model are in
+# models/gemma4/sha256.
+#
+# Whenever something is not clear the answers are code=yes, app=yes and fetch=yes: a run that
+# was started by hand, a pull request, a branch without a run that passed, a commit that is not
+# here any more, GitHub without an answer.
 #
 # The answers go to standard output, and the reason to standard error and to the page of the
 # run.  Away from GitHub, `tools/ci-changed.sh OLD [NEW]` compares two commits.
@@ -42,6 +49,7 @@ DOCUMENT='^docs/|^\.claude/|^man/[^/]*\.txt$|\.md$'
 APP='^ios/|^cmd/bigmodel\.h$|^cmd/maths\.h$|^include/kappara/io/model_req\.h$'
 APP="$APP"'|^tools/(test-app|send-app|model-parts)\.sh$|^tools/echo-server\.py$'
 APP="$APP"'|^models/gemma4/sha256$|^\.github/workflows/iphone\.yml$'
+FETCH='^ios/app/ModelDownload\.[mh]$|^ios/kappara\.xcodeproj/|^models/gemma4/sha256$'
 
 # The file of the workflow that asks: .github/workflows/NAME.yml.  GitHub gives
 # OWNER/REPO/.github/workflows/NAME.yml@REF; away from GitHub, or with a third argument, it is
@@ -50,11 +58,12 @@ workflow=${3:-${GITHUB_WORKFLOW_REF%@*}}
 workflow=${workflow##*/}
 workflow=${workflow:-build.yml}
 
-# answer CODE APP REASON
+# answer CODE APP REASON [FETCH]: without FETCH it is what APP is
 answer() {
 	echo "code=$1"
 	echo "app=$2"
-	echo "ci-changed: code=$1 app=$2: $3" >&2
+	echo "fetch=${4:-$2}"
+	echo "ci-changed: code=$1 app=$2 fetch=${4:-$2}: $3" >&2
 	if [ -n "$GITHUB_STEP_SUMMARY" ]; then
 		if [ "$1" = no ]; then echo "No code changed that this workflow tests.  ($3)"
 		elif [ "$2" = no ]; then echo "Code changed, and nothing of the app.  ($3)"
@@ -96,7 +105,9 @@ if [ "$other" -gt 0 ]; then
 	[ "$other" -gt 1 ] && first="$first and $((other - 1)) more"
 	app=$(grep -v -E "$DOCUMENT" "$list" | grep -E "$APP" | head -n 1)
 	[ -n "$app" ] || answer yes no "changed since $old: $first; nothing of the app"
-	answer yes yes "changed since $old: $first; of the app: $app"
+	fetch=$(grep -E "$FETCH" "$list" | head -n 1)
+	[ -n "$fetch" ] || answer yes yes "changed since $old: $first; of the app: $app" no
+	answer yes yes "changed since $old: $first; of the app: $app; of the download: $fetch" yes
 fi
 case $files in
 0) answer no no "nothing that $workflow tests differs from $old" ;;

@@ -7,17 +7,35 @@
 #     model-parts.sh check WHOLE        is it the file of models/gemma4/sha256?
 #     model-parts.sh split WHOLE DIR    write DIR/gemma4.model and DIR/gemma4.model.2
 #     model-parts.sh fetch WHOLE        download the published parts, check them, join them
+#     model-parts.sh parts DIR          download the published parts into DIR and check them
 set -e
 here=$(dirname "$0")/../models/gemma4
 at=https://github.com/teoleg/kappara/releases/download/phone
 what=$1 whole=$2
+# A Mac has no sha256sum.  Its shasum reads and writes the same lines.
+if [ "$(uname)" = Darwin ]; then sha256="shasum -a 256"; else sha256=sha256sum; fi
 # Where the table starts: struct big_file, records.
 table() { od -An -tu8 -j112 -N8 "$whole" | tr -d ' '; }
 first() { head -c "$(table)" "$whole"; }
 second() { tail -c +"$(($(table) + 1))" "$whole"; }
 sums() {
-	echo "$(first | sha256sum | cut -d' ' -f1)  gemma4.model"
-	echo "$(second | sha256sum | cut -d' ' -f1)  gemma4.model.2"
+	echo "$(first | $sha256 | cut -d' ' -f1)  gemma4.model"
+	echo "$(second | $sha256 | cut -d' ' -f1)  gemma4.model.2"
+}
+# parts DIR: the two published parts in DIR, and they are the model of models/gemma4/sha256.
+parts() {
+	mkdir -p "$1"
+	for name in gemma4.model gemma4.model.2; do
+		curl -fL --retry 5 --no-progress-meter -o "$1/$name" "$at/$name"
+	done
+	(cd "$1" && $sha256 -c) < "$here/sha256" && return
+	echo "model-parts: the published parts are not the model of models/gemma4/sha256."
+	echo "model-parts: published is release $(curl -fsSL "$at/release.txt" || echo '?')," \
+	     "and this source wants release $(cat "$here/release")."
+	echo "model-parts: when the two differ, CI is still making or publishing the new model" \
+	     "(the jobs big and phone).  Fetch again after that."
+	rm -f "$1/gemma4.model" "$1/gemma4.model.2"
+	exit 1
 }
 case $what in
 sums)
@@ -31,20 +49,11 @@ split)
 	second > "$3/gemma4.model.2" ;;
 fetch)
 	dir=$(dirname "$whole")/parts
-	mkdir -p "$dir"
-	for name in gemma4.model gemma4.model.2; do
-		curl -fL --retry 5 --no-progress-meter -o "$dir/$name" "$at/$name"
-	done
-	(cd "$dir" && sha256sum -c) < "$here/sha256" || {
-		echo "model-parts: the published parts are not the model of models/gemma4/sha256."
-		echo "model-parts: published is release $(curl -fsSL "$at/release.txt" || echo '?')," \
-		     "and this source wants release $(cat "$here/release")."
-		echo "model-parts: when the two differ, CI is still making or publishing the new model" \
-		     "(the jobs big and phone).  Fetch again after that."
-		rm -r "$dir"
-		exit 1; }
+	parts "$dir"
 	cat "$dir/gemma4.model" "$dir/gemma4.model.2" > "$whole"
 	rm -r "$dir" ;;
+parts)
+	parts "$2" ;;
 *)
 	sed -n '2,10p' "$0"; exit 1 ;;
 esac

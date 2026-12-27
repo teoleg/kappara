@@ -5,9 +5,15 @@
 #
 # Builds the app around build/kernel.img, starts it, types commands, and leaves pictures and
 # what kappara wrote in the folder OUT.  Starts it more than once: files in /home have to be there
-# again.  Without MODEL the app has to fetch it, as on a phone.
+# again.
+#
+# MODEL says where the app's model comes from:
+#     app        the app fetches it itself, as on a phone.  That is the test of
+#                ios/app/ModelDownload.m, and takes some 8 minutes more.  It is so without MODEL.
+#     release    curl fetches the two published parts into the app's folder.
+#     a file     the whole model, build/gemma4.model, which is cut into the two parts.
 set -eu
-out=$1 model=${2:-}
+out=$1 model=${2:-app}
 id=org.kappara.app
 mkdir -p "$out"
 for sum in $(cut -d' ' -f1 models/gemma4/sha256); do
@@ -51,10 +57,12 @@ trap 'xcrun simctl shutdown "$phone" || true' EXIT
 xcrun simctl spawn "$phone" defaults write com.apple.keyboard.preferences \
     DidShowContinuousPathIntroduction -bool true
 xcrun simctl install "$phone" "$app"
-if [ -n "$model" ]; then
+if [ "$model" != app ]; then
 	files=$(xcrun simctl get_app_container "$phone" $id data)/Documents
 	mkdir -p "$files"
-	tools/model-parts.sh split "$model" "$files"
+	if [ "$model" = release ]; then tools/model-parts.sh parts "$files"
+	else tools/model-parts.sh split "$model" "$files"; fi
+	echo "the model: $(du -sh "$files" | cut -f1) in the app's folder, from $model"
 fi
 
 # picture NAME: what the phone shows now.  Small, in the log too: whoever can read that sees the
@@ -84,11 +92,13 @@ start() {
 }
 
 save="cp /etc/motd /home/kept"
-if [ -z "$model" ]; then
+if [ "$model" = app ]; then
 	start fetch 1500 '^model: The model is here' "$save" -fetch YES
 	save=uptime
 fi
-start prompt 600 'wrote [0-9]* in' "$save;uptime;tellme -v how do i delete a folder"
+# The terminal, and a file in /home that the last start has to find again.  The first start of
+# an app in a new simulated iPhone can take a minute or more.
+start prompt 300 '^up [0-9]' "$save;uptime"
 # The size of the letters.  kappara knows how many fit in a row, a key changes that, and the app
 # keeps it until the next start.
 columns() { grep -a '^rows [0-9]*; columns [0-9]*' "$out/$1.txt" | sed 's/.*columns //' | tr -d '\r' | tr '\n' ' '; }
@@ -99,23 +109,17 @@ read -r kept back <<< "$(columns smaller)"
 echo "letters in a row: $usual, bigger $big, after a new start $kept, smaller again $back"
 [ "$usual" -ge 44 ] && [ "$usual" -le 48 ] && [ "$big" -lt "$usual" ] && [ "$kept" = "$big" ] && [ "$back" = "$usual" ] ||
     { echo "test-app: the size of the letters"; tail -20 "$out/bigger.txt" "$out/smaller.txt"; exit 1; }
-# The dashboard, after kappara was switched off and on inside the app, and while something runs.
-start dashboard 120 '^dashboard: 4 cores' "@restart;tellme how do i delete a folder;spawn;@dashboard"
+# The dashboard, after kappara was switched off and on inside the app.
+start dashboard 120 '^dashboard: 4 cores' "@restart;spawn;@dashboard"
 [ "$(grep -ac 'pages free' "$out/dashboard.txt")" = 2 ] ||
     { echo "test-app: no restart"; tail -30 "$out/dashboard.txt"; exit 1; }
-# tellme tells kappara what became of a question (/proc/tellme), and the dashboard, still open,
-# shows it: one question since the restart, which the model answered with kappara's texts.
-for _ in $(seq 600); do
-	grep -aq '^answers: 1 questions' "$out/dashboard.txt" && break
-	sleep 1
-done
-picture answers
-grep -a '^answers: ' "$out/dashboard.txt" | tail -1
-grep -aq '^answers: 1 questions, 1 with texts, 0 learned, 0 without a model' "$out/dashboard.txt" ||
-    { echo "test-app: the dashboard did not count the question"; tail -30 "$out/dashboard.txt"; exit 1; }
-# The key tellme types the word, so only the question follows.  Nothing in kappara is about the
-# sky, so the model gets no notes and answers from what it learned (ADR-0027).
+# The one question for the model: here it is slow, and what it computes is tested on the ARM
+# server (tools/test-emu-model.py).  The key tellme types the word, so only the question
+# follows.  Nothing in kappara is about the sky, so the model gets no notes and answers from
+# what it learned (ADR-0027).  tellme tells kappara what became of the question (/proc/tellme),
+# and the dashboard shows it.
 start key 600 '^answers: 1 questions, 0 with texts, 1 learned' "uptime;@tellme;why is the sky blue;@dashboard"
+grep -a '^answers: ' "$out/key.txt" | tail -1
 grep -aq 'from what the model learned' "$out/key.txt" || { echo "test-app: the key tellme"; tail -30 "$out/key.txt"; exit 1; }
 # Opening the dashboard again and again: its layout depends on the numbers, and once it never ended.
 looks=$(printf '@look;%.0s' $(seq 12))
@@ -147,5 +151,4 @@ start slab 60 '^dashboard: 4 cores' "uptime;@dashboard 9"
 start vi 30 'motd *1:1' "cat /home/kept;cat /home/guest;vi /etc/motd"
 grep -aq '^from this Mac' "$out/vi.txt" || { echo "test-app: no /home/guest"; exit 1; }
 grep -aq '^no soup for you' "$out/vi.txt" || { echo "test-app: /home was lost"; tail -30 "$out/vi.txt"; exit 1; }
-grep -a 'tokens' "$out/prompt.txt" || true
 echo "test-app: PASS"

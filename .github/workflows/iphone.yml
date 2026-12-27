@@ -7,8 +7,10 @@
 # docs/BUILDING.md "What a push starts at GitHub"):
 #   - only documents: nothing here.
 #   - code, and nothing of the app: the emulator on ARM.  About 5 minutes.
-#   - the app (ios/, or what the Mac job runs): the app on a Mac too, 25 minutes more.  A new
-#     number in ios/release is such a change, so the Mac always runs before TestFlight.
+#   - the app (ios/, or what the Mac job runs): the app on a Mac too.  A new number in
+#     ios/release is such a change, so the Mac always runs before TestFlight.
+#   - the app's code that fetches the model: on the Mac the app then fetches the model itself,
+#     as on a phone.  Otherwise curl puts the published model into the app's folder.
 #
 # A newer push to a branch stops the two test jobs of the run before it.  The job that sends
 # (testflight) is never stopped in the middle.
@@ -24,8 +26,9 @@ on:
   workflow_dispatch:
 
 jobs:
-  # Code, or only documents?  And did the app change?  Compared with the commit of the last run
-  # of this workflow that passed.  The jobs after it ask for `!= 'no'`: without an answer every test runs.
+  # Code, or only documents?  Did the app change, and what fetches the model?  Compared with the
+  # commit of the last run of this workflow that passed.  The jobs after it ask for `!= 'no'`:
+  # without an answer every test runs.
   changed:
     runs-on: ubuntu-latest
     permissions:
@@ -34,6 +37,7 @@ jobs:
     outputs:
       code: ${{ steps.what.outputs.code }}
       app: ${{ steps.what.outputs.app }}
+      fetch: ${{ steps.what.outputs.fetch }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -120,10 +124,13 @@ jobs:
 
   # The app in the simulated iPhone, with pictures.  GitHub has few Macs with an Apple chip:
   # jobs for them were dropped after 15 minutes in the queue.  An Intel Mac builds the same app.
-  # It takes 25 minutes: 2 to build the app, 9 until the simulated iPhone has started and the app
-  # has fetched the model, the rest for a dozen starts of the app.  So it runs only when the
-  # push changed the app or what this job runs (`changed`, app), and never when
-  # `emulator-on-arm` did not pass.
+  # For version 0.20 it took 31 minutes: 2 to build the app, 12 until the simulated iPhone had
+  # started and the app had fetched the model, 9 for three questions to the model, which is slow
+  # there, and 8 for the other starts of the app.  Now curl fetches the model, and the app does
+  # so itself only when the code for that changed (`changed`, fetch); and the model is asked
+  # once, since what it computes is tested on the ARM server.  The job runs only when the push
+  # changed the app or what this job runs (`changed`, app), and never when `emulator-on-arm`
+  # did not pass.
   app-on-mac:
     needs: [changed, emulator-on-arm]
     if: >-
@@ -134,7 +141,7 @@ jobs:
     concurrency:              # a newer push to the branch stops this job of the run before it
       group: mac-${{ github.ref }}
       cancel-in-progress: true
-    timeout-minutes: 60   # it fetches the model, 3 GB
+    timeout-minutes: 60   # with the app fetching the model, 3 GB, it took 31
     steps:
       - uses: actions/checkout@v4
 
@@ -144,10 +151,14 @@ jobs:
           path: build
 
       - name: The app
+        env:
+          FETCH: ${{ needs.changed.outputs.fetch }}
         run: |
           ls -d /Applications/Xcode*.app
           sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
-          tools/test-app.sh build/pictures
+          # Without an answer the app fetches the model itself: every test runs.
+          if [ "$FETCH" = no ]; then model=release; else model=app; fi
+          tools/test-app.sh build/pictures "$model"
 
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}

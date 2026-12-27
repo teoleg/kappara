@@ -326,13 +326,22 @@ number in `models/gemma4/release` changes (jobs `big` and `phone`;
 [`models/gemma4`](../models/gemma4/README.md)).  The app has their SHA-256 in it, the same as in
 `models/gemma4/sha256`.
 
-`tools/test-app.sh OUT` builds the app on a Mac, starts it in the simulated iPhone, lets it fetch the
-model, types commands, and leaves pictures in `OUT`.  It asks kappara with `stty` how many letters fit
+`tools/test-app.sh OUT [MODEL]` builds the app on a Mac, starts it in the simulated iPhone, types
+commands, and leaves pictures in `OUT`.  It asks kappara with `stty` how many letters fit
 in a row: 46, fewer after `A+`, the same after a new start of the app, and 46 again after `A-`.
-It presses the key `tellme`, types a question, and waits until the dashboard has counted it.
-It also builds the app for a real iPhone, unsigned.  GitHub
-runs it on an Intel Mac for each push that changed the app (job `app-on-mac`;
+It presses the key `tellme`, types a question, and waits until the dashboard has counted it.  That is
+the only question for the model there: in the simulated iPhone the model is slow, and what it
+computes is tested on the ARM server (`tools/test-emu-model.py`).
+It also builds the app for a real iPhone, unsigned.
+
+`MODEL` says where the model comes from.  With `release`, curl fetches the two published files into
+the app's folder.  With `app`, or without `MODEL`, the app fetches them itself, as on a phone: that
+is the test of `ModelDownload.m`, and takes some 8 minutes more.  `MODEL` can also be the whole
+file, `build/gemma4.model`.
+
+GitHub runs the script on an Intel Mac for each push that changed the app (job `app-on-mac`;
 [`BUILDING.md`](BUILDING.md), "What a push starts at GitHub") and keeps the pictures for 14 days.
+It runs it with `release`, and with `app` when the push changed what fetches the model.
 
 `.github/workflows/apple-chip.yml` does the same with Xcode 27 on a Mac with an Apple chip, and runs
 `tools/loop-speed.c` and the model there.  It sends nothing to Apple.  It runs when that file or `loop-speed.c`
