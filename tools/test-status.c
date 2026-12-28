@@ -301,6 +301,9 @@ int main(int argc, char **argv)
 		for (int i = 0; i < 30 && !(ask_all(&later) && later.peers == 2
 		                            && !strcmp(later.peer[0].state, "ESTABLISHED")); i++)
 			usleep(100000);
+		/* Once more: the counts of lo0 are read before the list of connections, so a
+		 * connection that comes up between the two stands beside counts from before it. */
+		CHECK(ask_all(&later));
 		CHECK(later.peers == 2 && !strcmp(later.peer[0].state, "ESTABLISHED"));
 		CHECK(later.peer[0].port == 23 || later.peer[1].port == 23);
 		const struct status_net *own = net(&later, "lo0");
