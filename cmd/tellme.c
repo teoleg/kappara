@@ -20,10 +20,11 @@
  * what a question is about.
  *
  * What the model knows of kappara it reads at that moment: the pages of the manual (man/),
- * with live numbers filled in, README.md and the documents (docs/).  They were cut into
- * pieces by length when kappara was built, and the model made an index of them: for each
- * piece the tokens that it finds most likely to begin the one word to search the piece by
- * (cmd/manual.h, tools/index-manual.c).  For a question the model gives such tokens too.
+ * with live numbers filled in, README.md, the documents (docs/) and the source code.  They
+ * were cut into pieces by length when kappara was built, and the model made an index of
+ * them: for each piece the tokens that it finds most likely to begin the one word to search
+ * the piece by (cmd/manual.h, tools/index-manual.c).  For a question the model gives such
+ * tokens too.
  * tellme takes the six pieces that share the most with them, which is arithmetic
  * (find_nearest()).  Then the model says which of the six help, and answers from them, or
  * from what it learned when none does: answer(), and cmd/wording.h for what it is asked.

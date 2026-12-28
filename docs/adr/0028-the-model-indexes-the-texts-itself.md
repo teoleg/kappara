@@ -235,7 +235,8 @@ Done means, measured with the repository's build and written into `docs/BENCHMAR
   and no limit of closeness.
 - The index is the same file from a PC and from GitHub, and `make test` passes.
 
-*Step 1, the manual and the documents, was built on 2026-12-28.  Step 2, the source, is not built.
+*Step 1, the manual and the documents, was built on 2026-12-28.  Step 2, the source, was built
+the same day, as part of [ADR-0029](0029-gemma-learns-kappara-from-its-documents-and-code.md).
 Measured with the build of that day (`docs/BENCHMARK.md`): a page with the answer is among the six
 for 15 of the owner's 16 and 45 of the 50, and of 61 questions with such a page the model named a
 piece for 59.  **Not met:** of the 5 questions that kappara's texts say nothing about, the model

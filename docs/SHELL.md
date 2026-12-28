@@ -124,7 +124,7 @@ shows one.  A page about a subject says under its title that there is no command
 `status` prints the state of the system now: how long it has run, the network, the memory, the
 busy cores, the disks, the programs in the background and the connections.  It is the page
 `man status`.  `tellme [-v | -n | -m] [question]` lets the language model answer a question, from
-the pieces of the manual and the documents that it finds for it
+the pieces of the manual, the documents and the source code that it finds for it
 (`tellme how much memory is free`).  Without a question it keeps asking, until an empty line.
 `teach question = answer` adds a text of your own, `teach -l` lists them.  All four are
 `cmd/tellme.c`, in `/bin`.  How an answer comes to be, and what the options show, is in

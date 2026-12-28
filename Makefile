@@ -1261,16 +1261,19 @@ $(CMD_BUILD)/modeld.o: cmd/completions.h cmd/bigmodel.h cmd/devmodel.h cmd/maths
 $(CMD_BUILD)/ftpd.o: cmd/tpi.h
 
 # What man and tellme read (cmd/manual.h): kappara's texts, packed, and the index of them
-# that the language model makes (ADR-0028).  A program that runs here cuts the texts into
-# pieces and lets the model read each piece that has no entry in the index yet, when the
-# model is here ($(MODEL): make fetch-model).  That is about a second for a piece: twenty
-# minutes for all of them the first time, and seconds after that.  Without the model the
-# build goes on, and tellme does not find the pieces that have no entry.
+# that the language model makes (ADR-0028).  The texts are the manual, the documents and all
+# of the source code (ADR-0029).  A program that runs here cuts them into pieces and lets the
+# model read each piece that has no entry in the index yet, when the model is here ($(MODEL):
+# make fetch-model).  That is more than a second for a piece: an hour and a half for all of
+# them the first time, and after that only what changed.  Without the model the build goes on,
+# and tellme does not find the pieces that have no entry.
 #
 # The index is not in the repository.  GitHub keeps one at the release `phone`, beside the
 # model: `make fetch-index` takes it, and the next `make` uses every entry of it that fits.
 MAN_PAGES := $(sort $(wildcard man/*.txt))
-TEXTS     := $(MAN_PAGES) README.md $(sort $(wildcard docs/*.md)) $(sort $(wildcard docs/adr/*.md))
+SOURCE    := $(sort $(shell find uts lib cmd user include ios -type f -name '*.[chSm]'))
+TEXTS     := $(MAN_PAGES) README.md $(sort $(wildcard docs/*.md)) $(sort $(wildcard docs/adr/*.md)) \
+             $(SOURCE)
 INDEX     := build/kappara.index
 INDEX_AT  := https://github.com/teoleg/kappara/releases/download/phone/kappara.index
 

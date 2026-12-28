@@ -17,8 +17,8 @@
 
 - `make` (GNU make 4.x; `make cross` and `make sdk` alone also work with 3.81, the `make`
   of a Mac) and a C compiler for the build machine itself (`cc`; another
-  one with `make HOSTCC=...`).  It builds `tools/index-manual.c`, which packs the manual pages and the
-  documents and makes the index of them ("The index of the texts" below).
+  one with `make HOSTCC=...`).  It builds `tools/index-manual.c`, which packs the manual pages, the
+  documents and the source code and makes the index of them ("The index of the texts" below).
   The build fails when a command has no manual page, or when `tools/check-pages.py` finds that a page names
   a file or function that does not exist, or that [`ADR.md`](ADR.md) and the ADRs disagree.
 
@@ -43,8 +43,12 @@ kernel file.  It is not in the repository.
 | What is there | What `make` does |
 |---|---|
 | Nothing more | It builds.  The pieces have no entries, and `build/kappara.index.missing` says how many.  `tellme` cannot answer without a model anyway, and `make test` needs neither |
-| GitHub's index, from `make fetch-index` | It takes every entry of `build/kappara.index.fetched` that fits today's texts.  About 1 MB |
-| The model, from `make fetch-model` | The model reads each piece that still has no entry: about 1.3 seconds a piece on 4 CPUs.  That is 25 minutes for all 1100 pieces, and seconds after a change of a page |
+| GitHub's index, from `make fetch-index` | It takes every entry of `build/kappara.index.fetched` that fits today's texts.  About 4 MB |
+| The model, from `make fetch-model` | The model reads each piece that still has no entry: about 1.3 seconds a piece on 4 CPUs.  That is an hour and a half for all 4300 pieces, and seconds or a few minutes after a change of a file |
+
+The source code is among the texts, so with the model file in `build/` every `make` after a
+change of the code lets the model read again what comes after the change in that file.
+`make MODEL=none` builds without waiting for that, and `tellme` does not find those pieces.
 
 An entry fits while the piece's text, the model file (`models/gemma4/sha256`) and the words that
 the model is asked with (`cmd/rules.h`) are the same.  The file has the entries of today's

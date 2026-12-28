@@ -140,15 +140,15 @@ The model does all of it.  No code reads the words of a question or of an answer
 
 | Step | What happens |
 |---|---|
-| 1. Find the texts | The model reads the question and gives the 128 tokens that it finds most likely for it.  Every piece of the manual and the documents has such a list, made by the same model when kappara was built.  The six nearest pieces are taken |
+| 1. Find the texts | The model reads the question and gives the 128 tokens that it finds most likely for it.  Every piece of the manual, the documents and the source code has such a list, made by the same model when kappara was built.  The six nearest pieces are taken |
 | 2. Choose | The model reads the six pieces with the question and says which of them help |
 | 3. Answer | It answers from them in its own words.  If none helps, it answers from what it learned, and a grey line under the answer says so |
 
-- **About kappara it answers from kappara's texts, not from memory.**  The manual and the
-  documents are cut into about 1100 pieces, and the live numbers are filled in
-  ([ADR-0028](docs/adr/0028-the-model-indexes-the-texts-itself.md)).  The pages that it used
+- **About kappara it answers from kappara's texts, not from memory.**  The manual, the
+  documents and the source code of kappara are cut into about 4300 pieces, and the live numbers
+  are filled in ([ADR-0029](docs/adr/0029-gemma-learns-kappara-from-its-documents-and-code.md)).  The pages that it used
   stand under the answer.
-- **One model, and no database.**  The index is one file of about 1 MB, packed into the kernel.
+- **One model, and no database.**  The index is one file of about 4 MB, packed into the kernel.
   It can be made anew from the texts and the model at any time.
 - **Nobody lists questions or words.**  A typing mistake needs no rule: the model reads
   "schules" as schedule.

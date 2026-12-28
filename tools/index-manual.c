@@ -4,7 +4,8 @@
  *   index-manual MANUAL INDEX SUMS MODEL COMMANDS FILE...
  *
  * Runs where kappara is built.  FILE... are the texts by the names that tellme shows:
- * man/A.txt ..., README.md, docs/B.md ...  It writes two files (cmd/manual.h):
+ * man/A.txt ..., README.md, docs/B.md ..., and the source code, uts/os/proc/sched.c ...
+ * (ADR-0029).  It writes two files (cmd/manual.h):
  *
  *   MANUAL   the texts, and where each piece of them is.  Pages whose first name is a
  *            command come first in the list that man prints; COMMANDS has the commands,
@@ -12,7 +13,7 @@
  *   INDEX    for each piece the tokens that the language model finds most likely to begin
  *            the one word to search the piece by, with their scores (ADR-0028).
  *
- * The model reads a piece in about a second, and there are more than a thousand.  So an
+ * The model reads a piece in about a second, and there are more than four thousand.  So an
  * entry of the INDEX that is there already is taken over when it still fits: its key is a
  * checksum of the piece, of the words in cmd/rules.h and of SUMS, the checksums of the
  * model file (models/gemma4/sha256).  Only pieces without an entry are read, and only when

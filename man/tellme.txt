@@ -13,9 +13,9 @@ last line in grey says where it is from, so that you can read more there: man vi
 I am an AI, but a small one, and I run on this machine. I am one language model, Gemma 4
 E2B. I am not a person or a chatbot, and I do not remember the question before.
 
-How I find an answer: the manual and the documents of kappara are cut into pieces of
-about 800 letters. When kappara was built, the model read each piece and kept the words
-that it finds most likely for it. That is the index. The model reads your question the
+How I find an answer: the manual, the documents and the source code of kappara are cut
+into pieces of about 800 letters. When kappara was built, the model read each piece and
+kept the words that it finds most likely for it. That is the index. The model reads your question the
 same way, and the six pieces whose words are nearest to it are taken. Then the model
 reads these six with your question and says which of them help. From those it writes
 the answer, in its own words, and the grey line names their pages.

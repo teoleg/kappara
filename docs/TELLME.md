@@ -35,7 +35,7 @@ reads the words of a question or of an answer (ADR-0028).  There is one model,
 ```
  when kappara is built                       when somebody asks
 
- man/*.txt  README.md  docs/*.md             "how do i delete a folder"
+ manual, documents, source code              "how do i delete a folder"
       |  cut by length, about 800 letters          |
       v                                             v
    a piece  --> the model: "the one most     the model, the same way:
@@ -80,16 +80,17 @@ What was measured, how often the pieces hold the answer and how long it takes, i
 
 ## The texts and the index
 
-The texts are the pages in [`man/`](../man), `README.md`, the documents in [`docs/`](.) and the
-decisions in [`docs/adr/`](adr): about 1100 pieces.  The source is not among them yet; it is the
-second step of ADR-0028.
+The texts are the pages in [`man/`](../man), `README.md`, the documents in [`docs/`](.), the
+decisions in [`docs/adr/`](adr), and all of the source code: the kernel, the libraries, the
+commands, the headers and the iPhone app (`SOURCE` in the [`Makefile`](../Makefile)).  That is
+about 4300 pieces, 3200 of them code (ADR-0029).
 
 A piece is whole lines of one file until it has 800 characters.  The next piece begins with the
 last two lines of the one before, so that a sentence at the cut is whole in one of them.  Nothing
 looks at what a line says: a heading, a table and a paragraph are lines like any other.
 
 `tools/index-manual.c` cuts the texts when kappara is built and lets the model read each piece
-that has no entry yet.  That takes about a second for a piece, so the entries are kept:
+that has no entry yet.  That takes more than a second for a piece, so the entries are kept:
 
 - An entry is a checksum and the 128 tokens with their scores, about 1 KB.  The checksum is of
   the piece's text, of the model file and of the words that the model is asked with.  Change one
@@ -99,8 +100,8 @@ that has no entry yet.  That takes about a second for a piece, so the entries ar
   model, and `make fetch-index` takes it from there ([`BUILDING.md`](BUILDING.md)).
 - A build without the model file still builds.  A piece that has no entry yet is not found until
   a build with the model has made it.
-- The file is the same wherever it is made from the same texts, because the model computes the
-  same numbers on every machine.
+- Two machines do not make quite the same file
+  ([`BENCHMARK.md`](BENCHMARK.md#the-same-numbers-on-every-machine)).
 
 A line that changes near the top of a file moves every cut below it, so all later pieces of that
 file are new.
