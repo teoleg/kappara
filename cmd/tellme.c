@@ -511,14 +511,17 @@ static int n_nearest;
  * others 0. */
 static float *asked;
 
-/* The weights of a list of likely tokens: each score less the last score of the list, and
- * all of them divided by their length.  So a list compared with itself gives 1. */
+/* The weights of a list of likely tokens: the root of each score less the last score of the
+ * list, and all of them divided by their length.  So a list compared with itself gives 1.
+ * The root brings the scores nearer to each other: many tokens in common count for more than
+ * one with a high score.  Without it a piece of code that had one word of the question came
+ * before the page that is about the same thing. */
 static void weigh(const float *score, float *weight)
 {
 	float sum = 0;
 	for (int i = 0; i < MODEL_LIKELY; i++) {
 		float w = score[i] - score[MODEL_LIKELY - 1];
-		weight[i] = w > 0 ? w : 0;
+		weight[i] = w > 0 ? __builtin_sqrtf(w) : 0;
 		sum += weight[i] * weight[i];
 	}
 	float length = __builtin_sqrtf(sum) + 1e-9f;

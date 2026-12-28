@@ -3,10 +3,10 @@
 ```
 tellme how do i delete a folder
 
-You can delete a directory using the command `rmdir`. This command removes a directory,
-but it must be empty before it can be successfully removed. For example, you would use
-`rmdir work` to delete the folder named `work`.
-(read for this: man rm; user/kc.c; docs/TELLME.md; and 2 more)
+You can delete a directory using the command `rmdir` in kappara. This command will only
+succeed if the directory you are trying to delete is empty. If the folder contains files,
+you might need a different approach to remove it.
+(read for this: man rm; docs/TELLME.md; user/kc.c; and 2 more)
 ```
 
 ```
@@ -56,7 +56,8 @@ There is one model,
    its 262,144 tokens is as the next one: the 128 best, with their scores.  "schules" gives
    schedule and scheduler, "delete a folder" gives delete, folder, remove and directory.  Every
    piece of kappara's texts has such a list too, made the same way when kappara was built.  Two
-   lists are near when they share tokens with high scores: a sum of products.  The six nearest
+   lists are near when they share tokens with high scores: a sum of products, of the roots of the
+   scores.  The root makes many shared tokens count for more than a single one.  The six nearest
    pieces are taken, always.  There is no limit that says whether a piece is near enough.
 2. **The answer.**  The model reads what it is told, the six pieces as its notes about kappara,
    each with the name of its file, and then the question as it was typed, and answers in two to
@@ -193,14 +194,14 @@ where 1 is the same list.  `tellme -v` answers and then shows each step:
 
 ```
 [the model's words for the question: delete folder de _delete remove folders directory deletion]
-[1: 0.58 man/rm.txt, line 1]
-[2: 0.43 user/kc.c, line 1156]
-[3: 0.38 docs/TELLME.md, line 1]
-[4: 0.36 user/kc.c, line 1128]
-[5: 0.32 cmd/rm.c, line 1]
-[6: 0.31 docs/SHELL.md, line 328]
-[steps: the words 484 ms, the answer 10181 ms]
-[read 1759 tokens in 8303 ms, wrote 49 in 2283 ms]
+[1: 0.51 man/rm.txt, line 1]
+[2: 0.37 docs/TELLME.md, line 1]
+[3: 0.37 user/kc.c, line 1156]
+[4: 0.36 man/mkdir.txt, line 1]
+[5: 0.34 docs/adr/0018-device-files-can-be-made-and-removed.md, line 60]
+[6: 0.33 docs/adr/0018-device-files-can-be-made-and-removed.md, line 89]
+[steps: the words 613 ms, the answer 10437 ms]
+[read 1536 tokens in 8122 ms, wrote 48 in 2758 ms]
 [the model answered, with kappara's texts]
 ```
 

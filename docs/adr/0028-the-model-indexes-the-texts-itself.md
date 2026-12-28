@@ -3,7 +3,6 @@ id: ADR-0028
 title: "The model indexes kappara's texts, finds them by that index, and says whether they help"
 status: accepted
 date: 2026-12-28
-built: no
 paths:
   - "cmd/tellme.c"
   - "cmd/wording.h"
@@ -172,6 +171,11 @@ way to weigh the scores and the words for the model were chosen on these same qu
    tokens that it shares with the question, of the products of the weights.  A weight is a score
    less the 128th score of its list, and a piece's weights are divided by their length.  There is
    no limit that decides whether a piece is near enough: the six nearest are taken, always.
+   *Changed by the owner on 2026-12-28, as point 16 asks: a weight is the root of that.  With the
+   source in the index, a piece of code that had one word of the question pushed better pages out.
+   A page with the answer was among the six for 62 of 67 questions before the source, for 48 with
+   it, and for 56 with the root.  This counts pages that were found and says nothing about the
+   answers.*
 7. **The model says which of the six help.**  It reads the six pieces, numbered and each with the
    name of its file, and the question, and then:
 

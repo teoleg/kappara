@@ -16,10 +16,10 @@ system answers from its own manual, documents and source code, and from its live
 
 ```
 kappara:/# tellme how do i delete a folder
-You can delete a directory using the command `rmdir`. This command removes a directory,
-but it must be empty before it can be successfully removed. For example, you would use
-`rmdir work` to delete the folder named `work`.
-(read for this: man rm; user/kc.c; docs/TELLME.md; and 2 more)
+You can delete a directory using the command `rmdir` in kappara. This command will only
+succeed if the directory you are trying to delete is empty. If the folder contains files,
+you might need a different approach to remove it.
+(read for this: man rm; docs/TELLME.md; user/kc.c; and 2 more)
 ```
 
 Nothing outside the machine wrote that answer: no cloud, no API key, no GPU, no AI library.
@@ -161,7 +161,7 @@ The model does all of it.  No code reads the words of a question or of an answer
   command `teach what do zebras like` in kappara. The answer
   is derived from the documentation that the owner of the
   computer taught.
-  (read for this: docs/INDIE.md; README.md; teach -l; and 2
+  (read for this: docs/INDIE.md; README.md; teach -l; and 1
   more)
   ```
 - **It is written from scratch in C**: about 1300 lines for the language model and 400 for what
