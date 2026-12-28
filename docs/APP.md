@@ -418,4 +418,5 @@ To make one, add `docs/releases/1.0.md`.  Its first line names the commit of tha
 text of the release page.  The push that brings it starts `.github/workflows/release.yml`.  That makes the tag
 `v1.0` on the commit and a page under [Releases](https://github.com/teoleg/kappara/releases), with the source and
 with the kernel file that was tested and sent.  Nothing is built again, and nothing is sent: on the phone the
-release keeps the number that it had in TestFlight.
+release keeps the number that it had in TestFlight.  GitHub keeps the kernel file of a version for 90 days, and
+TestFlight the app, so a release is made in that time.

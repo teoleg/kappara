@@ -126,7 +126,7 @@ jobs:
           name: kernel-for-mac
           path: build/kernel.img
           overwrite: true   # a job that is run again hands over its new file
-          retention-days: 1
+          retention-days: 90   # a release takes it from here (release.yml)
 
       - uses: actions/upload-artifact@v4
         if: steps.index.outputs.new == 'yes'
