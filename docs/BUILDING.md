@@ -137,7 +137,7 @@ other jobs start by that:
 | Mac | `sdk` | `make cross`, `make sdk` and a program compiled, with the `make` of the Mac | under 1 | not for documents |
 | Mac | `kernel` | `make cross` and `gmake`, with GNU make 4 from Homebrew: the kernel is built, not started | | not for documents |
 | iPhone app | `emulator-on-arm` | The app's emulator and the model's numbers on an ARM server | 6 | not for documents |
-| iPhone app | `app-on-mac` | The app in the simulated iPhone, with pictures; after `emulator-on-arm` | 23 | only when the app changed |
+| iPhone app | `app-on-mac` | The app in the simulated iPhone, with pictures; waits for no other test | 23 | only when the app changed |
 | iPhone app | `kernel-tests` | Waits for Linux QEMU of the same commit | 3 | when there is something to send |
 | iPhone app | `testflight` | Sends the app to TestFlight; after the three before | 2 | when the number in `ios/release` is new (`docs/APP.md`) |
 
@@ -145,10 +145,12 @@ The minutes are those of the run for the commit `140c163`, version 0.21 of the a
 jobs without a number have not passed as they are now.  `image` has not passed at GitHub yet:
 the UEFI firmware of Ubuntu 26.04, which GitHub has, does not start the kernel, and that of
 Ubuntu 24.04 does.  `kernel` was changed after that run.  The result for the kernel is there
-after about 9 minutes.  The Mac comes after the ARM server, so the iPhone app takes the minutes
-of both when the app changed: version 0.21 was sent 36 minutes after its push.  A job for a Mac
-also waits until GitHub has a Mac free, which took 5 to 10 minutes for three of the four such
-jobs of that push.
+after about 9 minutes.  No test waits for another test: the Mac starts together with the ARM
+server and waits only for the kernel file, which that server hands over before its own tests,
+some 3 minutes after the push.  Before, the Mac came after the tests of the ARM server, 7
+minutes later: version 0.21 was sent 36 minutes after its push, and version 0.22 after 30.  A
+job for a Mac also waits until GitHub has a Mac free, which took 5 to 10 minutes for three of
+the four such jobs of the push for version 0.21, and 2 minutes for version 0.22.
 
 **What the AWS image and the Mac do not show.**  QEMU has no ENA card, the network card of EC2,
 and no Graviton chip, so "AWS image" says that the image is made and starts as EC2 would start

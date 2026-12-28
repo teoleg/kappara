@@ -12,6 +12,9 @@
 #   - the app's code that fetches the model: on the Mac the app then fetches the model itself,
 #     as on a phone.  Otherwise curl puts the published model into the app's folder.
 #
+# No test waits for another test.  The Mac starts together with the ARM server and waits only
+# for the kernel file, which that server builds and hands over before its own tests.
+#
 # A newer push to a branch stops the two test jobs of the run before it.  The job that sends
 # (testflight) is never stopped in the middle.
 #
@@ -85,6 +88,15 @@ jobs:
       - name: Build
         run: tools/ci-run.sh make -j$(nproc)
 
+      # The kernel for the app, before the tests here: `app-on-mac` waits for this file and for
+      # nothing else of this job.  `testflight` takes the same file.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-for-mac
+          path: build/kernel.img
+          overwrite: true   # a job that is run again hands over its new file
+          retention-days: 1
+
       - name: Test
         run: tools/ci-run.sh make smoke-emu
 
@@ -114,14 +126,6 @@ jobs:
           old=$(git show "$BEFORE:ios/release" 2> /dev/null || echo 0)
           if [ "$(cat ios/release)" != "$old" ]; then echo "wanted=yes" >> "$GITHUB_OUTPUT"; fi
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: kernel-for-mac
-          path: |
-            build/kernel.img
-            build/emu-speed.elf
-          retention-days: 1
-
   # The app in the simulated iPhone, with pictures.  GitHub has few Macs with an Apple chip:
   # jobs for them were dropped after 15 minutes in the queue.  An Intel Mac builds the same app.
   # For version 0.20 it took 31 minutes: 2 to build the app, 12 until the simulated iPhone had
@@ -132,25 +136,22 @@ jobs:
   # for curl to fetch the model's two parts and to check their sums.  They are the same files
   # from run to run, so GitHub keeps them for this job (actions/cache), and curl fetches them
   # only when they are not kept.  The job runs only when the push changed the app or what this
-  # job runs (`changed`, app), and never when `emulator-on-arm` did not pass.
+  # job runs (`changed`, app).  It waits for no other test: it starts with `emulator-on-arm`,
+  # which once had to pass first, 7 minutes.  A Mac is often not free at once, and the model's
+  # parts take 2 minutes to come back, so the kernel is there before this job asks for it.
   app-on-mac:
-    needs: [changed, emulator-on-arm]
-    if: >-
-      !cancelled() &&
-      needs.emulator-on-arm.result == 'success' &&
-      needs.changed.outputs.app != 'no'
+    needs: changed
+    if: ${{ !cancelled() && needs.changed.outputs.app != 'no' }}
     runs-on: macos-15-intel
     concurrency:              # a newer push to the branch stops this job of the run before it
       group: mac-${{ github.ref }}
       cancel-in-progress: true
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 60   # with the app fetching the model, 3 GB, it took 31; with curl 23
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: kernel-for-mac
-          path: build
 
       # The model's two parts, 3 GB, as models/gemma4/sha256 names them.  They are kept as soon
       # as they are fetched and checked, before the app's test moves them into the app's
@@ -175,6 +176,27 @@ jobs:
         with:
           path: build/model-parts
           key: model-parts-${{ hashFiles('models/gemma4/sha256') }}
+
+      # The kernel of this run: `emulator-on-arm` hands it over some 3 minutes after the push,
+      # before its tests.  When that job could not build it, this one ends after 10 minutes.
+      - name: Wait for the kernel of this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for try in $(seq 60); do
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=kernel-for-mac" \
+                   --jq '.total_count' || true)
+            if [ "${n:-0}" -ge 1 ]; then exit 0; fi
+            echo "no kernel yet, try $try"
+            sleep 10
+          done
+          echo "::error title=No kernel::emulator-on-arm of this run has handed over no kernel"
+          exit 1
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-for-mac
+          path: build
 
       - name: The app
         env:
