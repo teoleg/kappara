@@ -1,8 +1,9 @@
 ---
 id: ADR-0028
 title: "The model indexes kappara's texts, finds them by that index, and says whether they help"
-status: proposed
+status: accepted
 date: 2026-12-28
+built: no
 paths:
   - "cmd/tellme.c"
   - "cmd/wording.h"
