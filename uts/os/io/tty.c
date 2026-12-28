@@ -190,8 +190,8 @@ static int tty_drv_qclose(queue_t *q)
 	return 0;
 }
 
-/* An ioctl that no module above has taken: the size of the window, or one that nobody
- * knows.  That one gets a NAK, or the head's strioctl would wait forever. */
+/* An ioctl that no module above has taken: the size of the window, the end of the connection, or
+ * one that nobody knows.  That one gets a NAK, or the head's strioctl would wait forever. */
 static void tty_drv_ioctl(queue_t *q, struct tty_minor *m, mblk_t *mp)
 {
 	struct iocblk *ic = (struct iocblk *)mp->b_rptr;
@@ -202,7 +202,8 @@ static void tty_drv_ioctl(queue_t *q, struct tty_minor *m, mblk_t *mp)
 	else if (known && ic->ic_cmd == TIOCSWINSZ)
 		tty_set_winsize(m->minor, (const struct winsize *)data->b_rptr);
 	else
-		known = 0;
+		known = ic->ic_cmd == TIOCCDTR && m->hangup_hook
+		        && m->hangup_hook(m->output_hook_arg) == 0;
 	mp->b_datap->db_type = known ? M_IOCACK : M_IOCNAK;
 	ic->ic_error = known ? 0 : -1;
 	if (!known && data) {
@@ -438,10 +439,11 @@ void tty_switch(int i)
 
 void tty_set_output_hook(int minor,
                          void (*fn)(int, const void *, unsigned, void *),
-                         void *arg)
+                         int (*hangup)(void *), void *arg)
 {
 	if (minor < 0 || minor >= NTTY) return;
 	tty_minors[minor].output_hook     = fn;
+	tty_minors[minor].hangup_hook     = hangup;
 	tty_minors[minor].output_hook_arg = arg;
 }
 

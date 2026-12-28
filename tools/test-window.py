@@ -84,9 +84,35 @@ lines, cursor = screen(at)
 line = 'kappara:/# ' + (long + 'X')[:-70] + 'Y'
 check('taken back', lines[:4], [line, '', '', ''])
 check('the cursor', cursor.split(',  ')[0].split(', ')[0], f'cursor {len(line)},0')
-say('\x1b[A', rb'stty$')			# the last command again
-check('the last command', screen(at)[0][:3], ['kappara:/# stty', '', ''])
-say('\x7f' * 4, rb'(\x08 \x08){4}$')
+
+
+def edited(what, keys, want):
+    """The keys change the line at the prompt to this one.  ^ is where the cursor stands then."""
+    os.write(tty, keys.encode())
+    row, column = divmod(len('kappara:/# ') + want.index('^'), cols)
+    want = 'kappara:/# ' + want.replace('^', '')
+    want = [want[i:i + cols].rstrip() for i in range(0, len(want), cols)] + [''] * 3
+    end = time.time() + 10
+    while True:
+        lines, cursor = screen(at)
+        got = lines[:4], cursor.split(',  ')[0].split(', ')[0]
+        if got == (want[:4], f'cursor {column},{row}'): return
+        if time.time() > end: fail(f'{what}: {got!r} and not {want[:4]!r}, cursor {column},{row}')
+        time.sleep(0.01)
+
+
+edited('the last command', '\x1b[A', 'stty^')
+edited('taken away', '\x7f' * 4, '^')
+digits = '0123456789' * 9
+edited('a long line again', digits, digits + '^')
+edited('Home goes up two rows', '\x1b[H', '^' + digits)
+edited('a letter there', 'X', 'X^' + digits)
+edited('Right', '\x1b[C' * 40, 'X' + digits[:40] + '^' + digits[40:])
+edited('Left', '\x1b[D' * 2, 'X' + digits[:38] + '^' + digits[38:])
+edited('Delete, and the rows below follow', '\x1b[3~' * 3, 'X' + digits[:38] + '^' + digits[41:])
+edited('Backspace over the edge', '\x7f' * 9, 'X' + digits[:29] + '^' + digits[41:])
+edited('End', '\x1b[F', 'X' + digits[:29] + digits[41:] + '^')
+edited('Ctrl-U', '\x15', '^')
 
 # vi: the status bar is the last row, and lines that are too wide go on below.
 at = say('vi /etc/motd\n', rb'NORMAL motd 1:1')

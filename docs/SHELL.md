@@ -33,10 +33,15 @@ fold their tables; `man`, `more` and `tellme` break lines between words; `vi` an
 and `kc` take 80 columns and 24 rows, `more` shows 20 lines at a time, and
 tables are written as the kernel made them.
 
-Line editing supports backspace and **up/down arrow** for command
-history (last 8 lines).  All shells run in one address space, but each has its own
-directory, history, `open` file and jobs (`struct shell` in `user/init.c`,
-found by the stack).  The buffers of `kc` are shared, so use it in one shell at a time.
+**Up and Down** bring back the last 8 commands.  In the line, Left and Right, Home and End
+(or Ctrl-A and Ctrl-E) move the cursor, Backspace and Delete take away a letter, and Ctrl-U
+everything before the cursor.  A plain `nc` sends the line only with Enter, and none of this
+is seen before that; the shell says what to do then ([`APP.md`](APP.md), "Other computers
+come in").
+
+All shells run in one address space, but each has its own directory, history, `open` file
+and jobs (`struct shell` in `user/init.c`, found by the stack).  The buffers of `kc` are
+shared, so use it in one shell at a time.
 
 ## File system
 
@@ -70,8 +75,9 @@ found by the stack).  The buffers of `kc` are shared, so use it in one shell at 
 | `kill <tid> [sig]`, `kill %<job> [sig]` | Send a signal to a thread, or to all programs of a job.  Default is `SIGTERM=15`.  The numbers are in `include/kappara/proc/signal.h`. |
 | `<command> &`, `jobs`, `fg [%n]`, `bg [%n]` | Programs in the background and stopped ones: "Jobs" below. |
 | `exec <path> [args...]`    | Load an ELF64 executable into the exec address space (VA 0x20000000), spawn an exec thread, and wait for it.  The exec'd program inherits the shell's fd table so stdout (fd 1) goes to the same tty.  Trailing words are passed through as `argv` to the child's `main(argc, argv)`; `argv[0]` is the name as it was typed.  How to write such a program: [`DEVELOP.md`](DEVELOP.md). |
+| `exit`, or Ctrl-D in an empty line | End the telnet connection of this terminal; its shell waits for the next one.  When jobs are stopped, it says so, and only the next `exit` ends them and the connection.  The terminals of the screen have no connection. |
 | `halt`                     | Switch the machine off.  Everything in `/home` is already on the disk, if there is one. |
-| `stty [rows N] [columns N]` | Print how many rows and columns the window of this terminal has, or set them.  The iPhone app tells kappara by itself.  With telnet, `nc` or a serial line nobody knows the size until you set it. |
+| `stty [rows N] [columns N]` | Print how many rows and columns the window of this terminal has, or set them.  The iPhone app tells kappara by itself.  Over telnet and `nc` kappara asks the terminal at the other end, once, at the first key.  On a serial line nobody knows the size until you set it. |
 | `ftrace [on\|off\|reset\|dump]` | Per-CPU function tracer.  No arg = `dump` (alias for `cat /proc/ftrace`).  Only meaningful when the kernel was built with `make TRACE=1`.  See `docs/FTRACE.md`. |
 | *(unknown)*                | If a command is not a builtin, the shell runs `/bin/<name>` if `/bin` lists it and `/usr/bin/<name>` otherwise, with the original `argv` (so the program's `argv[0]` is the bare command name, not the full path).  Type any `/usr/bin/` binary name without the `exec` prefix. |
 

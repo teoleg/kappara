@@ -1436,6 +1436,7 @@ static int strioctl_payload_size(int cmd)
 	case TIOCSWINSZ:
 		return (int)sizeof(struct winsize);
 	case TCFLSH:
+	case TIOCCDTR:
 		return 0;
 	case SIOCSIFADDR:
 	case SIOCGIFADDR:
@@ -1584,7 +1585,7 @@ static long stream_ioctl(struct file *f, int cmd, long arg)
 		return -1;
 	/* Whoever changes the terminal has to be in front (ADR-0030). */
 	switch (cmd) {
-	case TCSETA: case TCSETAW: case TCSETAF: case TCFLSH: case TIOCSWINSZ:
+	case TCSETA: case TCSETAW: case TCSETAF: case TCFLSH: case TIOCSWINSZ: case TIOCCDTR:
 	case I_PUSH: case I_POP:
 		if (is_tty(sd) && tty_access((int)sd->sd_minor, SIGTTOU) < 0)
 			return -1;

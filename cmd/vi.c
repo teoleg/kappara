@@ -557,6 +557,14 @@ int main(int argc, char **argv)
 		puts("usage: vi <path>");
 		return 1;
 	}
+	struct termios was;
+	int terminal = tcgetattr(0, &was) == 0;
+	if (terminal && was.c_lflag & EXTPROC) {
+		puts("vi needs each key at once, and your terminal sends whole lines.\n"
+		     "Press Ctrl-C and type:  stty raw -echo; nc ADDRESS PORT; stty sane\n"
+		     "Here you can use ked.");
+		return 1;
+	}
 	vi.path = argv[1];
 	const char *why = text_load(vi.path);
 	if (why) {
@@ -577,8 +585,6 @@ int main(int argc, char **argv)
 	for (size_t i = 0; i < sizeof(signals) / sizeof(*signals); i++)
 		sigaction(signals[i], &sa, NULL);
 
-	struct termios was;
-	int terminal = tcgetattr(0, &was) == 0;
 	if (terminal) {
 		mode = was;
 		mode.c_lflag &= ~(unsigned)(ICANON | ECHO);

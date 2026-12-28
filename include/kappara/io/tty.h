@@ -53,15 +53,17 @@ struct tty_minor {
 	void           (*output_hook)(int minor, const void *buf,
 	                              unsigned len, void *arg);
 	void            *output_hook_arg;
+	int            (*hangup_hook)(void *arg);	/* a program ends the connection */
 };
 
-/* Install (or clear with fn=NULL) an output redirect on this minor.
+/* Install (or clear with fn=NULL) an output redirect on this minor, and
+ * what ends the connection when a program asks for it (TIOCCDTR).
  * One slot per minor; the next call overwrites.  Reads stay routed
  * through the normal head sd_rq -- the input side is fed via
  * tty_remote_feed_byte() from the bridge. */
 void tty_set_output_hook(int minor,
                          void (*fn)(int, const void *, unsigned, void *),
-                         void *arg);
+                         int (*hangup)(void *), void *arg);
 
 /* Push one byte into the remote tty's driver read queue, exactly as
  * if it arrived from a UART.  ldterm + the head pick it up the same

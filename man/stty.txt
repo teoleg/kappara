@@ -4,5 +4,6 @@ stty prints how many rows and columns the window of this terminal has. man, more
 vi and kc fit what they show to it. The iPhone app tells kappara by itself, also when the
 phone is turned or the letters get another size.
 
-With telnet, nc or a serial line kappara cannot know the size. There you can set it:
-stty rows 40 columns 100.
+Over telnet and nc kappara asks the window of the other computer, once, when the first key
+comes from there. After a change of that window, or on a serial line, set the size
+yourself: stty rows 40 columns 100.

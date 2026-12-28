@@ -1943,7 +1943,8 @@ and shows the line itself.  `nc` on a laptop does: its terminal sends whole line
 bare LF, and has shown them.  `telnetd` tells `ldterm` with an `M_CTL` message
 (`tty_remote_extproc`), much as SVR4's ldterm learns it with `MC_NO_CANON`.  Then neither
 `ldterm` nor the shell echoes.  A telnet client answers our options and sends each key, so
-it gets the echo from here.
+it gets the echo from here.  `vi` and `kc` look at the flag too: they need each key at once, and
+say so instead of drawing their window.
 
 `kthread_signal` does the work: it sets the pending bit and, if the
 target is `KT_BLOCKED`, surgically extracts it from the wait queue
@@ -1992,14 +1993,20 @@ it is made this way.
   `M_FLUSH` message goes up its stream, and what was typed and not read yet is thrown away.  Then
   the group in front and the shell get SIGHUP, and the shell sends it on to the jobs that are
   stopped.
+- **A program hangs up** with the ioctl `TIOCCDTR`, which 4BSD made for modems ("clear data terminal
+  ready").  The driver hands it to whoever carries the bytes of that terminal (`hangup_hook`), and
+  `telnetd` ends the session as if the caller had closed it.  `exit` in the shell does that.
 
 ### The size of the window → SIGWINCH
 
 Each tty keeps a `struct winsize` (`uts/os/io/tty.c`), as in SVR4 and BSD.  A program reads it with
 the ioctl `TIOCGWINSZ` and sets it with `TIOCSWINSZ`, or with `tcgetwinsize` and `tcsetwinsize` from
 `<termios.h>`; the stream head passes both down to the driver.  Rows and columns of 0 mean that nobody
-knows the size.  A serial line and a session over telnet begin so, and `stty rows N columns N` sets
-it by hand; `telnetd` does not ask the other side for it.
+knows the size.  A serial line begins so, and `stty rows N columns N` sets it by hand.  For a session
+over telnet or `nc`, `telnetd` asks the terminal at the other end when the first key comes from there:
+it sends the cursor far to the lower right and asks where it has stopped (`ask_size`), as `resize` of
+the X Window System does.  The answer does not reach the shell.  When that window changes later,
+kappara does not learn it.
 
 In the iPhone app the size comes over the virtio console (`uts/virt/virtio_console.c`).  When the
 device offers the feature bit 0, its configuration holds columns and rows, and a configuration

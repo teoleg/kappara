@@ -146,7 +146,7 @@ A shallow clone cannot count commits and gives `0.0`; run
 | `make build/serve-model` | The server of `modeld` for the PC, for benchmarks: `build/serve-model build/gemma4.model 8099` (`docs/BENCHMARK.md`) |
 | `make phonetest`, `make phonetest-run` | The same for the phone test, which measures speed and memory, `build/phonetest.utm.zip` |
 | `make stop`     | `pkill` any running QEMU                                      |
-| `make run-telnet` | Boot headless + drive a foreground `nc localhost 2323` |
+| `make run-telnet` | Boot headless + a shell over telnet in front, with `nc`; `exit` ends both |
 | `make run-ftp`  | Boot headless + an interactive `ftp 127.0.0.1 2121` session |
 
 The last step of `make test` runs `test all` in two QEMUs at one time: one as `make run` starts

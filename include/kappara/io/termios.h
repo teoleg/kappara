@@ -121,4 +121,9 @@ struct winsize {
 #define TIOCSWINSZ	0x5467
 #define TIOCGWINSZ	0x5468
 
+/* Hang up: the driver takes back "data terminal ready", and the modem drops the line.  Here the
+ * line is a telnet connection, and a terminal without one refuses.  From 4BSD, with the number of
+ * System V Release 4. */
+#define TIOCCDTR	0x7478
+
 #endif

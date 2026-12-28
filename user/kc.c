@@ -921,112 +921,11 @@ static void kc_repaint_dynamic(void)
 
 /* ---- input ------------------------------------------------------------- */
 
-/*
- * Key codes returned by kc_read_key.  Negative space for the special
- * keys so positive returns map directly to ASCII bytes.
- */
-#define KC_KEY_NONE     0
-#define KC_KEY_UP      -1
-#define KC_KEY_DOWN    -2
-#define KC_KEY_LEFT    -3
-#define KC_KEY_RIGHT   -4
-#define KC_KEY_PGUP    -5
-#define KC_KEY_PGDN    -6
-#define KC_KEY_HOME    -7
-#define KC_KEY_END     -8
-#define KC_KEY_F1      -11
-#define KC_KEY_F2      -12
-#define KC_KEY_F3      -13
-#define KC_KEY_F4      -14
-#define KC_KEY_F5      -15
-#define KC_KEY_F6      -16
-#define KC_KEY_F7      -17
-#define KC_KEY_F8      -18
-#define KC_KEY_F9      -19
-#define KC_KEY_F10     -20
-
-/*
- * read_one() blocks on a single byte from /dev/console.  We parse:
- *
- *   ESC                              -> Esc
- *   ESC [ A/B/C/D                    -> arrows
- *   ESC [ 5 ~  / 6 ~                 -> PgUp / PgDn
- *   ESC [ H / F   ESC [ 1 ~ / 4 ~    -> Home / End
- *   ESC O P/Q/R/S                    -> F1..F4 (VT100)
- *   ESC [ 1 1 ~ ... 2 1 ~            -> F1..F10 (xterm)
- *
- * Anything unrecognized after ESC returns ESC itself.
- */
-static int kc_read_key(void)
-{
-	int c = read_one();
-	if (c < 0) return KC_KEY_NONE;
-	if (c != 0x1B) return c;
-
-	c = read_one();
-	if (c == '[') {
-		int n1 = read_one();
-		switch (n1) {
-		case 'A': return KC_KEY_UP;
-		case 'B': return KC_KEY_DOWN;
-		case 'C': return KC_KEY_RIGHT;
-		case 'D': return KC_KEY_LEFT;
-		case 'H': return KC_KEY_HOME;
-		case 'F': return KC_KEY_END;
-		}
-		/* numeric: collect up to '~' */
-		int num = 0;
-		while (n1 >= '0' && n1 <= '9') {
-			num = num * 10 + (n1 - '0');
-			n1 = read_one();
-		}
-		/* n1 should now be '~' (or ';' for modified -- ignore) */
-		if (n1 == ';') {
-			/* swallow modifier digits */
-			int junk = read_one();
-			while (junk >= '0' && junk <= '9') junk = read_one();
-			n1 = junk;
-		}
-		if (n1 == '~') {
-			switch (num) {
-			case 1:  return KC_KEY_HOME;
-			case 4:  return KC_KEY_END;
-			case 5:  return KC_KEY_PGUP;
-			case 6:  return KC_KEY_PGDN;
-			case 11: return KC_KEY_F1;
-			case 12: return KC_KEY_F2;
-			case 13: return KC_KEY_F3;
-			case 14: return KC_KEY_F4;
-			case 15: return KC_KEY_F5;
-			case 17: return KC_KEY_F6;	/* 16 is skipped on xterm */
-			case 18: return KC_KEY_F7;
-			case 19: return KC_KEY_F8;
-			case 20: return KC_KEY_F9;
-			case 21: return KC_KEY_F10;
-			}
-		}
-		return 0x1B;	/* unrecognized CSI -- treat as bare Esc */
-	} else if (c == 'O') {
-		int n = read_one();
-		switch (n) {
-		case 'P': return KC_KEY_F1;
-		case 'Q': return KC_KEY_F2;
-		case 'R': return KC_KEY_F3;
-		case 'S': return KC_KEY_F4;
-		case 'H': return KC_KEY_HOME;
-		case 'F': return KC_KEY_END;
-		}
-		return 0x1B;
-	}
-	/* bare Esc */
-	return 0x1B;
-}
-
 /* For a question: turning the phone also ends a read(), and is no answer. */
 static int kc_wait_key(void)
 {
 	int k;
-	do k = kc_read_key(); while (k == KC_KEY_NONE && !hung_up);
+	do k = read_key(); while (k == KEY_NONE && !hung_up);
 	return hung_up ? 0x1B : k;
 }
 
@@ -1425,24 +1324,24 @@ static void kc_handle_key(int k)
 	struct kc_panel *p = &kc_panels[kc_active];
 
 	switch (k) {
-	case KC_KEY_UP:    p->cur--;                       break;
-	case KC_KEY_DOWN:  p->cur++;                       break;
-	case KC_KEY_PGUP:  p->cur -= KC_LIST_ROWS - 1;     break;
-	case KC_KEY_PGDN:  p->cur += KC_LIST_ROWS - 1;     break;
-	case KC_KEY_HOME:  p->cur = 0;                     break;
-	case KC_KEY_END:   p->cur = p->n - 1;              break;
+	case KEY_UP:    p->cur--;                       break;
+	case KEY_DOWN:  p->cur++;                       break;
+	case KEY_PGUP:  p->cur -= KC_LIST_ROWS - 1;     break;
+	case KEY_PGDN:  p->cur += KC_LIST_ROWS - 1;     break;
+	case KEY_HOME:  p->cur = 0;                     break;
+	case KEY_END:   p->cur = p->n - 1;              break;
 	case '\t':         kc_active = 1 - kc_active;      break;
 	case '\r':
 	case '\n':         kc_op_enter();                  break;
 
-	case KC_KEY_F1: case '1': kc_op_help();   break;
-	case KC_KEY_F3: case '3': kc_op_view();   break;
-	case KC_KEY_F4: case '4': kc_op_edit();   break;
-	case KC_KEY_F5: case '5': kc_op_copy();   break;
-	case KC_KEY_F6: case '6': kc_op_move();   break;
-	case KC_KEY_F7: case '7': kc_op_mkdir();  break;
-	case KC_KEY_F8: case '8': kc_op_delete(); break;
-	case KC_KEY_F10: case '0':
+	case KEY_F1: case '1': kc_op_help();   break;
+	case KEY_F3: case '3': kc_op_view();   break;
+	case KEY_F4: case '4': kc_op_edit();   break;
+	case KEY_F5: case '5': kc_op_copy();   break;
+	case KEY_F6: case '6': kc_op_move();   break;
+	case KEY_F7: case '7': kc_op_mkdir();  break;
+	case KEY_F8: case '8': kc_op_delete(); break;
+	case KEY_F10: case '0':
 	case 'q': case 'Q':
 	case 0x18:	/* Ctrl-X -- belt-and-braces exit shortcut for
 			 * environments where F10 is eaten by the
@@ -1461,6 +1360,7 @@ static void kc_handle_key(int k)
 static void cmd_kc(int argc, char *argv[])
 {
 	(void)argc; (void)argv;
+	if (!must_echo()) { whole_lines(); return; }
 
 	/* Inhibit SIGINT while kc owns the screen -- the shell's handler
 	 * would print "^C\r\n" over our panels. */
@@ -1475,8 +1375,8 @@ static void cmd_kc(int argc, char *argv[])
 			kc_render_all();
 			continue;
 		}
-		int k = kc_read_key();
-		if (k == KC_KEY_NONE) continue;
+		int k = read_key();
+		if (k == KEY_NONE) continue;
 		kc_handle_key(k);
 		kc_repaint_dynamic();
 	}

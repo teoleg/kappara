@@ -357,9 +357,10 @@ phonetest-run: $(PHONETEST_ZIP)
 
 # ARCH=virt only: boot QEMU virt headless in the background, wait
 # for the in-kernel telnetd to come up on hostfwd port 2323, then
-# launch an `nc` client in the foreground.  On exit (Ctrl-C or `quit`
-# inside the shell) both the client and the background QEMU get
-# torn down so you don't leave a dangling vCPU thread behind.
+# launch an `nc` client in the foreground, which sends each key at
+# once (stty raw).  After `exit` in the shell both the client and the
+# background QEMU get torn down so you don't leave a dangling vCPU
+# thread behind.
 #
 # Use this when you want to drive the shell over telnet -- the kernel
 # splash + boot trace go to /tmp/kappara-virt.log instead of stdout,
@@ -385,8 +386,8 @@ run-telnet: $(KERNEL)
 	      tail -20 /tmp/kappara-virt.log; \
 	      exit 1; \
 	  fi; \
-	  echo "==> connecting (nc localhost 2323) -- ^] then quit, or ^C to bail"; \
-	  nc localhost 2323
+	  echo "==> connecting (nc localhost 2323) -- exit or Ctrl-D ends it"; \
+	  stty raw -echo; nc localhost 2323; stty sane
 
 # Boot kappara virt in the background and launch `ftp` in passive mode
 # against the in-kernel ftpd.  Use this to interactively push binaries

@@ -35,7 +35,7 @@ class Terminal:
     def seen(self, since=0):
         """The text without what moves the cursor and sets colours, and without the lines that
         the kernel itself writes on the serial terminal, in the middle of others."""
-        got = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]|\xff[\xfb-\xfe].", b"", self.text[since:])
+        got = re.sub(rb"\x1b(\[[0-9;?]*[A-Za-z]|[78])|\xff[\xfb-\xfe].", b"", self.text[since:])
         got = re.sub(rb"(sys_open|telnetd|tcp): [^\n]*\n", b"", got.replace(b"\r", b""))
         return got.decode(errors="replace")
 
@@ -123,6 +123,9 @@ def jobs(t):
     print(f"test-jobs: {t.name}: a job in the background gets no keys: it stops")
     t.type("fg\r", "more$")
     t.type(CTRL_C)
+    t.until("more &", r"^\[1\] Stopped   more$")
+    got = t.until("kill %1", r"^\[1\] Signal 15 more$")
+    t.check("kill %1 ends a stopped one too, and nobody says that it runs", got, "Running", there=False)
 
     t.type("load cpu -t 2 | more\r", "seconds each$")
     t.check("Ctrl-Z stops a pipe", t.type(CTRL_Z), r"^\[1\] Stopped   load cpu -t 2 \| more$")

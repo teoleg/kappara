@@ -1,6 +1,8 @@
 shell - keys and terminals
 
-The up arrow brings back earlier commands (the history). Backspace deletes a letter.
+The up arrow brings back earlier commands (the history). Before you press Enter you can
+change the line: the left and right arrows, Home and End move in it, Backspace and Delete
+take away a letter, and Ctrl-U everything before the cursor.
 
 Ctrl-X and a number from 0 to 3 switches to another terminal, with its own shell.
 

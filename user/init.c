@@ -105,6 +105,8 @@ static struct shell {
 	volatile int  starting;		/* it starts a job, and is in its group; */
 #define CTRL_C	2			/* Ctrl-C came meanwhile */
 	struct jobs  *jobs;
+	int  leaving;		/* the last command was exit, and jobs are stopped */
+	int  arrows;		/* pressed in vain: 1: say so, 2: said (whole_lines) */
 } shells[SHELLS];
 
 static struct shell *me(void)
@@ -218,30 +220,6 @@ static struct winsize window(void)
 	return w;
 }
 
-/* A line that is wider than the window goes on in the next row.  `at` is how many letters stand
- * before this one, `cols` how many fit into a row, or 0 if that is not known.
- *
- * After a letter in the last column the cursor would stay there until the next one comes.  It is
- * sent on at once, so that its place is always known. */
-static void echo_letter(char c, size_t at, size_t cols)
-{
-	cputc(c);
-	if (cols && (at + 1) % cols == 0) cwrite(" \r");
-}
-
-static void echo_backspace(size_t at, size_t cols)
-{
-	if (!cols || (at + 1) % cols) {
-		cwrite("\b \b");
-		return;
-	}
-	cwrite("\033[A");		/* the letter is the last one of the row above */
-	for (int i = 0; i < 2; i++) {
-		cwrite("\033["); cprint_long((long)cols); cputc('G');
-		if (i == 0) cputc(' ');
-	}
-}
-
 static size_t prompt_letters(void)
 {
 	return ustrlen("kappara:# ") + ustrlen(cwd);
@@ -249,8 +227,9 @@ static size_t prompt_letters(void)
 
 static void prompt(void)
 {
-	cwrite("kappara:"); cwrite(cwd); cwrite("#");
-	echo_letter(' ', prompt_letters() - 1, window().ws_col);
+	const size_t cols = window().ws_col;
+	cwrite("kappara:"); cwrite(cwd);
+	cwrite(cols && prompt_letters() % cols == 0 ? "#  \r" : "# ");	/* see line_show */
 }
 
 static int read_one(void)
@@ -271,6 +250,83 @@ static int must_echo(void)
 	       || !(t.c_lflag & EXTPROC);
 }
 
+/* To somebody whose terminal keeps each line until Enter, as with a plain nc (must_echo). */
+static void whole_lines(void)
+{
+	cwrite("Your terminal sends whole lines, so arrow keys, vi and kc do not work here.\r\n"
+	       "Press Ctrl-C and type:  stty raw -echo; nc ADDRESS PORT; stty sane\r\n");
+}
+
+/* What read_key gives: a letter as it is, and one of these for the other keys. */
+#define KEY_NONE     0		/* a signal has ended the read() */
+#define KEY_UP      -1
+#define KEY_DOWN    -2
+#define KEY_LEFT    -3
+#define KEY_RIGHT   -4
+#define KEY_PGUP    -5
+#define KEY_PGDN    -6
+#define KEY_HOME    -7
+#define KEY_END     -8
+#define KEY_DELETE  -9
+#define KEY_F1      -11		/* and so on down to F10 */
+#define KEY_F2      -12
+#define KEY_F3      -13
+#define KEY_F4      -14
+#define KEY_F5      -15
+#define KEY_F6      -16
+#define KEY_F7      -17
+#define KEY_F8      -18
+#define KEY_F9      -19
+#define KEY_F10     -20
+
+/*
+ * The next key.  The keys that are no letter come as several bytes:
+ *
+ *   ESC [ A/B/C/D  ESC O A/B/C/D     -> arrows
+ *   ESC [ H / F    ESC [ 1 ~ / 4 ~   -> Home / End
+ *   ESC [ 3 ~                        -> Delete
+ *   ESC [ 5 ~  / 6 ~                 -> PgUp / PgDn
+ *   ESC O P/Q/R/S                    -> F1..F4 (VT100)
+ *   ESC [ 1 1 ~ ... 2 1 ~            -> F1..F10 (xterm)
+ *
+ * With Shift or Ctrl held down there is a second number: ESC [ 1 ; 2 C.  Anything else
+ * after ESC is ESC itself.
+ */
+static int read_key(void)
+{
+	int c = read_one();
+	if (c != 0x1B) return c < 0 ? KEY_NONE : c;
+
+	const int lead = read_one();
+	if (lead != '[' && lead != 'O') return 0x1B;
+	int num = 0, second = 0;
+	while (((c = read_one()) >= '0' && c <= '9') || c == ';') {
+		if (c == ';') second = 1;
+		if (!second)  num = num * 10 + c - '0';
+	}
+	switch (c) {
+	case 'A': return KEY_UP;
+	case 'B': return KEY_DOWN;
+	case 'C': return KEY_RIGHT;
+	case 'D': return KEY_LEFT;
+	case 'H': return KEY_HOME;
+	case 'F': return KEY_END;
+	case 'P': case 'Q': case 'R': case 'S':
+		return KEY_F1 - (c - 'P');
+	case '~':
+		switch (num) {
+		case 1: return KEY_HOME;
+		case 3: return KEY_DELETE;
+		case 4: return KEY_END;
+		case 5: return KEY_PGUP;
+		case 6: return KEY_PGDN;
+		}
+		if (num >= 11 && num <= 15) return KEY_F1 - (num - 11);
+		if (num >= 17 && num <= 21) return KEY_F6 - (num - 17);	/* there is no 16 */
+	}
+	return 0x1B;
+}
+
 /* Push line onto the history ring (hist[0] = most recent).  No-op on
  * empty input or exact duplicate of the previous entry. */
 static void history_add(const char *line)
@@ -288,34 +344,122 @@ static void history_add(const char *line)
 	if (hist_count < HIST_MAX) hist_count++;
 }
 
-/* Replace the displayed line, which may have several rows, with
- * `new_line` -- clear it, redraw the prompt, then write the new bytes.
- * Updates *i_inout to reflect the new content length. */
-static void replace_line(char *buf, size_t *i_inout, const char *new_line, size_t cols)
+/* The line at the prompt while it is typed.  When it is wider than the window it goes on in the
+ * next row.  Letters are counted from the beginning of the prompt, so letter n is in row n / cols. */
+struct line {
+	char  *text;
+	size_t len, at;		/* bytes in it, and the one where the cursor is */
+	size_t cols;		/* how many letters fit into a row, 0: nobody knows */
+	int    echo;		/* 0: the other side shows the line, see must_echo */
+};
+
+/* A letter outside of ASCII has more than one byte (UTF-8).  Is this one of the others? */
+static int further(char c) { return (c & 0xc0) == 0x80; }
+
+/* How many letters stand before byte n of the line, with the prompt. */
+static size_t line_letters(const struct line *l, size_t n)
 {
-	size_t before = prompt_letters();
-	for (size_t up = cols ? (before + *i_inout) / cols : 0; up; up--) cwrite("\033[A");
-	cwrite("\r\033[J");
-	prompt();
-	size_t j = 0;
-	while (new_line[j] && j < LINE_MAX - 1) {
-		buf[j] = new_line[j];
-		echo_letter(new_line[j], before + j, cols);
-		j++;
-	}
-	buf[j] = '\0';
-	*i_inout = j;
+	size_t k = prompt_letters();
+	for (size_t i = 0; i < n; i++) k += !further(l->text[i]);
+	return k;
 }
 
-/*
- * Line input with VT100 cursor-key support.  After reading a byte
- * we feed it through a tiny state machine:
- *   ESC               -> set in_esc
- *   in_esc and '['    -> set in_csi (CSI = Control Sequence Introducer)
- *   in_csi and 'A'    -> up arrow  -> previous history entry
- *   in_csi and 'B'    -> down arrow -> next entry / blank
- * All other bytes go through the normal echo+buffer path.
- */
+/* Write into p what brings the cursor from letter `from` to letter `to`. */
+static char *cursor_to(char *p, size_t from, size_t to, size_t cols)
+{
+	const size_t row = cols ? from / cols : 0, wanted = cols ? to / cols : 0;
+	if (from == to) return p;
+	if (row != wanted) {
+		*p++ = '\033'; *p++ = '[';
+		p = udec(p, (long)(row > wanted ? row - wanted : wanted - row));
+		*p++ = row > wanted ? 'A' : 'B';
+	}
+	*p++ = '\033'; *p++ = '[';
+	p = udec(p, (long)(cols ? to % cols + 1 : to > from ? to - from : from - to));
+	*p++ = cols ? 'G' : to > from ? 'C' : 'D';
+	return p;
+}
+
+/* The line has changed from byte `from` on, and the cursor is still at letter `now`.  `shorter`:
+ * something behind its end is to go. */
+static void line_show(const struct line *l, size_t from, size_t now, int shorter)
+{
+	char out[4 * LINE_MAX], *p = out;
+	size_t n = line_letters(l, from);
+	if (!l->echo) return;
+	if (!l->cols && !from && now != n) {	/* it may have more rows, and nobody knows */
+		cputc('\r');
+		prompt();
+		now = n;
+	}
+	p = cursor_to(p, now, n, l->cols);
+	for (size_t i = from; i < l->len; i++) {
+		*p++ = l->text[i];
+		if (i + 1 < l->len && further(l->text[i + 1])) continue;
+		/* After a letter in the last column the cursor would stay there until the next
+		 * one comes.  It is sent on at once, so that its place is always known. */
+		n++;
+		if (l->cols && n % l->cols == 0) { *p++ = ' '; *p++ = '\r'; }
+	}
+	if (shorter) { *p++ = '\033'; *p++ = '['; *p++ = 'J'; }
+	p = cursor_to(p, n, line_letters(l, l->at), l->cols);
+	cwriten(out, (size_t)(p - out));
+}
+
+/* The cursor goes to byte `at` of the line. */
+static void line_go(struct line *l, size_t at)
+{
+	char out[32];
+	const size_t now = line_letters(l, l->at);
+	l->at = at;
+	if (l->echo) cwriten(out, (size_t)(cursor_to(out, now, line_letters(l, at), l->cols) - out));
+}
+
+/* One letter to the left or to the right, or stay at the end. */
+static size_t line_left(const struct line *l)
+{
+	size_t at = l->at;
+	if (at > 0) do at--; while (at > 0 && further(l->text[at]));
+	return at;
+}
+
+static size_t line_right(const struct line *l)
+{
+	size_t at = l->at;
+	if (at < l->len) do at++; while (at < l->len && further(l->text[at]));
+	return at;
+}
+
+static void line_insert(struct line *l, const char *letter, size_t bytes)
+{
+	const size_t now = line_letters(l, l->at), from = l->at;
+	for (size_t i = l->len; i > from; i--) l->text[i - 1 + bytes] = l->text[i - 1];
+	for (size_t i = 0; i < bytes; i++) l->text[from + i] = letter[i];
+	l->len += bytes;
+	l->at  += bytes;
+	line_show(l, from, now, 0);
+}
+
+/* The bytes from `from` up to `to` go, and the cursor stands where they were. */
+static void line_cut(struct line *l, size_t from, size_t to)
+{
+	const size_t now = line_letters(l, l->at);
+	if (from == to) return;
+	for (size_t i = to; i < l->len; i++) l->text[from + i - to] = l->text[i];
+	l->len -= to - from;
+	l->at   = from;
+	line_show(l, from, now, 1);
+}
+
+/* Another line in its place, out of the history. */
+static void line_set(struct line *l, const char *text)
+{
+	const size_t now = line_letters(l, l->at);
+	for (l->len = 0; text[l->len]; l->len++) l->text[l->len] = text[l->len];
+	l->at = l->len;
+	line_show(l, 0, now, 1);
+}
+
 /*
  * Set by the SIGINT handler (installed in _start) when the user hits
  * Ctrl-C.  read_line checks it on every loop iteration, clears the
@@ -380,67 +524,70 @@ static void kc_signals_back(const struct sigaction save[2])
 static void jobs_tell(void);
 static void jobs_hang_up(void);
 
-static void read_line(char *buf, size_t cap)
+/* One line, into a buffer of LINE_MAX.  The keys are those of the terminals that everybody has: the
+ * arrows, Home and End, or Ctrl-A and Ctrl-E as in Emacs and ksh, Delete and Backspace.  Ctrl-U
+ * throws away what stands before the cursor, and Ctrl-D in an empty line is exit. */
+static void read_line(char *buf)
 {
-	size_t i = 0;
+	struct line l = { .text = buf, .echo = 1 };
 	int hist_pos = -1;	/* -1 = currently editing a fresh line */
-	int in_esc = 0;
-	int in_csi = 0;
-	int echo = 1;
+	int special = 0;	/* such a key was pressed */
+	int k;
 
-	for (;;) {
+	do {
 		if (sigint_pending || hung_up) {
-			if (hung_up) jobs_hang_up();
+			if (hung_up) { jobs_hang_up(); me()->arrows = 0; }
 			hung_up = sigint_pending = 0;
-			i = 0;
+			l.len = l.at = 0;
 			hist_pos = -1;
+			cwrite("\033[J");	/* the line may have had more rows */
 			jobs_tell();
 			prompt();
 		}
-		int c = read_one();
-		if (c < 0) { sys_yield(); continue; }
-		if (i == 0) echo = must_echo();
-		size_t cols = window().ws_col;	/* a phone may have been turned */
+		k = read_key();
+		if (k == KEY_NONE) { sys_yield(); continue; }
+		if (!l.len) l.echo = must_echo();
+		l.cols = window().ws_col;	/* a phone may have been turned */
+		special |= k < 0;
 
-		if (in_csi) {
-			in_csi = 0;
-			if (c == 'A') {		/* up */
-				if (hist_pos + 1 < hist_count) {
-					hist_pos++;
-					replace_line(buf, &i, hist[hist_pos], cols);
-				}
-			} else if (c == 'B') {	/* down */
-				if (hist_pos > 0) {
-					hist_pos--;
-					replace_line(buf, &i, hist[hist_pos], cols);
-				} else if (hist_pos == 0) {
-					hist_pos = -1;
-					replace_line(buf, &i, "", cols);
-				}
-			}
-			continue;
-		}
-		if (in_esc) {
-			in_esc = 0;
-			if (c == '[') { in_csi = 1; continue; }
-			continue;
-		}
-		if (c == 0x1B) { in_esc = 1; continue; }
-
-		if (c == '\r' || c == '\n') {
-			if (echo) cwrite("\r\n");
+		switch (k) {
+		case KEY_UP:
+			if (hist_pos + 1 < hist_count) line_set(&l, hist[++hist_pos]);
 			break;
+		case KEY_DOWN:
+			if (hist_pos > 0)       line_set(&l, hist[--hist_pos]);
+			else if (hist_pos == 0) { hist_pos = -1; line_set(&l, ""); }
+			break;
+		case KEY_LEFT:   line_go(&l, line_left(&l));  break;
+		case KEY_RIGHT:  line_go(&l, line_right(&l)); break;
+		case KEY_HOME: case CTRL('A'): line_go(&l, 0);     break;
+		case KEY_END:  case CTRL('E'): line_go(&l, l.len); break;
+		case KEY_DELETE: line_cut(&l, l.at, line_right(&l)); break;
+		case 0x08: case 0x7F: line_cut(&l, line_left(&l), l.at); break;
+		case CTRL('U'):  line_cut(&l, 0, l.at); break;
+		case CTRL('D'):
+			if (!l.len) { line_set(&l, "exit"); k = '\r'; }
+			break;
+		case '\t': k = ' ';
+			/* fall through */
+		default:
+			if (k >= ' ' && !further((char)k)) {
+				char letter[4] = { (char)k };
+				size_t n = 1, all = k >= 0xf0 ? 4 : k >= 0xe0 ? 3 : k >= 0xc0 ? 2 : 1;
+				while (n < all && further((char)(k = read_one()))) letter[n++] = (char)k;
+				if (n == all && l.len + n < LINE_MAX) line_insert(&l, letter, n);
+			}
 		}
-		if (c == 0x08 || c == 0x7F) {
-			if (i > 0) { i--; if (echo) echo_backspace(prompt_letters() + i, cols); }
-			continue;
-		}
-		if (i + 1 < cap) {
-			if (echo) echo_letter((char)c, prompt_letters() + i, cols);
-			buf[i++] = (char)c;
-		}
+	} while (k != '\r' && k != '\n');
+
+	line_go(&l, l.len);		/* what comes now begins below the whole line */
+	if (l.echo) cwrite("\r\n");
+	buf[l.len] = '\0';
+	/* Their terminal has shown the keys and not what became of them. */
+	if (special && !l.echo) {
+		prompt(); cwrite(buf); cwrite("\r\n");
+		if (!me()->arrows) me()->arrows = 1;
 	}
-	buf[i] = '\0';
 	history_add(buf);
 }
 
@@ -513,6 +660,7 @@ static void cmd_help(int argc, char *argv[])
 	"  dhcpagent    get an address; runs at boot\r\n"
 	"  modeld       offer the model over HTTP\r\n"
 	"  telnet and FTP into kappara always work\r\n"
+	"  exit         end a telnet connection\r\n"
 	"\r\n"
 	"the rest\r\n"
 	"  teach        teach tellme something new\r\n"
@@ -990,7 +1138,7 @@ static void jobs_tell(void)
 {
 	jobs_look();
 	for (struct job *j = me()->jobs->job; j < me()->jobs->job + JOBS_MAX; j++)
-		if (j->pgrp && j->news) job_show(j);
+		if (j->pgrp && j->news && (job_ended(j) || job_stopped(j))) job_show(j);
 }
 
 /* The line of the terminal is gone.  The kernel has told the job in front already.  The stopped
@@ -1004,6 +1152,15 @@ static void jobs_hang_up(void)
 			(void)sys_kill(-j->pgrp, SIGHUP);
 			(void)sys_kill(-j->pgrp, SIGCONT);
 		}
+}
+
+static int jobs_stopped(void)
+{
+	int n = 0;
+	jobs_look();
+	for (struct job *j = me()->jobs->job; j < me()->jobs->job + JOBS_MAX; j++)
+		n += j->pgrp && job_stopped(j);
+	return n;
 }
 
 /* The job has the terminal.  Wait until it ends or stops, and take the terminal back. */
@@ -1263,6 +1420,22 @@ static void cmd_ftrace(int argc, char *argv[])
 	cprint_long(w); cwrite("\r\n");
 }
 
+/* exit -- end the telnet connection of this terminal.  The shell stays, for the next caller.
+ * It hangs up as 4BSD does it with a modem (TIOCCDTR).  A terminal of the screen has no line. */
+static void cmd_exit(int argc, char *argv[])
+{
+	(void)argc; (void)argv;
+	if (jobs_stopped() && !me()->leaving) {		/* as csh and ksh do */
+		cwrite("There are stopped jobs.  They end with the next exit.\r\n");
+		me()->leaving = 1;
+	} else if (sys_ioctl(fd_console, TIOCCDTR, 0) < 0) {
+		cwrite("exit ends a telnet connection, and this terminal has none.\r\n"
+		       "halt switches kappara off.\r\n");
+	} else {
+		while (!hung_up) sys_yield();		/* SIGHUP comes at the end of it */
+	}
+}
+
 /* kill <tid> [sig]  -- POSIX numbering; default is SIGTERM (15).
  * kill %<job> [sig] -- all programs of a job. */
 static void cmd_kill(int argc, char *argv[])
@@ -1354,7 +1527,7 @@ static const struct command {
 	{ "rmdir",  cmd_rmdir },  { "append", cmd_append }, { "spawn",  cmd_spawn },
 	{ "kill",   cmd_kill },   { "exec",   cmd_exec },   { "stty",   cmd_stty },
 	{ "halt",   cmd_halt },   { "ftrace", cmd_ftrace }, { "jobs",   cmd_jobs },
-	{ "fg",     cmd_fg },     { "bg",     cmd_bg },
+	{ "fg",     cmd_fg },     { "bg",     cmd_bg },     { "exit",   cmd_exit },
 };
 
 static const struct command *command_named(const char *name)
@@ -1384,6 +1557,7 @@ static void dispatch(char *line)
 	}
 	argv[argc] = 0;
 	if (argc == 0) return;
+	if (ustrcmp(argv[0], "exit")) me()->leaving = 0;
 
 	/* Pipe detection: scan for a "|" token.  Single pipe only --
 	 * splits argv into left ([0..pipe)) and right ((pipe..argc)). */
@@ -1554,8 +1728,9 @@ void _start(long my_tty)
 	char line[LINE_MAX];
 	for (;;) {
 		jobs_tell();
+		if (me()->arrows == 1) { whole_lines(); me()->arrows = 2; }
 		prompt();
-		read_line(line, sizeof(line));
+		read_line(line);
 		dispatch(line);
 	}
 }

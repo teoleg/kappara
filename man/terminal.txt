@@ -11,7 +11,8 @@ ldterm is the line discipline: it shows what you type and handles Backspace whil
 program runs. It also makes a signal of Ctrl-C and Ctrl-Z, for the program in front (man
 jobs).
 
-The shell reads each key itself, because the arrow keys bring back earlier commands.
+The shell reads each key itself, because the arrow keys move in the line and bring back
+earlier commands.
 While another program runs, ldterm collects a whole line and hands it over when you
 press Enter.
 

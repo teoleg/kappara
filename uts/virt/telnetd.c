@@ -8,8 +8,8 @@
  *   2. spins a read loop: TCP bytes -> tty_remote_feed_byte(tty, b), so
  *      the shell sees keystrokes exactly like ldterm + the head's putq
  *      would deliver them from UART;
- *   3. on EOF / orderly close: interrupts what still runs there, clears
- *      the hook, ORDRELs the TCP side.
+ *   3. on EOF / orderly close, or when the shell hangs up (exit): ends what
+ *      still runs there, clears the hook, ORDRELs the TCP side.
  *
  * The user-mode shells on these ttys are some of the NTTY user-inits
  * spawned at boot.  Each blocks in sys_read until its session starts
@@ -35,7 +35,7 @@
 
 static const char telnet_banner[] =
 	"\r\nWelcome to kappara via telnet.  Real shell on tty0.\r\n"
-	"Type a command and press Enter -- ls, cat /proc/tcp, ps, etc.\r\n\r\n";
+	"Type a command and press Enter -- ls, cat /proc/tcp, ps, etc.  exit leaves.\r\n\r\n";
 static const char telnet_full[] =
 	"\r\nAll terminals of kappara for other computers are in use."
 	"  Close one and try again.\r\n";
@@ -177,6 +177,20 @@ static void tty_to_tcp(int minor, const void *buf, unsigned len, void *arg)
 	send_data(tcp, buf, len);
 }
 
+/* A program hangs up.  The session ends as it does when the caller closes the connection. */
+static int tty_hang_up(void *arg)
+{
+	struct session *s = arg;
+	struct t_tcp_ordrel_ind closed = { .prim = T_TCP_ORDREL_IND };
+	mblk_t *mp = s->tcp ? allocb(sizeof(closed), 0) : 0;
+	if (!mp) return -1;
+	mp->b_datap->db_type = M_PROTO;
+	kmemcpy(mp->b_wptr, &closed, sizeof(closed));
+	mp->b_wptr += sizeof(closed);
+	s->tcp->sd_rq->q_qinfo->qi_putp(s->tcp->sd_rq, mp);
+	return 0;
+}
+
 /* ---- Telnet option negotiation (RFC 854 / 855 / 857 / 858) -------
  *
  * The Unix `telnet` client local-echoes by default; if the server
@@ -230,6 +244,8 @@ struct iac_filter {
 	uint8_t reply[30];
 	int     nreply;
 	int     telnet;		/* the client speaks telnet: IAC was seen */
+	int     keys;		/* each key comes at once: a telnet client, or a raw nc */
+	int     asked;		/* its terminal was asked for its size and has not answered */
 	int     last_cr;	/* NVT: a NUL right after CR is padding
 				 * ("CR NUL" == bare carriage return) and
 				 * must be dropped -- stored into the
@@ -299,6 +315,45 @@ static int iac_strip(struct iac_filter *f, const char *in, int len,
 	return op;
 }
 
+/* Nothing in telnet or nc says how big the window over there is, but the terminal in it knows.  As
+ * resize(1) of the X Window System does it: the cursor goes far to the lower right, stops in the
+ * corner, and the terminal reports where it is, as the VT100 did.  Then the cursor goes back. */
+static void ask_size(struct session *s, struct iac_filter *f)
+{
+	static const char ask[] = "\0337\033[999;999H\033[6n\0338";
+	send_data(s->tcp, ask, sizeof(ask) - 1);
+	f->asked = 1;
+}
+
+static int number(const char *keys, int n, int *at)
+{
+	int v = 0;
+	while (*at < n && keys[*at] >= '0' && keys[*at] <= '9' && v < 1000)
+		v = v * 10 + keys[(*at)++] - '0';
+	return v;
+}
+
+/* The answer, ESC [ row ; column R, comes among the keys and in one piece.  Take it out, and give
+ * how many keys are left.  (Row 1 would be the key F3 with Shift.) */
+static int take_size(struct session *s, struct iac_filter *f, char *keys, int n)
+{
+	for (int i = 0; f->asked && i + 1 < n; i++) {
+		if (keys[i] != '\033' || keys[i + 1] != '[') continue;
+		int at = i + 2;
+		const int row = number(keys, n, &at);
+		if (at < n && keys[at] == ';') at++;
+		const int column = number(keys, n, &at);
+		if (at == n || keys[at++] != 'R' || row < 2 || column < 2) continue;
+		if (row < 999 && column < 999)
+			tty_set_winsize(s->tty, &(struct winsize){ .ws_row = (uint16_t)row,
+			                                           .ws_col = (uint16_t)column });
+		f->asked = 0;
+		while (at < n) keys[i++] = keys[at++];
+		return i;
+	}
+	return n;
+}
+
 /* Feed one message to the shell.
  *
  * nc runs in a terminal that edits and shows the line itself and sends it when
@@ -318,8 +373,11 @@ static void feed_shell(struct session *s, struct iac_filter *f, mblk_t *mp)
 		}
 	if (!f->telnet && last == '\n' && before != '\r')
 		tty_remote_extproc(s->tty, 1);
-	else if (f->telnet || total == 1)
+	else if (f->telnet || total == 1) {
 		tty_remote_extproc(s->tty, 0);
+		if (!f->keys) ask_size(s, f);
+		f->keys = 1;
+	}
 
 	for (mblk_t *d = mp; d; d = d->b_cont)
 		while (d->b_rptr < d->b_wptr) {
@@ -328,6 +386,7 @@ static void feed_shell(struct session *s, struct iac_filter *f, mblk_t *mp)
 			if (n > (int)sizeof(clean)) n = sizeof(clean);
 			f->nreply = 0;
 			int m = iac_strip(f, (const char *)d->b_rptr, n, clean);
+			m = take_size(s, f, clean, m);
 			d->b_rptr += n;
 			if (f->nreply)
 				send_data(s->tcp, (const char *)f->reply, f->nreply);
@@ -354,7 +413,8 @@ static int telnet_session(struct session *s)
 
 	/* Install the output bridge.  From now until we clear the hook,
 	 * every byte the tty writes lands in R's TCP send buffer. */
-	tty_set_output_hook(s->tty, tty_to_tcp, s);
+	tty_set_output_hook(s->tty, tty_to_tcp, tty_hang_up, s);
+	tty_set_winsize(s->tty, &(struct winsize){ 0 });	/* it was the window of the last one */
 
 	/* Nudge the shell so it re-prompts.  A single CR makes
 	 * read_line return an empty line; the shell's dispatch is a
@@ -383,7 +443,7 @@ static int telnet_session(struct session *s)
 	}
 
 	tty_remote_extproc(s->tty, 0);
-	tty_set_output_hook(s->tty, 0, 0);
+	tty_set_output_hook(s->tty, 0, 0, 0);
 	/* Whoever comes next wants a prompt and not the program that was
 	 * left running in front.  What runs in the background goes on. */
 	tty_hangup(s->tty);

@@ -146,7 +146,7 @@ mobile network:
 
 | Port of the phone | Port of kappara | What | On a Mac |
 |---|---|---|---|
-| 2323 | 23 | `telnetd`, a shell | `nc ADDRESS 2323` |
+| 2323 | 23 | `telnetd`, a shell | `stty raw -echo; nc ADDRESS 2323; stty sane` |
 | 2121 | 21 | `ftpd`, files in `/home` | `curl -T FILE ftp://ADDRESS:2121/` |
 | 30000 to 30007 | the same | `ftpd`'s copies | |
 
@@ -161,9 +161,10 @@ numbers differ.  kappara sees the other computer's real address.
 - Four computers can have a shell at the same time, on tty4 to tty7; a fifth is told that all are in use.
 - A laptop that is closed or leaves the Wi-Fi says nothing.  The phone asks after 30 seconds of silence and
   gives the connection up after another 30 (`let_in` in `ios/emu/net.c`), so its terminal gets free.
-- `nc` sends whole lines, and the Mac's terminal shows and corrects them before that; `telnetd` notices
-  and does not show them again.  Arrow keys, `vi` and `kc` need each key at once:
-  `stty raw -echo; nc ADDRESS 2323; stty sane`.
+- `stty raw` makes the Mac send each key at once.  Arrow keys, `vi` and `kc` need that, and Ctrl-C then
+  reaches the program in kappara and not `nc`.  So `exit` or Ctrl-D ends the connection.
+- With `nc` alone the Mac sends whole lines, and shows and corrects them before that; `telnetd` notices
+  and does not show them again.  Commands, `tellme` and `ked` work so.
 - Some Wi-Fis, those for guests above all, keep their devices apart.  Nothing helps there but another Wi-Fi
   or the phone's hotspot.
 

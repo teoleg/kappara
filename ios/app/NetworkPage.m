@@ -224,8 +224,9 @@
 		: @"On, for anyone in the same Wi-Fi, without a password, while this app is open.  "
 		   "On a Mac, in Terminal:";
 	_guestLines.hidden = failed || !address;
-	_guestLines.text   = [NSString stringWithFormat:@"nc %@ 2323\ncurl -T FILE ftp://%@:2121/",
-	                                                address, address];
+	/* raw: the Mac sends each key at once, as the arrow keys and vi need it. */
+	_guestLines.text   = [NSString stringWithFormat:@"stty raw -echo; nc %@ 2323; stty sane\n\n"
+	                                                 "curl -T FILE ftp://%@:2121/", address, address];
 }
 
 - (void)guestsChanged

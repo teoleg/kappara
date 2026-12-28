@@ -1,15 +1,18 @@
-telnet - log in from another computer
+telnet, exit - log in from another computer
 
 A telnet server on port 23 gives a shell to other computers, up to four at the same time.
 There is no SSH and no encryption.
 
 On the phone, open the dashboard, go to Network, Connections, and switch on "Let other
-computers in". The card then shows the command for a Mac in the same Wi-Fi: nc, the
-address of the phone, and port 2323. There is no password, so anyone in that Wi-Fi can
-get in. The switch works while the app is on the screen, and behind another app only
-when the switch "In the background" is on too (man phone). The switch is off again
-when the app starts. In the UTM app nothing outside can connect.
+computers in". The card then shows the command for a Mac in the same Wi-Fi, with the
+address of the phone: stty raw -echo; nc ADDRESS 2323; stty sane. There is no password,
+so anyone in that Wi-Fi can get in. The switch works while the app is on the screen, and
+behind another app only when the switch "In the background" is on too (man phone). The
+switch is off again when the app starts. In the UTM app nothing outside can connect.
 
-With nc a line is sent when Enter is pressed, so the arrow keys and editors such as vi do
-not work. They do when nc sends each key at once: stty raw -echo; nc ADDRESS 2323; stty
-sane. Ctrl-C then stops a program in kappara, and closing the window ends the connection.
+exit, or Ctrl-D at the prompt, ends the connection. Some versions of nc want one more key
+then. If kappara does not answer any more, close the window.
+
+stty raw makes the Mac send each key at once. The arrow keys, vi and kc need that, and
+Ctrl-C then ends the program in kappara. With nc alone the Mac sends a line when Enter is
+pressed. Commands, tellme and ked work then, but the arrow keys, vi and kc do not.
