@@ -1,5 +1,5 @@
 /*
- * ios/app/Charts.m -- the two pictures on the dashboard, the app's colours, and how big letters are
+ * ios/app/Charts.m -- the graph and the bars on the dashboard, the app's colours, and how big letters are
  */
 #import "Charts.h"
 
@@ -51,15 +51,19 @@ static NSString *amount(double bytes)
 	const char *unit = "B";
 	if (bytes >= 1024) { bytes /= 1024; unit = "KB"; }
 	if (bytes >= 1024) { bytes /= 1024; unit = "MB"; }
+	if (bytes >= 1024) { bytes /= 1024; unit = "GB"; }
 	return [NSString stringWithFormat:bytes >= 10 || bytes == (long)bytes ? @"%.0f %s" : @"%.1f %s",
 	                                  bytes, unit];
 }
 
+enum { SHARE, TRAFFIC, AMOUNT };	/* what a graph shows: 0 to 1; bytes a second in and out; bytes */
+
 @implementation LoadView {
-	double _value[2][SECONDS + 1];		/* the oldest first; the second line is there for bytes */
+	double _value[2][SECONDS + 1];		/* the oldest first; the second line is there for traffic */
 	int    _n;
-	int    _lines;				/* 1: a share.  2: bytes a second, in and out */
+	int    _kind;
 	int    _touched;			/* seconds ago, or -1 */
+	UILongPressGestureRecognizer *_press;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame
@@ -67,14 +71,19 @@ static NSString *amount(double bytes)
 	self = [super initWithFrame:frame];
 	if (!self) return nil;
 	_touched = -1;
-	_lines   = 1;
 	self.backgroundColor = UIColor.clearColor;
 	self.contentMode = UIViewContentModeRedraw;
-	UILongPressGestureRecognizer *press = [[UILongPressGestureRecognizer alloc]
-		initWithTarget:self action:@selector(pressed:)];
-	press.minimumPressDuration = 0.15;	/* a quick finger scrolls */
-	[self addGestureRecognizer:press];
+	_press = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(pressed:)];
+	_press.minimumPressDuration = 0.15;	/* a quick finger scrolls */
+	[self addGestureRecognizer:_press];
 	return self;
+}
+
+- (void)setPlain:(BOOL)plain
+{
+	_plain = plain;
+	_press.enabled = !plain;
+	[self setNeedsDisplay];
 }
 
 - (void)put:(double)first with:(double)second
@@ -90,14 +99,20 @@ static NSString *amount(double bytes)
 
 - (void)add:(double)share
 {
-	_lines = 1;
+	_kind = SHARE;
 	[self put:MIN(MAX(share, 0), 1) with:0];
 }
 
 - (void)addReceived:(double)received sent:(double)sent
 {
-	_lines = 2;
+	_kind = TRAFFIC;
 	[self put:MAX(received, 0) with:MAX(sent, 0)];
+}
+
+- (void)addAmount:(double)bytes
+{
+	_kind = AMOUNT;
+	[self put:MAX(bytes, 0) with:0];
 }
 
 - (void)clear
@@ -121,12 +136,12 @@ static NSString *amount(double bytes)
 }
 
 /* What the top line stands for: all of it for a share; for bytes a round amount that the most of
- * this minute fits under, so the scale follows the traffic. */
+ * this minute fits under, so the scale follows the numbers. */
 - (double)top
 {
 	static const double steps[] = { 1, 2, 5, 10, 20, 50, 100, 200, 500 };
 	double most = 0;
-	if (_lines == 1) return 1;
+	if (_kind == SHARE) return 1;
 	for (int i = 0; i < _n; i++) most = MAX(most, MAX(_value[0][i], _value[1][i]));
 	for (double unit = 1024; unit < 1e15; unit *= 1024)
 		for (int i = 0; i < 9; i++)
@@ -137,7 +152,7 @@ static NSString *amount(double bytes)
 /* The words at the three lines, from the bottom. */
 - (NSArray<NSString *> *)marks
 {
-	if (_lines == 1) return @[@"0%", @"50%", @"100%"];
+	if (_kind == SHARE) return @[@"0%", @"50%", @"100%"];
 	const double top = self.top;
 	return @[@"0", amount(top / 2), amount(top)];
 }
@@ -146,8 +161,9 @@ static NSString *amount(double bytes)
 - (CGRect)plot
 {
 	const CGRect b = self.bounds;
+	if (_plain) return CGRectMake(2, 5, b.size.width - 8, b.size.height - 9);
 	CGFloat words = 36;				/* 100% */
-	if (_lines == 2)
+	if (_kind != SHARE)
 		for (NSString *mark in self.marks)
 			words = MAX(words, [mark sizeWithAttributes:small_words()].width + 1);
 	return CGRectMake(1, 7, b.size.width - 10 - words, b.size.height - 28);
@@ -163,23 +179,29 @@ static CGPoint place(CGRect r, double ago, double share)
 {
 	const CGRect r = self.plot;
 	const double top = self.top;
-	NSDictionary *words = small_words();
-	NSArray<NSString *> *marks = self.marks;
+	const int lines = _kind == TRAFFIC ? 2 : 1;
 	[line_colour() setFill];
-	for (int i = 0; i <= 2; i++) {
-		const CGFloat y = CGRectGetMaxY(r) - i / 2.0 * r.size.height;
-		UIRectFill(CGRectMake(r.origin.x, y - 0.25, r.size.width, 0.5));
-		[marks[i] drawAtPoint:CGPointMake(CGRectGetMaxX(r) + 10, y - 7) withAttributes:words];
+	if (_plain) {
+		UIRectFill(CGRectMake(r.origin.x, r.origin.y - 0.25, r.size.width, 0.5));
+		UIRectFill(CGRectMake(r.origin.x, CGRectGetMaxY(r) - 0.25, r.size.width, 0.5));
+	} else {
+		NSDictionary *words = small_words();
+		NSArray<NSString *> *marks = self.marks;
+		for (int i = 0; i <= 2; i++) {
+			const CGFloat y = CGRectGetMaxY(r) - i / 2.0 * r.size.height;
+			UIRectFill(CGRectMake(r.origin.x, y - 0.25, r.size.width, 0.5));
+			[marks[i] drawAtPoint:CGPointMake(CGRectGetMaxX(r) + 10, y - 7) withAttributes:words];
+		}
+		const CGFloat under = CGRectGetMaxY(r) + 6;
+		[@"1 minute ago" drawAtPoint:CGPointMake(r.origin.x, under) withAttributes:words];
+		const CGFloat wide = [@"now" sizeWithAttributes:words].width;
+		[@"now" drawAtPoint:CGPointMake(CGRectGetMaxX(r) - wide, under) withAttributes:words];
 	}
-	const CGFloat under = CGRectGetMaxY(r) + 6;
-	[@"1 minute ago" drawAtPoint:CGPointMake(r.origin.x, under) withAttributes:words];
-	const CGFloat wide = [@"now" sizeWithAttributes:words].width;
-	[@"now" drawAtPoint:CGPointMake(CGRectGetMaxX(r) - wide, under) withAttributes:words];
 	if (!_n) return;
 
 	/* The second line first: where both are the same, as on lo0, the first one is seen. */
 	NSArray<UIColor *> *colours = @[accent_colour(), second_colour()];
-	for (int k = _lines - 1; k >= 0; k--) {
+	for (int k = lines - 1; k >= 0; k--) {
 		UIBezierPath *line = [UIBezierPath bezierPath];
 		for (int i = 0; i < _n; i++) {
 			const CGPoint p = place(r, _n - 1 - i, _value[k][i] / top);
@@ -203,22 +225,25 @@ static CGPoint place(CGRect r, double ago, double share)
 	const int ago = MAX(_touched, 0);
 	if (ago >= _n) return;
 	const double first = _value[0][_n - 1 - ago], second = _value[1][_n - 1 - ago];
+	const CGFloat ring = _plain ? 5 : 6, dot_size = _plain ? 3.2 : 4;
 	CGPoint p = place(r, ago, first / top);
 	if (_touched >= 0) {
 		[quiet_colour() setFill];
 		UIRectFill(CGRectMake(p.x - 0.5, r.origin.y, 1, r.size.height));
 	}
-	for (int k = _lines - 1; k >= 0; k--) {
+	for (int k = lines - 1; k >= 0; k--) {
 		const CGPoint dot = place(r, ago, (k ? second : first) / top);
 		[card_colour() setFill];		/* a ring that parts the dot from the line */
-		[[UIBezierPath bezierPathWithOvalInRect:CGRectMake(dot.x - 6, dot.y - 6, 12, 12)] fill];
+		[[UIBezierPath bezierPathWithOvalInRect:CGRectMake(dot.x - ring, dot.y - ring, 2 * ring, 2 * ring)] fill];
 		[colours[k] setFill];
-		[[UIBezierPath bezierPathWithOvalInRect:CGRectMake(dot.x - 4, dot.y - 4, 8, 8)] fill];
+		[[UIBezierPath bezierPathWithOvalInRect:CGRectMake(dot.x - dot_size, dot.y - dot_size,
+		                                                   2 * dot_size, 2 * dot_size)] fill];
 		p.y = MIN(p.y, dot.y);			/* the words keep away from the higher one */
 	}
 	if (_touched < 0) return;
 
-	NSString *says = _lines == 1 ? [NSString stringWithFormat:@"%.0f%%, %d s ago", 100 * first, ago]
+	NSString *says = _kind == SHARE ? [NSString stringWithFormat:@"%.0f%%, %d s ago", 100 * first, ago]
+		: _kind == AMOUNT ? [NSString stringWithFormat:@"%@, %d s ago", amount(first), ago]
 		: [NSString stringWithFormat:@"in %@, out %@, %d s ago", amount(first), amount(second), ago];
 	NSDictionary *strong = @{
 		NSFontAttributeName: [UIFont systemFontOfSize:13 * text_scale() weight:UIFontWeightSemibold],
@@ -264,6 +289,53 @@ static CGPoint place(CGRect r, double ago, double share)
 	r.size.width = MAX(r.size.width * _share, 8);
 	[colour setFill];
 	[[UIBezierPath bezierPathWithRoundedRect:r cornerRadius:4] fill];
+}
+
+@end
+
+@implementation PartsView {
+	NSArray<NSNumber *> *_shares;
+	NSArray<UIColor *>  *_colours;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame
+{
+	self = [super initWithFrame:frame];
+	if (!self) return nil;
+	self.backgroundColor = UIColor.clearColor;
+	self.contentMode = UIViewContentModeRedraw;
+	return self;
+}
+
+- (void)show:(NSArray<NSNumber *> *)shares colours:(NSArray<UIColor *> *)colours
+{
+	_shares  = shares;
+	_colours = colours;
+	[self setNeedsDisplay];
+}
+
+/* Two points of ground stay between two parts, so that they are two also for an eye that does not
+ * tell their colours apart. */
+- (void)drawRect:(CGRect)dirty
+{
+	const CGRect b = self.bounds;
+	const CGFloat round = b.size.height / 2;
+	if (!_bare) {
+		UIBezierPath *track = [UIBezierPath bezierPathWithRoundedRect:b cornerRadius:round];
+		[line_colour() setFill];
+		[track fill];
+		[track addClip];
+	}
+	CGFloat x = 0;
+	for (NSUInteger i = 0; i < _shares.count && i < _colours.count; i++) {
+		const CGFloat wide = b.size.width * MIN(MAX(_shares[i].doubleValue, 0), 1);
+		if (wide < 1) continue;
+		const CGRect part = CGRectMake(x, 0, MIN(wide, b.size.width - x), b.size.height);
+		[_colours[i] setFill];
+		if (_bare) [[UIBezierPath bezierPathWithRoundedRect:part cornerRadius:round] fill];
+		else UIRectFill(part);
+		x += wide + 2;
+	}
 }
 
 @end

@@ -1,5 +1,5 @@
 /*
- * ios/app/Charts.h -- the two pictures on the dashboard, the app's colours, and how big letters are
+ * ios/app/Charts.h -- the graph and the bars on the dashboard, the app's colours, and how big letters are
  */
 #import <UIKit/UIKit.h>
 
@@ -15,14 +15,23 @@ void set_text_size(CGFloat size);
 CGFloat text_scale(void);		/* for text that is not in the terminal: it follows, but not as far */
 
 /* The last minute as a line: a share from 0 to 1, or bytes a second in and out as two lines on one
- * scale that fits them.  A finger that stays on it reads a value. */
+ * scale that fits them, or an amount of bytes on such a scale.  A finger that stays on it reads a
+ * value. */
 @interface LoadView : UIView
+@property (nonatomic) BOOL plain;			/* a small one: no words, no finger */
 - (void)add:(double)share;				/* one each second */
 - (void)addReceived:(double)received sent:(double)sent;	/* or, in another picture, this */
+- (void)addAmount:(double)bytes;			/* or this */
 - (void)clear;
 @end
 
 /* A share from 0 to 1 as a bar. */
 @interface MeterView : UIView
 @property (nonatomic) double share;
+@end
+
+/* Parts of one whole as a bar: each a share from 0 to 1, in its colour, in the order given. */
+@interface PartsView : UIView
+@property (nonatomic) BOOL bare;	/* nothing under the parts: the bar is as long as they are */
+- (void)show:(NSArray<NSNumber *> *)shares colours:(NSArray<UIColor *> *)colours;
 @end

@@ -7,13 +7,16 @@
  *   -fetch YES       fetch the model without waiting for a finger
  *   -type COMMANDS   type these, `;` between them, each when kappara has been silent for a while.
  *                    @restart and @dashboard are not typed but do what the buttons do;
- *                    @dashboard 1 also scrolls it down by a screen;
+ *                    @dashboard 4 opens it at its screen 4 (Dashboard.h has the numbers);
+ *                    @tour shows each of its screens for some seconds, with a line
+ *                    "screen: 4 Memory, Kernel" when one is ready for a picture;
  *                    @look opens the dashboard for 3 seconds, @open lets other computers in,
  *                    @proc, @dev, @tellme, @bigger and @smaller are the keys under the terminal:
  *                    after @tellme the next one is the question
  */
 #import <UIKit/UIKit.h>
 
+#import "Background.h"
 #import "Charts.h"
 #import "Dashboard.h"
 #import "KeyRow.h"
@@ -35,6 +38,7 @@
 	CGFloat         _scale;		/* of its letters */
 	NSTimer        *_timer;
 	NSMutableArray<NSString *> *_toType;
+	int             _tour;		/* the screen of the dashboard that @tour shows next */
 }
 
 - (void)viewDidLoad
@@ -76,6 +80,7 @@
 	_terminal.resized = ^(int cols, int rows) { [machine windowIs:cols by:rows]; };
 	NSString *wrong = [_machine start];
 	if (wrong) [self say:[@"kappara cannot start: " stringByAppendingString:wrong]];
+	[BackgroundSwitch.shared beginIfChosen];	/* go on when the app leaves the screen, if that was chosen */
 	_timer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES
 	                                           block:^(NSTimer *t) { (void)t; [me showState]; }];
 	[self showState];
@@ -200,14 +205,19 @@
 	keep_awake(_machine);
 }
 
-- (void)dashboard
+/* The dashboard that is open, or a new one; nil when something else is in front. */
+- (Dashboard *)openDashboard
 {
-	if (self.presentedViewController) return;
+	UIViewController *front = self.presentedViewController;
+	if (front) return [front isKindOfClass:Dashboard.class] ? (Dashboard *)front : nil;
 	[_terminal resignFirstResponder];
 	Dashboard *d = [[Dashboard alloc] initWithMachine:_machine model:_model];
 	d.modalPresentationStyle = UIModalPresentationFullScreen;
 	[self presentViewController:d animated:YES completion:nil];
+	return d;
 }
+
+- (void)dashboard { [self openDashboard]; }
 
 - (void)showModel
 {
@@ -275,17 +285,18 @@
 	[_toType removeObjectAtIndex:0];
 	if ([next isEqualToString:@"@restart"]) return [_machine restart];
 	if ([next hasPrefix:@"@dashboard"]) {
-		const int down = [next substringFromIndex:10].intValue;
-		[self dashboard];
-		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(),
-		               ^{ [(Dashboard *)self.presentedViewController scrollBy:down]; });
+		[[self openDashboard] goToScreen:[next substringFromIndex:10].intValue];
 		return;
 	}
+	if ([next isEqualToString:@"@tour"]) {
+		_tour = 0;
+		return [self tourNext];
+	}
 	if ([next isEqualToString:@"@room"]) {
-		[self dashboard];
+		Dashboard *d = [self openDashboard];
+		[d goToScreen:Dashboard.screens - 1];	/* the test is the last card of the last screen */
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-			Dashboard *d = (Dashboard *)self.presentedViewController;
-			[d scrollBy:99];		/* the test is the last card */
+			[d scrollBy:99];
 			[d roomPressed];
 		});
 		return;
@@ -310,6 +321,21 @@
 	}
 	next = [next stringByAppendingString:@"\r"];
 	[_machine type:[next dataUsingEncoding:NSUTF8StringEncoding]];
+}
+
+/* The next screen of the dashboard.  It has kappara's numbers a second later, and its pictures
+ * of the last minute need no time: every screen keeps them from when the dashboard opened. */
+- (void)tourNext
+{
+	if (_tour >= Dashboard.screens) {
+		fputs("\ntoured\n", stderr);
+		return;
+	}
+	const int screen = _tour++;
+	NSString *name = [[self openDashboard] goToScreen:screen];
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(),
+	               ^{ fprintf(stderr, "\nscreen: %d %s\n", screen, name.UTF8String ?: "none"); });
+	[self performSelector:@selector(tourNext) withObject:nil afterDelay:7];
 }
 
 - (void)closeDashboard

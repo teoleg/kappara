@@ -7,8 +7,8 @@
 #define KAPPARA_STATUS_H
 
 enum { STATUS_CORES = 4, STATUS_THREADS = 64, STATUS_PORTS = 16, STATUS_PEERS = 16, STATUS_SLABS = 16,
-       STATUS_NETS = 4, STATUS_DISKS = 4, STATUS_STREAMS = 16, STATUS_NEIGHBOURS = 8,
-       STATUS_MODULES = 24, STATUS_DRIVERS = 64, STATUS_DISK_DRIVERS = 8 };
+       STATUS_NETS = 4, STATUS_DISKS = 4, STATUS_STREAMS = 32, STATUS_NEIGHBOURS = 8,
+       STATUS_MODULES = 64, STATUS_DRIVERS = 64, STATUS_DISK_DRIVERS = 16, STATUS_PIECES = 12 };
 
 struct status_thread {
 	int    tid;
@@ -45,10 +45,19 @@ struct status_disk {			/* a file system that is mounted */
 	double read, written;		/* blocks of 4096 bytes since the start */
 };
 
-/* Open streams with the same name and the same modules, as /proc/streams lists them. */
+/* One kind of open stream: all that have the same pieces, as /proc/streams lists them. */
 struct status_stream {
-	char name[16], chain[64], note[32];	/* tty; strhead -> ldterm -> tty; linked under ip_ctl */
-	int  count;
+	char name[16];			/* what they are called: the beginning that their names share,
+					 * or the piece under the head when that says too little */
+	int  pieces;
+	char piece[STATUS_PIECES][16];	/* the stream head first, then the modules, the driver last */
+	int  left_out;			/* modules that had no room here, all just above the driver */
+	char note[32];			/* what kappara remarks about them: "pipe", "EOF" */
+	char under[16];			/* the stream that they are linked under, as kappara names it */
+	int  count;			/* how many are open */
+	int  group;			/* not 0: a driver has streams linked under it, a multiplexor,
+					 * and all kinds with this number meet at it */
+	int  below;			/* in its group: linked under that driver, not above it */
 };
 
 struct status_driver {			/* a driver, and the number that its files have */
@@ -96,9 +105,12 @@ struct status {
 	char   module[STATUS_MODULES][16];	/* the modules and drivers that it knows by name, */
 	int    drivers, disk_drivers;		/* and the drivers by number */
 	struct status_driver driver[STATUS_DRIVERS], disk_driver[STATUS_DISK_DRIVERS];
-	int    open_streams;			/* all that are open */
+	int    open_streams;			/* all that are open, */
+	int    streams_cut;			/* or, if not 0, those that kappara's list had room for */
 	int    streams;
 	struct status_stream stream[STATUS_STREAMS];	/* the same, alike ones together */
+	int    more_streams;			/* streams of kinds that had no room here: counted in
+						 * `open_streams`, and in no kind */
 	int    neighbours;
 	struct status_neighbour neighbour[STATUS_NEIGHBOURS];
 	struct status_thread thread[STATUS_THREADS];
@@ -116,6 +128,10 @@ int status_slabinfo(struct status *s, const char *text);
 int status_streams(struct status *s, const char *text);
 int status_arp(struct status *s, const char *text);
 int status_tellme(struct status *s, const char *text);
+
+/* The driver that the kinds with this number meet at, a multiplexor, and how many streams are
+ * linked under it.  NULL: no stream that ends in it is open, so nothing names it. */
+const char *status_multiplexor(const struct status *s, int group, int *linked);
 
 /* The part of a time that a core or a thread worked, from two readings of its seconds and the
  * time between them here: 0 to 1.  It is never more than all of the time.  kappara writes its

@@ -18,6 +18,19 @@ struct model_now {
 	double reads, writes;
 };
 
+/* What the model did since kappara started: its tokens, the seconds that it computed, and the
+ * last pieces of its work, the newest first.  A piece is one text that a program asked about:
+ * tellme begins one for each question.  The one that is going on is among them. */
+enum { MODEL_LAST = 4 };
+struct model_work {
+	double read, wrote, seconds;
+	int    pieces;			/* how many there were so far */
+	struct {
+		int    read, wrote;	/* tokens */
+		double read_s, write_s;	/* and the seconds that they took */
+	} last[MODEL_LAST];
+};
+
 @protocol MachineScreen
 - (void)machineWrote:(NSData *)bytes;		/* both on the main thread */
 - (void)machineStopped;
@@ -42,9 +55,12 @@ struct model_now {
 @property (nonatomic, readonly) NSString *guests;
 - (BOOL)letGuestsIn:(BOOL)on;
 
-/* What kappara's /proc says; ok is NO when it did not answer.  On the main thread, later. */
+/* What kappara's /proc says; ok is NO when it did not answer.  On the main thread, later.  A
+ * kappara that does not know one of the newer files (streams, arp, tellme) leaves its part
+ * empty, and the rest is still good. */
 - (void)status:(void (^)(BOOL ok, struct status s))then;
 @property (nonatomic, readonly) struct model_now model;
+@property (nonatomic, readonly) struct model_work modelWork;
 
 /* What computes the model: the loops that cmd/bigmodel.h was built with for this chip, and on how
  * many threads; nil when there is no model.  And the processor that kappara's programs find, which

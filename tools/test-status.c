@@ -35,6 +35,62 @@ static void *run(void *unused) { machine_run(); return unused; }
 
 #define CHECK(x) do { if (!(x)) { printf("check-status: no: %s\n", #x); exit(1); } } while (0)
 
+/* The kind of open stream with this name. */
+static const struct status_stream *stream(const struct status *s, const char *name)
+{
+	for (int i = 0; i < s->streams; i++)
+		if (!strcmp(s->stream[i].name, name)) return &s->stream[i];
+	printf("check-status: no open stream %s\n", name);
+	exit(1);
+}
+
+/* kappara's list with more in it than a table of a fixed length would take, before the streams
+ * that it has: a thousand connections, and a stream with 40 modules in a line of 700 bytes.
+ * Every line counts, the long one keeps its driver, and what the network card is linked under is
+ * still found, at the end of it all.  Then 40 kinds in front, more than there is room for: the
+ * streams of the kinds without room are counted. */
+static void long_list(const char *real)
+{
+	enum { MORE = 1000, DEEP = 40, KINDS = 40 };
+	static const char open[] = "open streams:\n";
+	const char *at = strstr(real, open);
+	struct status was = { 0 }, s = { 0 };
+	CHECK(at && status_streams(&was, real));
+	at += sizeof open - 1;
+	char *text = malloc(strlen(real) + MORE * 64 + DEEP * 20 + KINDS * 64 + 200), *p = text;
+	CHECK(text);
+	memcpy(p, real, (size_t)(at - real));
+	p += at - real;
+	char *list = p;
+	for (int i = 0; i < MORE; i++)
+		p += sprintf(p, "  tcp        refs= 1 dev=19,%d  stack: strhead -> tcp -> ip\n", 100 + i);
+	p += sprintf(p, "  deep       refs= 1 dev=5,0  stack: strhead");
+	for (int i = 0; i < DEEP; i++) p += sprintf(p, " -> mod_number_%d", i);
+	p += sprintf(p, " -> loop  [EOF]\n");
+	strcpy(p, at);
+	CHECK(status_streams(&s, text) && !s.streams_cut && !s.more_streams);
+	CHECK(s.open_streams == was.open_streams + MORE + 1 && s.streams == was.streams + 1);
+	CHECK(stream(&s, "tcp")->count == stream(&was, "tcp")->count + MORE);
+	const struct status_stream *deep = stream(&s, "deep");
+	CHECK(deep->count == 1 && deep->pieces == STATUS_PIECES && deep->left_out == DEEP + 2 - STATUS_PIECES);
+	CHECK(!strcmp(deep->piece[0], "strhead") && !strcmp(deep->piece[1], "mod_number_0"));
+	CHECK(!strcmp(deep->piece[STATUS_PIECES - 1], "loop") && !strcmp(deep->note, "EOF") && !deep->group);
+	const struct status_stream *card = stream(&s, "eth0_drv");
+	int linked = 0;
+	const char *mux = status_multiplexor(&s, card->group, &linked);
+	CHECK(card->below && mux && !strcmp(mux, "ip") && linked == 2);
+	CHECK(stream(&s, "tcp")->group == card->group && stream(&s, "ip_ctl")->group == card->group);
+
+	p = list;
+	for (int i = 0; i < KINDS; i++)
+		p += sprintf(p, "  kind%d     refs= 1  stack: strhead -> driver%d\n", i, i);
+	strcpy(p, at);
+	CHECK(status_streams(&s, text) && !s.streams_cut);
+	CHECK(s.streams == STATUS_STREAMS && s.open_streams == was.open_streams + KINDS);
+	CHECK(s.more_streams == s.open_streams - STATUS_STREAMS);	/* each kind that has room is one stream */
+	free(text);
+}
+
 /* The interface with this name. */
 static const struct status_net *net(const struct status *s, const char *name)
 {
@@ -50,15 +106,6 @@ static const struct status_disk *disk(const struct status *s, const char *where)
 	for (int i = 0; i < s->disks; i++)
 		if (!strcmp(s->disk[i].where, where)) return &s->disk[i];
 	printf("check-status: nothing is mounted on %s\n", where);
-	exit(1);
-}
-
-/* The open streams with this name. */
-static const struct status_stream *stream(const struct status *s, const char *name)
-{
-	for (int i = 0; i < s->streams; i++)
-		if (!strcmp(s->stream[i].name, name)) return &s->stream[i];
-	printf("check-status: no open stream %s\n", name);
 	exit(1);
 }
 
@@ -132,9 +179,41 @@ int main(int argc, char **argv)
 		CHECK(ldterm == 1 && clone == 1 && tty_driver == 1 && ramdisk == 1);
 		CHECK(s.open_streams >= 12 && open == s.open_streams);
 		const struct status_stream *tty = stream(&s, "tty"), *card = stream(&s, "eth0_drv");
-		CHECK(tty->count == 8 && !strcmp(tty->chain, "strhead -> ldterm -> tty") && !tty->note[0]);
-		CHECK(card->count == 1 && !strcmp(card->chain, "strhead -> eth0"));
-		CHECK(!strcmp(card->note, "linked under ip_ctl"));
+		const struct status_stream *ctl = stream(&s, "ip_ctl"), *tcp = stream(&s, "tcp");
+		CHECK(tty->count == 8 && tty->pieces == 3 && !strcmp(tty->piece[0], "strhead"));
+		CHECK(!strcmp(tty->piece[1], "ldterm") && !strcmp(tty->piece[2], "tty"));
+		CHECK(!tty->note[0] && !tty->under[0] && !tty->group && !tty->below);
+		/* IP is a multiplexor.  The network card's stream is linked under the stream ip_ctl,
+		 * whose driver is ip, and so is below ip.  The streams of TCP end in ip: they are
+		 * above it, three of them with three names, which share too little to be a name. */
+		CHECK(card->count == 1 && card->pieces == 2 && !strcmp(card->piece[1], "eth0"));
+		CHECK(!strcmp(card->under, "ip_ctl") && card->group && card->below && !card->note[0]);
+		CHECK(ctl->count == 1 && ctl->pieces == 2 && !strcmp(ctl->piece[1], "ip"));
+		CHECK(ctl->group == card->group && !ctl->below);
+		CHECK(tcp->count >= 3 && tcp->pieces == 3 && !strcmp(tcp->piece[1], "tcp"));
+		CHECK(!strcmp(tcp->piece[2], "ip") && tcp->group == card->group && !tcp->below);
+		int linked = 0;
+		const char *mux = status_multiplexor(&s, card->group, &linked);
+		CHECK(mux && !strcmp(mux, "ip") && linked == 2);	/* the network card and lo0 */
+		CHECK(!status_multiplexor(&s, card->group + 1, &linked) && !linked);
+		CHECK(!s.streams_cut);
+		/* A list that kappara had no room to end: the line that was cut is not a stream. */
+		char *whole = monitor_ask("streams");
+		struct status all = { 0 }, less = { 0 };
+		CHECK(whole && strlen(whole) > 40 && status_streams(&all, whole) && !all.streams_cut);
+		long_list(whole);
+		whole[strlen(whole) - 20] = 0;		/* in the middle of the last line */
+		CHECK(status_streams(&less, whole) && less.streams_cut);
+		CHECK(less.open_streams == all.open_streams - 1 && less.modules == all.modules);
+		for (int i = 0; i < less.streams; i++)
+			for (int k = 0; k < less.stream[i].pieces; k++) {
+				int known = 0;
+				for (int j = 0; j < all.streams; j++)
+					for (int m = 0; m < all.stream[j].pieces; m++)
+						known += !strcmp(less.stream[i].piece[k], all.stream[j].piece[m]);
+				CHECK(known);
+			}
+		free(whole);
 		/* kappara asked who the router is when it got its address, and ARP keeps the answer. */
 		CHECK(s.neighbours >= 1 && !strcmp(s.neighbour[0].ip, "10.0.2.2"));
 		CHECK(strlen(s.neighbour[0].mac) == 17 && !strcmp(s.neighbour[0].net, "eth0"));

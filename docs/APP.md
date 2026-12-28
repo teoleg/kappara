@@ -33,9 +33,8 @@ real chip.
 - **Screen.**  On top a line that says what the model does.  Then the terminal.  Under it two rows of
   keys: `/proc`, `/dev`, `tellme`, the size of the letters, a wheel for the dashboard and Enter, and
   Esc, Ctrl, Tab, arrows, `|`, `/`.
-- **Dashboard.**  A screen beside the terminal: the model, its speed and how many questions it
-  answered itself, load, the chip of the iPhone, memory, threads, space in `/home`, network, and
-  buttons to restart, switch off and fetch the model.  kappara's numbers come from `/proc`.
+- **Dashboard.**  Six screens beside the terminal, with keys at the bottom to choose one: Overview,
+  CPU, Memory, Streams, Network and Model.  kappara's numbers come from `/proc`.
 - **`/home`.**  A disk file in the app's folder.  It stays when the app is updated, and the Files
   app shows it.
 - **Network.**  Connections out through the app's sockets, and in when a switch is on.
@@ -124,7 +123,8 @@ follow one another: kappara's own to the router, and the phone's to the other ma
 
 - **Others get in only when the switch "Let other computers in" is on**, in the dashboard.  See below.
 - `ping` works for addresses with four numbers, not in a network that has only IPv6.
-- When the app is in the background, iOS stops it.  Connections may be broken when it comes back.
+- When the app is in the background, iOS stops it, unless the switch "In the background" is on
+  (`Background.m` below).  Connections may be broken when it comes back.
 - **A packet can get lost between kappara and the router**, when a program sends more than the queue of 256
   packets holds.  The router keeps what comes after a gap, up to 32 pieces, and answers each packet at once.
   Until version 12 it kept one piece only, and a transfer with losses could stand still for half a minute.
@@ -154,8 +154,9 @@ numbers differ.  kappara sees the other computer's real address.
 
 - **There is no password and no encryption.**  Anyone in the same Wi-Fi can use the shell and the files.
   So the switch is off whenever the app starts.
-- It works while the app is open.  The phone does not lock itself while the switch is on; when the
-  app was in the background, it opens the ports again as it comes back, with the address of that moment.
+- It works while the app is open, and behind another app when the switch "In the background" is on
+  too.  The phone does not lock itself while the switch is on; when the app was stopped in the
+  background, it opens the ports again as it comes back, with the address of that moment.
 - Four computers can have a shell at the same time, on tty4 to tty7; a fifth is told that all are in use.
 - A laptop that is closed or leaves the Wi-Fi says nothing.  The phone asks after 30 seconds of silence and
   gives the connection up after another 30 (`let_in` in `ios/emu/net.c`), so its terminal gets free.
@@ -221,7 +222,8 @@ an answer that read 36 tokens and wrote 13.  The app needed 1.7.
 - **Mistakes in the emulator** look like bugs in kappara.  So the same tests run in QEMU and in it, and
   their results are compared.
 - **How fast the model gets is not known yet.**  Step 2 measures it.
-- **iOS stops an app in the background.**  kappara pauses then; a long answer has to wait.
+- **iOS stops an app in the background.**  kappara pauses then; a long answer has to wait.  A switch
+  on the dashboard can keep it running (`Background.m`).
 - **TestFlight versions end after 90 days** and need a new upload.
 - **The App Store has rules for emulators** and for downloaded data.  TestFlight for one's own team needs no
   review.  Before a public release the rules have to be read again.
@@ -261,16 +263,42 @@ before.
   refuses that, the app does it while it is open.  A file is kept only when its SHA-256 is right, and
   what came of a download that stopped is used when it goes on.  The model of the versions before
   0.15, 0.9 GB, is deleted.
-- **`Dashboard.m`** is the screen behind the key with the wheel, and behind the line on top: the model and how many tokens
-  a second it read and wrote last, the answers of `tellme`, the load of each core with a line for the last minute,
-  the chip of this iPhone, memory,
-  `/home`, the network, the switch that lets other computers in, the services that wait for
-  callers and who is connected, the threads that `ps` shows, the kernel's objects (slab), the memory test, and buttons
-  to restart, switch off or on, and fetch the model.  It asks kappara once a second for `ps`,
-  `cpuload`, `meminfo`, `mounts`, `netif`, `tcp`, `slabinfo` and `tellme`, and not at all while nobody looks.  `status.c` reads the
-  answers; `make check-status` tests it on a PC with a real kappara.  `Charts.m` draws.
-  `status.c` reads more than this screen shows yet: `streams` and `arp`, the counts under the
-  tables of `cpuload`, `mounts` and `tcp`, and what happened between two looks (`status_changed`).
+- **`Dashboard.m`** is the frame of the screens behind the key with the wheel, and behind the line on
+  top: a head that stays, six keys at the bottom that choose a screen, and in all screens but the
+  first a switch between two views.  It asks kappara once a second for `cpuload`, `ps`, `meminfo`,
+  `mounts`, `netif`, `tcp`, `slabinfo`, `streams`, `arp` and `tellme`, and not at all while nobody
+  looks.  `status.c` reads the answers, and says what happened between two of them
+  (`status_changed`); `make check-status` tests it on a PC with a real kappara.  Every screen hears
+  each answer, for its pictures of the last minute; the one on the display shows it.  A screen is a
+  file of its own (`Pages.h`), built from the parts in `Parts.m`; `Charts.m` draws.
+  - **Overview** (`OverviewPage.m`) has a little of everything: the model, the load with a bar for
+    each core, memory and `/home`, the traffic of all interfaces together, the threads and the
+    services.  A tap on a card leads to its screen.  Restart and Switch off are here.
+  - **CPU** (`ProcessorPage.m`).  *Load*: the last minute, who uses the cores now (programs, the
+    kernel, idle), each core with what it runs, and what the kernel did in the last second: thread
+    switches, system calls, interrupts, the threads that wait, the load average.  A system call
+    that the kernel makes for a program counts as the program's: kappara counts time for each
+    thread, and only its own threads are the kernel's.  *Threads*: those that `ps` shows, programs
+    first, of each kind the busiest first.
+  - **Memory** (`MemoryPage.m`).  *Memory*: what is in use, with the last minute; every file system
+    that is mounted; what the disk of `/home` reads and writes.  *Kernel*: the kernel's objects
+    (slab).
+  - **Streams** (`StreamsPage.m`, `StreamsView.m`).  *Open*: the open streams as a drawing, one for
+    each kind however many are open, the stream head on top and the driver at the bottom, and the
+    streams that are linked under a multiplexor below it.  All of it is what `/proc/streams` said a
+    second ago; no name of a module or a driver is written in the app, so a module that `push`
+    puts on a stream is in the drawing a second later, and a kind that is new has a ring around
+    it for six seconds.  Of a stream with more modules than fit, the head, the first modules, "N
+    more" and the driver are drawn.  The card "Queues and messages" is three rows of the slab
+    table, found by their names: `queue`, `mblk` and `dblk`.  *Modules and drivers*: the names
+    that `push` takes, filled when on an open stream now, and the drivers by number.
+  - **Network** (`NetworkPage.m`).  *Traffic*: each interface, see below, and the router and the
+    name server.  *Connections*: the services that wait for callers and who is connected, what
+    TCP and IP counted, the neighbours that ARP knows, and the switch that lets other computers
+    in.
+  - **Model** (`ModelPage.m`).  *Model*: its state and speed, the button that fetches it, what
+    each of the last answers cost, and the answers of `tellme`.  *This iPhone*: the chip, the
+    battery, the heat and the room, the switch "In the background", and the memory test.
   - **The network** is shown for each interface by itself: a picture of the last minute like the
     processor's, with one line for the bytes a second that came in and one for those that went out,
     on a scale that follows the traffic; under it both numbers of now, and the totals with the
@@ -297,7 +325,7 @@ before.
     (`big_loops()`: NEON and dot product) on as many threads as `model_open` started.  All other
     programs of kappara run in the emulator and see its processor, a Cortex-A72 with NEON and the
     dot product and without SVE (`cpu_says()` in `ios/emu/cpu.c`).
-- **`MemoryTest.m`** is the card "Memory test", the last one in the dashboard.  It measured how big a model fits, before
+- **`MemoryTest.m`** is the card "Memory test", the last one of the screen Model, This iPhone.  It measured how big a model fits, before
   Gemma 4 was chosen (ADR-0014), and can do so again.  For each token a model reads all of
   its weights once.  If they do not all fit into the memory, iOS drops pages and reads them from the storage again
   and again.  `memtest.c` does the same with a file of 1.5 GB of random bytes: it reads the first 0.9 GB for 4 seconds
@@ -317,9 +345,18 @@ before.
   It also keeps the sums since kappara started and the last four pieces of work, each with its
   tokens and seconds (`model_history()`).  A piece is what one program asked about one text.
   Ctrl-A s prints them, and `tools/test-emu-model.py` checks them against what `tellme -v` says.
+- **`Background.m`** is the switch "In the background".  iOS stops an app that is not on the screen,
+  and kappara with it; it lets an app go on that follows the phone's location.  So, only while the
+  switch is on, the app asks iOS for the location, at the coarsest there is (three kilometres), and
+  does not look at what comes: it is not read, not kept, and leaves the phone in no way.  iOS asks
+  the person once, and shows its location mark meanwhile; the battery empties faster.  It is off at
+  first, and the choice is kept.  `Info.plist` has `location` in `UIBackgroundModes` for it, and
+  the sentence that iOS shows when it asks.  The simulated iPhone cannot try it, so the owner does,
+  on a phone.  Before a public release Apple's review will ask about it.
 - **`PrivacyInfo.xcprivacy`** is for Apple: which functions of iOS the app uses that could tell one
-  phone from another, and why.  There are three: the app's own settings, the time since the phone
-  started, for the speeds, and the dates of its own files.  The app collects nothing.
+  phone from another, and why.  There are four: the app's own settings, the time since the phone
+  started, for the speeds, the dates of its own files, and the free space, which the screen Model
+  shows.  The app collects nothing.
 
 The app's folder, which the Files app shows, has `home.img`, the disk with `/home`, made at the
 first start, and `gemma4.model` with `gemma4.model.2`.  kappara sees a new model after a restart, for
@@ -334,6 +371,8 @@ number in `models/gemma4/release` changes (jobs `big` and `phone`;
 `tools/test-app.sh OUT [MODEL]` builds the app on a Mac, starts it in the simulated iPhone, types
 commands, and leaves pictures in `OUT`.  It asks kappara with `stty` how many letters fit
 in a row: 46, fewer after `A+`, the same after a new start of the app, and 46 again after `A-`.
+While `load net` runs, it shows each of the eleven views of the dashboard for some seconds and takes a
+picture of each (`@tour`; `@dashboard 4` opens one view, `Dashboard.h` has the numbers).
 It presses the key `tellme`, types a question, and waits until the dashboard has counted it.  That is
 the only question for the model there: in the simulated iPhone the model is slow, and what it
 computes is tested on the ARM server (`tools/test-emu-model.py`).

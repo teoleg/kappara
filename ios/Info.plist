@@ -28,6 +28,12 @@
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>So that programs in kappara can reach other computers in your network, for example with ping.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>You switched on "In the background".  iOS lets kappara go on while another app is on the screen only as long as kappara asks for the location.  kappara does not look at where you are and keeps nothing.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>location</string>
+	</array>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>UILaunchScreen</key>

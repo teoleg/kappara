@@ -10,7 +10,7 @@ computes it directly.
 The app has a network: programs in kappara reach the internet over the phone's Wi-Fi
 or mobile network, with ping, host and tcpconnect. Another computer in the same
 Wi-Fi can connect to kappara when the switch "Let other computers in" is on, in the
-dashboard of the app. In UTM that does not work.
+dashboard of the app, on the screen Network. In UTM that does not work.
 
 The line above the terminal says what the language model does: ready, reads or writes,
 with its speed in tokens a second. A token is a short word or a part of one.
@@ -19,12 +19,23 @@ Under the terminal are two rows of keys. The keys A- and A+ make the letters sma
 bigger, and the app keeps that size. Two fingers on the screen do the same. kappara
 learns how many letters fit, and the command stty prints it.
 
-The key Dashboard shows the load, the memory, the network, the services, the threads
-and the speed of the model, and can restart kappara. A tap on the line above the
-terminal opens it too.
+The key with the wheel opens the dashboard. The dashboard has six screens, with keys at
+the bottom to choose one: Overview, CPU, Memory, Streams, Network and Model. The
+Overview can restart kappara. A tap on the line above the terminal opens the dashboard
+too.
 
-The card "Room for a bigger model" in the dashboard of the app tests in about a minute
-whether a language model of 1.5 GB would fit into the memory of the phone.
+The screen Streams of the dashboard draws the open streams, one drawing for each kind:
+the stream head on top, the modules under it, the driver at the bottom. A module that
+push puts on a stream is in the drawing a second later.
+
+The switch "In the background" of the dashboard, on the screen Model under This iPhone,
+lets kappara go on while another app is on the screen. iOS allows that only to an app
+that asks for the location of the phone, so the app asks for it while the switch is on
+and does not look at what comes. iOS shows its location mark meanwhile, and the battery
+empties faster. kappara itself still does not learn where the phone is.
+
+The card "Memory test" of the dashboard, on the screen Model under This iPhone, tests in
+about a minute whether a language model of 1.5 GB would fit into the memory of the phone.
 
 The keys /proc and /dev go to these folders and list them. The key with the keyboard
 on it hides the keyboard of the phone, for more room to read, and shows it again.

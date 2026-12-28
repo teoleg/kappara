@@ -12,6 +12,8 @@
 struct lines {
 	const char *rest;
 	char line[256];
+	const char *whole;		/* the same line where it stands in the text, */
+	size_t length;			/* which may be longer than `line` has room for */
 };
 
 static int next_line(struct lines *l)
@@ -21,6 +23,8 @@ static int next_line(struct lines *l)
 		size_t n = end ? (size_t)(end - start) : strlen(start);
 		l->rest = end ? end + 1 : NULL;
 		if (*start == '#') continue;
+		l->whole  = start;
+		l->length = n;
 		if (n >= sizeof l->line) n = sizeof l->line - 1;
 		memcpy(l->line, start, n);
 		l->line[n] = 0;
@@ -242,56 +246,132 @@ static int add_drivers(struct status_driver *list, int n, int room, const char *
 	return n;
 }
 
+/* Where `what` begins in the n bytes at p, or NULL. */
+static const char *find(const char *p, size_t n, const char *what)
+{
+	const size_t w = strlen(what);
+	for (; n >= w; p++, n--)
+		if (!memcmp(p, what, w)) return p;
+	return NULL;
+}
+
 /* One open stream, as kappara writes it:
  *
  *   tty        refs= 3 dev=14,7  stack: strhead -> ldterm -> tty
  *   eth0_drv   refs= 1  stack: strhead -> eth0  [linked under ip_ctl]
  *
- * Streams with the same name, modules and remark are counted together. */
-static void add_stream(struct status *s, const char *l)
+ * A stream can have any number of modules, so the line is read where it stands, at its whole
+ * length.  The pieces that have no room in `x` are counted, and the last place stays for the
+ * last piece, which is the driver. */
+static int read_stream(struct status_stream *x, const char *l, size_t length)
 {
-	struct status_stream x = { .count = 1 };
-	const char *end = l + strlen(l), *stack = strstr(l, "stack: ");
-	if (sscanf(l, "%15s", x.name) != 1 || !stack) return;
-	stack += 7;
-	const char *remark = strstr(stack, "  [");
-	size_t n = (size_t)((remark ? remark : end) - stack);
-	if (n >= sizeof x.chain) n = sizeof x.chain - 1;
-	memcpy(x.chain, stack, n);
-	while (n && (x.chain[n - 1] == ' ' || x.chain[n - 1] == '\r')) x.chain[--n] = 0;
-	n = 0;
-	for (const char *p = remark; p && p < end; p++) {	/* what stands in brackets */
-		if (*p != '[') continue;
-		if (n && n + 2 < sizeof x.note) {
-			x.note[n++] = ',';
-			x.note[n++] = ' ';
-		}
-		for (p++; p < end && *p != ']' && n + 1 < sizeof x.note; p++) x.note[n++] = *p;
+	const char *end = l + length, *p = find(l, length, "stack: ");
+	size_t n = 0;
+	memset(x, 0, sizeof *x);
+	x->count = 1;
+	while (l < end && *l == ' ') l++;
+	while (l + n < end && l[n] != ' ' && n < sizeof x->name - 1) n++;
+	memcpy(x->name, l, n);
+	if (!n || !p) return 0;
+	p += 7;
+	const char *remark = find(p, (size_t)(end - p), "  [");
+	const char *last = remark ? remark : end;
+	while (p < last) {
+		const char *arrow = find(p, (size_t)(last - p), " -> ");
+		const char *stop = arrow ? arrow : last;
+		n = (size_t)(stop - p);
+		while (n && (p[n - 1] == ' ' || p[n - 1] == '\r')) n--;
+		if (n >= sizeof x->piece[0]) n = sizeof x->piece[0] - 1;
+		if (x->pieces == STATUS_PIECES) x->left_out++;
+		else x->pieces++;
+		char *to = x->piece[x->pieces - 1];
+		memset(to, 0, sizeof x->piece[0]);
+		memcpy(to, p, n);
+		p = arrow ? arrow + 4 : last;
 	}
+	if (!x->pieces) return 0;
+	for (p = remark; p && (p = memchr(p, '[', (size_t)(end - p))) != NULL; ) {	/* what stands in brackets */
+		p++;
+		const char *close = memchr(p, ']', (size_t)(end - p));
+		const size_t has = strlen(x->note);
+		n = close ? (size_t)(close - p) : (size_t)(end - p);
+		if (n > 13 && !memcmp(p, "linked under ", 13)) {
+			n = n - 13 < sizeof x->under ? n - 13 : sizeof x->under - 1;
+			memcpy(x->under, p + 13, n);
+			x->under[n] = 0;
+		} else if (has + n + 3 < sizeof x->note) {
+			if (has) strcat(x->note, ", ");
+			strncat(x->note, p, n);
+		}
+		if (!close) break;
+	}
+	return 1;
+}
+
+/* Streams with the same pieces and the same remarks are one kind and are counted together. */
+static void add_stream(struct status *s, const struct status_stream *x)
+{
 	s->open_streams++;
 	for (int i = 0; i < s->streams; i++) {
 		struct status_stream *o = &s->stream[i];
-		if (strcmp(o->name, x.name) || strcmp(o->chain, x.chain) || strcmp(o->note, x.note))
-			continue;
+		if (o->pieces != x->pieces || o->left_out != x->left_out
+		    || memcmp(o->piece, x->piece, sizeof x->piece)
+		    || strcmp(o->note, x->note) || strcmp(o->under, x->under)) continue;
 		o->count++;
+		if (strcmp(o->name, x->name)) {		/* what do their names share? */
+			size_t k = 0;
+			while (o->name[k] && o->name[k] == x->name[k]) k++;
+			while (k && (o->name[k - 1] == '-' || o->name[k - 1] == '_')) k--;
+			o->name[k] = 0;
+			if (k < 3) strcpy(o->name, o->piece[o->pieces > 1 ? 1 : 0]);
+		}
 		return;
 	}
-	if (s->streams < STATUS_STREAMS) s->stream[s->streams++] = x;
+	if (s->streams < STATUS_STREAMS) s->stream[s->streams++] = *x;
+	else s->more_streams++;
+}
+
+/* The driver of the open stream with this name: its last piece.  `open` is the list of the open
+ * streams, which is read once more for it, so that no table of names can be too small. */
+static int driver_of(const char *open, const char *name, char *driver)
+{
+	struct lines l = { .rest = open };
+	struct status_stream x;
+	while (next_line(&l)) {
+		if (!l.rest || !read_stream(&x, l.whole, l.length) || strcmp(x.name, name)) continue;
+		strcpy(driver, x.piece[x.pieces - 1]);
+		return 1;
+	}
+	return 0;
 }
 
 /* Four lists: the modules and drivers that kappara knows by name, one a line; the drivers and
- * the disk drivers by number, a number and a name for each; and the open streams. */
+ * the disk drivers by number, a number and a name for each; and the open streams.
+ *
+ * A stream that is linked under another names it.  The driver of that other one is a
+ * multiplexor: the streams that end in it are above it, and the linked ones below.  Nothing
+ * here knows a name: what is a head, a module, a driver or a multiplexor is what kappara
+ * printed.
+ *
+ * The open streams come last, as many as there are.  A line that stops without its line end
+ * was cut there: it and what would follow are missing, and `streams_cut` says so. */
 int status_streams(struct status *s, const char *text)
 {
 	enum { NONE, MODULES, DRIVERS, DISKS, OPEN } part = NONE;
+	char shared[STATUS_STREAMS][16];
+	const char *open = NULL;
+	int  groups = 0;
 	struct lines l = { .rest = text };
-	s->modules = s->drivers = s->disk_drivers = s->open_streams = s->streams = 0;
+	s->modules = s->drivers = s->disk_drivers = 0;
+	s->open_streams = s->streams = s->streams_cut = s->more_streams = 0;
 	while (next_line(&l)) {
 		if (!strncmp(l.line, "registered modules", 18)) part = MODULES;
 		else if (!strncmp(l.line, "drivers by number", 17)) part = DRIVERS;
 		else if (!strncmp(l.line, "disk drivers by number", 22)) part = DISKS;
-		else if (!strncmp(l.line, "open streams", 12)) part = OPEN;
-		else if (part == MODULES) {
+		else if (!strncmp(l.line, "open streams", 12)) {
+			part = OPEN;
+			open = l.rest;
+		} else if (part == MODULES) {
 			if (s->modules < STATUS_MODULES && sscanf(l.line, "%15s", s->module[s->modules]) == 1)
 				s->modules++;
 		} else if (part == DRIVERS) {
@@ -299,9 +379,44 @@ int status_streams(struct status *s, const char *text)
 		} else if (part == DISKS) {
 			s->disk_drivers = add_drivers(s->disk_driver, s->disk_drivers, STATUS_DISK_DRIVERS,
 			                              l.line);
-		} else if (part == OPEN) add_stream(s, l.line);
+		} else if (part == OPEN) {
+			struct status_stream x;
+			if (!l.rest) {
+				s->streams_cut = 1;
+				break;
+			}
+			if (read_stream(&x, l.whole, l.length)) add_stream(s, &x);
+		}
+	}
+	for (int i = 0; i < s->streams; i++) {		/* the kinds that are linked under a stream */
+		struct status_stream *k = &s->stream[i];
+		char mux[16];
+		int g = 0;
+		if (!k->under[0] || !driver_of(open, k->under, mux)) continue;
+		while (g < groups && strcmp(shared[g], mux)) g++;
+		if (g == groups) strcpy(shared[groups++], mux);
+		k->group = g + 1;
+		k->below = 1;
+	}
+	for (int i = 0; i < s->streams; i++) {		/* and those that end in such a driver */
+		struct status_stream *k = &s->stream[i];
+		for (int g = 0; g < groups && !k->below; g++)
+			if (!strcmp(k->piece[k->pieces - 1], shared[g])) k->group = g + 1;
 	}
 	return part == OPEN;
+}
+
+const char *status_multiplexor(const struct status *s, int group, int *linked)
+{
+	const char *name = NULL;
+	*linked = 0;
+	for (int i = 0; i < s->streams; i++) {
+		const struct status_stream *k = &s->stream[i];
+		if (k->group != group) continue;
+		if (k->below) *linked += k->count;
+		else name = k->piece[k->pieces - 1];
+	}
+	return name;
 }
 
 int status_arp(struct status *s, const char *text)

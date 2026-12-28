@@ -97,6 +97,29 @@ start() {
 	! grep -a '^app: ' "$out/$1.txt" || { echo "test-app: $1: see above"; exit 1; }
 }
 
+# tour NAME SECONDS COMMANDS SCREENS: for COMMANDS that end in @tour.  The dashboard then shows
+# each of its screens for some seconds and writes "screen: 4 Memory, Kernel" when one is ready:
+# a picture of each, NAME-4.
+tour() {
+	xcrun simctl launch --console --terminate-running-process "$phone" $id \
+	    -log YES -type "$3" > "$out/$1.txt" 2>&1 &
+	local seen=0 n
+	for _ in $(seq "$2"); do
+		n=$(grep -ac '^screen: ' "$out/$1.txt" || true)
+		if [ "$n" -gt "$seen" ]; then
+			seen=$n
+			picture "$1-$((n - 1))"
+		fi
+		grep -aq '^toured' "$out/$1.txt" && break
+		sleep 1
+	done
+	grep -a '^screen: ' "$out/$1.txt" | tr -d '\r' | tr '\n' ';'
+	echo
+	[ "$(grep -ac '^screen: ' "$out/$1.txt")" = "$4" ] && grep -aq '^toured' "$out/$1.txt" ||
+	    { echo "test-app: $1: the tour of the dashboard did not end"; tail -30 "$out/$1.txt"; exit 1; }
+	! grep -a '^app: ' "$out/$1.txt" || { echo "test-app: $1: see above"; exit 1; }
+}
+
 save="cp /etc/motd /home/kept"
 if [ "$model" = app ]; then
 	start fetch 1500 '^model: The model is here' "$save" -fetch YES
@@ -115,16 +138,17 @@ read -r kept back <<< "$(columns smaller)"
 echo "letters in a row: $usual, bigger $big, after a new start $kept, smaller again $back"
 [ "$usual" -ge 44 ] && [ "$usual" -le 48 ] && [ "$big" -lt "$usual" ] && [ "$kept" = "$big" ] && [ "$back" = "$usual" ] ||
     { echo "test-app: the size of the letters"; tail -20 "$out/bigger.txt" "$out/smaller.txt"; exit 1; }
-# The dashboard, after kappara was switched off and on inside the app.
-start dashboard 120 '^dashboard: 4 cores' "@restart;spawn;@dashboard"
-[ "$(grep -ac 'pages free' "$out/dashboard.txt")" = 2 ] ||
-    { echo "test-app: no restart"; tail -30 "$out/dashboard.txt"; exit 1; }
+# The dashboard, after kappara was switched off and on inside the app: all its screens, while
+# kappara sends data to itself, so that they have something to show.
+tour dashboard 400 "@restart;load net -t 100;@tour" 11
+grep -aq '^dashboard: 4 cores' "$out/dashboard.txt" && [ "$(grep -ac 'pages free' "$out/dashboard.txt")" = 2 ] ||
+    { echo "test-app: no restart, or no answer of kappara"; tail -30 "$out/dashboard.txt"; exit 1; }
 # The one question for the model: here it is slow, and what it computes is tested on the ARM
 # server (tools/test-emu-model.py).  The key tellme types the word, so only the question
 # follows.  Nothing in kappara is about the sky, so the model gets no notes and answers from
 # what it learned (ADR-0027).  tellme tells kappara what became of the question (/proc/tellme),
-# and the dashboard shows it.
-start key 600 '^answers: 1 questions, 0 with texts, 1 learned' "uptime;@tellme;why is the sky blue;@dashboard"
+# and the dashboard shows it, on the screen of the model (9).
+start key 600 '^answers: 1 questions, 0 with texts, 1 learned' "uptime;@tellme;why is the sky blue;@dashboard 9"
 grep -a '^answers: ' "$out/key.txt" | tail -1
 grep -aq 'from what the model learned' "$out/key.txt" || { echo "test-app: the key tellme"; tail -30 "$out/key.txt"; exit 1; }
 # Opening the dashboard again and again: its layout depends on the numbers, and once it never ended.
@@ -139,7 +163,7 @@ grep -aq '^2 transmitted, 2 received' "$out/net.txt" && grep -aqE '^([0-9]+[.]){
     { echo "test-app: network"; tail -30 "$out/net.txt"; exit 1; }
 # Others come in: this Mac uses the shell (nc shows its lines itself, so an answer follows the
 # prompt) and puts a file there.  And the buttons /proc and /dev.
-start guests 60 '^dashboard: 4 cores' "@open;@proc;@dev;@dashboard 1"
+start guests 60 '^dashboard: 4 cores' "@open;@proc;@dev;@dashboard 8"
 phone_ip=$(sed -n 's/^guests: //p' "$out/guests.txt" | tr -d '\r')
 echo "the app's address for others: $phone_ip"
 ( sleep 1; echo uptime; sleep 1; echo "ps -"; sleep 2 ) | nc -w 5 "$phone_ip" 2323 > "$out/nc.txt" || true
@@ -153,7 +177,6 @@ grep -aq ' cpuload' "$out/guests.txt" && grep -aq ' ksyms' "$out/guests.txt" ||
 start room 200 '^room: ' "uptime;@room"
 grep -a '^memory: \|^room: ' "$out/room.txt"
 [ "$(grep -ac '^memory: ' "$out/room.txt")" = 4 ] || { echo "test-app: room"; exit 1; }
-start slab 60 '^dashboard: 4 cores' "uptime;@dashboard 9"
 start vi 30 'motd *1:1' "cat /home/kept;cat /home/guest;vi /etc/motd"
 grep -aq '^from this Mac' "$out/vi.txt" || { echo "test-app: no /home/guest"; exit 1; }
 grep -aq '^no soup for you' "$out/vi.txt" || { echo "test-app: /home was lost"; tail -30 "$out/vi.txt"; exit 1; }

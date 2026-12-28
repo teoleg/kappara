@@ -193,7 +193,11 @@ static BOOL ask(struct status *s, const char *file, int (*parse)(struct status *
 		       && ask(&s, "meminfo", status_meminfo) && ask(&s, "mounts", status_mounts)
 		       && ask(&s, "netif", status_netif) && ask(&s, "tcp", status_tcp)
 		       && ask(&s, "slabinfo", status_slabinfo);
-		if (ok) ask(&s, "tellme", status_tellme);	/* without it the rest is still good */
+		if (ok) {			/* without these the rest is still good */
+			ask(&s, "streams", status_streams);
+			ask(&s, "arp", status_arp);
+			ask(&s, "tellme", status_tellme);
+		}
 		dispatch_async(dispatch_get_main_queue(), ^{ then(ok, s); });
 	});
 }
@@ -205,6 +209,20 @@ static BOOL ask(struct status *s, const char *file, int (*parse)(struct status *
 		.does = m.does == NOW_READS ? ModelReads : m.does == NOW_WRITES ? ModelWrites : ModelIdle,
 		.tokens = m.tokens, .reads = m.read, .writes = m.write,
 	};
+}
+
+- (struct model_work)modelWork
+{
+	const struct model_history h = model_history();
+	struct model_work w = { .read = h.read, .wrote = h.wrote, .seconds = h.seconds, .pieces = h.pieces };
+	_Static_assert(MODEL_LAST == MODEL_PIECES, "as many pieces as the emulator keeps");
+	for (int i = 0; i < MODEL_LAST; i++) {
+		w.last[i].read    = h.last[i].read;
+		w.last[i].wrote   = h.last[i].wrote;
+		w.last[i].read_s  = h.last[i].read_s;
+		w.last[i].write_s = h.last[i].write_s;
+	}
+	return w;
 }
 
 - (NSString *)modelLoops
