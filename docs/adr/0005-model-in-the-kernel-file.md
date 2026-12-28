@@ -11,7 +11,7 @@ paths:
   - "uts/os/user/user.c"
   - "uts/os/core/uaccess.c"
   - "uts/os/io/cdevsw.c"
-  - ".github/workflows/build.yml"
+  - ".github/workflows/linux.yml"
 ---
 
 # ADR-0005: A big model comes in the kernel file

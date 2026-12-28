@@ -1,6 +1,6 @@
 # The iPhone app (docs/APP.md): its emulator and the model on an ARM chip, as in the iPhone; the
 # app itself in the simulated iPhone on a Mac; and TestFlight.  It is a workflow of its own, so
-# that the result for the kernel (build.yml, "Linux QEMU") does not wait for the Mac, which
+# that the result for the kernel (linux.yml, "Linux QEMU") does not wait for the Mac, which
 # takes half an hour.
 #
 # What a push starts depends on what it changed.  The job `changed` decides (tools/ci-changed.sh,
@@ -31,7 +31,7 @@ name: iPhone app
 
 on:
   push:
-    branches: ['**']
+    branches-ignore: [main]   # so that the badge shows the branch (docs/BUILDING.md)
   workflow_dispatch:
 
 jobs:
@@ -167,7 +167,7 @@ jobs:
 
   # Put the index back at the release `phone`, for the next build here and for `make
   # fetch-index` anywhere.  A job of its own, so that the token that can write to the
-  # repository never runs code from it (as `phone` in build.yml).  It also runs when a test
+  # repository never runs code from it (as `phone` in linux.yml).  It also runs when a test
   # after the index failed: an entry is right or wrong by what the model computed, and that
   # was checked before the model read.
   index:
@@ -202,7 +202,7 @@ jobs:
   # started and the app had fetched the model, 9 for three questions to the model, which is slow
   # there, and 8 for the other starts of the app.  Now the app fetches the model itself only
   # when the code for that changed (`changed`, fetch), and the model is asked nothing here: what
-  # it computes is tested on the ARM server, and ask-gemma.yml asks it in the app, on demand.
+  # it computes is tested on the ARM server.
   # For version 0.21 the job took 23 minutes, 10 of them for curl to fetch the model's two parts
   # and to check their sums.  They are the same files from run to run, so GitHub keeps them for
   # this job (actions/cache), and curl fetches them only when they are not kept.  The job runs
@@ -292,7 +292,7 @@ jobs:
           path: build/pictures
           retention-days: 14
 
-  # `make test` on a PC is in another workflow, "Linux QEMU" (build.yml), which the same push
+  # `make test` on a PC is in another workflow, "Linux QEMU" (linux.yml), which the same push
   # started.  This job waits for the result of its job `build-and-test` for this commit, so
   # that `testflight` can ask for it.  It runs only when there is something to send.
   kernel-tests:
@@ -310,7 +310,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          runs="repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs"
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/linux.yml/runs"
           for try in $(seq 170); do
             job=
             id=$(gh api "$runs?head_sha=$GITHUB_SHA&event=push&per_page=1" \

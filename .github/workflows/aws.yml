@@ -4,8 +4,7 @@
 # /home has to survive, and `test all` runs there.
 #
 # What this cannot show: QEMU has no ENA card, the network card of EC2, and no Graviton chip.
-# kappara on AWS is parked, and the note at the top of docs/AWS.md says what has to change
-# before the image is deployed again.  Deploying is deploy.yml, on pushes to main only.
+# Sending the image to Amazon is deploy.yml, and runs only when somebody starts it.
 #
 # It runs when code changed, not for documents (tools/ci-changed.sh).  A newer push to a branch
 # stops the job of the run before it.
@@ -14,7 +13,7 @@ name: AWS image
 
 on:
   push:
-    branches: ['**']
+    branches-ignore: [main]   # so that the badge shows the branch (docs/BUILDING.md)
   workflow_dispatch:
 
 jobs:

@@ -156,22 +156,25 @@ line it gives up after two minutes.  On a PC with 4 CPUs it takes about 25 secon
 
 ### What a push starts at GitHub
 
-Every push starts four workflows, one for each place where kappara runs.  None waits for
-another, so the result for the kernel does not wait for the iPhone app, and each has a badge at
-the top of [`README.md`](../README.md).  A badge names no branch.  GitHub then shows the last
-run of the workflow on whichever branch it was: `aws.yml`, which has never run on `main`,
-showed "failing" so, and "no status" with `?branch=main`.
+Every push to a branch starts three workflows, one for each place where kappara runs.  None waits
+for another, so the result for the kernel does not wait for the iPhone app, and each has a badge
+at the top of [`README.md`](../README.md).
+
+A badge names no branch.  GitHub then shows the last run on `main`, and when there is none, the
+last run on any branch.  So these three do not run on `main`, and the badges show the branch that
+is worked on.  `main` gets only what has passed there: GitHub merges a pull request when
+`build-and-test` has passed for its last commit and the branch has everything that `main` has.
+A pull request starts no run of its own.
 
 | Workflow | File in `.github/workflows` | What it shows |
 |----------|------|---------------|
-| Linux QEMU | `build.yml` | kappara builds on a Linux PC and passes `make test` in QEMU |
+| Linux QEMU | `linux.yml` | kappara builds on a Linux PC and passes `make test` in QEMU |
 | AWS image | `aws.yml` | The image for EC2 starts by UEFI and keeps `/home` on NVMe (`make smoke-ami`) |
-| Mac | `mac.yml` | On a Mac: the SDK is built and a program compiled; the kernel is built, and not started |
 | iPhone app | `iphone.yml` | The app's emulator on an ARM server, the app in the simulated iPhone, and TestFlight |
 
-Two more run only now and then.  `release.yml` makes the page of a release
-([`APP.md`](APP.md), "A release") and tests nothing.  `ask-gemma.yml` asks Gemma a question in
-the simulated iPhone, on demand (below).
+Two more run only when they are wanted, and test nothing.  `release.yml` makes the page of a
+release ([`APP.md`](APP.md), "A release").  `deploy.yml`, "AMI deploy", sends the image to Amazon
+when somebody starts it ([`AWS.md`](AWS.md), "Pushing to AWS").
 
 The first job of each, `changed`, says what the push changed (`tools/ci-changed.sh`), and the
 other jobs start by that:
@@ -182,40 +185,30 @@ other jobs start by that:
 | Linux QEMU | `build-and-test` | Builds on a PC and runs `make test` | 9 | always; for documents it runs the short test |
 | Linux QEMU | `big`, `phone` | Make the model and publish it with the bundle | hours | when the number in `models/gemma4/release` is new |
 | AWS image | `image` | Builds on a PC, makes the image and runs `make smoke-ami` | | not for documents |
-| Mac | `sdk` | `make cross`, `make sdk` and a program compiled, with the `make` of the Mac | under 1 | not for documents |
-| Mac | `kernel` | `make cross` and `gmake`, with GNU make 4 from Homebrew: the kernel is built, not started | | not for documents |
 | iPhone app | `emulator-on-arm` | The app's emulator and the model's numbers on an ARM server | 6 | not for documents |
 | iPhone app | `app-on-mac` | The app in the simulated iPhone, with pictures; waits for no other test | 23 | only when the app changed |
 | iPhone app | `kernel-tests` | Waits for Linux QEMU of the same commit | 3 | when there is something to send |
 | iPhone app | `testflight` | Sends the app to TestFlight; after the three before | 2 | when the number in `ios/release` is new (`docs/APP.md`) |
 
-The minutes are those of the run for the commit `140c163`, version 0.21 of the app.  The two
-jobs without a number have not passed as they are now.  `image` has not passed at GitHub yet:
-the UEFI firmware of Ubuntu 26.04, which GitHub has, does not start the kernel, and that of
-Ubuntu 24.04 does.  `kernel` was changed after that run.  The result for the kernel is there
-after about 9 minutes.  No test waits for another test: the Mac starts together with the ARM
-server and waits only for the kernel file, which that server hands over before its own tests,
-2 and a half minutes after the push.  Before, the Mac came after the tests of the ARM server, 7
-minutes later: version 0.21 was sent 36 minutes after its push, and version 0.22 after 30.  A
-job for a Mac also waits until GitHub has a Mac free, which took 5 to 10 minutes for three of
-the four such jobs of the push for version 0.21, and 2 minutes for version 0.22.
+The minutes are those of the run for the commit `140c163`, version 0.21 of the app, in which
+`image` did not pass.  The result for the kernel is there after about 9 minutes.  No test waits
+for another test: the Mac starts together with the ARM server and waits only for the kernel file,
+which that server hands over before its own tests, 2 and a half minutes after the push.  Before,
+the Mac came after the tests of the ARM server, 7 minutes later: version 0.21 was sent 36 minutes
+after its push, and version 0.22 after 30.  A job for a Mac also waits until GitHub has a Mac
+free, which took 5 to 10 minutes for three of the four such jobs of the push for version 0.21, and
+2 minutes for version 0.22.
 
-**What the AWS image and the Mac do not show.**  QEMU has no ENA card, the network card of EC2,
-and no Graviton chip, so "AWS image" says that the image is made and starts as EC2 would start
-it, not that it runs on EC2 ([`AWS.md`](AWS.md) is parked, and its first lines say what has to
-change before the image is deployed again).  The Mac of GitHub has macOS 15 and an Intel
-processor.  The kernel is built there and not started.  For a Mac with an Intel processor
-Homebrew has no ready-made QEMU: it compiles QEMU and 19 things that QEMU needs, and after the
-20 minutes that the job gave it, it had 4 of the 20, in both runs that tried.  That the kernel
-starts and passes its tests is what "Linux QEMU" shows; the same kernel, built on a PC with the
-compiler that the Mac fetches, passes `make smoke-boot` there.
+**What the AWS image does not show.**  QEMU has no ENA card, the network card of EC2, and no
+Graviton chip, so "AWS image" says that the image is made and starts as EC2 would start it, not
+that it runs on EC2.
 
 **A push that changes only documents gets the short test.**  A document is a file under `docs/`
 or `.claude/`, a manual page (`man/*.txt`), and every file whose name ends in `.md`.  Manual
 pages and documents are in the kernel file, as the manual and as what the model reads for
 `tellme`.  So the short test still builds, which checks the pages (`tools/check-pages.py`), and
-then runs `make smoke-tellme`: `man`, `status` and `teach` work with them.  The other three workflows
-run nothing: not the image for AWS, not the Mac, not the emulator and the app.  What that
+then runs `make smoke-tellme`: `man`, `status` and `teach` work with them.  The other two
+workflows run nothing: not the image for AWS, not the emulator and the app.  What that
 leaves out: the ARM server asks the model questions too (`tools/test-emu-model.py`).  When a
 changed page changes one of those answers, that shows at the next push with code.
 
@@ -242,13 +235,10 @@ builds then needed 12 minutes (`tools/test-app.sh`).
 
 **The build that is published asks Gemma nothing.**  In the simulated iPhone one question took 9
 of the 31 minutes that `app-on-mac` needed for version 0.25.  So the job now only looks whether
-kappara got the model from the app, which takes a second, and the question has a workflow of its
-own, `ask-gemma.yml`: the key `tellme`, one question, the answer, and the dashboard that counts
-it.  It sends nothing to Apple, and nothing waits for it.  To start it: on GitHub, Actions,
-"Gemma in the app", Run workflow.  GitHub shows that button only for a workflow whose file is on
-`main`.  On another branch a push that changes the file starts it.  What that leaves out: when
-something between the key `tellme`, the model and the dashboard breaks in the app, only this
-workflow shows it, or the phone.
+kappara got the model from the app, which takes a second.  On a Mac `tools/test-app.sh OUT MODEL
+ask` asks one: the key `tellme`, a question, the answer, and the dashboard that counts it.  What
+that leaves out: when something between the key `tellme`, the model and the dashboard breaks in
+the app, GitHub does not show it.  The phone does.
 
 The app is the code under `ios/` and the three files from
 outside that it is compiled with: `cmd/bigmodel.h`, `cmd/maths.h` and
@@ -262,7 +252,7 @@ such a change breaks what only the app shows, for example the dashboard, which r
 `/proc`, that shows at the next push that changes the app, at the latest before TestFlight, and
 then nothing is sent.
 
-**A newer push stops the tests of the older one.**  `build-and-test`, `image`, `sdk`, `kernel`,
+**A newer push stops the tests of the older one.**  `build-and-test`, `image`,
 `emulator-on-arm` and `app-on-mac` are each in a group for the branch (`concurrency` in the
 workflows).  When the job of a newer run starts, the same job of an older run is cancelled, and
 that run ends as cancelled.  The newer commit has the older one in it, and `changed` compares
@@ -273,9 +263,9 @@ in no such group: a job that sends or publishes is not stopped in the middle.
 branch, not the push before.  A run that failed has shown nothing, so a push with only a
 document after it runs every test of that workflow again, and only of that one: the workflows
 that passed stay as they are.  The file of a workflow is code for that workflow alone: a push
-that changes only `mac.yml` starts the tests of the Mac, and is to the other workflows what a
-push without a change is.  Whenever the script cannot tell (a run started by hand, a pull
-request, a branch without a run that passed), every test runs, `app-on-mac` too.
+that changes only `aws.yml` starts the test of the AWS image, and is to the other workflows what
+a push without a change is.  Whenever the script cannot tell (a run started by hand, a branch
+without a run that passed), every test runs, `app-on-mac` too.
 `tools/ci-changed.sh OLD NEW WORKFLOW.yml` says the same for two commits on a PC, with the
 reason.
 

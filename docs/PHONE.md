@@ -22,7 +22,7 @@ virtual machine.  It is a download of 22 MB and uses 256 MB of memory.  Either w
   ```
 
   CI replaces that file when the number in `models/gemma4/release` changes and the
-  tests pass (the `phone` job in `.github/workflows/build.yml`), not after every push: the same job
+  tests pass (the `phone` job in `.github/workflows/linux.yml`), not after every push: the same job
   makes the model for the app, which takes hours.
 - **From a file.**  Save the zip to the Files app and tap it to unzip; UTM
   cannot open the zip itself.  Then, in UTM, tap `+`, choose "Open..." at the

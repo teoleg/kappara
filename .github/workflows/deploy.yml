@@ -1,8 +1,9 @@
 # AMI deployment: build kernel.img + AMI image, upload to S3, register
 # as an EC2 snapshot-backed AMI.
 #
-# Runs ONLY on pushes to main (i.e. after an approved PR merges) AND
-# only when HAS_AWS_DEPLOY="true" is set in repository variables.
+# Runs ONLY when somebody starts it: on GitHub, Actions, "AMI deploy",
+# Run workflow.  A push or a merge sends nothing to Amazon.  And only
+# when HAS_AWS_DEPLOY="true" is set in repository variables.
 # Repos / forks without AWS configured fall through silently.
 #
 # Required setup (once):
@@ -29,8 +30,6 @@
 name: AMI deploy
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 jobs:

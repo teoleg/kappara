@@ -19,8 +19,7 @@
 #
 # `ask` is a test of its own: the key tellme, one question, and the model's answer, and nothing
 # else.  In the simulated iPhone on GitHub's Mac that takes about 10 minutes.  So the test that
-# a version has to pass before TestFlight asks nothing, and .github/workflows/ask-gemma.yml
-# runs this one on demand.
+# a version has to pass before TestFlight asks nothing, and this one is started by hand.
 set -eu
 out=$1 model=${2:-app} only=${3:-}
 id=org.kappara.app

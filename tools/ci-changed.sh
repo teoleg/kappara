@@ -2,10 +2,10 @@
 # ci-changed.sh
 #
 # Says what a push changed, for the first job of each workflow that tests kappara
-# (.github/workflows/build.yml, aws.yml, mac.yml and iphone.yml):
+# (.github/workflows/linux.yml, aws.yml and iphone.yml):
 #
 #     code=yes   a file changed that a compiler, a test or a job reads: every test runs
-#     code=no    only documents changed: the short test in build.yml, nothing in the others
+#     code=no    only documents changed: the short test in linux.yml, nothing in the others
 #                (docs/BUILDING.md, "What a push starts")
 #     app=yes    the app changed, or what the job for it runs: the app is built on a Mac and
 #                tested in the simulated iPhone
@@ -26,7 +26,7 @@
 # itself, so one that failed runs again while the others, which passed, do not.
 #
 # The file of another workflow is nobody's code but that workflow's: a push that changes only
-# mac.yml starts the tests of the Mac, and is to the others what a push without a change is.
+# aws.yml starts the test of the AWS image, and is to the others what a push without a change is.
 #
 # The app is the code under ios/, with the number in ios/release that sends a version to
 # TestFlight, and the three files from outside that it is compiled with.  The job for it also
@@ -40,7 +40,7 @@
 # models/gemma4/sha256.
 #
 # Whenever something is not clear the answers are code=yes, app=yes and fetch=yes: a run that
-# was started by hand, a pull request, a branch without a run that passed, a commit that is not
+# was started by hand, a branch without a run that passed, a commit that is not
 # here any more, GitHub without an answer.
 #
 # The answers go to standard output, and the reason to standard error and to the page of the
@@ -54,10 +54,10 @@ FETCH='^ios/app/ModelDownload\.[mh]$|^ios/kappara\.xcodeproj/|^models/gemma4/sha
 
 # The file of the workflow that asks: .github/workflows/NAME.yml.  GitHub gives
 # OWNER/REPO/.github/workflows/NAME.yml@REF; away from GitHub, or with a third argument, it is
-# the one named there, and build.yml without one.
+# the one named there, and linux.yml without one.
 workflow=${3:-${GITHUB_WORKFLOW_REF%@*}}
 workflow=${workflow##*/}
-workflow=${workflow:-build.yml}
+workflow=${workflow:-linux.yml}
 
 # answer CODE APP REASON [FETCH]: without FETCH it is what APP is
 answer() {

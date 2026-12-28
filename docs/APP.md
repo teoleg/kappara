@@ -396,9 +396,10 @@ GitHub runs the script on an Intel Mac for each push that changed the app (job `
 [`BUILDING.md`](BUILDING.md), "What a push starts at GitHub") and keeps the pictures for 14 days.
 It runs it with `release`, and with `app` when the push changed what fetches the model.
 
-`.github/workflows/apple-chip.yml` does the same with Xcode 27 on a Mac with an Apple chip, and runs
-`tools/loop-speed.c` and the model there.  It sends nothing to Apple.  It runs when that file or `loop-speed.c`
-changes.  From April 2027 on App Store Connect takes only apps built with the SDK of Xcode 27.
+From April 2027 on App Store Connect takes only apps built with the SDK of Xcode 27.  On 26 December 2026
+GitHub tried it twice on a Mac with an Apple chip, and both times the job for the app failed.  Its workflow,
+`apple-chip.yml`, is in git's history.  `tools/loop-speed.c`, which ran there too, measures how fast such
+a chip does the loops of the model.
 
 ### Sending it to the phone
 

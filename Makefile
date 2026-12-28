@@ -710,7 +710,7 @@ smoke-load: $(KERNEL)
 
 # The shortest test of all: kappara starts in QEMU and passes `test all`.  It asks nothing of
 # the machine but QEMU and a shell, not even `timeout`, which a Mac does not have: the keys
-# Ctrl-A x end QEMU when the waiting is over.  A Mac runs it (.github/workflows/mac.yml).
+# Ctrl-A x end QEMU when the waiting is over.
 .PHONY: smoke-boot
 smoke-boot: $(KERNEL)
 	@echo "==> kappara starts in QEMU and passes test all"; \

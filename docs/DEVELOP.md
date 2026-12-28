@@ -345,12 +345,9 @@ archive of the same compiler, and all of `make test` with a kernel built by it. 
 of a Mac, built on that PC from the source that Apple publishes: `make sdk`.  The two archives
 for the Mac were fetched, their sums checked and their programs looked into: they are for an
 Intel and for an ARM processor and ask for macOS 11.
-On a Mac itself the steps are run by GitHub, at every push with code: the workflow "Mac"
-(`.github/workflows/mac.yml`) does them on a Mac with an Intel processor and macOS 15, and its
-badge on `README.md` says whether they pass.  It also builds the kernel there, with GNU make 4
-from Homebrew, and does not start it: that the kernel starts and passes its tests is shown on a
-Linux PC (`docs/BUILDING.md`, "What a push starts at GitHub").  On macOS 12, which the owner's
-Mac has, nothing was tried.
+On a Mac with an Intel processor and macOS 15 GitHub did the steps until 28 December 2026, and
+they passed: `make cross`, `make sdk` and a program compiled, and the kernel built with GNU make 4
+from Homebrew, but not started.  Nothing checks that since then.  On macOS 12 nothing was tried.
 
 ## A shared library of your own
 

@@ -555,8 +555,10 @@ normal `make`; only when you explicitly ask for an AMI.
 
 #### Pushing to AWS
 
-`tools/upload-ami.sh` does steps 2 to 5, and `.github/workflows/deploy.yml`
-runs it on a push to `main` when AWS is configured.  By hand:
+At GitHub: Actions, "AMI deploy", Run workflow.  It builds the image and
+runs `tools/upload-ami.sh`, which does steps 2 to 5.  Nothing else starts
+it, no push and no merge.  What it needs is written at the top of
+`.github/workflows/deploy.yml`.  By hand:
 
 ```
 # 1. Build the disk image
