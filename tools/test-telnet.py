@@ -63,8 +63,9 @@ s.sendall(b"tellme\n")
 until(s, b"? ")
 s.sendall(b"is there swap\n")
 got = until(s, b"? ")
-check("nc: nor a line for a program", (b"is there swap" in got, b"There is no swap" in got),
-      (False, True))
+# Without a model tellme says so, in lines as wide as the window.
+check("nc: nor a line for a program",
+      (b"is there swap" in got, b"no language model" in b" ".join(got.split())), (False, True))
 s.sendall(b"\n")
 until(s, PROMPT)
 s.sendall(b"objdump -h /usr/bin/test | more\n")
@@ -121,7 +122,7 @@ for s in four[:2]:
 four[1].sendall(b"\x03")
 check("Ctrl-C ends the program here", until(four[1], PROMPT).endswith(PROMPT), True)
 four[0].sendall(b"is there swap\n")
-check("Ctrl-C does not reach the one there", b"There is no swap" in until(four[0], b"? "), True)
+check("Ctrl-C does not reach the one there", b"no language model" in b" ".join(until(four[0], b"? ").split()), True)
 
 four[1].sendall(b"test spin\n")
 until(four[1], b"signal comes\r\n")
