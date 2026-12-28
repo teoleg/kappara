@@ -275,7 +275,7 @@ before the mistake
    ...
    killing tid=28 with SIGSEGV
 kappara:/# uptime
-up 12s
+up 12s, load average: 0.00, 0.00, 0.00
 ```
 
 Addresses from 0x20000000 are in the program, those from 0x38000000 in the C library.  The PC

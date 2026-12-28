@@ -1,4 +1,13 @@
-uptime - how long the system has been running
+uptime - how long the system has been running, and the load average
 
 The system has been up and running for $uptime since it was last started
 (booted).
+
+uptime prints that time and then the load average: three numbers for the last 1, 5 and 15
+minutes, such as "up 5m 03s, load average: 0.52, 0.31, 0.12". man cpu says what the load
+average counts.
+
+In the source
+
+cmd/uptime.c. The time is from clock_gettime, and the load average from its line in
+/proc/cpuload.

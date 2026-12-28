@@ -107,7 +107,7 @@ unrecognised command.  Source lives in `cmd/`.
 | `wc <file> [...]`       | Print line / word / byte counts for each file plus a totals row. |
 | `grep <pattern> <file> [...]` | Print lines containing the fixed-string pattern.  Case-sensitive; no regex. |
 | `echo <args...>`        | Print args separated by space, then a newline.  Reachable via `/usr/bin/echo` -- the bare `echo` resolves to the shell builtin (which writes to a file, different semantics). |
-| `uptime`                | Print monotonic seconds since boot.  Output shape: `up 42s` / `up 5m 03s` / `up 1h 23m 45s`.  Exercises the `SYS_clock_gettime` syscall + `<time.h>` end-to-end. |
+| `uptime`                | Print the time since boot and the load average of `/proc/cpuload`: `up 42s, load average: 0.00, 0.00, 0.00`; the time is also `up 5m 03s` or `up 1h 23m 45s`. |
 | `more <file> [...]`     | Show files a screen at a time.  With `nc` press Enter after the key.                          |
 | `mount`                 | Show what is mounted (`/proc/mounts`).                  |
 | `mkfs <device>`         | Erase a disk, after asking, so that the next start formats it for `/home`.  Refuses a disk that is in use. |
