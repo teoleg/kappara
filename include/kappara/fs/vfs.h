@@ -158,6 +158,10 @@ void           vfs_init(void);
 struct dentry *vfs_root(void);
 struct dentry *vfs_lookup(const char *path);
 struct dentry *vfs_mkdir(struct dentry *parent, const char *name);
+
+/* The directory with the first `len` letters of `name` in `parent`.  It is made when it is
+ * not there yet. */
+struct dentry *vfs_subdir(struct dentry *parent, const char *name, size_t len);
 /* Create a character-device dentry.  `rdev` is the SVR4 dev_t --
  * MAJOR(rdev) must already be registered in cdevsw[] (see
  * cdevsw.h).  The VFS open path uses MAJOR(rdev) to find the

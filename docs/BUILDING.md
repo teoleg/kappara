@@ -59,6 +59,24 @@ GitHub keeps the index at the release `phone`, beside the model.  The job that b
 for the iPhone app fetches it, lets the model read what is missing, and puts it back
 (`.github/workflows/iphone.yml`).
 
+### The source in the image
+
+Every kernel shows under `/usr/src` what it was made from: the source code, the `Makefile`,
+`tools/`, `man/` and the documents, byte for byte.  `USR_SRC` in the `Makefile` lists the files,
+by kind (`SRC_KINDS`), and `tools/make-src.py` writes a table of them that the kernel puts into
+its file tree when it starts (`usr_src_init` in `uts/os/user/user.c`).  The table is made again when one of the files
+changes, is new or is gone, so a kernel cannot show another version than its own.
+`make smoke-files` reads every file from the running system and compares it, and it fails when a
+source file in git is of a kind that is not on the list.
+
+Most of these texts are in the kernel anyway, for `man` and `tellme`.  The table points to them
+there, so only the others are added: about 340 KB.
+
+Left out is what belongs to Claude or to git (the owner, 2026-12-28): `.claude`, `CLAUDE.md`,
+`.github`, `.gitignore`, `tools/adr-gate.py`, `tools/ci-changed.sh`, `tools/ci-run.sh`,
+`docs/releases`, and ADR-0001 and ADR-0017, which are about nothing else.  Left out too:
+pictures, and `attic/` and `models/`, from which no kernel is made.
+
 ### `TRACE=1` — function tracing
 
 Passing `TRACE=1` turns on gcc's `-finstrument-functions` for the

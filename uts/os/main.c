@@ -441,6 +441,7 @@ void kmain(void)
 
 	kprintf("\n");
 	vfs_dump_tree(vfs_root());
+	usr_src_init();		/* now, so that its hundreds of files are not printed */
 
 	/* R1: stamp init_vm_map.l0_phys from the live MMU table before
 	 * any thread is created.  process_init must run after mmu_init

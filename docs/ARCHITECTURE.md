@@ -376,7 +376,8 @@ Where the programs come from:
 |------|---------|----------|
 | `/usr/bin` | kfs on `ramdisk0`, filled at boot from `uts/aarch64/usrblobs.S` | the `cmd/*` programs |
 | `/bin` | blobs in the kernel image | `hello`, `modeld`, `load`, and `tellme`, `teach` and `man` (one program with three names) |
-| `/usr/share/man` | blobs | `manual`: the manual pages and the documents, packed.  `index`: the model's index of their pieces, about 1 MB (`docs/TELLME.md`) |
+| `/usr/share/man` | blobs | `manual`: the manual pages, the documents and the source code, packed.  `index`: the model's index of their pieces, 4 MB (`docs/TELLME.md`) |
+| `/usr/src` | blobs | the source code and the documents that this kernel was made from, each file in its place (`docs/BUILDING.md`, "The source in the image") |
 | `/lib`, `/etc` | blobs | shared libraries; `motd` and `readme` |
 
 A blob is a read-only file served straight from the kernel image through

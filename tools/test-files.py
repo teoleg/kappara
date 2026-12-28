@@ -74,6 +74,10 @@ def cat(path):
     return type(f"cat {path}\n").split("\n", 1)[1].rsplit("\n", 1)[0]
 
 
+def ls(path):
+    return [w.rstrip("/") for w in type(f"ls {path}\n").split("\n", 1)[1].rsplit("\n", 1)[0].split()]
+
+
 # It has started when it answers.
 until = time.time() + 20
 while not re.search(rb"kappara:/# \s+kappara:/# $", text):
@@ -121,6 +125,56 @@ check("ked too", type("ked /home/big\n"), "not a text file")
 ftp = Ftp()
 ftp.connect("127.0.0.1", ports[21], 10)
 ftp.login()
+
+# /usr/src has the files that this kernel was made from, byte for byte, and no others.
+def is_ours(path):
+    got = io.BytesIO()
+    ftp.retrbinary("RETR /usr/src/" + path, got.write)
+    with open(path, "rb") as f:
+        if got.getvalue() != f.read():
+            done(f"/usr/src/{path} is not the file that kappara was made from")
+
+
+with open(os.path.join(os.path.dirname(sys.argv[1]), "usrsrc.list")) as f:
+    made_from = f.read().split()
+folders = {}
+for path in made_from:
+    is_ours(path)
+    parts = path.split("/")
+    for i, name in enumerate(parts):
+        folders.setdefault("/".join(["/usr/src"] + parts[:i]), set()).add(name)
+for folder, names in folders.items():
+    if names != (got := set(ls(folder))):
+        done(f"{folder} should have {sorted(names)} and has {sorted(got)}")
+theirs = re.compile(r"claude|(^|/)\.git|adr-gate|/ci-|/adr/00(01|17)-|/releases/", re.I)
+if wrong := [p for p in made_from if theirs.search(p)]:
+    done(f"these belong to Claude or to git: {wrong}")
+in_git = subprocess.run(["git", "ls-files", *{p.split("/")[0] for p in made_from}],
+                        capture_output=True, text=True).stdout.split()
+if missing := [p for p in in_git if os.path.exists(p) and p not in made_from
+               and not p.endswith(".png") and not theirs.search(p)]:
+    done(f"these are not in /usr/src: {missing} (SRC_KINDS in the Makefile)")
+print(f"test-files: /usr/src has the {len(made_from)} files that kappara was made from, and no others")
+long = max(folders["/usr/src/docs/adr"], key=len)
+check("ll shows a long name whole", type("ll /usr/src/docs/adr\n"), f" {long}\n")
+type("cd /usr/src/docs/adr\n")
+type("kc\n", rb"0002-fp-state")
+check("kc opens a file with a long name", type("\033[B\r", rb"--More--|press any key"), "ADR-0002")
+type("q", rb"press any key")
+type(" ", rb"0002-fp-state")
+type("q")
+type("cd /\n")
+check("grep finds a line there", type("grep more(1) /usr/src/cmd/more.c\n"), "Real more(1) does the same")
+check("more shows a page", type("more /usr/src/uts/os/net/tcp.c\n", rb"--More--"), "uts/os/net/tcp.c")
+type("q")
+for command in ("rm /usr/src/Makefile", "cp /etc/motd /usr/src/Makefile", "touch /usr/src/new",
+                "mkdir /usr/src/more", "mv /usr/src/README.md /home/r"):
+    type(command + "\n")
+is_ours("Makefile")
+is_ours("README.md")
+if set(ls("/usr/src")) != folders["/usr/src"]:
+    done("something was added to /usr/src or taken away")
+print("test-files: nobody can change /usr/src")
 for name, content in (("many", b"line\n" * 65), ("wide", b"y" * 120 + b"\n"), ("last", b"line\n" * 63 + b"z" * 119)):
     ftp.storbinary("STOR /home/" + name, io.BytesIO(content))
 ftp.quit()

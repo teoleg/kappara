@@ -31,6 +31,7 @@
 void user_init(void);
 void user_spawn(void);
 void exec_space_init(void);
+void usr_src_init(void);	/* puts the source code of this kernel under /usr/src */
 
 /* sys_spawn -- create a new user-mode thread that shares the address
  * space with init.  `entry` must lie inside the user 2 MB region;

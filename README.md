@@ -33,8 +33,9 @@ it.
 Nothing outside the machine wrote that answer: no cloud, no API key, no GPU, no AI library.
 
 The machine can be an iPhone, an ARM server at AWS, or QEMU on a PC: kappara has run on
-[all three](#where-it-runs).  And you can write [your own programs](docs/DEVELOP.md) for it,
-in C.
+[all three](#where-it-runs).  You can write [your own programs](docs/DEVELOP.md) for it, in C.
+And the source code of the running system is on board, in `/usr/src`, where Unix has kept it
+since the Seventh Edition: `more /usr/src/uts/os/main.c`.
 
 ## What sets it apart
 

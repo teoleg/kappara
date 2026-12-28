@@ -183,6 +183,17 @@ struct dentry *vfs_mkdir(struct dentry *parent, const char *name)
 	return new_dentry(name, i, parent);
 }
 
+struct dentry *vfs_subdir(struct dentry *parent, const char *name, size_t len)
+{
+	struct dentry *d = find_child(parent, name, len);
+	if (d) return d;
+	char *copy = kmalloc(len + 1);
+	if (!copy) return NULL;
+	kmemcpy(copy, name, len);
+	copy[len] = 0;
+	return vfs_mkdir(parent, copy);
+}
+
 /* ---- Device files ------------------------------------------------------
  *
  * /dev is the one directory where device files are made and removed

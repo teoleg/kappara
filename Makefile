@@ -54,7 +54,8 @@ ARCH_OBJS   := \
     $(BUILD)/uts/virt/ena.o \
     $(BUILD)/uts/aarch64/userblob.o \
     $(BUILD)/uts/aarch64/helloblob.o \
-    $(BUILD)/uts/aarch64/usrblobs.o
+    $(BUILD)/uts/aarch64/usrblobs.o \
+    $(BUILD)/usrsrc.o
 KERNEL_OBJS := \
     $(BUILD)/uts/os/core/printk.o \
     $(BUILD)/uts/os/core/pmm.o \
@@ -1300,6 +1301,27 @@ build/manual: $(TEXTS) build/index-manual build/commands.txt models/gemma4/sha25
 	@build/index-manual $@ $(INDEX) models/gemma4/sha256 $(MODEL) build/commands.txt $(TEXTS)
 $(INDEX): build/manual
 	@test -f $@ || { rm -f $<; $(MAKE) --no-print-directory $<; }
+
+# /usr/src in kappara: the source code and the documents that this kernel is made from, byte for
+# byte as they are here now.  Only these kinds of files, so that a key or a picture that lies in
+# one of the directories does not get in.  Left out is what belongs to Claude or to git: .claude,
+# CLAUDE.md, .github and .gitignore, which are not named here, and NOT_IN_SRC.
+SRC_KINDS  := %.c %.h %.S %.m %.ld %.py %.sh %.in %.txt %.md \
+              %.plist %.json %.xcprivacy %.pbxproj ios/release
+NOT_IN_SRC := tools/adr-gate.py docs/adr/0001-% docs/adr/0017-% \
+              tools/ci-changed.sh tools/ci-run.sh docs/releases/%
+USR_SRC := Makefile README.md $(filter-out $(NOT_IN_SRC),$(filter $(SRC_KINDS),$(sort $(shell \
+             find uts lib cmd user include ios tools man docs -type f ! -name '.*' ! -path '*/xcuserdata/*'))))
+
+# The list is a file, so that a file that is gone starts this too.
+.PHONY: src-list
+build/usrsrc.list: src-list
+	@mkdir -p $(@D)
+	@printf '%s\n' $(USR_SRC) | cmp -s - $@ || printf '%s\n' $(USR_SRC) > $@
+build/usrsrc.S: build/usrsrc.list tools/make-src.py build/manual $(USR_SRC)
+	@python3 tools/make-src.py $@ build/manual $(USR_SRC)
+$(BUILD)/usrsrc.o: build/usrsrc.S
+	$(CC) $(ASFLAGS) -c $< -o $@
 
 .PHONY: fetch-index
 fetch-index:

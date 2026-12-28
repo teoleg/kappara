@@ -14,4 +14,5 @@ one common layer, the VFS.
 
 kappara is written in the C programming language, with some ARM assembly.
 
-The source code and all documents are on GitHub: github.com/teoleg/kappara.
+The source code and the documents come with the system, in /usr/src (man source). They are
+on GitHub too: github.com/teoleg/kappara.

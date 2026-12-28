@@ -95,7 +95,7 @@ static void kc_layout(void)
 #define KC_BOX_V   "\xe2\x95\x91"  /* ║ */
 
 #define KC_MAX_ENT     128
-#define KC_NAME_MAX    32
+#define KC_NAME_MAX    80	/* a name on kfs has up to 27 letters; those in /usr/src are longer */
 
 struct kc_ent {
 	char name[KC_NAME_MAX];

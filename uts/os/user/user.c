@@ -1196,6 +1196,31 @@ extern char strsetup_blob_start[], strsetup_blob_end[];
 extern char manual_index_start[], manual_index_end[];
 extern char manual_start[],       manual_end[];
 
+/* /usr/src: the source code and the documents that this kernel was made from.
+ * tools/make-src.py writes the table when kappara is built. */
+struct src_file {
+	const char       *path;		/* "uts/os/main.c" */
+	struct blob_priv  text;
+};
+_Static_assert(sizeof(struct src_file) == 32, "make-src.py writes four words for a file");
+extern struct src_file usr_src_start[], usr_src_end[];
+
+void usr_src_init(void)
+{
+	struct dentry *usr = vfs_lookup("/usr");
+	struct dentry *src = usr ? vfs_mkdir(usr, "src") : NULL;
+	for (struct src_file *f = usr_src_start; src && f < usr_src_end; f++) {
+		struct dentry *dir = src;
+		const char *name = f->path;
+		for (const char *p = name; dir && *p; p++) {
+			if (*p != '/') continue;
+			dir  = vfs_subdir(dir, name, (size_t)(p - name));
+			name = p + 1;
+		}
+		if (dir) vfs_mknod_regfile(dir, name, &blob_fops, &f->text);
+	}
+}
+
 static struct blob_priv hello_priv;
 
 void exec_space_init(void)
@@ -1254,6 +1279,7 @@ void exec_space_init(void)
 			"kappara: an SVR4-flavoured hobby kernel for AArch64.\n"
 			"  /bin       in-kernel blob ELFs\n"
 			"  /usr/bin   user programs on the kfs ramdisk\n"
+			"  /usr/src   the source code of this kernel, and its documents\n"
 			"  /etc       this directory (motd, readme, strsetup.conf)\n"
 			"  /proc      kernel state via STREAMS cdevs\n"
 			"  /dev       tty0..3, lo0, icmp, console, klog, null\n";
