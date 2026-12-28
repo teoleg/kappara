@@ -16,8 +16,8 @@ keeps what came back.  How an answer comes to be is in [`TELLME.md`](TELLME.md),
 with the trial before it is [ADR-0028](adr/0028-the-model-indexes-the-texts-itself.md).
 
 This is the run of December 28, 2026, with the published model file and the index of the manual
-and the documents, 1121 pieces.  It was made before this page and the other documents were
-rewritten for ADR-0028, and is to be made again.
+and the documents, 1121 pieces.  It is history: since ADR-0029 the source code is in the index
+too, the model no longer names pieces, and the owner judges the answers on the phone.
 
 **Does the index find the texts?**  Counted: is a page that holds the answer among the six
 nearest pieces?

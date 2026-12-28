@@ -155,12 +155,11 @@ grep -aq '^dashboard: 4 cores' "$out/dashboard.txt" && [ "$(grep -ac 'pages free
 # The one question for the model: here it is slow, and what it computes is tested on the ARM
 # server (tools/test-emu-model.py).  The key tellme types the word, so only the question
 # follows.  The model reads the six nearest pieces of kappara's texts with it, which is most
-# of the time here, finds that none of them is about the sky, and answers from what it
-# learned (ADR-0028).  tellme tells kappara what became of the question (/proc/tellme), and
-# the dashboard shows it, on the screen of the model (9).
-start key 1500 '^answers: 1 questions, 0 with texts, 1 learned' "uptime;@tellme;why is the sky blue;@dashboard 9"
+# of the time here, and answers (ADR-0029).  tellme tells kappara what became of the question
+# (/proc/tellme), and the dashboard shows it, on the screen of the model (9).
+start key 1500 '^answers: 1 questions, 1 with texts, 0 learned' "uptime;@tellme;why is the sky blue;@dashboard 9"
 grep -a '^answers: ' "$out/key.txt" | tail -1
-grep -aq 'from what the model learned' "$out/key.txt" || { echo "test-app: the key tellme"; tail -30 "$out/key.txt"; exit 1; }
+grep -aq 'read for this' "$out/key.txt" || { echo "test-app: the key tellme"; tail -30 "$out/key.txt"; exit 1; }
 # Opening the dashboard again and again: its layout depends on the numbers, and once it never ended.
 looks=$(printf '@look;%.0s' $(seq 12))
 start looks 120 '^last' "@restart;${looks}uptime;touch /home/last;ls /home"

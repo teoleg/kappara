@@ -2341,8 +2341,8 @@ multiplied.  Everything else is ordinary program code, and it is in `tellme` in 
   |                          words for the question, with  |
   |                          the values of /proc filled in |
   |  rules   cmd/rules.h     what the model is told        |
-  |  wording cmd/wording.h   the model says which pieces   |
-  |                          help, and answers from them   |
+  |  wording cmd/wording.h   the model reads the six, then |
+  |                          the question, and answers     |
   |  engine  cmd/bigmodel.h  the five steps                |
   |  device  cmd/devmodel.h  open, mmap, putmsg, getmsg    |
   +------------------|-------------------------------------+
@@ -2972,3 +2972,4 @@ decided:
 | Does a bigger one fit? | a memory test on the phone, in the app | "There is room for a model of 1.5 GB" |
 | A model that answers itself | seven models on the same 14 questions, then three kinds of Gemma 4 on 50 others | ADR-0014: Gemma 4 E2B at 4 bits, with the notes that the search found |
 | The model finds the texts itself | Gemma's own likely tokens as the index of the pieces of kappara's texts, and Gemma says which pieces help; compared with MiniLM and with the state inside Gemma | ADR-0028: one model does all of it, and the search with its lists of words was removed |
+| One way for every question | the source code in the index too, and the nearest texts always in front of the question | ADR-0029: Gemma no longer says first which pieces help |

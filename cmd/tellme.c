@@ -3,8 +3,8 @@
  *
  *   tellme how much memory is free     one answer
  *   tellme                             keep asking, an empty line ends
- *   tellme -v ...                      also show the pieces that were found, what the model
- *                                      said of them, and how long each step took
+ *   tellme -v ...                      also show the pieces that were found, and how long
+ *                                      each step took
  *   tellme -n ...                      show the pieces that the model would get, and do not
  *                                      ask it about them
  *   tellme -m ...                      ask the model alone, without kappara's texts
@@ -26,8 +26,9 @@
  * the piece by (cmd/manual.h, tools/index-manual.c).  For a question the model gives such
  * tokens too.
  * tellme takes the six pieces that share the most with them, which is arithmetic
- * (find_nearest()).  Then the model says which of the six help, and answers from them, or
- * from what it learned when none does: answer(), and cmd/wording.h for what it is asked.
+ * (find_nearest()).  The model gets them as its notes, and the question after them, and
+ * answers: answer(), and cmd/wording.h for what it is asked.  Every question goes this one
+ * way (ADR-0029).
  *
  * Without a language model tellme cannot answer, and says so.  man needs none.
  *
@@ -487,8 +488,7 @@ static void say_paragraph(const char *s, int n)
 }
 
 /* Say what became of a question: /proc/tellme counts it, and the dashboard of the iPhone
- * app shows how often the model answered with kappara's texts and how often from what it
- * learned (docs/PROCFS.md).  The words are those of uts/os/fs/procfs.c. */
+ * app shows it (docs/PROCFS.md).  The words are those of uts/os/fs/procfs.c. */
 static void count_as(const char *what)
 {
 	int fd = open("/proc/tellme", 1);
@@ -538,7 +538,7 @@ static float nearness(const int32_t *token, const float *score)
 
 /* Find the pieces that are nearest to the question, whose likely tokens these are: pieces of
  * kappara's texts, and what was taught.  No limit says what is near enough.  The NEAREST
- * nearest are taken, always; whether they help is for the model to say. */
+ * nearest are taken, always. */
 static void find_nearest(const int32_t *token, const float *score)
 {
 	float weight[MODEL_LIKELY];
@@ -655,6 +655,8 @@ static void show_token(int token)
 
 static int noting;		/* tellme -n: show the pieces and do not ask the model about them */
 
+#define PLACES	3		/* files of the nearest pieces that are named under an answer */
+
 static void answer(const char *question, int verbose)
 {
 	static char excerpts[NEAREST][EXCERPT_MAX], ask[600];
@@ -698,26 +700,32 @@ static void answer(const char *question, int verbose)
 		return;
 	}
 
-	/* 2. Which of them help: the model says. */
-	shown = big_show(excerpts, n_nearest, question);
-	if (shown) count = big_choose(shown, named);
+	/* 2. The model gets all of them, and the question after them, and answers. */
+	if (PICKING) {				/* switched off: wording.h */
+		shown = big_show(excerpts, n_nearest, question);
+		if (shown) count = big_choose(shown, named);
+	} else {
+		count = shown = big_notes(excerpts, n_nearest, question);
+		for (int k = 1; k <= shown; k++) named[k] = 1;
+	}
 	long chosen = now_ms();
-
-	/* 3. The answer: from the pieces when it named one, else from what it learned. */
-	big_asked = count ? big_answer_pieces() : big_answer_learned(question);
+	big_asked = PICKING && !count ? big_answer_learned(question) : big_answer_pieces();
+	if (big_asked == ANSWERED && !count) big_asked = LEARNED;	/* there was no text for it */
 	paper.pen = PEN_GREY;
 	if (big_asked == NOT_ASKED) {
 		print("(the model wrote nothing)\n");
 	} else if (count) {
-		put_char('(');			/* so that the answer can be checked */
-		for (int k = 1, any = 0; k <= shown; k++) {
+		int any = 0;
+		print("(read for this: ");	/* so that the answer can be checked */
+		for (int k = 1; k <= shown; k++) {
 			int before = 0;
 			for (int j = 1; j < k; j++)
 				before |= named[j] && same_place(nearest[j - 1].at, nearest[k - 1].at);
-			if (!named[k] || before) continue;
-			if (any++) print("; ");
+			if (!named[k] || before || any++ >= PLACES) continue;
+			if (any > 1) print("; ");
 			show_place(nearest[k - 1].at);
 		}
+		if (any > PLACES) print("; and %d more", any - PLACES);
 		print(")\n");
 	} else if (n_nearest) {
 		print("(from what the model learned, not from kappara's texts; the nearest is ");
@@ -742,11 +750,13 @@ static void answer(const char *question, int verbose)
 		print("[%d: %d.%02d ", k + 1, c / 100, c % 100);
 		if (at < 0) print("taught: %s", taught[-1 - at].question);
 		else print("%s, line %d", place(at), mpiece[at].line);
-		print("%s]\n", k >= shown ? ", left out: no room" : named[k + 1] ? ", named" : "");
+		print("%s]\n", k >= shown ? ", left out: no room"
+		              : PICKING && named[k + 1] ? ", named" : "");
 	}
-	if (shown) print("[the model wrote of them: %s]\n", big_chose);
-	print("[steps: the words %ld ms, the choice %ld ms, the answer %ld ms]\n",
-	      found - began, chosen - found, now_ms() - chosen);
+	if (PICKING) print("[the model wrote of them: %s]\n[the choice %ld ms]\n",
+	                   big_chose, chosen - found);
+	print("[steps: the words %ld ms, the answer %ld ms]\n", found - began,
+	      now_ms() - (PICKING ? chosen : found));
 	big_times();
 	paper.as_is = 0;
 }

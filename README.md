@@ -12,14 +12,14 @@ kappara is a Unix-like operating system for 64-bit ARM, written from scratch: th
 file system, TCP/IP, the shell and the C library, in fewer than 60,000 lines of C and assembly.
 And it has a language model inside.  The kernel hands Google's Gemma 4 to programs as a device,
 the way Unix hands out a disk or a terminal.  So you can type a question in plain words, and the
-system answers from its own manual, its own documents and its own live numbers:
+system answers from its own manual, documents and source code, and from its live numbers:
 
 ```
 kappara:/# tellme how do i delete a folder
-To delete a folder in kappara, you use the `rmdir` command. This command removes a
-directory, but it must be empty before it can be used. For example, you would use
-`rmdir work` to remove the directory named `work`.
-(man mkdir)
+You can delete a directory using the command `rmdir`. This command removes a directory,
+but it must be empty before it can be successfully removed. For example, you would use
+`rmdir work` to delete the folder named `work`.
+(read for this: man rm; docs/SHELL.md; man mkdir; and 2 more)
 ```
 
 Nothing outside the machine wrote that answer: no cloud, no API key, no GPU, no AI library.
@@ -141,12 +141,11 @@ The model does all of it.  No code reads the words of a question or of an answer
 | Step | What happens |
 |---|---|
 | 1. Find the texts | The model reads the question and gives the 128 tokens that it finds most likely for it.  Every piece of the manual, the documents and the source code has such a list, made by the same model when kappara was built.  The six nearest pieces are taken |
-| 2. Choose | The model reads the six pieces with the question and says which of them help |
-| 3. Answer | It answers from them in its own words.  If none helps, it answers from what it learned, and a grey line under the answer says so |
+| 2. Answer | The model reads the six pieces, then the question, and answers in its own words.  Every question goes this one way |
 
 - **About kappara it answers from kappara's texts, not from memory.**  The manual, the
   documents and the source code of kappara are cut into about 4300 pieces, and the live numbers
-  are filled in ([ADR-0029](docs/adr/0029-gemma-learns-kappara-from-its-documents-and-code.md)).  The pages that it used
+  are filled in ([ADR-0029](docs/adr/0029-gemma-learns-kappara-from-its-documents-and-code.md)).  The nearest files
   stand under the answer.
 - **One model, and no database.**  The index is one file of about 4 MB, packed into the kernel.
   It can be made anew from the texts and the model at any time.
@@ -158,21 +157,23 @@ The model does all of it.  No code reads the words of a question or of an answer
   ```
   kappara:/# teach what do zebras like = Zebras like jazz.
   kappara:/# tellme which music do zebras enjoy
-  Zebras enjoy jazz. This is a simple answer derived from the provided context.
-  (teach -l)
+  Zebras like jazz. This information comes from what the
+  owner of this computer taught with the command teach. It
+  is a simple answer based on the provided documentation.
+  (read for this: docs/INDIE.md; teach -l; man status)
   ```
-- **It is written from scratch in C**: about 1300 lines for the language model and 300 for
-  the three steps of an answer.  The innermost loops use the vector instructions of the CPU: SVE, or NEON as on the
-  iPhone's chip.
+- **It is written from scratch in C**: about 1300 lines for the language model and 400 for what
+  it is asked.  The innermost loops use the vector instructions of the CPU: SVE, or NEON as on
+  the iPhone's chip.
 - **It is an ordinary program.**  It runs in user mode, and the kernel gives it what it needs:
   files mapped into memory, and floating point registers that are saved only for threads that
   use them ([ADR-0002](docs/adr/0002-fp-state-allocated-on-first-use.md),
   [ADR-0004](docs/adr/0004-sve-state-allocated-on-first-use.md)).
 
-It is not perfect.  In the last measurement the right page was among the six pieces for 60 of
-66 questions about kappara, and an answer took about 10 seconds on a PC with 4 CPUs.
-How it works and how to teach it is in [`docs/TELLME.md`](docs/TELLME.md), and what was measured
-in [`docs/BENCHMARK.md`](docs/BENCHMARK.md).
+It is a small model and can be wrong: the files under the answer are there to look it up.  An
+answer takes about 8 seconds on a PC with 4 CPUs.  How it works and how to teach it is in
+[`docs/TELLME.md`](docs/TELLME.md), and what was measured in
+[`docs/BENCHMARK.md`](docs/BENCHMARK.md).
 
 ### Where the model sits
 
@@ -180,7 +181,7 @@ The kernel gives `tellme` the model through two device files, in one of two ways
 program finds out by itself which one it has:
 
 ```
-  tellme: the three steps, the rules, text <-> tokens
+  tellme: what the model is asked, text <-> tokens
      |
      +-- A: /dev/weights, the weights as memory.  tellme maps
      |      them and computes itself, on kappara's CPUs.
@@ -214,10 +215,11 @@ The stack, what depends on what, and the code at each step are in
 | SmolLM2-1.7B at 4 bits, mapped from the kernel file ([ADR-0005](docs/adr/0005-model-in-the-kernel-file.md)) | It could only say one text again in other words |
 | The model as a device, computed by the machine ([ADR-0007](docs/adr/0007-own-emulator-and-ai-device.md)) | 24 seconds for an answer became 1.7 on the iPhone |
 | Seven models on the same questions, then three kinds of Gemma 4 ([ADR-0014](docs/adr/0014-the-model-answers-in-its-own-words.md)) | Gemma 4 E2B at 4 bits, which writes its own answers from the texts that were found |
-| Gemma makes the index of the texts and says which of them help ([ADR-0028](docs/adr/0028-the-model-indexes-the-texts-itself.md)) | One model does all of it.  The search with its lists of words is gone |
+| Gemma makes the index of the texts itself ([ADR-0028](docs/adr/0028-the-model-indexes-the-texts-itself.md)) | One model does all of it.  The search with its lists of words is gone |
+| The source code in the index too, and one way for every question ([ADR-0029](docs/adr/0029-gemma-learns-kappara-from-its-documents-and-code.md)) | The nearest texts are always in front of the question.  Gemma no longer says first which of them help |
 
-Not there yet: training the model on kappara's own texts, a conversation that is remembered, and
-a model that chooses commands for kappara to run.
+Not there yet: a conversation that is remembered, and a model that chooses commands for kappara
+to run.
 
 ## How it is built
 
@@ -342,7 +344,7 @@ No soup for you.
 | `models/`                      | Where the language model comes from, and the checksums of its file |
 | `cmd/`                         | `/usr/bin` programs: `ps`, `ping`, `ifconfig`, `netstat`, `test`, `nm`, `ldd`, `objdump`, ...; `tellme`, `teach`, `man` and `status` in `/bin` |
 | `cmd/bigmodel.h`, `cmd/maths.h` | The language model and its arithmetic                           |
-| `cmd/wording.h`, `cmd/rules.h`, `cmd/manual.h` | The three steps of an answer, what the model is told, and the format of the texts and their index (ADR-0028) |
+| `cmd/wording.h`, `cmd/rules.h`, `cmd/manual.h` | What the model is asked and told, and the format of the texts and their index (ADR-0028, ADR-0029) |
 | `cmd/modeld.c`, `cmd/completions.h` | The language model for other machines, over HTTP (`docs/BENCHMARK.md`) |
 | `cmd/tpi.h`                    | TCP for programs, shared by `ftpd` and `modeld`                  |
 | `cmd/load.c`                   | `load`: puts the cores, memory, files, TCP and programs under load, and checks every answer (`man load`) |
@@ -381,7 +383,7 @@ No soup for you.
 | `/proc/mounts`    | Mounted disks: device, mountpoint, type, space; blocks read and written |
 | `/proc/netif`     | Registered network interfaces + IP/netmask                     |
 | `/proc/arp`       | ARP cache: IP, MAC, interface, age                             |
-| `/proc/tellme`    | What became of the questions to `tellme`: answered by the model with kappara's texts, or from what it learned (read); one word per question (write) |
+| `/proc/tellme`    | How many questions `tellme` was asked, and how many the model answered (read); one word per question (write) |
 | `/proc/slip`      | "not initialised": the SLIP driver needs a Raspberry Pi 3      |
 | `/proc/tcp`       | Every TCP stream: state, ports, srtt, cwnd, ...; segments in, out and sent again |
 | `/proc/acpi`      | ACPI RSDP / GIC bases / CPU MPIDRs / PCIe ECAM / timer GSIVs   |

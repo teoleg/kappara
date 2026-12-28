@@ -8,7 +8,7 @@ Type tellme and a question in your own words: tellme how much memory is free. te
 alone keeps asking until you enter an empty line. Spelling does not have to be right.
 
 My answer stands between two coloured lines. The main part is in bold letters, and the
-last line in grey says where it is from, so that you can read more there: man vi.
+last line in grey names what I read for it, so that you can read more there: man vi.
 
 I am an AI, but a small one, and I run on this machine. I am one language model, Gemma 4
 E2B. I am not a person or a chatbot, and I do not remember the question before.
@@ -16,29 +16,27 @@ E2B. I am not a person or a chatbot, and I do not remember the question before.
 How I find an answer: the manual, the documents and the source code of kappara are cut
 into pieces of about 800 letters. When kappara was built, the model read each piece and
 kept the words that it finds most likely for it. That is the index. The model reads your question the
-same way, and the six pieces whose words are nearest to it are taken. Then the model
-reads these six with your question and says which of them help. From those it writes
-the answer, in its own words, and the grey line names their pages.
+same way, and the six pieces whose words are nearest to it are taken. The model reads
+these six, then your question, and writes the answer in its own words. Every question
+goes this one way, and the grey line names the three nearest files.
 
-When the model finds that none of the six pieces helps, it answers from what it learned
-when it was trained. The grey line says so and names the nearest page. Such an answer
-can be about anything, and nothing in kappara checks it. An answer about kappara can be
-wrong too, so read the page that the grey line names: man vi.
+You can also ask about other things, for example what a mutex is. Then the six pieces do
+not help much, and the answer comes from what the model learned when it was trained.
+Nothing in kappara checks an answer, and it can be wrong, so read the page that the grey
+line names: man vi.
 
 Without a language model I cannot answer, and I say so. The manual is there all the
 same: man lists its pages. A kappara that was built with plain make, and the bundle for
 UTM, have no model. The iPhone app has it.
 
 tellme -v and a question also shows how the answer came to be: the model's words for
-the question, the six pieces with how near each is, which of them the model named, and
-how long each step took. tellme -n shows the six pieces themselves and does not answer.
+the question, the six pieces with how near each is, and how long each step took. tellme -n shows the six pieces themselves and does not answer.
 
 tellme -m and a question asks the language model alone, without a piece of kappara's
 texts: tellme -m what is quicksort. It answers from what it learned about computers in
 general, in a few sentences, and nothing checks what it says. About kappara it makes
 things up, so ask me without -m for that.
 
-cat /proc/tellme shows what became of the questions since kappara started: how many the
-language model answered with the texts of kappara, how many from what it learned, and
-how many were asked without a model. The dashboard of the phone app shows the same
-numbers.
+cat /proc/tellme shows how many questions the language model answered since kappara
+started, and how many were asked without a model. The dashboard of the phone app shows
+the same numbers.

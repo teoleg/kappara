@@ -1,11 +1,11 @@
 /*
- * cmd/rules.h -- every word that the language model is told (ADR-0028)
+ * cmd/rules.h -- every word that the language model is told (ADR-0028, ADR-0029)
  *
  * tellme has no code that reads what a person typed, or what a text of kappara says.  The
- * model does that, with these words.  They are tried on questions and measured
- * (docs/BENCHMARK.md), so other words give another index and other answers: measure again
- * after a change here.  The index is made with the first four texts, and every entry of
- * it belongs to them: after a change the build makes all of it again (tools/index-manual.c).
+ * model does that, with these words, the same for every question.  Whether an answer is
+ * good the owner says, and no test (ADR-0029).  The index is made with the first four texts,
+ * and every entry of it belongs to them: after a change the build makes all of it again
+ * (tools/index-manual.c).
  *
  * Short on purpose.  Longer rules made the answers worse each time it was tried.
  */
@@ -35,17 +35,45 @@ static const char question_words[] =
 /* How the model's answer begins: the next token is the word. */
 static const char search_begins[] = "The word is: \"";
 
-/* ---- The answer ----------------------------------------------------- */
+/* ---- The answer (ADR-0029) ------------------------------------------ */
+
+/* Before everything else.  The pieces of kappara's texts that are nearest to the question
+ * follow, as notes, and then the question as it was typed, in a turn of its own.  With the
+ * question in the same turn as the texts the model wrote about the texts, whenever they had
+ * nothing to do with the question. */
+static const char tellme_rules[] =
+	"You are tellme, the built-in help of kappara, a small Unix-like operating system; "
+	"you are a language model running inside it. Answer every question, whether it is about "
+	"kappara, about computers or about anything else, in two to four plain sentences, "
+	"beginning with the answer itself. The notes below are about kappara and add to what "
+	"you know already. What you say about kappara comes from them: copy commands, keys, "
+	"file names and numbers from them exactly. Everything else you know yourself. Do not "
+	"mention the notes.\n\n"
+	"Notes about kappara, from its documents and its source code:\n\n";
+
+/* A piece: its number, the name of its file, and after this its text. */
+static const char excerpt_words[] = "[%d] From %s:\n";
+
+/* What somebody taught with `teach` is a piece like the others.  This stands where the
+ * others have the name of their file, and the two lines that were typed are its text. */
+static const char taught_from[] =
+	"what the owner of this computer taught with the command teach, which is right where "
+	"the manual says something else";
+static const char taught_words[] = "Question: %s\nAnswer: %s";
+
+/* tellme -m: the model alone.  Without the second sentence it writes a page with headings. */
+static const char alone_rules[] =
+	"You are a helpful assistant. Answer in two to four sentences.";
+
+/* ---- Switched off by ADR-0029: PICKING in wording.h ------------------ */
 
 /* Before everything else, for the choice and for the answer. */
 static const char who_rules[] =
 	"You are tellme, the built-in help of kappara, a small Unix-like operating system; "
 	"you are a language model running inside it.";
 
-/* The pieces that are nearest to the question, each with a number and the name of its file,
- * and after them the question. */
+/* What stood before the pieces, and the question after them. */
 static const char excerpts_words[] = "Excerpts from kappara's manual and source:\n";
-static const char excerpt_words[]  = "[%d] From %s:\n";
 static const char asked_words[]    = "Question: %s";
 
 /* First the model says which of the pieces help.  tellme takes the numbers from what it
@@ -67,16 +95,5 @@ static const char no_notes_rules[] =
 	"you are a language model running inside it. kappara's manual has nothing about this "
 	"question. Answer it from your own knowledge in two to four plain sentences, "
 	"beginning with the answer itself.";
-
-/* What somebody taught with `teach` is a piece like the others.  This stands where the
- * others have the name of their file, and the two lines that were typed are its text. */
-static const char taught_from[] =
-	"what the owner of this computer taught with the command teach, which is right where "
-	"the manual says something else";
-static const char taught_words[] = "Question: %s\nAnswer: %s";
-
-/* tellme -m: the model alone.  Without the second sentence it writes a page with headings. */
-static const char alone_rules[] =
-	"You are a helpful assistant. Answer in two to four sentences.";
 
 #endif /* CMD_RULES_H */

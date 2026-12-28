@@ -116,9 +116,8 @@
 	                     stack(UILayoutConstraintAxisHorizontal, 14, @[reading, writing, [UIView new]]),
 	                     down(14, pieces), _lastText]);
 
-	/* What became of the questions to tellme: how often the model answered with kappara's
-	 * texts, and how often from what it learned (ADR-0028).  kappara counts that
-	 * (/proc/tellme). */
+	/* What became of the questions to tellme.  kappara counts that (/proc/tellme).  Every
+	 * question goes with kappara's texts (ADR-0029), so the second tile stays at 0. */
 	_questions  = label(15, UIFontWeightRegular, quiet_colour());
 	_byModel    = label(26, UIFontWeightSemibold, text_colour());
 	_byLearned  = label(26, UIFontWeightSemibold, text_colour());
@@ -259,9 +258,8 @@ static NSString *percent(long n, long of)
 	_answerRows.hidden = !rows.count;
 	_answerText.text = !a.questions && !a.alone
 		? @"No question since kappara started.  Ask tellme something."
-		: @"Since kappara started.  The model answers every question: from the pieces of "
-		   "kappara's manual and documents that it finds helpful, or, when it finds none, from "
-		   "what it learned.";
+		: @"Since kappara started.  For every question the nearest pieces of kappara's "
+		   "documents and source code are put in front of it, and the model answers.";
 }
 
 - (void)showNothing

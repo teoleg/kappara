@@ -101,19 +101,19 @@ for group, q, pages, nothing in asked:
             break
         seen.append(l)
     seen = together(seen)
-    under = re.search(r'\((?:man |teach |docs/|README|from what the model|the model wrote)[^()]*(?:\([^()]*\)[^()]*)*\)$', seen)
+    under = re.search(r'\((?:read for this: |man |teach |docs/|README|from what the model|the model wrote)[^()]*(?:\([^()]*\)[^()]*)*\)$', seen)
     whole = '\n'.join(raw)
     pieces = [dict(close=float(m.group(2)), file=m.group(3), named=m.group(5) == ', named')
               for m in (re.match(PIECE, l) for l in raw) if m]
     wrote = re.search(r'\[the model wrote of them: (.*)\]', whole)
     stats = re.search(r'\[read (\d+) tokens in (\d+) ms, wrote (\d+) in (\d+) ms\]', whole)
-    steps = re.search(r'\[steps: the words (\d+) ms, the choice (\d+) ms, the answer (\d+) ms\]', whole)
+    steps = re.search(r'\[steps: the words (\d+) ms,(?: the choice (\d+) ms,)? the answer (\d+) ms\]', whole)
     results.append(dict(group=group, question=q, pages=pages, nothing=nothing, pieces=pieces,
                         wrote=wrote.group(1) if wrote else None,
                         shown=seen[:under.start()].strip() if under else seen,
                         under=under.group() if under else None,
                         tokens=[int(x) for x in stats.groups()] if stats else None,
-                        steps=[int(x) for x in steps.groups()] if steps else None,
+                        steps=[int(x or 0) for x in steps.groups()] if steps else None,
                         seconds=round(time.time() - began, 1)))
     r = results[-1]
     r['found'] = any(p['file'] in pages for p in pieces)

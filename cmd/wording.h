@@ -1,22 +1,21 @@
 /*
- * cmd/wording.h -- what tellme asks the language model (ADR-0028)
+ * cmd/wording.h -- what tellme asks the language model (ADR-0028, ADR-0029)
  *
- * The model is asked up to three times for one question, and nothing but the model reads
- * what the person typed:
+ * Every question goes one way, and nothing but the model reads what the person typed.  The
+ * model is asked twice:
  *
  *   1. For the words to search by.  It reads the question as it was typed and is asked for
  *      the one most important word; kept are the tokens that it finds most likely to begin
  *      that word, with its scores: big_likely().  Every piece of kappara's texts went the
  *      same way when kappara was built (cmd/manual.h), and tellme takes the pieces that
  *      share the most with the question: near() in tellme.c.  That is arithmetic.
- *   2. Which of these pieces help.  It reads them, numbered, and the question, and writes
- *      the numbers of those that help, or 0: big_choose().  This is the one place where
- *      code acts on what the model wrote, and it takes tokens that are one digit, never a
- *      word.
- *   3. For the answer.  When it named a piece, what it wrote in step 2 is taken away and it
- *      is told to answer from the pieces, which it has read already: big_answer_pieces().
- *      When it named none, it answers from what it learned when it was trained, without a
- *      text of kappara: big_answer_learned().
+ *   2. For the answer.  It reads these pieces, as its notes about kappara, and then the
+ *      question, and answers: big_notes(), big_answer_pieces().  No step in between says
+ *      whether the pieces are used, or which of them.
+ *
+ * Until ADR-0029 there was such a step: the model named the pieces that help, and answered
+ * without any when it named none.  The owner had it switched off and nothing deleted, so
+ * its code is at the end of this file: PICKING.
  *
  * All that it writes as an answer is shown as it comes.  Nothing here checks, cuts or
  * replaces a word of it, and there is no answer in here and no list of questions.  A wrong
@@ -37,13 +36,14 @@
 #define NEAREST		6		/* pieces that the model gets for a question */
 #define EXCERPT_MAX	3200		/* characters of a piece as the model reads it */
 #define ANSWER_MOST	170		/* tokens of an answer */
-#define CHOICE_MOST	32		/* of the numbers of the pieces that help */
 #define ALONE_MOST	150		/* of the model alone: tellme -m */
+#define PICKING		0		/* the model first says which pieces help: switched off */
+#define CHOICE_MOST	32		/* tokens of that */
 
 enum {
 	NOT_ASKED,	/* there is no model, or it wrote nothing */
 	ANSWERED,	/* it answered, with pieces of kappara's texts */
-	LEARNED,	/* it answered from what it learned: it named no piece */
+	LEARNED,	/* it answered without: this kappara has no index of its texts */
 };
 
 static int  big_state;		/* 0: not looked yet, 1: ready, -1: none */
@@ -150,12 +150,10 @@ static int big_likely(const char *ask, int32_t *token, float *score)
 	return 1;
 }
 
-/* ---- 2. Which pieces help ------------------------------------------ */
+/* ---- 2. The answer ------------------------------------------------- */
 
-/* What the model reads when it gets pieces of kappara's texts: who it is, the pieces, each
- * with its number and where it is from, and the question.  After that comes one of two
- * things to do, choose_words or answer_words.  Up to there the two are the same tokens, so
- * what the model read for the first is still there for the second. */
+/* What the model reads for an answer: what it is told, the pieces, each with its number and
+ * where it is from, and the question. */
 static int big_ready;		/* tokens up to there */
 
 /* Add what the model shall do, and the end of the turn as big_ask() writes it.  Returns the
@@ -169,9 +167,45 @@ static int big_tail(const char *tail)
 	return big_encode("model\n", big_tokens, n, BIG_TOKENS);
 }
 
-/* Make the tokens for these pieces, the nearest first, and the question.  The farthest piece
- * is left out as long as there is no room for all of it and the answer.  Returns how many
- * pieces the model gets. */
+/* Make the tokens: what the model is told, these pieces as its notes, and the question in a
+ * turn of its own.  excerpt[0] is the nearest piece and comes last, right before the question:
+ * the model holds on to what it read last.  The farthest piece is left out as long as there
+ * is no room for all of it and the answer.  Returns how many pieces the model gets. */
+static int big_notes(char (*excerpt)[EXCERPT_MAX], int have, const char *question)
+{
+	static char asked[400];
+	big_tokens[0] = TOK_BOS;
+	big_tokens[1] = TOK_TURN;
+	int rules = big_encode("system\n", big_tokens, 2, BIG_TOKENS - 600);
+	rules = big_encode(tellme_rules, big_tokens, rules, BIG_TOKENS - 600);
+	snprintf(asked, sizeof(asked), "user\n%s", question);
+	for (;; have--) {
+		int n = rules;
+		for (int k = have; k-- > 0; )
+			n = big_encode(excerpt[k], big_tokens, n, BIG_TOKENS - 600);
+		big_tokens[n++] = TOK_END;
+		n = big_encode("\n", big_tokens, n, BIG_TOKENS - 590);
+		big_tokens[n++] = TOK_TURN;
+		big_ready = big_encode(asked, big_tokens, n, BIG_TOKENS - 300);
+		if (!have || big_tail("") <= BIG_ROOM - ANSWER_MOST) return have;
+	}
+}
+
+/* The model reads all of that and answers. */
+static int big_answer_pieces(void)
+{
+	int n = big_tail(PICKING ? answer_words : "");
+	big_read_all(big_tokens, n);
+	return big_writes(n) ? ANSWERED : NOT_ASKED;
+}
+
+/* ---- Switched off by ADR-0029: PICKING ----------------------------- */
+
+/* Make the tokens for these pieces, the nearest first, and the question.  After that comes
+ * one of two things to do, choose_words or answer_words.  Up to there the two are the same
+ * tokens, so what the model read for the first is still there for the second.  The farthest
+ * piece is left out as long as there is no room for all of it and the answer.  Returns how
+ * many pieces the model gets. */
 static int big_show(char (*excerpt)[EXCERPT_MAX], int have, const char *question)
 {
 	static char asked[400];
@@ -219,17 +253,6 @@ static int big_choose(int shown, int *named)
 	return count;
 }
 
-/* ---- 3. The answer ------------------------------------------------- */
-
-/* The model answers from the pieces that it has read.  In place of what it was asked in
- * big_choose(), and of what it wrote there, stands answer_words. */
-static int big_answer_pieces(void)
-{
-	int n = big_tail(answer_words);
-	big_read_all(big_tokens, n);
-	return big_writes(n) ? ANSWERED : NOT_ASKED;
-}
-
 /* The model answers from what it learned when it was trained, without a text of kappara. */
 static int big_answer_learned(const char *question)
 {
@@ -240,6 +263,8 @@ static int big_answer_learned(const char *question)
 	big_read_all(big_tokens, n);
 	return big_writes(n) ? LEARNED : NOT_ASKED;
 }
+
+/* ---- What it took --------------------------------------------------- */
 
 static void big_times(void)
 {

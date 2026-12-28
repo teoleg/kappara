@@ -3,16 +3,16 @@
 ```
 tellme how do i delete a folder
 
-To delete a folder in kappara, you use the `rmdir` command. This command removes a
-directory, but it must be empty before it can be used. For example, you would use
-`rmdir work` to remove the directory named `work`.
-(man mkdir)
+You can delete a directory using the command `rmdir`. This command removes a directory,
+but it must be empty before it can be successfully removed. For example, you would use
+`rmdir work` to delete the folder named `work`.
+(read for this: man rm; docs/SHELL.md; man mkdir; and 2 more)
 ```
 
 ```
 tellme how much ram is left   one answer
 tellme                        keeps asking; an empty line ends
-tellme -v ...                 also shows the pieces that were found and what the model said of them
+tellme -v ...                 also shows the pieces that were found and how long it took
 tellme -n ...                 the six pieces for a question, without an answer
 tellme -m ...                 the model alone, from what it learned, without a text of kappara
 man                           lists the commands, then the other pages
@@ -29,7 +29,8 @@ out of pipes.  They are in `thoughts[]` in `cmd/tellme.c`.
 ## How an answer comes to be
 
 The language model understands the question, finds the texts, and writes the answer.  No code
-reads the words of a question or of an answer (ADR-0028).  There is one model,
+reads the words of a question or of an answer.  Every question goes the same way (ADR-0029).
+There is one model,
 [Gemma 4 E2B](../models/gemma4/README.md), no second one and no database.
 
 ```
@@ -44,13 +45,9 @@ reads the words of a question or of an answer (ADR-0028).  There is one model,
       v                                             v
  kappara.index: 128 tokens for each piece --> 1. the six nearest pieces, by arithmetic
                                                     |
-                                              2. the model reads the six and the
-                                                 question: "which of them help?"
-                                                    |               |
-                                                 "3"              "0"
-                                                    v               v
-                                              3. it answers     3. it answers from
-                                                 from them         what it learned
+                                                    v
+                                              2. the model reads the six, then the
+                                                 question, and answers
 ```
 
 1. **The words.**  The model reads the question once, with the words "Use the one most important
@@ -61,22 +58,20 @@ reads the words of a question or of an answer (ADR-0028).  There is one model,
    piece of kappara's texts has such a list too, made the same way when kappara was built.  Two
    lists are near when they share tokens with high scores: a sum of products.  The six nearest
    pieces are taken, always.  There is no limit that says whether a piece is near enough.
-2. **The choice.**  The model reads the six pieces, numbered and each with the name of its file,
-   and the question, and writes the numbers of the pieces that help, or 0.  Of what it writes,
-   `tellme` takes the tokens of the numbers and nothing else.  This is the one place where code
-   acts on what the model wrote: it fetches the texts that the model named.
-3. **The answer.**  When the model named a piece, it answers from the six, in two to four
-   sentences of its own, and the grey line under the answer names the pages of the pieces that it
-   named.  The pieces are not read a second time: what the model wrote in step 2 is taken away
-   again and the request for an answer stands in its place.  When it wrote 0, it answers from what
-   it learned when it was trained, without the pieces.  The grey line says so and names the
-   nearest page, in case the model was wrong about the pieces:
-   `(from what the model learned, not from kappara's texts; the nearest is man locks)`.
+2. **The answer.**  The model reads what it is told, the six pieces as its notes about kappara,
+   each with the name of its file, and then the question as it was typed, and answers in two to
+   four sentences of its own.  The nearest piece stands last, right before the question, because
+   the model holds on to what it read last.  The question is a turn of its own: as long as it
+   stood in one turn with the pieces, the model wrote about the pieces when they had nothing to
+   do with the question.  The grey line under the answer names the three nearest files.
 
-An answer can be wrong and read as well as a right one.  That is why the places are named.
+An answer can be wrong and read as well as a right one.  That is why the files are named.
+Whether the answers are good is judged by asking on the phone, and no test decides it.  What an
+answer costs in time is in [`BENCHMARK.md`](BENCHMARK.md).
 
-What was measured, how often the pieces hold the answer and how long it takes, is in
-[`BENCHMARK.md`](BENCHMARK.md).
+Until ADR-0029 a step stood between the two: the model first named the pieces that help, and
+answered without any when it named none.  It is switched off, and its code is kept: `PICKING` in
+`cmd/wording.h`.
 
 ## The texts and the index
 
@@ -167,7 +162,7 @@ tellme which music do zebras enjoy
 What is taught is one more piece for the model, with the label "what the owner of this computer
 taught with the command teach, which is right where the manual says something else".  The model
 makes its index entry when it is taught, finds it like any other piece, and answers from it in
-its own words.  The grey line then says `teach -l`.
+its own words.  The grey line then has `teach -l` among the files.
 
 `teach` alone asks for both parts, and `teach -l` lists what was taught.  It keeps up to 50
 answers in `/home/taught3`, which stays when kappara is restarted, if `/home` is on a disk
@@ -183,9 +178,7 @@ answers, no questions and no lists of words in the code.
 | For | Words |
 |---|---|
 | the index, a piece or a question | "You help to search the manual of kappara, an operating system. Every passage of the manual is about kappara, so the name kappara is never the word to search for." Then the text, and "Use the one most important word to represent the passage in a search. Write the word in lowercase." |
-| the choice | "Write only the numbers of the excerpts that help to answer the question, or 0 if none of them does." |
-| the answer from the pieces | "Answer the question in two to four plain sentences, beginning with the answer itself. Use the excerpts for everything about kappara, and copy commands, keys, file names and numbers from them exactly. Use your own knowledge to explain general ideas of computing. Do not mention the excerpts." |
-| the answer without pieces | "kappara's manual has nothing about this question. Answer it from your own knowledge in two to four plain sentences, beginning with the answer itself." |
+| the answer | "You are tellme, the built-in help of kappara, a small Unix-like operating system; you are a language model running inside it. Answer every question, whether it is about kappara, about computers or about anything else, in two to four plain sentences, beginning with the answer itself. The notes below are about kappara and add to what you know already. What you say about kappara comes from them: copy commands, keys, file names and numbers from them exactly. Everything else you know yourself. Do not mention the notes." Then the six pieces, and the question |
 
 The second sentence of the first row is there for a reason that was measured: without it the
 model gave "kappara" as the word of every question that says kappara.
@@ -201,20 +194,19 @@ where 1 is the same list.  `tellme -v` answers and then shows each step:
 ```
 [the model's words for the question: delete folder de _delete remove folders directory deletion]
 [1: 0.58 man/rm.txt, line 1]
-[2: 0.29 docs/SHELL.md, line 331]
-[3: 0.28 man/mkdir.txt, line 1, named]
+[2: 0.31 docs/SHELL.md, line 328]
+[3: 0.28 man/mkdir.txt, line 1]
 [4: 0.27 docs/adr/0018-device-files-can-be-made-and-removed.md, line 89]
 [5: 0.26 docs/adr/0018-device-files-can-be-made-and-removed.md, line 60]
 [6: 0.25 man/mkfs.txt, line 1]
-[the model wrote of them: 3]
-[steps: the words 424 ms, the choice 4922 ms, the answer 2528 ms]
-[read 1371 tokens in 5457 ms, wrote 54 in 2345 ms]
+[steps: the words 433 ms, the answer 7571 ms]
+[read 1367 tokens in 5760 ms, wrote 49 in 2187 ms]
 [the model answered, with kappara's texts]
 ```
 
 `tellme` tells the kernel what became of each question, and `cat /proc/tellme` shows the counts
-since kappara started ([`PROCFS.md`](PROCFS.md)).  The dashboard of the iPhone app shows them as
-shares ([`APP.md`](APP.md)).  They do not say whether an answer is right.
+since kappara started ([`PROCFS.md`](PROCFS.md)).  The dashboard of the iPhone app shows them too
+([`APP.md`](APP.md)).  They do not say whether an answer is right.
 
 `tellme -m` asks the model alone, without a piece of kappara's texts: `tellme -m what is a
 mutex`.  It answers from what it learned, in two to four sentences and at most 150 tokens, and
@@ -251,7 +243,7 @@ That is why it reads kappara's texts for every question.  How it is made:
 | | |
 |---|---|
 | `cmd/tellme.c` | `tellme`, `teach`, `man` and `status`: one program with four names |
-| `cmd/wording.h` | the three steps: what the model reads and what it writes |
+| `cmd/wording.h` | the two steps: what the model reads and what it writes |
 | `cmd/rules.h` | what the model is told |
 | `cmd/manual.h` | the format of the packed texts and of the index |
 | `cmd/bigmodel.h`, `cmd/maths.h` | run the model |

@@ -320,8 +320,9 @@ before.
   - **The answers of `tellme`**, in the model's card, are kappara's counters too
     ([`/proc/tellme`](PROCFS.md)), so they also begin at 0 when kappara starts.  Two shares of all
     questions: answered by the model with kappara's texts, and answered from what the model
-    learned, because it found none of the pieces helpful (ADR-0028).  Under them the counts
-    that are not 0: the two again, questions asked without a model, and `tellme -m`.
+    learned.  The second stays at 0 since every question goes with texts (ADR-0029).  Under
+    them the counts that are not 0: the two again, questions asked without a model, and
+    `tellme -m`.
   - **The chip of this iPhone** is what iOS says (`sysctlbyname`): the device, fast and slow cores,
     and whether it has NEON, the dot product of bytes (SDOT), I8MM, SVE and SME.  iOS has no name
     for a feature that no iPhone has, and the card says no then.  Under that, what is in use: the

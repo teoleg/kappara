@@ -673,25 +673,24 @@ device + path arguments) isn't wired yet -- the kernel's
 
 ### /proc/tellme
 
-What became of the questions that `tellme` was asked since kappara started: how often the
-language model answered with kappara's texts, and how often from what it learned.  Major 32.
+What became of the questions that `tellme` was asked since kappara started.  Major 32.
 
 ```
 kappara:/# cat - /proc/tellme
 
 questions:                      12
-by the model, with texts:        9
-by the model, learned:           3
+by the model, with texts:       12
+by the model, learned:           0
 without a model:                 0
 
 model alone:                     0
 ```
 
 - `questions` is the sum of the three rows under it.
-- `by the model, with texts`: the language model said that pieces of kappara's manual or
-  documents help, and answered from them ([`TELLME.md`](TELLME.md)).
-- `by the model, learned`: the model said that none of the pieces helps, and answered from what
-  it learned when it was trained.
+- `by the model, with texts`: the language model answered with the nearest pieces of kappara's
+  texts in front of the question ([`TELLME.md`](TELLME.md)).
+- `by the model, learned`: the model answered without a text.  Since ADR-0029 that happens only
+  where kappara has a model and no index of its texts.
 - `without a model`: this kappara has no language model, and `tellme` said so.  That is every
   question after a plain `make`.
 - `model alone` counts `tellme -m`, which is not among the questions.
