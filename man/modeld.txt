@@ -6,6 +6,6 @@ word is. AI benchmarks need that. It answers HTTP requests on TCP port 8080, or 
 another one: modeld 9000.
 
 modeld runs until you press Ctrl-C, and shows a line for each text that it had to read.
-Nothing starts it by itself. It has no password, so anybody who can reach the port can
+modeld & leaves the prompt free meanwhile (man jobs). Nothing starts it by itself. It has no password, so anybody who can reach the port can
 use it. The phone app and UTM do not let other machines reach it. In QEMU the port has
 to be forwarded.

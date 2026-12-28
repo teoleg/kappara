@@ -6,7 +6,7 @@
 #import "Parts.h"
 
 /* The table of threads: after the name what it does now, its priority, and the time it used. */
-#define THREAD_COLUMNS @[@52, @58, @66]
+#define THREAD_COLUMNS @[@60, @58, @66]
 
 @implementation ProcessorPage {
 	UILabel   *_load;
@@ -201,7 +201,8 @@ static int rank(const struct status_thread *t)
 			}
 			[rows addObject:@[who,
 				list[i].share >= 0.005 ? percent(list[i].share)
-					: strcmp(t->state, "BLOCK") ? @"ready" : @"waits",
+					: !strcmp(t->state, "BLOCK") ? @"waits"
+					: !strcmp(t->state, "STOP")  ? @"stopped" : @"ready",
 				[NSString stringWithFormat:@"%d", t->priority], used(t->seconds)]];
 		}
 		if (kind == 2) {		/* these do nothing that a column could say */

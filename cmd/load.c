@@ -194,26 +194,36 @@ static int say(const char *name, const char *why, const char *text)
 	return why != 0;
 }
 
-/* ---- Ctrl-C --------------------------------------------------------------- */
+/* ---- Ctrl-C, and Ctrl-Z with fg ------------------------------------------- */
 
-/* The shell tells only the first thread of load.  It tells the scenarios, whose first
- * threads tell their threads to end their round.  Each scenario still says what it found. */
+/* Ctrl-C reaches load and the scenarios, which are programs of the same job.  In each the
+ * first thread tells the others to end their round.  Each scenario still says what it
+ * found.  A signal that comes from kill reaches load alone, so load passes it on. */
 #define BELOW	8
 static long below[BELOW];	/* the programs that this one has started and waits for */
+static volatile int ctrl_c, went_on;
 
 static void interrupted(int sig)
 {
 	(void)sig;
-	stop = 1;
+	stop = ctrl_c = 1;
 	for (unsigned k = 0; k < BELOW; k++)
 		if (below[k] > 0) sys_kill((int)below[k], SIGINT);
 }
 
-static void listen_for_ctrl_c(void)
+static void continued(int sig)
+{
+	(void)sig;
+	went_on = 1;
+}
+
+static void listen_to_signals(void)
 {
 	struct sigaction sa = { .sa_handler = interrupted };
 	memset(below, 0, sizeof(below));
 	sys_sigaction(SIGINT, &sa, 0);
+	sa.sa_handler = continued;
+	sys_sigaction(SIGCONT, &sa, 0);
 }
 
 /* wait() comes back with -1 when Ctrl-C arrives: the wait has ended and not the program,
@@ -236,7 +246,7 @@ static int wait_for(long pid)
  */
 static uint64_t run(void (*fn)(long), unsigned n, uint64_t ms)
 {
-	uint64_t t0 = now_us(), seen = 0, took = 0;
+	uint64_t t0 = now_us(), last = t0, seen = 0, took = 0;
 	unsigned moved = now_ms();
 
 	memset(w, 0, sizeof(w));
@@ -250,7 +260,14 @@ static uint64_t run(void (*fn)(long), unsigned n, uint64_t ms)
 	}
 	for (;;) {
 		nap(20);
-		if (!stop && ms && now_us() - t0 >= ms * 1000u) stop = 1;
+		uint64_t now = now_us();
+		if (went_on) {		/* the time between Ctrl-Z and fg does not count */
+			went_on = 0;
+			t0    += now - last;
+			moved += (unsigned)((now - last) / 1000u);
+		}
+		last = now;
+		if (!stop && ms && now - t0 >= ms * 1000u) stop = 1;
 		uint64_t sum = 0;
 		unsigned ended = 0;
 		for (unsigned i = 0; i <= MAX_J; i++) {
@@ -925,11 +942,11 @@ static void proc_thread(long me)
 				if (r & 1) (void)read(q[0], &c, 1);
 				else       sys_sigsuspend(0);
 		}
+		close(p[1]);		/* or this would wait for ever for a program that Ctrl-C ended */
 		if (pid < 0) wrong(me, "thread %ld: fork said no, round %u", me, r);
 		else if (read(p[0], &c, 1) != 1) wrong(me, "thread %ld: a program did not say that it is ready, round %u", me, r);
 		else if (sys_kill((int)pid, SIGTERM) < 0) wrong(me, "thread %ld: kill said no, round %u", me, r);
 		close(p[0]);
-		close(p[1]);
 		if (pid > 0 && (rc = wait((int)pid)) != 42 && !w[me].why[0])
 			wrong(me, "thread %ld: a program ended with %d after the signal and not with 42, round %u", me, rc, r);
 		if (w[me].why[0]) break;
@@ -945,7 +962,13 @@ static int load_proc(unsigned seconds)
 
 	limit = opt_n;
 	uint64_t took = run(proc_thread, n, opt_n ? 0 : seconds * 1000u), rounds = 0;
-	for (unsigned i = 0; i < n; i++) rounds += w[i].rounds;
+	for (unsigned i = 0; i < n; i++) {
+		rounds += w[i].rounds;
+		if (!ctrl_c) continue;
+		/* It ended the program that this thread was waiting for, too. */
+		w[i].why[0] = 0;
+		w[i].ended  = 1;
+	}
 	snprintf(text, sizeof(text), "%u thread%s\n%lu programs a second\nstarted and ended", n, s_of(n),
 	         (unsigned long)a_second(rounds * 4, took));
 	return say("proc", verdict(took, n), text);
@@ -966,7 +989,7 @@ static void start(unsigned k, unsigned seconds)
 {
 	long pid = fork();
 	if (pid == 0) {
-		listen_for_ctrl_c();
+		listen_to_signals();
 		_exit(scenarios[k].fn(seconds));
 	}
 	below[k] = pid;
@@ -1059,7 +1082,7 @@ int main(int argc, char **argv)
 	}
 	unsigned seconds = opt_t ? opt_t : 5;
 	long before = free_kb();
-	listen_for_ctrl_c();
+	listen_to_signals();
 	if (!opt_q) {
 		if (opt_n) printf("load: %u cores, %u rounds each\n", cores, opt_n);
 		else       printf("load: %u cores, %u seconds each\n", cores, seconds);

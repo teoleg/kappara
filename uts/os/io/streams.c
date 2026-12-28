@@ -20,6 +20,7 @@
  *   queue_init_pair    set up a pair: the read queue, the write queue behind it
  *   putq               append mp to q's deferred message list
  *   getq               pop the head of q's deferred message list
+ *   flushq             free all of that list
  *   putnext            call q->q_next's put procedure
  *   backq              the queue that passes its messages on to q
  *   dupb / dupmsg      a second message for the same data, without a copy
@@ -309,6 +310,11 @@ mblk_t *getq(queue_t *q)
 		q->q_flag &= ~QFULL;
 
 	return mp;
+}
+
+void flushq(queue_t *q)
+{
+	for (mblk_t *mp; (mp = getq(q)); ) freemsg(mp);
 }
 
 int putnext(queue_t *q, mblk_t *mp)

@@ -13,9 +13,9 @@ one for each core. -s 1m makes the pieces 1 MB big, -s 64k makes them 64 KB. -n 
 100 rounds and not a time. -d /home/x puts the files of load fs there. -q prints only the
 results.
 
-Ctrl-C stops load. Each scenario ends the round it is in and still says what it found, and
-load prints "load: stopped". The prompt of the shell comes back first and the results
-after it, because the shell does not wait for a program that was interrupted.
+Ctrl-C ends load. Each scenario ends the round it is in and still says what it found, and
+load prints "load: stopped". Ctrl-Z stops load for a while (man jobs), and that time does
+not count.
 
 load cpu lets threads compute, one for each core. Each thread computes a number whose
 right value is known, so a wrong number means that the kernel mixed up what belongs to a

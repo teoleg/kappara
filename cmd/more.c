@@ -17,9 +17,13 @@
  * A page is as long as the window, less one row for the prompt.  A line that
  * is wider than the window takes more than one row.  Without a known size
  * (see stty) a page has 20 lines.
+ *
+ * After Ctrl-Z and fg the page is shown again: the shell has written below it.
  */
 
+#include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <termios.h>
 #include <unistd.h>
@@ -34,14 +38,47 @@ static void look_at_window(void)
 	cols = w.ws_col;
 }
 
+/* The page on the screen. */
+static struct { char *text; size_t have, room; } shown;
+
+static void show(const char *s, size_t n)
+{
+	write(1, s, n);
+	if (shown.have + n > shown.room) {
+		char *more = realloc(shown.text, shown.have + n + 4096);
+		if (!more) return;
+		shown.text = more;
+		shown.room = shown.have + n + 4096;
+	}
+	memcpy(shown.text + shown.have, s, n);
+	shown.have += n;
+}
+
+static volatile int again;		/* the page has to be shown again */
+static volatile int interrupted;	/* ... and a read() has ended for that reason only */
+
+static void on_continue(int sig)
+{
+	(void)sig;
+	again = interrupted = 1;
+}
+
+/* A stream takes 2 KB at once and not more. */
+static void show_again(void)
+{
+	for (size_t i = 0; i < shown.have; i += 1024)
+		write(1, shown.text + i, shown.have - i < 1024 ? shown.have - i : 1024);
+}
+
 /* Show the prompt, read one byte from the tty.  Returns:
  *    0  = continue (space / enter / anything else)
- *   -1  = quit (q / Q / EOF on the tty) */
+ *   -1  = quit (q / Q / EOF on the tty)
+ *    1  = it was stopped, and goes on */
 static int prompt_continue(void)
 {
 	write(1, "--More--", 8);
 	const int fd = 2;	/* stdin might be the pipe */
-	char c;
+	char c = 0;
 	/* One key, without Enter and without showing it. */
 	struct termios was, key;
 	int set = tcgetattr(fd, &was) == 0;
@@ -50,7 +87,7 @@ static int prompt_continue(void)
 		key.c_lflag &= ~(unsigned)(ICANON | ECHO);
 		tcsetattr(fd, TCSANOW, &key);
 	}
-	long n = read(fd, &c, 1);
+	long n = again ? -1 : read(fd, &c, 1);
 	/* nc on another computer sends whole lines: this Enter is no second key. */
 	char rest = c;
 	while (n == 1 && set && was.c_lflag & EXTPROC && rest != '\n'
@@ -59,6 +96,10 @@ static int prompt_continue(void)
 	/* Erase the "--More--" prompt by overwriting with spaces + CR
 	 * so the next page starts at column 0 without the artifact. */
 	write(1, "\r        \r", 10);
+	if (n != 1 && again) {
+		again = 0;
+		return 1;
+	}
 	if (n != 1) return -1;
 	if (c == 'q' || c == 'Q') return -1;
 	return 0;
@@ -68,9 +109,11 @@ static int page_fd(int fd)
 {
 	char buf[1024];
 	int  rows = 0, x = 0;
-	long r;
-	while ((r = read(fd, buf, sizeof(buf))) > 0) {
-		long out = 0;
+	for (;;) {
+		interrupted = 0;
+		long r = read(fd, buf, sizeof(buf)), out = 0;
+		if (r < 0 && interrupted) continue;
+		if (r <= 0) break;
 		for (long i = 0; i < r; i++) {
 			char c = buf[i];
 			if (c == '\n') { rows++; x = 0; }
@@ -81,14 +124,17 @@ static int page_fd(int fd)
 			if (rows < page) continue;
 			/* This letter still belongs to the page if it ends a row. */
 			long end = c == '\n' ? i + 1 : i;
-			write(1, buf + out, (size_t)(end - out));
-			if (c != '\n') write(1, "\n", 1);
+			show(buf + out, (size_t)(end - out));
+			if (c != '\n') show("\n", 1);
 			out = end;
-			if (prompt_continue() < 0) return 1;
+			int key;
+			while ((key = prompt_continue()) > 0) show_again();
+			if (key < 0) return 1;
 			look_at_window();
 			rows = 0;
+			shown.have = 0;
 		}
-		if (out < r) write(1, buf + out, (size_t)(r - out));
+		if (out < r) show(buf + out, (size_t)(r - out));
 	}
 	return 0;
 }
@@ -109,6 +155,8 @@ static int page_path(const char *path)
 
 int main(int argc, char **argv)
 {
+	const struct sigaction sa = { .sa_handler = on_continue };
+	sigaction(SIGCONT, &sa, NULL);
 	look_at_window();
 	if (argc < 2) {
 		/* No file argument -- page stdin.  Matches the

@@ -274,6 +274,13 @@ struct kthread {
 	struct wait_queue  sigwait_wq;
 	/* Exit status set by kthread_exit(status); read by sys_wait. */
 	int            t_exit_status;
+	/* Job control (ADR-0030).  t_stopsig: the signal that has stopped this
+	 * thread, 0 when it is not stopped; `ps` shows STOP.  t_news: what
+	 * waitpid has not told yet, that it stopped or that it goes on.
+	 * t_endsig: the signal that ended it, 0 when it ended by itself. */
+	uint8_t        t_stopsig;
+	enum { T_NO_NEWS, T_STOPPED, T_CONTINUED } t_news;
+	uint8_t        t_endsig;
 	/* The place of this thread's stack among the 32 of its program:
 	 * 1 to 31, taken by sys_spawn and free again when the thread
 	 * ends (ADR-0021; stack_used in struct vm_map).  0: it has none
@@ -455,10 +462,11 @@ void            kthread_dispatch         (struct kthread *t);
 void            kthread_yield(void);
 void            kthread_exit(int status) __attribute__((noreturn));
 
-/* Take out what thread `tid` ended with: 0, and the value in *status.  -1 when nothing is
- * kept under that number: no such thread ended, or somebody has asked already, or 256
- * threads ended after it that nobody asked about (the zombies in uts/os/proc/sched.c). */
-int             kthread_exit_status(unsigned tid, int *status);
+/* Take out what thread `tid` ended with: 0, and the value in *status and the signal that
+ * ended it, or 0, in *sig.  -1 when nothing is kept under that number: no such thread ended,
+ * or somebody has asked already, or 256 threads ended after it that nobody asked about (the
+ * zombies in uts/os/proc/sched.c). */
+int             kthread_exit_status(unsigned tid, int *status, unsigned *sig);
 void            sched_tick(void);
 
 /* Make `child` inherit `parent`'s open files: each non-NULL slot is
@@ -548,8 +556,8 @@ struct kthread *kthread_next(long after);
  * nothing to do. */
 unsigned long   kthread_cpu_ms(const struct kthread *t);
 
-/* Human-readable name for a state.  Returns a small static string. */
-const char     *kthread_state_name(enum kt_state s);
+/* The name of the thread's state, as `ps` shows it. */
+const char     *kthread_state_name(const struct kthread *t);
 
 /* Set `sig` pending on `t`, and if `t` is parked on a wait queue
  * surgically remove it and put it on the ready queue so it wakes
@@ -557,9 +565,19 @@ const char     *kthread_state_name(enum kt_state s);
  * out of range. */
 int             kthread_signal(struct kthread *t, unsigned sig);
 
-/* Fan-out signal to every thread whose t_pgrp matches `pgrp`.
+/* The signal to a whole process group: to every thread of it.  Only when one thread of a
+ * program has said what happens with this signal (sigaction), the threads of that program
+ * that have said nothing are left out: in Unix that word counts for the program.
  * No-op when pgrp == 0.  Returns the number of threads signaled. */
 int             kthread_signal_pgrp(unsigned pgrp, unsigned sig);
+
+/* Put t's program with all its threads into the process group pgrp.  A thread of the first
+ * program, which is a shell or belongs to the kernel, goes alone. */
+void            kthread_set_pgrp(struct kthread *t, unsigned pgrp);
+
+/* Stop the running thread, because of `sig`, until SIGCONT or SIGKILL comes (System V
+ * Release 4: stop()).  signal.c calls it, where a thread may stop. */
+void            kthread_stop(unsigned sig);
 
 /*
  * Arch-specific hook implemented in arch/<arch>/thread.c.  Lays

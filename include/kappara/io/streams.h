@@ -98,7 +98,8 @@
 				 * head turns this into SD_EOF -- used by
 				 * the procfs and klog snapshots once
 				 * their one-shot data is enqueued). */
-#define M_FLUSH		0x06	/* flush queues */
+#define M_FLUSH		0x06	/* flush queues: its one byte says which */
+#define FLUSHR		0x01	/* what goes up, to the reader */
 #define M_ERROR		0x05	/* error from driver / module */
 #define M_IOCTL		0x09	/* ioctl command going DOWN */
 #define M_IOCACK	0x0c	/* successful ack going UP */
@@ -266,6 +267,10 @@ queue_t *backq  (queue_t *q);
  * when a read only partially consumed an mblk -- the rest needs to be
  * the next thing getq returns, not appended at the tail. */
 void    putbq(queue_t *q, mblk_t *mp);
+
+/* Free all messages that wait in q: SVR4's flushq(q, FLUSHALL).  Whoever may be interrupted by
+ * the one who puts messages there holds the same lock as for getq. */
+void    flushq(queue_t *q);
 
 /*
  * Service-procedure machinery.

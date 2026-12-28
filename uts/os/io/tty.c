@@ -42,6 +42,7 @@
 static struct tty_minor tty_minors[NTTY];
 static int              tty_active_minor;
 static unsigned         tty_fg_pgrp_arr[NTTY];
+static unsigned         tty_session_arr[NTTY];	/* whose controlling terminal it is */
 
 int tty_active(void)
 {
@@ -66,6 +67,56 @@ unsigned tty_fg_pgrp(int minor)
 {
 	if (minor < 0 || minor >= NTTY) return 0;
 	return tty_fg_pgrp_arr[minor];
+}
+
+void tty_set_session(int minor, unsigned session)
+{
+	if (minor < 0 || minor >= NTTY) return;
+	tty_session_arr[minor] = session;
+}
+
+unsigned tty_session(int minor)
+{
+	if (minor < 0 || minor >= NTTY) return 0;
+	return tty_session_arr[minor];
+}
+
+int tty_in_background(int minor)
+{
+	const struct kthread *t = curthread;
+	const unsigned front = tty_fg_pgrp(minor);
+	return front && t && t->t_pgrp != front && t->t_session == tty_session(minor);
+}
+
+int tty_access(int minor, unsigned sig)
+{
+	while (tty_in_background(minor)) {
+		struct kthread *t = curthread;
+		if (signal_unheard(t, sig)) return sig == SIGTTIN ? -1 : 0;
+		(void)kthread_signal_pgrp(t->t_pgrp, sig);
+		/* Also when another thread of the program has a handler for it. */
+		(void)kthread_signal(t, sig);
+		if (signal_interrupts(t)) return -1;
+		signal_stop_here();
+	}
+	return 0;
+}
+
+void tty_hangup(int minor)
+{
+	/* What was typed last and not read yet is for nobody now.  The shell
+	 * would still start the program that it asks for. */
+	queue_t *rq = tty_drv_rq(minor);
+	mblk_t *mp = rq ? allocb(1, 0) : 0;
+	if (mp) {
+		mp->b_datap->db_type = M_FLUSH;
+		*mp->b_wptr++ = FLUSHR;
+		putnext(rq, mp);
+	}
+
+	const unsigned front = tty_fg_pgrp(minor), leader = tty_session(minor);
+	if (front && front != leader) (void)kthread_signal_pgrp(front, SIGHUP);
+	if (leader) (void)kthread_signal(kthread_find(leader), SIGHUP);
 }
 
 int tty_signal_fg_pgrp(int minor, unsigned sig)

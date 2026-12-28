@@ -207,7 +207,8 @@ static int proc_ps_qopen(queue_t *q)
 	    "the illusion they all run at once.\n"
 	    "  TID   = a unique number naming each thread\n"
 	    "  STATE = RUN (on a CPU now), READY (waiting its turn),\n"
-	    "          BLOCK (asleep until something it needs happens)\n"
+	    "          BLOCK (asleep until something it needs happens),\n"
+	    "          STOP (stopped with Ctrl-Z; fg or bg lets it go on)\n"
 	    "  PRI   = priority: higher numbers get picked first\n"
 	    "  CL    = class: SYS = kernel's own threads, TS = your programs\n"
 	    "  TIME  = how many seconds a CPU has worked for it");
@@ -217,7 +218,7 @@ static int proc_ps_qopen(queue_t *q)
 			pb_send(&ps_pb, q);
 		pb_pad_dec(&ps_pb, t->tid, 5);
 		pb_str(&ps_pb, "  ");
-		pb_pad_str(&ps_pb, kthread_state_name(t->state), 6);
+		pb_pad_str(&ps_pb, kthread_state_name(t), 6);
 		/* Priority: idle threads carry KSCHED_PRI_IDLE = -1; show
 		 * those as " - " so the column stays 3 wide without leaking
 		 * a minus that looks like an unsigned underflow. */

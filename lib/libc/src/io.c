@@ -1,5 +1,7 @@
+#include <errno.h>
 #include <stropts.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include "../aarch64/internal.h"
 
@@ -71,6 +73,15 @@ pid_t fork(void)
 int wait(int tid)
 {
     return (int)__syscall1(__NR_wait, (long)tid);
+}
+
+pid_t waitpid(pid_t pid, int *status, int options)
+{
+    /* It says why, unlike the other calls. */
+    long r = __syscall3(__NR_waitpid, (long)pid, (long)(unsigned long)status, (long)options);
+    if (r >= 0) return (pid_t)r;
+    errno = r == -EINTR || r == -ECHILD ? (int)-r : EINVAL;
+    return -1;
 }
 
 int pipe(int fds[2])

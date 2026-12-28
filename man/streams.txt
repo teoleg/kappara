@@ -22,8 +22,8 @@ A pipe is two stream heads that point at each other. When one end is closed, a w
 into the other end answers -1.
 
 When you type a key, the kernel thread uart_rx reads it from the serial line and sends
-it up the stream of the terminal you see. For Ctrl-C it sends a signal instead. The
-module ldterm on that stream handles Backspace while a program runs. Then the shell or
+it up the stream of the terminal you see. The module ldterm on that stream makes a signal
+of Ctrl-C, and handles Backspace while a program runs. Then the shell or
 the program that is waiting for input wakes up and gets the key. What a program prints
 goes down the same stream.
 

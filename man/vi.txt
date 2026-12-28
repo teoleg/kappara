@@ -14,3 +14,6 @@ do. G goes to the end and gg to the beginning. :120 and Enter goes to line 120.
 
 To save and leave vi, press Esc and type :wq and Enter. To leave without saving, type
 :q! instead. When the disk is full, vi says "NOT saved" and stays open.
+
+Ctrl-Z brings you back to the shell for a while, and fg back to vi (man jobs). What is not
+saved yet stays in vi meanwhile.

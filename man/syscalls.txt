@@ -1,7 +1,7 @@
 syscalls - how a program asks the kernel
 
 A system call is how a program asks the kernel for something, such as reading a file.
-kappara has 47 of its own, numbered 0 to 46: open, read, write, fork, execve, mmap, kill,
+kappara has 48 of its own, numbered 0 to 47: open, read, write, fork, execve, mmap, kill,
 mknod and others.
 
 How it works
@@ -27,7 +27,8 @@ fork, execve and the call that starts a thread return the number of what they st
 between 1 and 29999. wait takes such a number, waits until that program or thread has
 ended, and returns what it ended with. kappara keeps that value until a wait has asked
 for it, so a second wait for the same number returns -1. wait and kill return -1 for a
-number that kappara does not know.
+number that kappara does not know. waitpid also says which signal ended the program or that
+it was stopped, and it can answer at once instead of waiting.
 
 Why it is made this way
 

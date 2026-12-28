@@ -89,6 +89,7 @@ of kappara's 47 system calls (`man syscalls`).
 | `string.h`, `ctype.h` | `memcpy`, `memset`, `strlen`, `strcmp`, `strchr`, `strstr`, `strtok`, `strdup` and the others; `isdigit`, `toupper` and the others |
 | `unistd.h` | `open`, `read`, `write`, `close`, `lseek`, `creat`, `unlink`, `mkdir`, `rmdir`, `chdir`, `getcwd`, `pipe`, `dup`, `dup2`, `fork`, `execve`, `wait`, `getpid`; `ls` and `ll` list a directory |
 | `signal.h` | `sigaction`, `sigprocmask`, `sigsuspend`, `kill` |
+| `sys/wait.h` | `waitpid`, and `WIFEXITED`, `WIFSIGNALED`, `WIFSTOPPED` and the others for what it says |
 | `time.h` | `time`, `clock_gettime` |
 | `sys/mman.h` | `mmap`, `munmap` |
 | `sys/stat.h`, `sys/mkdev.h` | `mknod` makes a device file in `/dev`, as in SVR4; `makedev`, `major` and `minor` pack and unpack its two numbers (`man mknod`) |
@@ -116,6 +117,15 @@ another program after about 30000 starts.  kappara keeps what a program ended wi
 `kill` for a number that kappara does not know.  kappara has 256 places for programs and threads
 at one time.  When all are taken, `execve`, `fork` and `sys_spawn` give -1, and work again as
 soon as a thread has ended.
+
+`waitpid(number, &status, options)` also says which signal ended the program, or that it was stopped
+(`WUNTRACED`).  With `WNOHANG` it does not wait, and gives 0 when there is nothing new.  A wrong
+number gives -1 and `ECHILD` in `errno`.  It has no "any child": the number has to be that of a
+program.
+
+Ctrl-Z stops a program and `fg` lets it go on ([`SHELL.md`](SHELL.md), "Jobs").  A program needs
+nothing for that, unless it draws the whole window: then it draws again when it gets `SIGCONT`, as
+`cmd/vi.c` does.
 
 `printf` knows `%d`, `%i`, `%u`, `%x`, `%X`, `%s`, `%c`, `%p` and `%%`, with `l` for long numbers,
 a width, `-` and `0`.  It has no `%f`.

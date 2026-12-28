@@ -167,7 +167,8 @@ Columns:
   numbers count up and begin again, and one that is in use is skipped (ADR-0020).  The list is by
   rising number.  Every thread has its row: the text goes to the reader in pieces, as that of
   `/proc/tcp` does
-- **STATE** — `READY`/`RUN`/`BLOCK`/`DEAD` (= KT_* enum)
+- **STATE** — `READY`/`RUN`/`BLOCK`/`DEAD` (= KT_* enum), and `STOP` for a thread that a signal
+  such as that of Ctrl-Z has stopped
 - **TIME** — seconds of CPU time so far, in user mode and in the kernel.  Not shown for idle threads
 - **PRI** — dispatch priority.  Higher = picked first.  Idle threads
   show ` - ` (they carry `KSCHED_PRI_IDLE = -1` as a marker; they're

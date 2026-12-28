@@ -58,6 +58,16 @@ paths:
   - Ctrl-C ends both sides of a pipe, and a job in the background goes on
   - a new self-test stops and continues a thread that computes, reads, sleeps or waits
   - `make test` passes whole
+- *Found when it was built, 2026-12-28:*
+  - *`kill` changes as well: a negative number means a whole group, as in Unix.  `fg`, `bg` and
+    `kill %1` need it.*
+  - *The shell goes into the group of a job itself, starts the programs there and goes back.  It
+    moved them after their start at first, and now and then that was too late: `load` had started
+    another program already, which stayed behind.*
+  - *Ctrl-Z has place 7 in `c_cc`.  System V Release 4 has it at place 10, and kappara has 8 places.*
+  - *`load` has a handler for SIGCONT, because the time between Ctrl-Z and `fg` must not count.*
+  - *When a telnet connection ends, what was typed last and not read yet is thrown away.  The shell
+    started a program for nobody otherwise.*
 
 ## Alternatives
 

@@ -121,7 +121,7 @@ every QEMU that runs.
 To check that the tree is healthy:
 
 ```
-make test       # 13 smoke tests, then the 30 self-tests of cmd/test
+make test       # 14 smoke tests, then the 31 self-tests of cmd/test
 ```
 
 It ends with the line `==> ALL TESTS PASS`.
@@ -262,7 +262,8 @@ and finds the one that a segment is for by its four numbers, as 4.2BSD did.
 
 **Files and signals follow the classics.**  An inode lives as a vnode does, by `v_count` and
 `vop_inactive`.  Signals are reliable as in 4.2BSD, with handlers that stay and a mask, and
-`sigaction` and the numbers are those of POSIX (`SIGTERM` is 15, `SIGKILL` is 9).
+`sigaction` and the numbers are those of POSIX (`SIGTERM` is 15, `SIGKILL` is 9).  Job control,
+with `&`, Ctrl-Z, `fg` and `bg`, is that of 4BSD ([`docs/SHELL.md`](docs/SHELL.md), "Jobs").
 
 **Programs are ordinary ELF files.**  They are linked against one small C library (`lib/libc/`)
 by kappara's own dynamic linker (`lib/ld-kappara/`), `dlopen` works, and a simple program that
@@ -292,7 +293,7 @@ No soup for you.
 | `make run`        | Boot under default QEMU args (virt, gic v3, cortex-a72, headless)  |
 | `make run-telnet` | Boot with telnetd reachable on `localhost:2323`                    |
 | `make run-ftp`    | Boot, then open an `ftp` session to `/home`                        |
-| `make test`       | The whole test: 13 smoke tests, then `cmd/test` (30 cases)         |
+| `make test`       | The whole test: 14 smoke tests, then `cmd/test` (31 cases)         |
 | `make phone`      | Pack the kernel as an iPhone virtual machine (`docs/PHONE.md`)     |
 | `make phone-run`  | Boot that virtual machine here, with the phone's settings          |
 | `make sdk`        | Headers, libc and `kappara-cc` for building programs elsewhere     |

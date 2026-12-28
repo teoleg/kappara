@@ -50,6 +50,7 @@
 #define SYS_getcwd	41
 #define SYS_dup		42
 #define SYS_dup2	43
+#define SYS_waitpid	47
 
 #define SIG_BLOCK	0
 #define SIG_UNBLOCK	1
@@ -63,7 +64,18 @@
 #define SIGSEGV		11
 #define SIGPIPE		13
 #define SIGTERM		15
+#define SIGSTOP		17
+#define SIGTSTP		18
+#define SIGCONT		19
+#define SIGTTIN		21
+#define SIGTTOU		22
 #define SIGWINCH	28
+
+/* For waitpid -- mirror include/kappara/abi/syscall.h. */
+#define WNOHANG		1
+#define WUNTRACED	2
+#define WCONTINUED	8
+#define EINTR		4
 
 #define SEEK_SET	0
 #define SEEK_CUR	1
@@ -301,6 +313,11 @@ static inline long sys_sigsuspend(unsigned int mask)
 static inline long sys_wait(int tid)
 {
 	return _syscall1(SYS_wait, (long)tid);
+}
+
+static inline long sys_waitpid(int tid, int *status, int options)
+{
+	return _syscall3(SYS_waitpid, (long)tid, (long)(unsigned long)status, (long)options);
 }
 
 static inline long sys_execve(const char *path, const char *const argv[])

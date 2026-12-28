@@ -120,13 +120,29 @@
 				 * is made whatever the numbers are; a     *
 				 * wrong number shows at the open.         */
 
+#define SYS_waitpid	47	/* (tid, int *status, options) ->          *
+				 * tid / 0 / -1, -EINTR, -ECHILD (ADR-0030)*
+				 * As wait, and *status says how the       *
+				 * program ended, with the bits that every *
+				 * Unix uses since the Seventh Edition:    *
+				 *   n << 8          it ended with n       *
+				 *   s               signal s ended it     *
+				 *   s << 8 | 0177   signal s stopped it   *
+				 *   0177777         it goes on again      */
+
+/* The options of waitpid.  The first two have the values of 4.2BSD, where they come
+ * from, the third the one of System V Release 4. */
+#define WNOHANG		1	/* answer at once: 0 when there is nothing new */
+#define WUNTRACED	2	/* tell when it was stopped, too */
+#define WCONTINUED	8	/* tell when it goes on, too */
+
 /* The kinds of file that mknod's mode can name, with the values that
  * Research Unix gave them. */
 #define S_IFMT		0170000		/* the bits that hold the kind */
 #define S_IFCHR		0020000		/* character device */
 #define S_IFBLK		0060000		/* block device */
 
-#define SYS_MAX		47
+#define SYS_MAX		48
 
 long syscall_dispatch(long num, long a0, long a1, long a2,
 		      long a3, long a4, long a5);

@@ -79,6 +79,10 @@
 #define VEOL		5	/* EOL                  -- typically unset */
 #define VMIN		4	/* shares slot with VEOF when !ICANON */
 #define VTIME		5	/* shares slot with VEOL when !ICANON */
+/* System V Release 4 has VSUSP at 10, in a struct with 19 places.  Of the 8 here the last
+ * one was VSWTCH: the key, also ^Z, that left the shell in front for another one (shl).
+ * kappara has Ctrl-X for that. */
+#define VSUSP		7	/* SUSP  (sig SIGTSTP) -- typically ^Z */
 
 struct termios {
 	uint32_t c_iflag;

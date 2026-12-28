@@ -17,6 +17,7 @@
  */
 
 #include <dlfcn.h>
+#include <errno.h>
 #include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -25,6 +26,7 @@
 #include <stropts.h>
 #include <sys/mkdev.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
@@ -122,8 +124,11 @@ static int test_sig(void)
 	if (tcgetwinsize(0, &is) == 0) {
 		long front = _syscall1(SYS_tcgetpgrp, 0), group = _syscall0(SYS_getpgrp);
 		int  seen[3];
+		struct sigaction ttou;
 		other = is;
 		other.ws_row++;
+		sa.sa_handler = SIG_IGN_PTR;	/* or taking the terminal could stop this program */
+		sys_sigaction(SIGTTOU, &sa, &ttou);
 		sa.sa_handler = winch_handler;
 		sys_sigaction(SIGWINCH, &sa, &old);
 		_syscall2(SYS_setpgid, 0, sys_getpid());
@@ -135,6 +140,7 @@ static int test_sig(void)
 		_syscall2(SYS_tcsetpgrp, 0, front);
 		_syscall2(SYS_setpgid, 0, group);
 		sys_sigaction(SIGWINCH, &old, 0);
+		sys_sigaction(SIGTTOU, &ttou, 0);
 		if (seen[0] != 1 || seen[1] != 1 || seen[2] != 2) {
 			printf("sig: FAIL SIGWINCH %d %d %d\n", seen[0], seen[1], seen[2]);
 			return 1;
@@ -1008,6 +1014,7 @@ static int badptr_calls(const char *what, long bad, int p[2], int file)
 		{ "old action", SYS_sigaction,   { SIGTERM, 0, bad } },
 		{ "procmask",   SYS_sigprocmask, { SIG_BLOCK, bad, 0 } },
 		{ "old mask",   SYS_sigprocmask, { SIG_BLOCK, 0, bad } },
+		{ "waitpid",    SYS_waitpid,     { 1, bad, WNOHANG } },
 		{ "clock",      35 /* clock_gettime */, { 0, bad } },
 		{ "execve",     SYS_execve,      { bad } },
 		{ "exec argv",  SYS_execve,      { (long)"/bin/none", bad } },
@@ -3673,6 +3680,186 @@ static int test_turn(void)
 	return 0;
 }
 
+/* ---- jobs (ADR-0030: a program stops with all its threads, and goes on) ----
+ *
+ * The first thread of a program does one of these things, and the second one writes a dot
+ * every 5 ms.  Then the program is stopped, and no dot comes any more.  What it waits for
+ * happens during the stop in one round, and after the stop in the other.  Until SIGCONT
+ * nothing may come of it, and then the program has to end as if it had never stopped.
+ */
+enum { JOB_COMPUTES, JOB_READS, JOB_SLEEPS, JOB_WAITS, JOB_LISTENS, JOB_KINDS };
+static const char *const job_does[JOB_KINDS] = {
+	"computes", "reads", "sleeps", "waits for a program", "waits for a signal",
+};
+#define JOB_MS		500	/* that long it computes or sleeps */
+
+static int job_in[2], job_out[2];
+
+static void job_dots(long me)
+{
+	(void)me;
+	while (write(job_out[1], ".", 1) == 1)
+		for (unsigned t0 = cpu_ms(); cpu_ms() - t0 < 5; ) sys_yield();
+	sys_exit(0);
+}
+
+static void job_told(int sig) { (void)sig; _exit(10 + JOB_LISTENS); }
+
+/* The program.  It ends with 10 + kind when all was right. */
+__attribute__((noreturn)) static void job_program(int kind)
+{
+	const struct sigaction sa = { .sa_handler = job_told };
+	const uint64_t want = cpu_work(3, 100000);
+	int right = 0, nothing[2] = { -1, -1 };
+	pid_t kid = 0;
+	char c = 0;
+
+	close(job_out[0]);		/* so that the dots end when nobody reads them any more */
+	if (kind == JOB_LISTENS) sys_sigaction(SIGTERM, &sa, 0);
+	if (kind == JOB_WAITS && (kid = fork()) == 0) _exit(read(job_in[0], &c, 1) == 1 ? 33 : 1);
+	if (kid < 0 || pipe(nothing) < 0) _exit(2);
+	ioctl(nothing[0], I_SRDTMO, JOB_MS);
+	const unsigned t0 = cpu_ms();
+	if (sys_spawn(job_dots, 0) < 0) _exit(3);
+
+	switch (kind) {
+	case JOB_COMPUTES:
+		for (right = 1; cpu_ms() - t0 < JOB_MS; ) right &= cpu_work(3, 100000) == want;
+		break;
+	case JOB_READS:
+		right = read(job_in[0], &c, 1) == 1 && c == 'x';
+		break;
+	case JOB_SLEEPS:		/* a read that ends without a byte when the time is up */
+		right = read(nothing[0], &c, 1) == -1 && cpu_ms() - t0 >= JOB_MS;
+		break;
+	case JOB_WAITS:
+		right = wait(kid) == 33;
+		break;
+	case JOB_LISTENS:		/* it does not come back: job_told ends the program */
+		sys_sigsuspend(0);
+		break;
+	}
+	_exit(right ? 10 + kind : 1);
+}
+
+/* 1 when no dot comes for 50 ms, after those that are there already. */
+static int job_quiet(void)
+{
+	char dots[64];
+	ioctl(job_out[0], I_SRDTMO, 50);
+	for (int i = 0; i < 40; i++)
+		if (read(job_out[0], dots, sizeof(dots)) <= 0) return 1;
+	return 0;
+}
+
+static int job_writes(void)
+{
+	char dots[64];
+	ioctl(job_out[0], I_SRDTMO, 3000);
+	return read(job_out[0], dots, sizeof(dots)) > 0;
+}
+
+/* What the program waits for. */
+static void job_event(int kind, pid_t pid, unsigned started)
+{
+	if (kind == JOB_LISTENS)    sys_kill((int)pid, SIGTERM);
+	else if (kind == JOB_WAITS || kind == JOB_READS) (void)write(job_in[1], "x", 1);
+	else while (cpu_ms() - started < JOB_MS + 50) sys_yield();
+}
+
+#define JOB_MUST(is_so, text) do { if (!bad && !(is_so)) bad = text; } while (0)
+
+static int job_round(int kind, int during)
+{
+	static const int signals[] = { SIGTSTP, SIGSTOP, SIGTTIN, SIGTTOU };
+	const int sig = signals[(2 * kind + during) % 4];
+	const char *bad = 0;
+	int st = 0;
+
+	if (pipe(job_in) < 0) { puts("jobs: FAIL no pipe"); return 1; }
+	if (pipe(job_out) < 0) {
+		close(job_in[0]); close(job_in[1]);
+		puts("jobs: FAIL no pipe");
+		return 1;
+	}
+	const unsigned t0 = cpu_ms();
+	const pid_t pid = fork();
+	if (pid == 0) job_program(kind);
+
+	JOB_MUST(pid > 0, "fork said no");
+	JOB_MUST(job_writes(), "it does not run");
+	while (cpu_ms() - t0 < 30) sys_yield();		/* it is where it waits now */
+	JOB_MUST(waitpid(pid, &st, WNOHANG | WUNTRACED) == 0, "waitpid has news of it before the stop");
+	JOB_MUST(_syscall2(SYS_setpgid, pid, pid) == 0 && sys_kill((int)-pid, sig) == 0,
+	         "no signal to its group");
+	JOB_MUST(waitpid(pid, &st, WUNTRACED) == pid && WIFSTOPPED(st) && WSTOPSIG(st) == sig,
+	         "waitpid does not say that it was stopped");
+	JOB_MUST(waitpid(pid, &st, WNOHANG | WUNTRACED) == 0, "waitpid says it twice");
+	JOB_MUST(job_quiet(), "its second thread did not stop");
+	if (!bad && during) job_event(kind, pid, t0);
+	JOB_MUST(job_quiet(), "its second thread did not stay stopped");
+	JOB_MUST(waitpid(pid, &st, WNOHANG) == 0, "it did not stay stopped");
+	JOB_MUST(sys_kill((int)-pid, SIGCONT) == 0, "no SIGCONT to its group");
+	if (!during) {
+		JOB_MUST(waitpid(pid, &st, WCONTINUED) == pid && WIFCONTINUED(st),
+		         "waitpid does not say that it goes on");
+		JOB_MUST(job_writes(), "its second thread does not go on");
+		if (!bad) job_event(kind, pid, t0);
+	}
+	JOB_MUST(waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 10 + kind,
+	         "it did not end as if it had never stopped");
+	if (bad && pid > 0) {
+		printf("jobs: FAIL signal %d to a program that %s, and what it waits for comes %s: "
+		       "%s (status 0x%x)\n", sig, job_does[kind], during ? "during the stop" : "after it",
+		       bad, (unsigned)st);
+		sys_kill((int)-pid, SIGKILL);
+		sys_kill((int)pid, SIGKILL);
+		(void)waitpid(pid, 0, 0);
+	} else if (bad) {
+		printf("jobs: FAIL %s\n", bad);
+	}
+	for (int i = 0; i < 2; i++) { close(job_in[i]); close(job_out[i]); }
+	return bad != 0;
+}
+
+static int test_jobs(void)
+{
+	const char *bad = 0;
+	int st = 0;
+
+	for (int kind = 0; kind < JOB_KINDS; kind++)
+		if (job_round(kind, 0) || job_round(kind, 1)) return 1;
+
+	/* SIGKILL ends a stopped program at once.  Then nobody knows its number any more. */
+	const pid_t pid = fork();
+	if (pid == 0) for (;;) sys_sigsuspend(0);
+	JOB_MUST(pid > 0 && sys_kill((int)pid, SIGSTOP) == 0, "no program to stop");
+	JOB_MUST(waitpid(pid, &st, WUNTRACED) == pid && WIFSTOPPED(st), "SIGSTOP did not stop it");
+	if (pid > 0) sys_kill((int)pid, SIGKILL);
+	JOB_MUST(waitpid(pid, &st, 0) == pid && WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL,
+	         "SIGKILL did not end a stopped program");
+	JOB_MUST(waitpid(pid, &st, 0) == -1 && errno == ECHILD, "waitpid knows a program that is gone");
+	JOB_MUST(waitpid(getpid(), &st, 0x40) == -1 && errno == EINVAL, "waitpid takes any option");
+
+	/* A program can catch or ignore Ctrl-Z, but not SIGSTOP. */
+	struct sigaction sa = { .sa_handler = sig_handler }, old;
+	JOB_MUST(sys_sigaction(SIGSTOP, &sa, 0) == -1, "SIGSTOP can be caught");
+	JOB_MUST(sys_sigaction(SIGTSTP, &sa, &old) == 0, "SIGTSTP cannot be caught");
+	if (!bad) {
+		sig_marker = 0;
+		sys_kill((int)getpid(), SIGTSTP);
+		JOB_MUST(sig_marker == 0xC0DE, "the handler for SIGTSTP was not called");
+		sa.sa_handler = SIG_IGN_PTR;
+		sys_sigaction(SIGTSTP, &sa, 0);
+		sys_kill((int)getpid(), SIGTSTP);
+		sys_sigaction(SIGTSTP, &old, 0);
+	}
+	if (bad) { printf("jobs: FAIL %s\n", bad); return 1; }
+	printf("jobs: PASS (a program that computes, reads, sleeps, waits for a program or a signal "
+	       "was stopped with both its threads, and went on)\n");
+	return 0;
+}
+
 static const struct test_entry tests[] = {
 	{ "fork",     test_fork },
 	{ "wait",     test_wait },
@@ -3704,6 +3891,7 @@ static const struct test_entry tests[] = {
 	{ "tcpfind",  test_tcpfind },
 	{ "turn",     test_turn },
 	{ "tcpidle",  test_tcpidle },
+	{ "jobs",     test_jobs },
 };
 
 #define N_TESTS (sizeof(tests) / sizeof(tests[0]))

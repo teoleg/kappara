@@ -101,6 +101,29 @@ void tty_set_fg_pgrp(int minor, unsigned pgrp);
 unsigned tty_fg_pgrp(int minor);
 int  tty_signal_fg_pgrp(int minor, unsigned sig);
 
+/* Job control (ADR-0030).  A terminal is the controlling terminal of one session, 0: of
+ * none.  sys_tcsetpgrp sets it. */
+void     tty_set_session(int minor, unsigned session);
+unsigned tty_session(int minor);
+
+/* Is the running program in the background of this terminal: in its session, and not in the
+ * group in front? */
+int  tty_in_background(int minor);
+
+/*
+ * Before a program reads the terminal (sig is SIGTTIN) or changes its settings (SIGTTOU).
+ * One in the background gets the signal, with its whole group, and stops here until it is
+ * in front.  0: go on.  -1: the call must fail, because it is a read and the program ignores
+ * SIGTTIN, or because a signal has to be dealt with first.  System V Release 4 has this as
+ * straccess() in the stream head.
+ */
+int  tty_access(int minor, unsigned sig);
+
+/* The line of this terminal is gone, as when a telnet connection ends.  What was typed and not
+ * read yet is thrown away.  SIGHUP goes to the group in front and to the leader of the session,
+ * a shell, which passes it on to the programs that are stopped. */
+void tty_hangup(int minor);
+
 /* The window of /dev/tty<i> has this size now.  When that is new, the foreground process
  * group gets SIGWINCH.  An interrupt handler may call it. */
 void tty_set_winsize(int minor, const struct winsize *w);

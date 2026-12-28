@@ -477,6 +477,12 @@ static long sys_wait(long a0, long a1, long a2, long a3, long a4, long a5)
 	return sys_wait_impl((int)a0);
 }
 
+static long sys_waitpid(long a0, long a1, long a2, long a3, long a4, long a5)
+{
+	(void)a3; (void)a4; (void)a5;
+	return sys_waitpid_impl((int)a0, (int *)(uintptr_t)a1, (int)a2);
+}
+
 #define EXEC_MAX_ARGS    32
 #define EXEC_MAX_ARGLEN  128
 
@@ -682,6 +688,7 @@ static const syscall_fn syscall_table[SYS_MAX] = {
 	[SYS_mmap]        = sys_mmap,
 	[SYS_munmap]      = sys_munmap,
 	[SYS_mknod]       = sys_mknod,
+	[SYS_waitpid]     = sys_waitpid,
 };
 
 /* INDIE.md Path B: Linux syscall translation.

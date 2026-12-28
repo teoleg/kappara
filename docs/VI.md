@@ -47,6 +47,9 @@ move while you are in INSERT, and writing goes on after them.
 | `dd`            | delete the current line                               |
 | `:`             | enter COMMAND mode                                    |
 
+Ctrl-Z, in every mode, stops vi and brings the shell back; `fg` goes on with vi
+([`SHELL.md`](SHELL.md), "Jobs").
+
 ## Command mode
 
 After typing `:`, your input shows at the left of the bottom row, over the status bar.  Hit Enter to

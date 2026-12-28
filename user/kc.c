@@ -1026,8 +1026,8 @@ static int kc_read_key(void)
 static int kc_wait_key(void)
 {
 	int k;
-	do k = kc_read_key(); while (k == KC_KEY_NONE);
-	return k;
+	do k = kc_read_key(); while (k == KC_KEY_NONE && !hung_up);
+	return hung_up ? 0x1B : k;
 }
 
 /* ---- dialog ------------------------------------------------------------ */
@@ -1135,7 +1135,8 @@ static void kc_op_view(void)
 	kc_show_cursor();
 	kc_flush();
 	char *argv_more[] = { "more", path, 0 };
-	(void)run_program("/usr/bin/more", argv_more);
+	if (run_program("/usr/bin/more", argv_more) == STOPPED)
+		cwrite("more is stopped; fg goes on with it after kc.");
 	cwrite("\r\n--- end --- press any key");
 	kc_flush();
 	(void)kc_wait_key();
@@ -1357,8 +1358,10 @@ static void kc_op_edit(void)
 	kc_show_cursor();
 	kc_flush();
 	char *argv_vi[] = { "vi", path, 0 };
-	if (run_program("/bin/vi", argv_vi) != 0) {
+	int r = run_program("/bin/vi", argv_vi);
+	if (r != 0) {
 		/* It said why. */
+		if (r == STOPPED) cwrite("vi is stopped; fg goes on with it after kc.\r\n");
 		cwrite("--- press any key");
 		kc_flush();
 		(void)kc_wait_key();
@@ -1466,7 +1469,7 @@ static void cmd_kc(int argc, char *argv[])
 
 	kc_init_panels();
 	window_new = 1;
-	while (!kc_quit) {
+	while (!kc_quit && !hung_up) {
 		if (window_new) {
 			window_new = 0;
 			kc_render_all();

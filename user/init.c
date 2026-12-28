@@ -31,8 +31,9 @@
  *
  * Commands
  * --------
- *   dispatch() at the end of this file has the list.  Any other name
- *   is a program in /usr/bin or /bin.
+ *   commands[] at the end of this file has the list.  Any other name
+ *   is a program in /usr/bin or /bin, and runs in a job of its own:
+ *   see "jobs" below.
  */
 
 #include "syscall.h"
@@ -100,7 +101,10 @@ static struct shell {
 	char hist[HIST_MAX][LINE_MAX];
 	int  hist_count;	/* 0..HIST_MAX -- how many slots are filled */
 	volatile int  sigint_pending;
-	volatile long sigint_child_tid;	/* see sigint_handler */
+	volatile int  hung_up;		/* the line of the terminal is gone */
+	volatile int  starting;		/* it starts a job, and is in its group; */
+#define CTRL_C	2			/* Ctrl-C came meanwhile */
+	struct jobs  *jobs;
 } shells[SHELLS];
 
 static struct shell *me(void)
@@ -115,7 +119,7 @@ static struct shell *me(void)
 #define hist			(me()->hist)
 #define hist_count		(me()->hist_count)
 #define sigint_pending		(me()->sigint_pending)
-#define sigint_child_tid	(me()->sigint_child_tid)
+#define hung_up			(me()->hung_up)
 
 /* Combine cwd + arg into out so commands accept relative paths.
  * Absolute paths (start with '/') pass through. */
@@ -318,21 +322,25 @@ static void replace_line(char *buf, size_t *i_inout, const char *new_line, size_
  * partial input, and re-prompts -- so the shell feels like bash:
  * type "ec" Ctrl-C, line gone, fresh prompt.
  */
-/* tid of the child currently sitting in sys_wait below us; 0 when
- * the shell is just at its prompt.  Tracked so the SIGINT handler
- * can forward the interrupt -- ldterm signals the foreground tty
- * reader (the shell), but our running command (e.g. a hung `host`
- * waiting on a UDP reply) needs to die too. */
+/* A program that runs gets its Ctrl-C itself: it is in front then,
+ * and the shell is not.  Both are for the moment of its start. */
 
 __attribute__((used))
 static void sigint_handler(int sig)
 {
 	(void)sig;
+	if (me()->starting) { me()->starting = CTRL_C; return; }
 	cwrite("^C\r\n");
 	sigint_pending = 1;
-	long t = sigint_child_tid;
-	if (t > 0)
-		(void)sys_kill((int)t, SIGINT);
+}
+
+/* SIGHUP: a telnet connection has ended.  The signal ends the read()
+ * that waits for a key, and read_line does the rest. */
+__attribute__((used))
+static void sighup_handler(int sig)
+{
+	(void)sig;
+	hung_up = 1;
 }
 
 /* The window has another size, so kc has to draw again.  It looks at this before it waits for
@@ -369,6 +377,9 @@ static void kc_signals_back(const struct sigaction save[2])
 	sigint_pending = 0;
 }
 
+static void jobs_tell(void);
+static void jobs_hang_up(void);
+
 static void read_line(char *buf, size_t cap)
 {
 	size_t i = 0;
@@ -378,10 +389,12 @@ static void read_line(char *buf, size_t cap)
 	int echo = 1;
 
 	for (;;) {
-		if (sigint_pending) {
-			sigint_pending = 0;
+		if (sigint_pending || hung_up) {
+			if (hung_up) jobs_hang_up();
+			hung_up = sigint_pending = 0;
 			i = 0;
 			hist_pos = -1;
+			jobs_tell();
 			prompt();
 		}
 		int c = read_one();
@@ -451,8 +464,9 @@ static int tokenize(char *line, char *argv[], int max)
 
 /* No line is wider than 45 columns: that is what a phone shows.  In several writes, because one
  * of more than 2 KB prints nothing: allocb gets no more from kmalloc. */
-static void cmd_help(void)
+static void cmd_help(int argc, char *argv[])
 {
+	(void)argc; (void)argv;
 	cwrite(
 	"kappara, a small Unix-like system for ARM\r\n"
 	"\r\n"
@@ -479,7 +493,10 @@ static void cmd_help(void)
 	"programs\r\n"
 	"  ps           what is running\r\n"
 	"  status       what the system is doing now\r\n"
-	"  kill         stop one, by its number\r\n"
+	"  kill         end one, by its number\r\n"
+	"  load cpu &   run it in the background\r\n"
+	"  jobs         what runs there or is stopped\r\n"
+	"  fg, bg       go on with one, in front or not\r\n"
 	"  exec, spawn  run a file, start a thread\r\n"
 	"  uptime, pid  since when, the shell's number\r\n"
 	"  nm, ldd      look into a program,\r\n"
@@ -512,8 +529,9 @@ static void cmd_help(void)
 	"belong in /home.\r\n");
 }
 
-static void cmd_pid(void)
+static void cmd_pid(int argc, char *argv[])
 {
+	(void)argc; (void)argv;
 	cprint_long(sys_getpid());
 	cwrite("\r\n");
 }
@@ -540,8 +558,9 @@ static void cmd_cd(int argc, char *argv[])
 	cwd[i] = '\0';
 }
 
-static void cmd_pwd(void)
+static void cmd_pwd(int argc, char *argv[])
 {
+	(void)argc; (void)argv;
 	cwrite(cwd); cwrite("\r\n");
 }
 
@@ -620,8 +639,9 @@ static void cmd_open(int argc, char *argv[])
 	cwrite("fd="); cprint_long(fd); cwrite("\r\n");
 }
 
-static void cmd_close(void)
+static void cmd_close(int argc, char *argv[])
 {
+	(void)argc; (void)argv;
 	if (fd_user < 0) { cwrite("no open fd\r\n"); return; }
 	sys_close(fd_user);
 	fd_user = -1;
@@ -674,8 +694,9 @@ static void cmd_push(int argc, char *argv[])
 	cwrite("push: "); cprint_long(r); cwrite("\r\n");
 }
 
-static void cmd_pop(void)
+static void cmd_pop(int argc, char *argv[])
 {
+	(void)argc; (void)argv;
 	if (fd_user < 0) { cwrite("no open fd\r\n"); return; }
 	long r = sys_ioctl(fd_user, I_POP, 0);
 	cwrite("pop: "); cprint_long(r); cwrite("\r\n");
@@ -854,45 +875,366 @@ static void cmd_halt(int argc, char *argv[])
 	sys_halt();
 }
 
+/* -------- jobs (ADR-0030) --------
+ *
+ * What one line starts is a job: a program, or the two of a pipe.  A job is a process group,
+ * and the terminal belongs to one group at a time, the one in front: the shell itself, or the
+ * job that it waits for.  Ctrl-C and Ctrl-Z reach that group and no other, and a job in the
+ * background that wants to read a key is stopped (tty_access in uts/os/io/tty.c).
+ *
+ * The shell does not hear when something happens to a job in the background.  It asks for each
+ * one before it prompts. */
+
+#define JOBS_MAX	64	/* for each terminal */
+#define STOPPED		256	/* see job_run */
+
+struct job {
+	int  pgrp;		/* the group: see job_group.  0: a free place */
+	int  tid[2];		/* the programs.  0: ended, or there is none */
+	int  stopped[2];
+	int  status;		/* what the last program ended with, as waitpid says it */
+	int  news;		/* the user has not been told yet */
+	int  turn;		/* fg and bg take the highest */
+	int  has_keys;		/* it was stopped, and had set the terminal like this */
+	struct termios keys;
+	char line[LINE_MAX];
+};
+
+/* On the stack of its shell: 12 KB each. */
+struct jobs {
+	struct job     job[JOBS_MAX];
+	int            turns;
+	unsigned       started;	/* so many until now */
+	int            group;	/* the shell's own */
+	struct termios mine;	/* the terminal as the shell wants it: see tty_line */
+};
+
 /* The shell edits its line itself, so its terminal passes on each key and shows
  * nothing.  A program expects what Unix gives it: the terminal shows what is
  * typed, Backspace works, and read() returns a line. */
-static void tty_for_program(int on)
+static struct termios tty_line(void)
 {
-	const unsigned line = ICANON | ECHO | ECHOE | ECHOK;
-	struct termios t;
-	if (sys_ioctl(fd_console, TCGETA, (long)(unsigned long)&t) < 0) return;
-	t.c_lflag = on ? t.c_lflag | line : t.c_lflag & ~line;
+	struct termios t = me()->jobs->mine;
+	t.c_lflag |= ICANON | ECHO | ECHOE | ECHOK;
+	return t;
+}
+
+/* EXTPROC is not the shell's and not a program's: telnetd sets it for nc. */
+static void tty_set(struct termios t)
+{
+	struct termios is;
+	if (sys_ioctl(fd_console, TCGETA, (long)(unsigned long)&is) < 0) return;
+	t.c_lflag = (t.c_lflag & ~(unsigned)EXTPROC) | (is.c_lflag & EXTPROC);
 	(void)sys_ioctl(fd_console, TCSETA, (long)(unsigned long)&t);
 }
 
-/* Run a program, which inherits the fds, and wait for its end.  Like a
- * real shell's fork+exec+wait but without the fork: sys_execve makes a
- * new process here.  argv ends with a NULL, and argv[0] is the name.
- * What it ends with, from 0 to 255, or -1 if it cannot be loaded. */
+static int job_ended(const struct job *j)
+{
+	return !j->tid[0] && !j->tid[1];
+}
+
+/* As in all Unix shells: none of its programs runs. */
+static int job_stopped(const struct job *j)
+{
+	return !job_ended(j) && (!j->tid[0] || j->stopped[0]) && (!j->tid[1] || j->stopped[1]);
+}
+
+/* Ask the kernel about a program of the job.  1: there was news. */
+static int job_ask(struct job *j, int i, int options)
+{
+	int  how = 0;
+	long r = sys_waitpid(j->tid[i], &how, options);
+	if (r == 0 || r == -EINTR) return 0;
+	if (r > 0 && (how & 0xff) == 0177) {
+		j->stopped[i] = 1;
+	} else if (r > 0 && how == 0177777) {
+		j->stopped[i] = 0;
+	} else {
+		if (i || !j->tid[1]) j->status = r > 0 ? how : 0;
+		j->tid[i] = 0;
+	}
+	j->news = 1;
+	return 1;
+}
+
+/* [2] Stopped   vi notes.txt */
+static void job_show(struct job *j)
+{
+	char text[32], *p = text;
+	const int code = j->status >> 8 & 0xff, sig = j->status & 0x7f;
+	const char *word = !job_ended(j) ? job_stopped(j) ? "Stopped" : "Running"
+			 : sig ? "Signal " : code ? "Exit " : "Done";
+	*p++ = '[';
+	p = udec(p, j - me()->jobs->job + 1);
+	*p++ = ']';
+	*p++ = ' ';
+	char *const start = p;
+	while (*word) *p++ = *word++;
+	if (job_ended(j) && (sig || code)) p = udec(p, sig ? sig : code);
+	do *p++ = ' '; while (p < start + 10);
+	*p = '\0';
+	cwrite(text); cwrite(j->line); cwrite("\r\n");
+	j->news = 0;
+	if (job_ended(j)) j->pgrp = 0;
+}
+
+/* What has happened since the last prompt. */
+static void jobs_look(void)
+{
+	for (struct job *j = me()->jobs->job; j < me()->jobs->job + JOBS_MAX; j++)
+		for (int i = 0; j->pgrp && i < 2; i++)
+			while (j->tid[i] && job_ask(j, i, WNOHANG | WUNTRACED | WCONTINUED)) ;
+}
+
+static void jobs_tell(void)
+{
+	jobs_look();
+	for (struct job *j = me()->jobs->job; j < me()->jobs->job + JOBS_MAX; j++)
+		if (j->pgrp && j->news) job_show(j);
+}
+
+/* The line of the terminal is gone.  The kernel has told the job in front already.  The stopped
+ * ones could never be asked for again, so they end too.  What runs in the background goes on, and
+ * the next one who comes to this terminal finds it with jobs. */
+static void jobs_hang_up(void)
+{
+	jobs_look();
+	for (struct job *j = me()->jobs->job; j < me()->jobs->job + JOBS_MAX; j++)
+		if (j->pgrp && job_stopped(j)) {
+			(void)sys_kill(-j->pgrp, SIGHUP);
+			(void)sys_kill(-j->pgrp, SIGCONT);
+		}
+}
+
+/* The job has the terminal.  Wait until it ends or stops, and take the terminal back. */
+static void job_front(struct job *j)
+{
+	j->stopped[0] = j->stopped[1] = 0;
+	for (int i = 0; i < 2; i++)
+		while (j->tid[i] && !j->stopped[i])
+			(void)job_ask(j, i, WUNTRACED);
+	(void)sys_tcsetpgrp(fd_console, me()->jobs->group);
+
+	const int sig = j->status & 0x7f;
+	if (job_ended(j)) {
+		/* Whoever pressed Ctrl-C knows why it ended. */
+		if (sig && sig != SIGINT && sig != SIGPIPE) job_show(j);
+		j->pgrp = 0;
+	} else {
+		j->has_keys = sys_ioctl(fd_console, TCGETA, (long)(unsigned long)&j->keys) >= 0;
+		j->turn = ++me()->jobs->turns;
+		if (!(j->keys.c_lflag & ECHO)) cwrite("\r\n");	/* else ldterm has done it */
+	}
+	tty_set(me()->jobs->mine);
+}
+
+/* The group for a new job.
+ *
+ * In other Unix systems a group has the number of its first program, which puts itself into it
+ * between fork and exec.  Here execve starts the program at once, so whoever started it could
+ * only move it afterwards.  By then it may have started another one, which would stay behind,
+ * and Ctrl-C may have been pressed.  So the shell goes into the group first, and the programs
+ * are born in it.  Its number is above those of all programs (MAXPID in uts/os/proc/sched.c),
+ * and different for each shell and each job. */
+static int job_group(void)
+{
+	struct jobs *jobs = me()->jobs;
+	int group;
+	do group = (int)(30000 * (1 + jobs->started++ % 60000)) + jobs->group;
+	while (sys_kill(-group, 0) >= 0);	/* a job of long ago still has it */
+	return group;
+}
+
+/* Start one more program in the job.  0: there is no such program. */
+static int job_start(struct job *j, const char *path, char *const *argv)
+{
+	long tid = sys_execve(path, (const char *const *)argv);
+	if (tid < 0) return 0;
+	j->tid[j->tid[0] != 0] = (int)tid;
+	return 1;
+}
+
+/* The line of a job: its words, with one space between them. */
+static size_t job_words(char *line, size_t at, char *const *argv)
+{
+	for (; *argv; argv++) {
+		if (at && at + 1 < LINE_MAX) line[at++] = ' ';
+		for (const char *p = *argv; *p && at + 1 < LINE_MAX; p++) line[at++] = *p;
+	}
+	line[at] = '\0';
+	return at;
+}
+
+/* Run a program, or two with a pipe between them when `right` is not NULL.  They inherit the
+ * shell's fds.  Like a real shell's fork+exec but without the fork: sys_execve makes a new
+ * process here.  argv ends with a NULL, and argv[0] is the name.
+ *
+ * In front, the shell waits.  What the last program ended with, from 0 to 255; STOPPED when it
+ * was stopped, or runs in the background; -1 when one of them cannot be loaded, and then `bad`
+ * says which.
+ *
+ * The pipe is SVR4's pipe(2) + dup2(2) dance.  The shell mutates its OWN fd table around each
+ * sys_execve so the child inherits the right view:
+ *   - left  child: fd 1 (stdout) -> pipe write end
+ *   - right child: fd 0 (stdin)  -> pipe read end
+ * The shell closes the write end before it starts the right child: a child gets a copy of every
+ * fd, and with a write end of its own the right one would wait for itself and never see EOF. */
+static int job_run(const char *lpath, char *const *left, const char *rpath, char *const *right,
+		   int background, const char **bad)
+{
+	struct job *j = me()->jobs->job, *const end = j + JOBS_MAX;
+	while (j < end && j->pgrp) j++;
+	if (j == end) {
+		cwrite("64 jobs are the most for one terminal.\r\nEnd one first: jobs, kill %1\r\n");
+		return STOPPED;
+	}
+	j->tid[0] = j->tid[1] = j->stopped[0] = j->stopped[1] = 0;
+	j->status = j->news = j->has_keys = 0;
+	size_t at = job_words(j->line, 0, left);
+	if (right) {
+		char *const pipe_sign[] = { "|", 0 };
+		at = job_words(j->line, at, pipe_sign);
+		(void)job_words(j->line, at, right);
+	}
+
+	int fds[2], started;
+	if (right && sys_pipe(fds) < 0) {
+		cwrite("pipe: failed\r\n");
+		return STOPPED;
+	}
+	me()->starting = 1;
+	j->pgrp = job_group();
+	(void)sys_setpgid(0, j->pgrp);
+	if (!background) {
+		tty_set(tty_line());
+		(void)sys_tcsetpgrp(fd_console, j->pgrp);
+	}
+	if (!right) {
+		started = job_start(j, lpath, left);
+		if (!started) *bad = left[0];
+	} else {
+		long saved = sys_dup(1);
+		sys_dup2(fds[1], 1);
+		started = job_start(j, lpath, left);
+		if (!started) *bad = left[0];
+		sys_dup2((int)saved, 1);
+		sys_close((int)saved);
+		sys_close(fds[1]);
+		if (started) {
+			saved = sys_dup(0);
+			sys_dup2(fds[0], 0);
+			started = job_start(j, rpath, right);
+			if (!started) *bad = right[0];
+			sys_dup2((int)saved, 0);
+			sys_close((int)saved);
+		}
+		sys_close(fds[0]);
+	}
+	(void)sys_setpgid(0, me()->jobs->group);
+	const int ctrl_c = me()->starting == CTRL_C;
+	me()->starting = 0;
+	if (!started) {
+		(void)sys_kill(-j->pgrp, SIGTERM);
+		(void)sys_kill(-j->pgrp, SIGCONT);	/* it may have been stopped */
+		while (j->tid[0]) (void)job_ask(j, 0, 0);
+		j->pgrp = 0;
+		if (!background) {
+			(void)sys_tcsetpgrp(fd_console, me()->jobs->group);
+			tty_set(me()->jobs->mine);
+		}
+		return -1;
+	}
+	if (background) {
+		j->turn = ++me()->jobs->turns;
+		cputc('['); cprint_long(j - me()->jobs->job + 1); cwrite("] ");
+		cprint_long(j->tid[0]);
+		if (j->tid[1]) { cputc(' '); cprint_long(j->tid[1]); }
+		cwrite("\r\n");
+		return STOPPED;
+	}
+	/* These may have come before the programs were there. */
+	if (ctrl_c)  (void)sys_kill(-j->pgrp, SIGINT);
+	if (hung_up) (void)sys_kill(-j->pgrp, SIGHUP);
+	job_front(j);
+	if (j->pgrp) return STOPPED;
+	return j->status & 0x7f ? 255 : j->status >> 8 & 0xff;
+}
+
+/* One program, in front. */
 static int run_program(const char *path, char *const *argv)
 {
-	int status = -1;
-	tty_for_program(1);
-	long tid = sys_execve(path, (const char *const *)argv);
-	if (tid >= 0) {
-		sigint_child_tid = tid;
-		status = (int)sys_wait((int)tid) & 0xff;
-		sigint_child_tid = 0;
+	const char *bad;
+	return job_run(path, argv, 0, 0, 0, &bad);
+}
+
+/* Which job a command means: "%2" or "2", and without a number the one that was stopped last,
+ * or, if `any`, the one that was started last in the background. */
+static struct job *job_named(const char *command, const char *name, int any)
+{
+	struct job *const jobs = me()->jobs->job, *best = 0;
+	jobs_look();
+	if (name) {
+		long n = uparse_long(name + (*name == '%'));
+		if (n > 0 && n <= JOBS_MAX && jobs[n - 1].pgrp && !job_ended(&jobs[n - 1]))
+			return &jobs[n - 1];
+	} else for (struct job *j = jobs; j < jobs + JOBS_MAX; j++) {
+		if (!j->pgrp || job_ended(j) || (!any && !job_stopped(j))) continue;
+		if (!best || job_stopped(j) > job_stopped(best)
+		    || (job_stopped(j) == job_stopped(best) && j->turn > best->turn)) best = j;
 	}
-	tty_for_program(0);
-	return status;
+	if (!best) { cwrite(command); cwrite(": there is no such job\r\n"); }
+	return best;
+}
+
+/* jobs -- what runs in the background, and what is stopped. */
+static void cmd_jobs(int argc, char *argv[])
+{
+	(void)argc; (void)argv;
+	jobs_look();
+	for (struct job *j = me()->jobs->job; j < me()->jobs->job + JOBS_MAX; j++)
+		if (j->pgrp) job_show(j);
+}
+
+/* fg [%n] -- go on with a job in front. */
+static void cmd_fg(int argc, char *argv[])
+{
+	struct job *j = job_named(argv[0], argc > 1 ? argv[1] : 0, 1);
+	if (!j) return;
+	cwrite(j->line); cwrite("\r\n");
+	j->news = 0;
+	tty_set(j->has_keys ? j->keys : tty_line());
+	(void)sys_tcsetpgrp(fd_console, j->pgrp);
+	(void)sys_kill(-j->pgrp, SIGCONT);
+	job_front(j);
+}
+
+/* bg [%n] -- go on with a stopped job, in the background. */
+static void cmd_bg(int argc, char *argv[])
+{
+	struct job *j = job_named(argv[0], argc > 1 ? argv[1] : 0, 0);
+	if (!j) return;
+	j->turn = ++me()->jobs->turns;
+	(void)sys_kill(-j->pgrp, SIGCONT);
+	jobs_look();
+	job_show(j);
 }
 
 /* exec <path> [args] -- load and run an ELF from /bin (or any path). */
-static void cmd_exec(int argc, char *argv[])
+static void exec_path(char *argv[], int background)
 {
-	if (argc < 2) { cwrite("usage: exec <path> [args...]\r\n"); return; }
+	if (!argv[1]) { cwrite("usage: exec <path> [args...]\r\n"); return; }
 	char path[128];
+	const char *bad;
 	resolve_path(argv[1], path, sizeof(path));
-	if (run_program(path, argv + 1) < 0) {
+	if (job_run(path, argv + 1, 0, 0, background, &bad) < 0) {
 		cwrite("exec: failed to load '"); cwrite(path); cwrite("'\r\n");
 	}
+}
+
+static void cmd_exec(int argc, char *argv[])
+{
+	(void)argc;
+	exec_path(argv, 0);
 }
 
 /* ftrace <on|off|reset|dump>  -- control the per-CPU function tracer.
@@ -921,16 +1263,28 @@ static void cmd_ftrace(int argc, char *argv[])
 	cprint_long(w); cwrite("\r\n");
 }
 
-/* kill <tid> [sig]  -- POSIX numbering; default is SIGTERM (15). */
+/* kill <tid> [sig]  -- POSIX numbering; default is SIGTERM (15).
+ * kill %<job> [sig] -- all programs of a job. */
 static void cmd_kill(int argc, char *argv[])
 {
-	if (argc < 2) { cwrite("usage: kill <tid> [sig]\r\n"); return; }
-	int tid = (int)uparse_long(argv[1]);
+	const int is_job = argc > 1 && argv[1][0] == '%';
+	int tid = argc > 1 ? (int)uparse_long(argv[1] + is_job) : 0;
 	int sig = (argc > 2) ? (int)uparse_long(argv[2]) : SIGTERM;
-	long r  = sys_kill(tid, sig);
-	if (r < 0) { cwrite("kill: failed\r\n"); return; }
+	/* A negative number would be a whole group for the kernel. */
+	if (tid <= 0) { cwrite("usage: kill <tid> [sig], kill %<job> [sig]\r\n"); return; }
+	if (is_job) {
+		struct job *j = job_named(argv[0], argv[1], 1);
+		if (!j) return;
+		if (sys_kill(-j->pgrp, sig) < 0) { cwrite("kill: failed\r\n"); return; }
+		/* A stopped program ends only when it goes on. */
+		if (sig != SIGSTOP && sig != SIGTSTP && sig != SIGTTIN && sig != SIGTTOU)
+			(void)sys_kill(-j->pgrp, SIGCONT);
+	} else if (sys_kill(tid, sig) < 0) {
+		cwrite("kill: failed\r\n");
+		return;
+	}
 	cwrite("kill: sig "); cprint_long(sig);
-	cwrite(" -> tid "); cprint_long(tid); cwrite("\r\n");
+	cwrite(is_job ? " -> job " : " -> tid "); cprint_long(tid); cwrite("\r\n");
 }
 
 /* -------- kc: Norton-Commander-style two-panel file manager --------
@@ -984,74 +1338,30 @@ static void resolve_cmd_path(const char *name, char *out, size_t cap)
 	out[i] = '\0';
 }
 
-/* Two-stage pipeline:  <argv_l ...> | <argv_r ...>
- *
- * SVR4 pipe(2) + dup2(2) dance.  Shell mutates its OWN fd table
- * around each sys_execve so the child inherits the right view:
- *   - left  child: fd 1 (stdout) -> pipe write end
- *   - right child: fd 0 (stdin)  -> pipe read end
- * Both children run in parallel.  Shell holds the original
- * stdin/stdout in saved fds and restores them between the two
- * execves.  The shell closes the write end before it starts the right
- * child: a child gets a copy of every fd, and with a write end of its
- * own the right one would wait for itself and never see EOF.
- *
- * Single pipe only -- `a | b | c` is a future extension; the
- * iterative version of this same dance generalises trivially.
- */
-static void run_pipeline(int argc_l, char **argv_l,
-			 int argc_r, char **argv_r)
+/* What the shell does itself.  The basic file operators (ls, ll, cat, cp, mv, rm) live in
+ * /usr/bin as standalone ELFs now.  Kept here are things that change the shell's own state (cd,
+ * pwd, open/close/read/write around $fd, push/pop, vc, jobs) -- those can't usefully be separate
+ * processes -- and kc.  They cannot run in the background, and not in a pipe. */
+static const struct command {
+	const char *name;
+	void (*run)(int argc, char *argv[]);
+} commands[] = {
+	{ "help",   cmd_help },   { "pid",    cmd_pid },    { "vc",     cmd_vc },
+	{ "pwd",    cmd_pwd },    { "cd",     cmd_cd },     { "open",   cmd_open },
+	{ "close",  cmd_close },  { "read",   cmd_read },   { "write",  cmd_write },
+	{ "push",   cmd_push },   { "pop",    cmd_pop },    { "echo",   cmd_echo },
+	{ "kc",     cmd_kc },     { "touch",  cmd_touch },  { "mkdir",  cmd_mkdir },
+	{ "rmdir",  cmd_rmdir },  { "append", cmd_append }, { "spawn",  cmd_spawn },
+	{ "kill",   cmd_kill },   { "exec",   cmd_exec },   { "stty",   cmd_stty },
+	{ "halt",   cmd_halt },   { "ftrace", cmd_ftrace }, { "jobs",   cmd_jobs },
+	{ "fg",     cmd_fg },     { "bg",     cmd_bg },
+};
+
+static const struct command *command_named(const char *name)
 {
-	(void)argc_l; (void)argc_r;	/* argv is NULL-terminated for execve */
-
-	char lpath[128], rpath[128];
-	resolve_cmd_path(argv_l[0], lpath, sizeof(lpath));
-	resolve_cmd_path(argv_r[0], rpath, sizeof(rpath));
-
-	int fds[2];
-	if (sys_pipe(fds) < 0) {
-		cwrite("pipe: failed\r\n");
-		return;
-	}
-
-	/* Stage left: stdout -> pipe write end (fds[1]). */
-	long saved_out = sys_dup(1);
-	sys_dup2(fds[1], 1);
-	long tid_l = sys_execve(lpath, (const char *const *)argv_l);
-	sys_dup2((int)saved_out, 1);
-	sys_close((int)saved_out);
-	if (tid_l < 0) {
-		cwrite(argv_l[0]); cwrite(": command not found\r\n");
-		sys_close(fds[0]); sys_close(fds[1]);
-		return;
-	}
-
-	sys_close(fds[1]);
-
-	/* Stage right: stdin -> pipe read end (fds[0]). */
-	long saved_in = sys_dup(0);
-	sys_dup2(fds[0], 0);
-	long tid_r = sys_execve(rpath, (const char *const *)argv_r);
-	sys_dup2((int)saved_in, 0);
-	sys_close((int)saved_in);
-	if (tid_r < 0) {
-		cwrite(argv_r[0]); cwrite(": command not found\r\n");
-		sys_close(fds[0]);
-		sys_kill((int)tid_l, SIGTERM);
-		sys_wait((int)tid_l);
-		return;
-	}
-
-	sys_close(fds[0]);
-
-	/* Wait for both.  Ctrl-C still forwards to whichever the
-	 * sigint handler last latched (left); right will die when
-	 * left's EOF reaches it.  Good enough. */
-	sigint_child_tid = tid_l;
-	sys_wait((int)tid_l);
-	sigint_child_tid = tid_r;
-	sys_wait((int)tid_r);
-	sigint_child_tid = 0;
+	for (size_t i = 0; i < sizeof(commands) / sizeof(*commands); i++)
+		if (!ustrcmp(name, commands[i].name)) return &commands[i];
+	return 0;
 }
 
 static void dispatch(char *line)
@@ -1060,62 +1370,48 @@ static void dispatch(char *line)
 	 * caller filled TOK_MAX slots; sys_execve walks until NULL. */
 	char *argv[TOK_MAX + 1];
 	int argc = tokenize(line, argv, TOK_MAX);
+
+	/* An & at the end of the line, with or without a space before it. */
+	int background = 0;
+	if (argc > 0) {
+		char *last = argv[argc - 1];
+		size_t n = ustrlen(last);
+		if (last[n - 1] == '&') {
+			background = 1;
+			last[n - 1] = '\0';
+			if (n == 1) argc--;
+		}
+	}
 	argv[argc] = 0;
 	if (argc == 0) return;
 
 	/* Pipe detection: scan for a "|" token.  Single pipe only --
-	 * splits argv into left ([0..pipe)) and right ((pipe..argc)).
-	 * Hands off to run_pipeline; never touches the builtin
-	 * dispatch below (builtins in pipes wouldn't compose with the
-	 * fd-redirection dance anyway). */
-	for (int i = 1; i < argc - 1; i++) {
+	 * splits argv into left ([0..pipe)) and right ((pipe..argc)). */
+	char **right = 0;
+	for (int i = 1; i < argc - 1 && !right; i++)
 		if (argv[i][0] == '|' && argv[i][1] == '\0') {
 			argv[i] = 0;	/* terminate left stage's argv */
-			tty_for_program(1);
-			run_pipeline(i, argv,
-				     argc - i - 1, &argv[i + 1]);
-			tty_for_program(0);
-			return;
+			right = &argv[i + 1];
 		}
-	}
 
-	/* The basic file operators (ls, ll, cat, cp, mv, rm) live in
-	 * /usr/bin as standalone ELFs now; the dispatcher's default
-	 * branch executes them via execve.  Builtins kept for things
-	 * that mutate shell state (cd, pwd, open/close/read/write
-	 * around $fd, push/pop, vc) -- those can't usefully be
-	 * separate processes -- and for kc. */
-	if      (!ustrcmp(argv[0], "help"))   cmd_help();
-	else if (!ustrcmp(argv[0], "pid"))    cmd_pid();
-	else if (!ustrcmp(argv[0], "vc"))     cmd_vc(argc, argv);
-	else if (!ustrcmp(argv[0], "pwd"))    cmd_pwd();
-	else if (!ustrcmp(argv[0], "cd"))     cmd_cd(argc, argv);
-	else if (!ustrcmp(argv[0], "open"))   cmd_open(argc, argv);
-	else if (!ustrcmp(argv[0], "close"))  cmd_close();
-	else if (!ustrcmp(argv[0], "read"))   cmd_read(argc, argv);
-	else if (!ustrcmp(argv[0], "write"))  cmd_write(argc, argv);
-	else if (!ustrcmp(argv[0], "push"))   cmd_push(argc, argv);
-	else if (!ustrcmp(argv[0], "pop"))    cmd_pop();
-	else if (!ustrcmp(argv[0], "echo"))   cmd_echo(argc, argv);
-	else if (!ustrcmp(argv[0], "kc"))     cmd_kc(argc, argv);
-	else if (!ustrcmp(argv[0], "touch"))  cmd_touch(argc, argv);
-	else if (!ustrcmp(argv[0], "mkdir"))  cmd_mkdir(argc, argv);
-	else if (!ustrcmp(argv[0], "rmdir"))  cmd_rmdir(argc, argv);
-	else if (!ustrcmp(argv[0], "append")) cmd_append(argc, argv);
-	else if (!ustrcmp(argv[0], "spawn"))  cmd_spawn(argc, argv);
-	else if (!ustrcmp(argv[0], "kill"))   cmd_kill(argc, argv);
-	else if (!ustrcmp(argv[0], "exec"))   cmd_exec(argc, argv);
-	else if (!ustrcmp(argv[0], "stty"))   cmd_stty(argc, argv);
-	else if (!ustrcmp(argv[0], "halt"))   cmd_halt(argc, argv);
-	else if (!ustrcmp(argv[0], "ftrace")) cmd_ftrace(argc, argv);
-	else {
+	const struct command *c = right ? 0 : command_named(argv[0]);
+	if (c && background && c->run == cmd_exec) {
+		exec_path(argv, 1);
+	} else if (c && background) {
+		cwrite(argv[0]);
+		cwrite(": part of the shell, not a program.\r\n"
+		       "It cannot run in the background.\r\n");
+	} else if (c) {
+		c->run(argc, argv);
+	} else {
 		/* Absolute path -> use as-is; bare name -> prepend
-		 * `/usr/bin/`.  Shared with the pipeline executor;
-		 * see resolve_cmd_path above. */
-		char path[128];
-		resolve_cmd_path(argv[0], path, sizeof(path));
-		if (run_program(path, argv) < 0) {
-			cwrite(argv[0]); cwrite(": command not found\r\n");
+		 * `/usr/bin/`: see resolve_cmd_path above. */
+		char lpath[128], rpath[128];
+		const char *bad;
+		resolve_cmd_path(argv[0], lpath, sizeof(lpath));
+		if (right) resolve_cmd_path(right[0], rpath, sizeof(rpath));
+		if (job_run(lpath, argv, rpath, right, background, &bad) < 0) {
+			cwrite(bad); cwrite(": command not found\r\n");
 		}
 	}
 }
@@ -1186,19 +1482,39 @@ void _start(long my_tty)
 	sys_open(tty_path, 0);		/* fd 2 = stderr */
 
 	/*
-	 * Catch Ctrl-C.  The kernel thread uart_rx intercepts byte
-	 * 0x03 and SIGINTs the foreground process group of the terminal
-	 * (that's us at the prompt).  Without a
+	 * Catch Ctrl-C.  ldterm makes a SIGINT of it, for the process
+	 * group in front (that's us at the prompt).  Without a
 	 * handler installed here, SIGINT's default action is to
 	 * terminate -- which would kill the shell on the first ^C.
+	 *
+	 * The shell itself never stops, and it takes the terminal back
+	 * from a job while it is not in front, so it ignores what would
+	 * stop it.  Ctrl-\ is for programs too.
 	 */
 	{
 		struct sigaction sa;
-		sa.sa_handler = sigint_handler;
 		sa.sa_mask    = 0;
 		sa.sa_flags   = 0;
+		sa.sa_handler = sigint_handler;
 		sys_sigaction(SIGINT, &sa, 0);
+		sa.sa_handler = sighup_handler;
+		sys_sigaction(SIGHUP, &sa, 0);
+		sa.sa_handler = SIG_IGN_PTR;
+		sys_sigaction(SIGQUIT, &sa, 0);
+		sys_sigaction(SIGTSTP, &sa, 0);
+		sys_sigaction(SIGTTIN, &sa, 0);
+		sys_sigaction(SIGTTOU, &sa, 0);
 	}
+
+	/* A session of its own, with this terminal. */
+	struct jobs jobs;
+	for (int i = 0; i < JOBS_MAX; i++) jobs.job[i].pgrp = 0;
+	jobs.turns = 0;
+	jobs.started = 0;
+	jobs.group = (int)sys_setsid();
+	(void)sys_ioctl(fd_console, TCGETA, (long)(unsigned long)&jobs.mine);
+	me()->jobs = &jobs;
+	(void)sys_tcsetpgrp(fd_console, jobs.group);
 
 	{
 		char banner[80];
@@ -1222,19 +1538,22 @@ void _start(long my_tty)
 	 * dhcpagent first: it owns bringing eth0 up (raw datalink lease
 	 * exchange + SIOCSIF* plumb -- see docs/DLPI.md).  ftpd/telnetd
 	 * bind 0.0.0.0 and start answering once the address is plumbed,
-	 * so strict ordering isn't required, just polite. */
+	 * so strict ordering isn't required, just polite.
+	 *
+	 * Each in a group of its own: the shell's gets the Ctrl-C that is
+	 * typed at its prompt. */
 	if (my_tty == 0) {
-		const char *dhcp_argv0 = "/usr/bin/dhcpagent";
-		const char *dhcp_argv[] = { dhcp_argv0, 0 };
-		(void)sys_execve(dhcp_argv0, dhcp_argv);
-
-		const char *argv0 = "/usr/bin/ftpd";
-		const char *argv[] = { argv0, 0 };
-		(void)sys_execve(argv0, argv);
+		static const char *const daemons[] = { "/usr/bin/dhcpagent", "/usr/bin/ftpd" };
+		for (int i = 0; i < 2; i++) {
+			const char *argv[] = { daemons[i], 0 };
+			long tid = sys_execve(argv[0], argv);
+			if (tid > 0) (void)sys_setpgid((int)tid, (int)tid);
+		}
 	}
 
 	char line[LINE_MAX];
 	for (;;) {
+		jobs_tell();
 		prompt();
 		read_line(line, sizeof(line));
 		dispatch(line);

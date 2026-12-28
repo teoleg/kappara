@@ -6,8 +6,8 @@
  * "cooked mode" the SVR4 tty subsystem leaves to a module instead
  * of baking into the head or driver:
  *
- *   - Input signal generation (ISIG): map VINTR / VQUIT
- *     to SIGINT / SIGQUIT and consume the byte (don't
+ *   - Input signal generation (ISIG): map VINTR / VQUIT / VSUSP
+ *     to SIGINT / SIGQUIT / SIGTSTP and consume the byte (don't
  *     pass it upstream).
  *   - Canonical input (ICANON): buffer bytes into a per-instance
  *     line buffer until VEOL/NL/VEOF; deliver a whole line as one
@@ -25,10 +25,10 @@
  * at qi_qopen time, freed at qi_qclose.
  *
  * What's NOT here yet:
- *   - VSUSP / SIGTSTP.
  *   - VMIN / VTIME (non-canonical mode timeouts).
  *   - IXON / IXOFF flow control.
- *   - Job control SIGTTIN / SIGTTOU (no sessions yet -- phase 5).
+ * A program in the background is stopped before it gets here: tty_access
+ * in tty.c, which the stream head calls.
  */
 
 #include <stdint.h>
@@ -71,6 +71,7 @@ static void ldterm_set_default_termios(struct termios *t)
 	t->c_cc[VKILL]  = CTRL('U');	/* 0x15 -- ^U         */
 	t->c_cc[VEOF]   = CTRL('D');	/* 0x04 -- ^D EOF     */
 	t->c_cc[VEOL]   = 0;		/* unset              */
+	t->c_cc[VSUSP]  = CTRL('Z');	/* 0x1a -- ^Z SIGTSTP */
 }
 
 /* ---- helpers ------------------------------------------------------------- */
@@ -147,8 +148,18 @@ static void ldterm_deliver_line(queue_t *rq, struct ldterm *ld,
 	putnext(rq, mp);
 }
 
-static void ldterm_signal_reader(queue_t *rq, unsigned sig)
+static void ldterm_signal_reader(queue_t *rq, struct ldterm *ld, uint8_t key, unsigned sig)
 {
+	/* What was typed of a line is gone, unless NOFLSH.  Where keys are
+	 * shown, this one is too, as ^C.  System V Release 4 does it with
+	 * ECHOCTL and leaves the cursor there; here the next output, of the
+	 * program or the shell, begins on a line of its own. */
+	if (!(ld->termios.c_lflag & NOFLSH))
+		ld->canon_len = 0;
+	ldterm_echo(rq, ld, '^');
+	ldterm_echo(rq, ld, key ^ 0x40);
+	ldterm_echo(rq, ld, '\n');
+
 	/* SVR4: signal goes to the controlling tty's foreground
 	 * process group.  Phase 5 wires it via tty_signal_fg_pgrp,
 	 * which itself falls back to sd_last_reader when no fg_pgrp
@@ -188,6 +199,9 @@ static int ldterm_rq_putp(queue_t *q, mblk_t *mp)
 		return 0;
 	}
 
+	if (mp->b_datap->db_type == M_FLUSH && (*mp->b_rptr & FLUSHR))
+		ld->canon_len = 0;
+
 	/* Non-M_DATA control messages (M_HANGUP, M_FLUSH, ...) are
 	 * forwarded unchanged.  Only M_DATA is cooked. */
 	if (mp->b_datap->db_type != M_DATA) {
@@ -209,22 +223,16 @@ static int ldterm_rq_putp(queue_t *q, mblk_t *mp)
 			b = '\r';
 		}
 
-		/* ISIG: VINTR / VQUIT generate signals and consume the
-		 * byte.  Do this BEFORE ICANON so they fire even when
+		/* ISIG: VINTR / VQUIT / VSUSP generate signals and consume
+		 * the byte.  Do this BEFORE ICANON so they fire even when
 		 * the line buffer has pending data. */
-		if (lflag & ISIG) {
-			if (b == ld->termios.c_cc[VINTR]) {
-				/* Optional: flush the line buf unless
-				 * NOFLSH.  Without sessions, just drop. */
-				if (!(lflag & NOFLSH))
-					ld->canon_len = 0;
-				ldterm_signal_reader(q, SIGINT);
-				continue;
-			}
-			if (b == ld->termios.c_cc[VQUIT]) {
-				if (!(lflag & NOFLSH))
-					ld->canon_len = 0;
-				ldterm_signal_reader(q, SIGQUIT);
+		if ((lflag & ISIG) && b) {
+			const uint8_t *cc = ld->termios.c_cc;
+			unsigned sig = b == cc[VINTR] ? SIGINT  :
+				       b == cc[VQUIT] ? SIGQUIT :
+				       b == cc[VSUSP] ? SIGTSTP : 0;
+			if (sig) {
+				ldterm_signal_reader(q, ld, b, sig);
 				continue;
 			}
 		}

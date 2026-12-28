@@ -385,8 +385,8 @@ static int telnet_session(struct session *s)
 	tty_remote_extproc(s->tty, 0);
 	tty_set_output_hook(s->tty, 0, 0);
 	/* Whoever comes next wants a prompt and not the program that was
-	 * left running.  SVR4 would send SIGHUP when the line hangs up. */
-	tty_remote_feed_byte(s->tty, CTRL('C'));
+	 * left running in front.  What runs in the background goes on. */
+	tty_hangup(s->tty);
 	return why;
 }
 

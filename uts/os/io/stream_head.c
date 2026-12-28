@@ -177,6 +177,15 @@ static int sh_rq_putp(queue_t *q, mblk_t *mp)
 		return 0;
 	}
 
+	/* M_FLUSH -- nobody is to read what waits here. */
+	if (sd && mp->b_datap->db_type == M_FLUSH) {
+		unsigned long f = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
+		if (*mp->b_rptr & FLUSHR) flushq(q);
+		spin_unlock_irq_restore(&sd->sd_readwait.sq_lock, f);
+		freemsg(mp);
+		return 0;
+	}
+
 	if (mp->b_datap->db_type == M_HANGUP) {
 		freemsg(mp);
 		if (sd) {
@@ -377,14 +386,11 @@ void uart_rx_main(void *arg)
 		if (!drq && console_active)
 			drq = bottom_driver_rq(console_active);
 
-		if (c == 0x03) {
-			/* Ctrl-C delivery: route via the tty's fg_pgrp
-			 * (phase 5) when we're on a /dev/tty<N>; fall
-			 * back to console_active's sd_last_reader for
-			 * the legacy path. */
-			if (tty_drv_rq(tty_active())) {
-				tty_signal_fg_pgrp(tty_active(), SIGINT);
-			} else if (console_active) {
+		if (c == 0x03 && !tty_drv_rq(tty_active())) {
+			/* Ctrl-C.  Above a /dev/tty<N> is ldterm, which
+			 * makes a signal of it, as of Ctrl-Z.  Without a
+			 * tty the last reader of the console gets it. */
+			if (console_active) {
 				struct stdata *sd = console_active;
 				struct kthread *t = sd->sd_readwait.head;
 				if (!t && sd->sd_last_reader)
@@ -1217,6 +1223,12 @@ static int stream_close(struct file *f)
  * are separate read paths.  write, on the other hand, IS just a
  * putmsg with ctl=NULL/data=buf -- see stream_write below.
  */
+/* Is the driver at the end of this stream a terminal, with job control? */
+static int is_tty(const struct stdata *sd)
+{
+	return sd->sd_major == CDEV_MAJ_TTY;
+}
+
 static long stream_read(struct file *f, void *buf, size_t len)
 {
 	struct stdata *sd = f->f_private;
@@ -1254,6 +1266,13 @@ static long stream_read(struct file *f, void *buf, size_t len)
 	}
 	unsigned long flags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
 	for (;;) {
+		/* Each time, as System V Release 4 does it: a program that
+		 * sleeps here may have been put into the background. */
+		if (is_tty(sd) && tty_in_background((int)sd->sd_minor)) {
+			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock, flags);
+			if (tty_access((int)sd->sd_minor, SIGTTIN) < 0) return -1;
+			flags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
+		}
 		mp = getq(sd->sd_rq);
 		if (mp) break;
 		if (sd->sd_flags & SD_EOF) {
@@ -1288,10 +1307,10 @@ static long stream_read(struct file *f, void *buf, size_t len)
 			}
 			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock,
 			                        flags);
-			kthread_sleep_on(&sched_tick_wq);
+			kthread_sleep_sig_tick();
 			flags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
 		} else {
-			kthread_sleep_on_locked(&sd->sd_readwait, flags);
+			kthread_sleep_sig(&sd->sd_readwait, flags);
 			/* sleep_on_locked releases sq_lock as part of
 			 * ctx_switch save and restores our caller's IRQ
 			 * state at the tail.  Re-acquire for the next loop
@@ -1563,6 +1582,13 @@ static long stream_ioctl(struct file *f, int cmd, long arg)
 	struct stdata *sd = f->f_private;
 	if (!sd)
 		return -1;
+	/* Whoever changes the terminal has to be in front (ADR-0030). */
+	switch (cmd) {
+	case TCSETA: case TCSETAW: case TCSETAF: case TCFLSH: case TIOCSWINSZ:
+	case I_PUSH: case I_POP:
+		if (is_tty(sd) && tty_access((int)sd->sd_minor, SIGTTOU) < 0)
+			return -1;
+	}
 	switch (cmd) {
 	case I_PUSH:
 		return do_ipush(sd, (const char *)(uintptr_t)arg);
@@ -1604,7 +1630,7 @@ static int wait_for_room(struct stdata *sd)
 	while (sd->sd_drv_wq && (*(volatile unsigned *)&sd->sd_wq->q_next->q_flag & QFULL)) {
 		if (curthread && (curthread->sig_pending & SIG_FATAL_MASK))
 			return -1;
-		kthread_sleep_on(&sched_tick_wq);
+		kthread_sleep_sig_tick();
 	}
 	return 0;
 }
@@ -1690,6 +1716,11 @@ static long stream_getmsg(struct file *f, struct strbuf *ctl,
 	}
 	unsigned long wflags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
 	for (;;) {
+		if (is_tty(sd) && tty_in_background((int)sd->sd_minor)) {
+			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock, wflags);
+			if (tty_access((int)sd->sd_minor, SIGTTIN) < 0) return -1;
+			wflags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
+		}
 		mp = getq(sd->sd_rq);
 		if (mp) break;
 		if (sd->sd_flags & SD_EOF) {
@@ -1715,10 +1746,10 @@ static long stream_getmsg(struct file *f, struct strbuf *ctl,
 			}
 			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock,
 			                        wflags);
-			kthread_sleep_on(&sched_tick_wq);
+			kthread_sleep_sig_tick();
 			wflags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
 		} else {
-			kthread_sleep_on_locked(&sd->sd_readwait, wflags);
+			kthread_sleep_sig(&sd->sd_readwait, wflags);
 			wflags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
 		}
 	}

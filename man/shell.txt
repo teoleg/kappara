@@ -4,5 +4,8 @@ The up arrow brings back earlier commands (the history). Backspace deletes a let
 
 Ctrl-X and a number from 0 to 3 switches to another terminal, with its own shell.
 
+Ctrl-C ends the program that runs. Ctrl-Z stops it for a while, and & at the end of a line
+runs a program in the background: man jobs.
+
 A pipe sends what one command prints to another: ls /home | more. Most commands here
 read files only; more and head can read a pipe.

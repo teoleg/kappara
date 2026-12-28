@@ -35,7 +35,7 @@ tables are written as the kernel made them.
 
 Line editing supports backspace and **up/down arrow** for command
 history (last 8 lines).  All shells run in one address space, but each has its own
-directory, history, `open` file and Ctrl-C target (`struct shell` in `user/init.c`,
+directory, history, `open` file and jobs (`struct shell` in `user/init.c`,
 found by the stack).  The buffers of `kc` are shared, so use it in one shell at a time.
 
 ## File system
@@ -67,8 +67,9 @@ found by the stack).  The buffers of `kc` are shared, so use it in one shell at 
 | `help`                     | List the commands.                                          |
 | `pid`                      | Print the current thread id.                                |
 | `spawn [arg]`              | Spawn a long-running worker thread in init space (returns its tid).  The eight shells have 24 such workers at one time; the place of one that has ended is used again (ADR-0021). |
-| `kill <tid> [sig]`         | Send a signal (POSIX numbers).  Default is `SIGTERM=15`.    |
-| `exec <path> [args...]`    | Load an ELF64 executable into the exec address space (VA 0x20000000), spawn an exec thread, and `sys_wait` for it.  The exec'd program inherits the shell's fd table so stdout (fd 1) goes to the same tty.  Trailing words are passed through as `argv` to the child's `main(argc, argv)`; `argv[0]` is the name as it was typed.  How to write such a program: [`DEVELOP.md`](DEVELOP.md). |
+| `kill <tid> [sig]`, `kill %<job> [sig]` | Send a signal to a thread, or to all programs of a job.  Default is `SIGTERM=15`.  The numbers are in `include/kappara/proc/signal.h`. |
+| `<command> &`, `jobs`, `fg [%n]`, `bg [%n]` | Programs in the background and stopped ones: "Jobs" below. |
+| `exec <path> [args...]`    | Load an ELF64 executable into the exec address space (VA 0x20000000), spawn an exec thread, and wait for it.  The exec'd program inherits the shell's fd table so stdout (fd 1) goes to the same tty.  Trailing words are passed through as `argv` to the child's `main(argc, argv)`; `argv[0]` is the name as it was typed.  How to write such a program: [`DEVELOP.md`](DEVELOP.md). |
 | `halt`                     | Switch the machine off.  Everything in `/home` is already on the disk, if there is one. |
 | `stty [rows N] [columns N]` | Print how many rows and columns the window of this terminal has, or set them.  The iPhone app tells kappara by itself.  With telnet, `nc` or a serial line nobody knows the size until you set it. |
 | `ftrace [on\|off\|reset\|dump]` | Per-CPU function tracer.  No arg = `dump` (alias for `cat /proc/ftrace`).  Only meaningful when the kernel was built with `make TRACE=1`.  See `docs/FTRACE.md`. |
@@ -94,7 +95,7 @@ unrecognised command.  Source lives in `cmd/`.
 | `load [options] <scenario> ...` | Put kappara under load and check every answer.  Scenarios: `cpu`, `mem`, `fs`, `net`, `proc`; `mix` runs all five at the same time, `all` one after the other for 2 seconds each.  Options: `-t` seconds, `-j` threads, `-s` size of a piece (`64k`, `1m`), `-n` rounds and not a time, `-h` address and `-p` port of another machine for `net`, `-d` directory for `fs`, `-q` only the results.  Each scenario says `ok` and how fast, or `WRONG` and why; `load` ends with 0 or 1.  Ctrl-C stops it.  In `/bin`.  `man load` names the limits of kappara that it meets. |
 | `tcpconnect <host> <port>`| Userland TCP dial-out via SVR4 STREAMS / TPI.  See [FTPD.md](FTPD.md) step 1 for the motivation. |
 | `ftpd`                  | In-EL0 FTP server, spawned at boot by user-init-0.  Anonymous, passive-only, uploads land under `/home`. See [FTPD.md](FTPD.md). |
-| `modeld [port]`         | Let other machines use the big language model over HTTP, port 8080 by default; Ctrl-C ends it.  In `/bin`.  Without the big model it only says so and ends.  For benchmarks, see [BENCHMARK.md](BENCHMARK.md). |
+| `modeld [port]`         | Let other machines use the big language model over HTTP, port 8080 by default; Ctrl-C ends it, and `modeld &` leaves the prompt free.  In `/bin`.  Without the big model it only says so and ends.  For benchmarks, see [BENCHMARK.md](BENCHMARK.md). |
 | `ls [path]`             | List a directory.                                       |
 | `ll [path]`             | "ls -l": each row is `type size name`.                  |
 | `cat <path> [...]`      | Concatenate files to stdout.                            |
@@ -169,6 +170,7 @@ registry, not a new ELF -- the registry shares one slab.
 | `threads`      | the places for the stacks of threads come back (ADR-0021): 1000 threads start and end one after the other; 31 run at one time, each on a place of its own, and a 32nd is refused; after one has ended, the next thread has its place; a child of `fork` has all 31 places, and the child of a thread 30.  The console lines "sys_spawn: every place for a stack is taken" belong to it. |
 | `tcpfind`      | TCP finds a connection by its four numbers (ADR-0022): a second bind to port 7777 is refused, and the port is free again after its owner is closed; a port where nobody waits refuses a caller; a listener accepts a connection and is closed, and 1 MB then goes each way through the connection, right to the byte; a second listener at the same port takes a second connection beside the first; 40 streams in 5 programs are connected at one time, and each carries its data; 16500 streams ask for a port one after the other, and none gets the port of a living connection. |
 | `turn`         | a program that computes still gets its turn at the kernel (ADR-0025): 8 threads pass 4 bytes round through two pipes without a pause for 8 seconds, which keeps the first CPU busy with threads of priority 30; a ninth computes for some milliseconds, asks the kernel for the time, computes again, and so on; none of its questions may wait longer than 3 seconds. |
+| `jobs`         | a program that is stopped goes on where it was (ADR-0030): one that computes, reads, sleeps, waits for a program or waits for a signal, each with a second thread, is stopped with each of the four signals; what it waits for comes while it is stopped, or after it.  Also that `waitpid` tells every stop, start and end, and says no to what is wrong. |
 | `tcpidle`      | a connection of kappara to itself can rest (ADR-0026): 4 KB go through it, it rests 3 seconds, and 4 KB more go.  After the rest `/proc/tcp` has to show the end that sent as ESTABLISHED with `ssthresh=65535` and `rto=1000 ms`, as at the start.  Before, TCP's timer ran on with nothing on the way: 2920 and 2000 after a second, and the connection closed after a minute. |
 
 To see what the kernel does with a crashing program, run `test segv`.  `test spin` only computes and never
@@ -347,20 +349,49 @@ something exotic.
   exec.  When it returns, control goes back to the shell's
   dispatch loop.
 
-## Ctrl-C handling
+## Jobs
 
-The shell installs a SIGINT handler at startup.  Pressing Ctrl-C
-(byte 0x03) gets intercepted in `uart_rx_main` before the byte
-reaches the stream -- the kernel SIGINTs the foreground process group
-of the active tty, or its last reader if none was set, which is the
-usual case.  The shell's handler prints `^C\r\n`, passes the signal on to
-the program it is waiting for, and sets a flag; `read_line`
-checks the flag on the next iteration, clears its partial input,
-and re-prompts.
+What one line starts is a job: a program, or the two of a pipe (ADR-0030).
 
-vi, ked and kc ignore Ctrl-C while they run; use their own quit command.  See
-`docs/ARCHITECTURE.md` for the wider
-signal model.
+```
+kappara:/# load cpu -t 60 -q &
+[1] 26
+kappara:/# vi /home/notes
+^Z
+[2] Stopped   vi /home/notes
+kappara:/# jobs
+[1] Running   load cpu -t 60 -q
+[2] Stopped   vi /home/notes
+kappara:/# kill %1
+kill: sig 15 -> job 1
+[1] Signal 15 load cpu -t 60 -q
+kappara:/# fg
+vi /home/notes
+```
+
+| You type | What it does |
+|---|---|
+| `command &`, `one \| two &` | Starts it in the background.  `[1] 26` is the number of the job, and those of its programs. |
+| Ctrl-Z | Stops the job in front. |
+| `jobs` | Lists the jobs: `Running`, `Stopped`, or how one ended: `Done`, `Exit 1`, `Signal 15`. |
+| `fg [%n]` | Goes on with a job in front.  Without a number: the one that was stopped last, or else the one that was started last in the background. |
+| `bg [%n]` | Lets a stopped job go on in the background. |
+| `kill %n [sig]` | Sends a signal to all programs of the job, and lets a stopped one go on so that it can end. |
+| Ctrl-C | Ends all programs of the job in front, and no other.  At the prompt it throws the line away. |
+
+- Before each prompt the shell says which jobs have ended or stopped.
+- A job in the background is stopped when it reads the keyboard or changes the settings of the
+  terminal, until `fg`.  What it writes appears on the screen, between your own lines.
+- `vi` and `more` draw their window again after `fg`.  The shell keeps the settings of the terminal
+  for each job.
+- The shell's own commands, such as `cd` and `kc`, cannot run in the background, and the shell says
+  so.  `vi` that `kc` started can be stopped; `fg` goes on with it after `kc`.
+- Each terminal has 64 jobs at most.
+- `vi`, `ked` and `kc` ignore Ctrl-C; use their own command to leave.
+- When a telnet connection ends, the job in front and the stopped ones get SIGHUP, which ends
+  them.  Jobs in the background go on, and the next caller of that terminal finds them with `jobs`.
+
+How the kernel does it is in [`ARCHITECTURE.md`](ARCHITECTURE.md), "Jobs".
 
 ## How input is implemented
 
@@ -373,10 +404,10 @@ signal model.
   shell as it appends to the line buffer.
 
 While a program runs, the terminal does this work instead of the shell.  Before it
-starts one, the shell turns on `ICANON` and `ECHO` in `ldterm` (`tty_for_program()` in
+starts one, the shell turns on `ICANON` and `ECHO` in `ldterm` (`tty_line()` in
 `user/init.c`).  The terminal then shows what is typed, Backspace and Ctrl-U work, Ctrl-D
 ends the input, and the program gets whole lines.  The shell turns both off again when the
-program ends.  `more` turns them off for its one key, which it reads from the terminal
+program ends or is stopped.  `more` turns them off for its one key, which it reads from the terminal
 of stderr.
 
 The whole input path is SVR4 STREAMS — `uart_rx_main` is just a tiny

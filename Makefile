@@ -364,7 +364,7 @@ phonetest-run: $(PHONETEST_ZIP)
 # Use this when you want to drive the shell over telnet -- the kernel
 # splash + boot trace go to /tmp/kappara-virt.log instead of stdout,
 # and stdin/stdout belong to the telnet session on tty4.
-.PHONY: run-telnet run-ftp smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-loss smoke-tellme smoke-disk smoke-files smoke-load smoke-model test
+.PHONY: run-telnet run-ftp smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-loss smoke-tellme smoke-disk smoke-files smoke-load smoke-model smoke-jobs test
 run-telnet: $(KERNEL)
 	@command -v nc >/dev/null 2>&1 || { \
 		echo "run-telnet: need 'nc' on PATH (apt install netcat-openbsd)"; \
@@ -718,8 +718,8 @@ smoke-boot: $(KERNEL)
 	 ( seen 'kappara:/# ' 180; sleep 2; echo "test all"; seen '^test: ' 300; sleep 1; printf '\001x' ) \
 	 | $(QEMU) $(QEMU_ARGS) -kernel $(KERNEL) > $$D/out 2>&1; \
 	 grep -a '^test: ' $$D/out | tail -1; \
-	 grep -aq '^test: 30 passed, 0 failed' $$D/out \
-	     || { echo "smoke-boot: test all did not pass 30/30"; \
+	 grep -aq '^test: 31 passed, 0 failed' $$D/out \
+	     || { echo "smoke-boot: test all did not pass 31/31"; \
 	          tr -d '\0\r' < $$D/out | grep -a 'FAIL' | cut -c1-300; tr -d '\0\r' < $$D/out | tail -5; exit 1; }; \
 	 echo "==> smoke-boot PASS"
 
@@ -758,8 +758,8 @@ smoke-ami: $(AMI_IMG)
 	     && ! grep -aq 'nvme0n1p1 formatted\|new format' $$D/2 \
 	     || { echo "smoke-ami: the file in /home did not survive"; tr -d '\0\r' < $$D/2 | tail -20; bad=1; }; \
 	 grep -a '^test: ' $$D/1 | tail -1; \
-	 grep -aq '^test: 30 passed, 0 failed' $$D/1 \
-	     || { echo "smoke-ami: test all did not pass 30/30"; tr -d '\0\r' < $$D/1 | grep -a 'FAIL' | cut -c1-300; bad=1; }; \
+	 grep -aq '^test: 31 passed, 0 failed' $$D/1 \
+	     || { echo "smoke-ami: test all did not pass 31/31"; tr -d '\0\r' < $$D/1 | grep -a 'FAIL' | cut -c1-300; bad=1; }; \
 	 [ $$bad = 0 ] || exit 1; \
 	 echo "==> smoke-ami PASS"
 
@@ -838,7 +838,7 @@ smoke-emu: $(EMU) $(KERNEL) check-vt check-status check-memtest smoke-net
 	 wait $$W || exit 1; \
 	 wait $$ISA || { echo "smoke-emu: differs from QEMU"; cat $$D/instructions; head -3 /proc/cpuinfo | tail -1; $(QEMU) --version | head -1; exit 1; }; \
 	 grep instructions: $$D/instructions; \
-	 for f in one four; do grep -q '^test: 30 passed, 0 failed' $$D/$$f \
+	 for f in one four; do grep -q '^test: 31 passed, 0 failed' $$D/$$f \
 	     || { echo "smoke-emu: test all with $$f CPU"; tail -40 $$D/$$f; exit 1; }; done; \
 	 $(BARE) < $$D/one | tr -s '\r\n ' ' ' > $$D/one.bare; \
 	 grep -q 'preemptive, with 64 priorities' $$D/one.bare && grep -q 'has no language model' $$D/one.bare \
@@ -956,6 +956,10 @@ smoke-model: $(KERNEL) tools/join-model.py
 	     || { echo "smoke-model: failed"; tail -30 $$TMPDIR/out; exit 1; }; \
 	 echo "==> smoke-model PASS"
 
+smoke-jobs: $(KERNEL) $(EMU)
+	@echo "==> &, Ctrl-Z, jobs, fg, bg in QEMU, over telnet and in the app's emulator"; \
+	 python3 tools/test-jobs.py $(EMU) $(KERNEL)
+
 # The big model in kappara in QEMU, where a program computes it itself (ADR-0005): tellme, the
 # mapping, modeld over the network, and the same scores as on this machine.  QEMU is slow at that.
 smoke-big: $(BIG_ELF) $(BUILD)/serve-model
@@ -970,7 +974,7 @@ smoke-big: $(BIG_ELF) $(BUILD)/serve-model
 # self-tests take 10 to 20 seconds on a fast PC, and more on a slow or busy one.  in.sh waits
 # for the prompt, types, waits until the result line is in the output file, and then types
 # Ctrl-A x, which ends QEMU.  Without a result line it gives up after two minutes.
-test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-loss smoke-tellme smoke-disk smoke-files smoke-load smoke-model smoke-emu
+test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-loss smoke-tellme smoke-disk smoke-files smoke-load smoke-model smoke-jobs smoke-emu
 	@TMPDIR=$$(mktemp -d); \
 	 trap "rm -rf $$TMPDIR" EXIT; \
 	 printf '%s\n' '#!/bin/sh' \
@@ -988,8 +992,8 @@ test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet sm
 	 wait; \
 	 for cpu in default max; do \
 	     grep -aE '^test:' $$TMPDIR/$$cpu | tail -1; \
-	     grep -aq 'test: 30 passed, 0 failed' $$TMPDIR/$$cpu \
-	         || { echo "test: cmd/test all did not pass 30/30 ($$cpu)"; \
+	     grep -aq 'test: 31 passed, 0 failed' $$TMPDIR/$$cpu \
+	         || { echo "test: cmd/test all did not pass 31/31 ($$cpu)"; \
 	              tail -20 $$TMPDIR/$$cpu; exit 1; }; \
 	 done; \
 	 echo "==> ALL TESTS PASS"

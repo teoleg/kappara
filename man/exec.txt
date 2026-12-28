@@ -2,9 +2,9 @@ exec, hello, spawn - start a program
 
 To start a program, type its name. exec runs one by its path: exec /home/hello.
 
-The shell waits until the program ends, and takes the next command only then. A program
-cannot be left running in the background: the shell has no & yet. Ctrl-C ends the
-program that runs.
+The shell waits until the program ends, and takes the next command only then. With & at
+the end of the line it does not wait (man jobs). Ctrl-C ends the program that runs, and
+Ctrl-Z stops it for a while.
 
 ls /usr/bin and ls /bin list the programs that are installed.
 

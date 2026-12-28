@@ -429,6 +429,7 @@ static unsigned        mpid;		/* the number that was given last */
 static struct zombie {
 	unsigned      z_tid;		/* 0: free */
 	int           z_status;
+	unsigned      z_sig;		/* the signal that ended it, or 0 */
 	unsigned long z_seq;		/* the order in which they ended */
 } zombies[KSCHED_NZOMB];
 static unsigned long   zombie_seq;
@@ -1260,9 +1261,10 @@ struct kthread *kthread_next(long after)
 	return best;
 }
 
-const char *kthread_state_name(enum kt_state s)
+const char *kthread_state_name(const struct kthread *t)
 {
-	switch (s) {
+	if (t->t_stopsig && t->state != KT_DEAD) return "STOP";
+	switch (t->state) {
 	case KT_READY:   return "READY";
 	case KT_RUNNING: return "RUN";
 	case KT_BLOCKED: return "BLOCK";
@@ -1274,6 +1276,8 @@ const char *kthread_state_name(enum kt_state s)
 int kthread_signal(struct kthread *t, unsigned sig)
 {
 	if (!t || sig == 0 || sig >= NSIG) return -1;
+	/* The kernel's own threads sleep where programs stop, but fg cannot reach them. */
+	if ((SIGBIT(sig) & SIG_STOP_MASK) && t->t_cid == SCLASS_SYS) return 0;
 	int needs_dispq_push = 0;
 	unsigned long flags = irq_save_and_disable();
 
@@ -1291,7 +1295,31 @@ int kthread_signal(struct kthread *t, unsigned sig)
 	 * touching its sigwait_wq.sq_lock.
 	 */
 	spin_lock(&t->sigwait_wq.sq_lock);
-	t->sig_pending |= SIGBIT(sig);
+
+	/* What stops a thread and what makes it go on cancel each other, as in
+	 * 4.2BSD: a pending signal of the other kind goes.  SIGCONT ends the stop
+	 * whatever the program has said about it, and it stays pending only for a
+	 * handler, so that a call that sleeps sleeps on. */
+	int goes_on = 0;
+	if (SIGBIT(sig) & SIG_STOP_MASK) {
+		t->sig_pending &= ~SIGBIT(SIGCONT);
+		if (t->t_stopsig) sig = 0;	/* it has stopped already */
+	} else if (sig == SIGCONT) {
+		t->sig_pending &= ~SIG_STOP_MASK;
+		goes_on = t->t_stopsig != 0;
+		if (goes_on) {
+			t->t_stopsig = 0;
+			t->t_news    = T_CONTINUED;
+		}
+		if (!t->sig_actions || t->sig_actions[SIGCONT].sa_handler <= SIG_IGN)
+			sig = 0;
+	}
+	if (!sig && !goes_on) {
+		spin_unlock(&t->sigwait_wq.sq_lock);
+		irq_restore(flags);
+		return 0;
+	}
+	if (sig) t->sig_pending |= SIGBIT(sig);
 
 	/* If t is asleep on its OWN sigwait_wq (i.e. it's in
 	 * sys_sigsuspend), surgically remove it here while we still
@@ -1357,6 +1385,19 @@ int kthread_signal(struct kthread *t, unsigned sig)
 	irq_restore(flags);
 	if (needs_dispq_push)
 		dispq_push(t);
+	if (goes_on)
+		kthread_wake_all(&thread_exit_wq);	/* waitpid tells it */
+	return 0;
+}
+
+/* Has a thread of t's program, in the same group, said what happens with sig? */
+static int program_speaks(const struct kthread *t, unsigned sig)
+{
+	for (unsigned i = 0; i < KSCHED_NTHREAD; i++) {
+		const struct kthread *o = tid_table[i];
+		if (o && o->state != KT_DEAD && o->t_proc == t->t_proc
+		    && o->t_pgrp == t->t_pgrp && signal_spoken(o, sig)) return 1;
+	}
 	return 0;
 }
 
@@ -1369,9 +1410,47 @@ int kthread_signal_pgrp(unsigned pgrp, unsigned sig)
 		if (!t) continue;
 		if (t->state == KT_DEAD) continue;
 		if (t->t_pgrp != pgrp) continue;
-		if (kthread_signal(t, sig) == 0) n++;
+		n++;
+		/* All the threads of a stopped program have to go on, whoever
+		 * has a handler for it. */
+		if (sig && sig != SIGCONT && !signal_spoken(t, sig)
+		    && program_speaks(t, sig)) continue;
+		if (sig) (void)kthread_signal(t, sig);
 	}
 	return n;
+}
+
+void kthread_set_pgrp(struct kthread *t, unsigned pgrp)
+{
+	if (t->t_proc && t->t_proc != &init_process)
+		for (unsigned i = 0; i < KSCHED_NTHREAD; i++) {
+			struct kthread *o = tid_table[i];
+			if (o && o->t_proc == t->t_proc) o->t_pgrp = pgrp;
+		}
+	t->t_pgrp = pgrp;
+}
+
+/* Where stopped threads sleep.  Nobody wakes the queue: kthread_signal takes a thread out
+ * of it, and the thread looks whether its stop is over. */
+static struct wait_queue stopped_wq;
+
+void kthread_stop(unsigned sig)
+{
+	struct kthread *me = curthread;
+
+	unsigned long flags = spin_lock_irq_save(&thread_exit_wq.sq_lock);
+	me->t_stopsig = (uint8_t)sig;
+	me->t_news    = T_STOPPED;
+	spin_unlock_irq_restore(&thread_exit_wq.sq_lock, flags);
+	kthread_wake_all(&thread_exit_wq);	/* whoever waits for it may want to know */
+
+	for (;;) {
+		flags = spin_lock_irq_save(&stopped_wq.sq_lock);
+		if (!me->t_stopsig || (me->sig_pending & SIGBIT(SIGKILL))) break;
+		kthread_sleep_on_locked(&stopped_wq, flags);
+	}
+	me->t_stopsig = 0;
+	spin_unlock_irq_restore(&stopped_wq.sq_lock, flags);
 }
 
 void sched_tick(void)
@@ -1473,7 +1552,7 @@ void sched_cpu_start(unsigned cpu_id)
 /* ---- zombies: what a thread ended with ----------------------------------- */
 
 /* Keep what thread `tid` ended with; see the zombies above. */
-static void zombie_store(unsigned tid, int status)
+static void zombie_store(unsigned tid, int status, unsigned sig)
 {
 	unsigned long fl = spin_lock_irq_save(&tid_lock);
 	struct zombie *z = NULL, *oldest = &zombies[0];
@@ -1484,17 +1563,19 @@ static void zombie_store(unsigned tid, int status)
 	if (!z) z = oldest;	/* all are in use */
 	z->z_tid    = tid;
 	z->z_status = status;
+	z->z_sig    = sig;
 	z->z_seq    = ++zombie_seq;
 	spin_unlock_irq_restore(&tid_lock, fl);
 }
 
-int kthread_exit_status(unsigned tid, int *status)
+int kthread_exit_status(unsigned tid, int *status, unsigned *sig)
 {
 	int rc = -1;
 	unsigned long fl = spin_lock_irq_save(&tid_lock);
 	for (unsigned i = 0; tid && i < KSCHED_NZOMB; i++) {
 		if (zombies[i].z_tid != tid) continue;
 		*status = zombies[i].z_status;
+		*sig    = zombies[i].z_sig;
 		zombies[i].z_tid = 0;
 		rc = 0;
 		break;
@@ -1509,7 +1590,7 @@ void kthread_exit(int status)
 	/* Store exit status before going KT_DEAD so sys_wait can read
 	 * it even after the kthread is reaped. */
 	me->t_exit_status = status;
-	zombie_store(me->tid, status);
+	zombie_store(me->tid, status, me->t_endsig);
 	/* Release every file the dying thread still holds.  pipe ends
 	 * inherited from the parent get their refcount dropped here so
 	 * the pipe goes away naturally when both ends are closed. */

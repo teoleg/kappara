@@ -2,6 +2,7 @@ signals - how a program is interrupted
 
 A signal is a short message to a running program. Ctrl-C sends SIGINT, kill sends
 SIGTERM, and the kernel sends SIGSEGV when a program touches memory that is not its own.
+Ctrl-Z sends SIGTSTP, which stops a program for a while (man jobs).
 
 How it works
 
@@ -13,11 +14,12 @@ computes gets it too, within about 10 milliseconds.
 The usual signals end the thread that gets them. A program can also choose to ignore
 one, or have a function of its own called, a handler (sigaction). Then the kernel saves
 the registers on the program's stack and jumps to the handler. After it, the program
-goes on where it was. SIGKILL, number 9, cannot be caught or ignored.
+goes on where it was. SIGKILL, number 9, and SIGSTOP, number 17, cannot be caught or
+ignored.
 
 A program can block a signal for a while with sigprocmask, which takes the set of signals
 to hold back. A blocked signal is not lost: it waits, and arrives when the program lets
-it through again with sigprocmask. SIGKILL cannot be blocked.
+it through again with sigprocmask. SIGKILL and SIGSTOP cannot be blocked.
 
 A program that touches memory that is not its own gets SIGSEGV, and only this program
 ends. The rest of the system goes on.

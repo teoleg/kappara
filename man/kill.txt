@@ -4,6 +4,9 @@ kill stops a running program, process or thread by its number (pid), which ps sh
 kill 12 sends the signal SIGTERM to number 12, which asks it to end. If that does not
 help, kill 12 9 sends SIGKILL, which ends it by force.
 
-Ctrl-C stops the program that is running in front of you.
+kill %1 ends job number 1 of the shell, with all its programs; jobs shows the numbers.
+
+Ctrl-C ends the program that is running in front of you, and Ctrl-Z stops it for a while
+(man jobs).
 
 A signal arrives within about 10 milliseconds, also in a program that only computes.

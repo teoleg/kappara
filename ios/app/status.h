@@ -15,7 +15,7 @@ struct status_thread {
 	int    kernel;			/* one of the kernel's own */
 	int    idle;			/* stands for a CPU with nothing to do */
 	int    priority;		/* higher goes first; an idle one has none */
-	char   state[8], name[32];	/* RUN, READY, BLOCK */
+	char   state[8], name[32];	/* RUN, READY, BLOCK, STOP (Ctrl-Z) */
 	double seconds;			/* CPU time used */
 };
 

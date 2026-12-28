@@ -508,7 +508,8 @@ next command.
 - `sp` — saved kernel SP (resumed by `context_switch`)
 - `stack_base` — the kernel stack, `KSTACK_SIZE` (16 KB) from `kstack_alloc`
 - `name`, `comm[32]` — display name for `/proc/ps` and `kprintf`.  `name` always points into the embedded `comm` field; `kthread_create` copies the caller's string in so the source can be a short-lived buffer (e.g. `sys_execve_impl`'s resolved program basename).
-- `state` — READY / RUNNING / BLOCKED / DEAD
+- `state` — READY / RUNNING / BLOCKED / DEAD.  A stopped thread is BLOCKED and has `t_stopsig`;
+  `/proc/ps` calls it STOP
 - `next` — link in whatever queue we're on (ready, wait queue, to_reap)
 - `sig_pending`, `waiting_on` — signal bookkeeping
 - `t_pri`, `t_cid` — dispatch priority and scheduling class
@@ -1740,11 +1741,14 @@ is a signal does the thread move to the first CPU, as for a system call.  So a p
 the kernel gets its signal at the next clock tick.  `check_signals` walks `pending & ~mask | pending & SIGBIT(SIGKILL)` — so
 SIGKILL ignores the mask — picks the lowest bit, then takes one of:
 
-- **`SIG_DFL`**: terminate (for `SIG_FATAL_MASK` signals) or drop.
+- **`SIG_DFL`**: terminate (for `SIG_FATAL_MASK` signals), stop (for `SIG_STOP_MASK`; see "Jobs"
+  below) or drop.
 - **`SIG_IGN`**: drop, clear pending bit.
 - **user handler**: `sendsig(tf, sig, handler)` rewrites the trap
   frame so ERET vectors into the handler with `x0 = signo` and `x30`
   pointing at a kernel-emitted trampoline.
+
+SIGSTOP is like SIGKILL: no mask, no handler.
 
 ### sendsig / sigreturn frame surgery
 
@@ -1914,17 +1918,19 @@ waited longest goes.  `wait` returns -1 for a number that kappara does not know,
 second `wait` for the same thread.  `kill` returns -1 for such a number as well, and the kernel
 prints nothing.
 
-This isn't a real `waitpid` -- no parent-child tracking, no `WNOHANG` flag.  It's a `pthread_join`-shaped building
-block to be used by the eventual proper `waitpid`.
+`waitpid(tid, status, options)`, call 47, says more: which signal ended the program, that it was
+stopped (`WUNTRACED`), that it goes on (`WCONTINUED`).  With `WNOHANG` it answers at once.  The
+status word is that of System V Release 4.  It needs a number, as `wait` does, because there are no
+children to ask about.  The shell uses it for its jobs.
 
-### Ctrl-C → SIGINT
+### Ctrl-C and Ctrl-Z → SIGINT and SIGTSTP
 
-`uart_rx_main` (`uts/os/io/stream_head.c`) does not pass a 0x03 byte
-upstream as data.  It calls `tty_signal_fg_pgrp(tty_active(), SIGINT)`,
-which signals the foreground process group of the active `/dev/ttyN`
-(`SYS_tcsetpgrp`), or its last reader when no group was set.  Until a tty is
-open, it falls back to the reader of `/dev/console`.  Over telnet the same
-is done by `ldterm`, the line discipline on the stream (its `ISIG` flag).
+`ldterm`, the line discipline on the stream of each terminal, makes the signals while its `ISIG`
+flag is on: SIGINT of Ctrl-C, SIGQUIT of Ctrl-\, SIGTSTP of Ctrl-Z.  It throws away what was typed
+of the line, and shows the key as `^C` when `ECHO` is on.  `tty_signal_fg_pgrp` sends the signal to
+the process group in front of that terminal, or to its last reader when no group was set.  Until a
+terminal is open, `uart_rx_main` (`uts/os/io/stream_head.c`) sends a SIGINT to the reader of
+`/dev/console` itself.
 
 `ldterm` starts raw, because the shell edits its line itself.  The shell sets
 `ICANON | ECHO | ECHOE | ECHOK` with `TCSETA` while a program runs, as Unix
@@ -1951,12 +1957,41 @@ the user handler if one is installed, or takes the default action
 the top of every loop iteration, clears its buffer, and re-prompts
 — so the shell feels like bash on a partial input.
 
-Current limitations (worth flagging):
+kc lives in the shell's address space.  It ignores SIGINT while it runs and puts the shell's
+handler back at the end.  vi and ked are programs, and ignore it too: Ctrl-C does nothing in an editor.
 
-- Sessions and process groups exist (`setsid`, `setpgid`, `tcsetpgrp`), but
-  the shell doesn't use them: there is no job control (`Ctrl-Z`, `bg`/`fg`).
-- kc lives in the shell's address space.  It ignores SIGINT while it runs and puts the shell's
-  handler back at the end.  vi and ked are programs, and ignore it too: Ctrl-C does nothing in an editor.
+### Jobs: the group in front, and stopping
+
+The shell's side, `&`, `fg` and the others, is in [`SHELL.md`](SHELL.md), "Jobs".  ADR-0030 says why
+it is made this way.
+
+- **The group in front.**  A terminal belongs to the session of the shell that first gave it a group
+  with `tcsetpgrp`, and one process group is in front.  Before a program of that session reads the
+  terminal or changes its settings, `tty_access` (`uts/os/io/tty.c`) looks whether its group is in
+  front.  If not, the group gets SIGTTIN or SIGTTOU and stops there.  In System V Release 4 this is
+  `straccess` in the stream head.
+- **A group has several programs, and a program several threads.**  In Unix a signal goes to a
+  process.  In kappara each thread has its own signals, so `kthread_signal_pgrp` gives it to every
+  thread of the group.  One exception: when a thread of a program has said what happens with this
+  signal, those that have said nothing are left out.  Otherwise Ctrl-C would end them behind the
+  back of the thread that has a handler for it.  `setpgid` moves a program with all its threads.
+- **Where a thread stops.**  On the way back to user mode, or where it sleeps.
+  `kthread_sleep_sig` is the sleep for whatever may take long, such as `read` of a terminal or a
+  pipe, `wait` and `sigsuspend`: a signal that stops the thread stops it there, and after SIGCONT it
+  sleeps on, so the call does not end with an error.  A thread that waits for the disk stops only
+  when that is done.  These are `issig` and `stop` of System V Release 4.
+- **SIGCONT and the four signals that stop cancel each other**, as in 4.2BSD.  SIGCONT ends a stop
+  whatever the program has said about it, and its handler, if there is one, runs then.
+- **The group of a job.**  In other Unix systems a program puts itself into its group between `fork`
+  and `exec`.  Here `execve` starts the program beside the caller, and there is no such moment.  So
+  the shell goes into the new group itself, starts the programs, which are born in it, and goes
+  back (`job_run` in `user/init.c`).  Moving a program after its start is too late when it has
+  started another one already, or when Ctrl-C came.  The number of such a group is above those
+  that programs have.
+- **When the line of a terminal is gone** (`tty_hangup`, at the end of a telnet connection), an
+  `M_FLUSH` message goes up its stream, and what was typed and not read yet is thrown away.  Then
+  the group in front and the shell get SIGHUP, and the shell sends it on to the jobs that are
+  stopped.
 
 ### The size of the window → SIGWINCH
 

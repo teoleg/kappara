@@ -1,10 +1,10 @@
 /*
- * include/kappara/proc/signal.h -- BSD/DEC-style signals with POSIX numbering
+ * include/kappara/proc/signal.h -- BSD/DEC-style signals with BSD's numbers
  *
- * Numbering matches the POSIX/Linux convention so anything we ever
- * port can rely on the usual SIGTERM=15, SIGKILL=9, ...  layout.
- * Numbers below were the de-facto standard by 4.3BSD on the VAX and
- * survived unchanged into SVR4 + POSIX.1.
+ * Numbers 1 to 15 come from Research Unix and are the same in every
+ * Unix.  The five of job control and SIGWINCH came with BSD, and have
+ * the numbers that they have there (ADR-0030); System V Release 4 has
+ * others for them, 20 and 23 to 27.
  *
  * Delivery model (DEC/BSD reliable signals)
  * -----------------------------------------
@@ -28,6 +28,13 @@
  * returns to user mode.  A handler set with sigaction runs in user mode:
  * sendsig prepares its stack, and sigreturn goes back to where the program
  * was interrupted.
+ *
+ * Job control (ADR-0030)
+ * ----------------------
+ * SIGSTOP, SIGTSTP, SIGTTIN and SIGTTOU stop a thread, SIGCONT makes it go
+ * on.  A thread stops on its way back to user mode, or inside a system call
+ * that sleeps until something comes from outside (kthread_sleep_sig).  There
+ * it goes on sleeping after SIGCONT, and the program never hears of the stop.
  */
 
 #ifndef KAPPARA_SIGNAL_H
@@ -37,9 +44,9 @@
 
 struct trap_frame;	/* fwd; defined in trap.h */
 
-/* POSIX signal numbers.  Gaps are intentional: SIGEMT (7), SIGBUS (10),
- * SIGUSR1/2 (16/17 on Linux, 30/31 on BSD), etc. -- we just leave the
- * slots reserved for whenever they're needed. */
+/* Gaps are intentional: SIGEMT (7), SIGBUS (10), SIGCHLD (20),
+ * SIGUSR1/2 (30/31), etc. -- we just leave the slots reserved for
+ * whenever they're needed. */
 #define SIGHUP		1
 #define SIGINT		2
 #define SIGQUIT		3
@@ -52,6 +59,11 @@ struct trap_frame;	/* fwd; defined in trap.h */
 #define SIGPIPE		13
 #define SIGALRM		14
 #define SIGTERM		15
+#define SIGSTOP		17	/* stop; cannot be caught, ignored or blocked */
+#define SIGTSTP		18	/* stop, from the keyboard: Ctrl-Z */
+#define SIGCONT		19	/* go on */
+#define SIGTTIN		21	/* stop: the background wants to read the terminal */
+#define SIGTTOU		22	/* stop: the background wants to change its settings */
 #define SIGWINCH	28	/* the window has another size; ignored by default */
 
 #define NSIG		32	/* one past the largest signal number */
@@ -68,6 +80,13 @@ struct trap_frame;	/* fwd; defined in trap.h */
 			 SIGBIT(SIGQUIT) | SIGBIT(SIGKILL) | \
 			 SIGBIT(SIGPIPE) | SIGBIT(SIGTERM) | \
 			 SIGBIT(SIGSEGV) | SIGBIT(SIGABRT))
+
+/* The signals whose default action is to stop the thread. */
+#define SIG_STOP_MASK	(SIGBIT(SIGSTOP) | SIGBIT(SIGTSTP) | \
+			 SIGBIT(SIGTTIN) | SIGBIT(SIGTTOU))
+
+/* No program can catch, ignore or block these. */
+#define SIG_CANTMASK	(SIGBIT(SIGKILL) | SIGBIT(SIGSTOP))
 
 /* Magic sa_handler values, kept in the same encoding as the user's
  * `void (*)(int)` so the dispatch can compare directly.  A 0 / 1
@@ -99,11 +118,13 @@ struct sigaction_k {
 
 /* sys_kill(tid, sig).  Returns 0 on success or -1 if tid not found
  * or sig out of range.  sig==0 is the POSIX "just probe whether the
- * tid exists" form; for symmetry we accept it but it never wakes. */
+ * tid exists" form; for symmetry we accept it but it never wakes.
+ * A negative number, less than -1, means the process group with that
+ * number: a job of the shell. */
 int sys_kill_impl(int tid, int sig);
 
 /* sys_sigaction(sig, act, oldact): install a per-thread disposition.
- * SIGKILL is rejected (cannot be caught or ignored, BSD/POSIX). */
+ * SIGKILL and SIGSTOP are rejected (cannot be caught or ignored). */
 long sys_sigaction_impl(int sig,
 			const struct sigaction_k *uact,
 			struct sigaction_k *uoldact);
@@ -117,8 +138,8 @@ long sys_sigreturn_impl(struct trap_frame *tf);
 
 /* sys_sigprocmask: change the calling thread's signal-block mask
  * according to `how` (SIG_BLOCK | SIG_UNBLOCK | SIG_SETMASK).  Both
- * pointer args may be NULL.  SIGKILL is silently filtered out of any
- * incoming mask -- it cannot be blocked, BSD/POSIX guarantee. */
+ * pointer args may be NULL.  SIGKILL and SIGSTOP are silently filtered
+ * out of any incoming mask -- they cannot be blocked. */
 long sys_sigprocmask_impl(int how, const uint32_t *uset, uint32_t *uoldset);
 
 /* sys_sigsuspend: atomically replace the calling thread's mask with
@@ -133,6 +154,9 @@ long sys_sigsuspend_impl(uint32_t mask);
  * in uts/os/proc/signal.c next to the other thread-state syscalls. */
 long sys_wait_impl(int tid);
 
+/* sys_waitpid: the same, and it tells more (ADR-0030; SYS_waitpid in abi/syscall.h). */
+long sys_waitpid_impl(int tid, int *ustatus, int options);
+
 /* SVR4 session / pgrp + controlling-tty foreground group.  See
  * sys_setpgid_impl and friends in uts/os/proc/signal.c for the bodies. */
 long sys_setpgid_impl(int pid, int pgid);
@@ -146,7 +170,7 @@ long sys_tcgetpgrp_impl(int fd);
  * deliverable bits in pending&~mask, picks the lowest, and either:
  *
  *   - takes the default action (terminate for SIG_FATAL_MASK signals,
- *     drop everything else),
+ *     stop for SIG_STOP_MASK, drop everything else),
  *   - drops on SIG_IGN,
  *   - calls sendsig() to rewrite tf so ERET vectors into the user
  *     handler with a sigframe pushed onto the user stack.
@@ -162,5 +186,24 @@ int  signal_waits(const struct kthread *t);
 /* Has t got one for which a system call that waits must return -1?  That is one that ends
  * programs, or one with a handler, which has to run now. */
 int  signal_interrupts(const struct kthread *t);
+
+/* Does t ignore or block sig?  Then it is no use to send it.  (System V Release 4: cantsend.) */
+int  signal_unheard(const struct kthread *t, unsigned sig);
+
+/* Has t said itself what happens with sig: a handler, or SIG_IGN? */
+int  signal_spoken(const struct kthread *t, unsigned sig);
+
+/* Stop the running thread here and now if a signal has come that stops it. */
+void signal_stop_here(void);
+
+/* kthread_sleep_on_locked for a program's thread that waits for something from outside the
+ * kernel: a key, a packet, the end of a program.  When a signal has come that stops it, it
+ * stops here, and the caller looks again at what it waits for.  A sleep that ends by itself
+ * soon, as for the disk, keeps kthread_sleep_on. */
+struct wait_queue;
+void kthread_sleep_sig(struct wait_queue *wq, unsigned long flags);
+
+/* The same until the next clock interrupt. */
+void kthread_sleep_sig_tick(void);
 
 #endif

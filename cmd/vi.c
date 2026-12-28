@@ -38,14 +38,23 @@ static struct {
 } vi;
 
 static volatile int new_window = 1, stop;
+static volatile int leave, again;	/* Ctrl-Z was pressed; the shell's fg has come */
+static struct termios mode;		/* the terminal as vi wants it: each key at once */
 
 static void on_signal(int sig)
 {
-	if (sig == SIGWINCH) new_window = 1;
-	else                 stop = 1;
+	if (sig == SIGWINCH)     new_window = 1;
+	else if (sig == SIGTSTP) leave = 1;
+	else if (sig == SIGCONT) again = 1;
+	else                     stop = 1;
 }
 
 /* ---- what is drawn ------------------------------------------------- */
+
+/* vi has the whole screen.  What stood there before comes back when it leaves, if the terminal can
+ * do that. */
+#define ENTER "\033[?1049h\033[2J"
+#define LEAVE "\033[2J\033[H\033[?1049l"
 
 /* It is sent in pieces of 1 KB: a stream takes 2 KB at once and not more. */
 static char out[1024];
@@ -242,16 +251,32 @@ static int key(void)
 	static int have, used;
 	if (used < have) fit();		/* the window follows each key, also when nobody sees it */
 	while (used == have) {
+		if (again) {
+			again = 0;
+			/* In the background, this stops vi before it draws. */
+			tcsetattr(0, TCSANOW, &mode);
+			new_window = 1;
+		}
 		if (new_window) {
 			new_window = vi.more = 0;
-			say("\033[?1049h\033[2J");
+			say(ENTER);
 		}
 		if (!vi.more) draw();
 		if (new_window) continue;
 		used = have = 0;
-		long n = stop ? -1 : read(0, keys, sizeof(keys));
-		if (n > 0) have = (int)n;
-		else if (!new_window) return -1;
+		long n = stop || leave ? -1 : read(0, keys, sizeof(keys));
+		if (n > 0) {
+			have = (int)n;
+		} else if (stop) {
+			return -1;
+		} else if (leave) {		/* here, where no work is half done */
+			leave = 0;
+			say(LEAVE);
+			flush();
+			kill(getpid(), SIGSTOP);
+		} else if (!new_window && !again) {
+			return -1;
+		}
 	}
 	return keys[used++];
 }
@@ -547,19 +572,20 @@ int main(int argc, char **argv)
 	/* Ctrl-C does nothing here: the text would be lost. */
 	struct sigaction sa = { .sa_handler = SIG_IGN };
 	sigaction(SIGINT, &sa, NULL);
+	static const int signals[] = { SIGWINCH, SIGTSTP, SIGCONT, SIGTERM, SIGHUP };
 	sa.sa_handler = on_signal;
-	sigaction(SIGWINCH, &sa, NULL);
-	sigaction(SIGTERM, &sa, NULL);
+	for (size_t i = 0; i < sizeof(signals) / sizeof(*signals); i++)
+		sigaction(signals[i], &sa, NULL);
 
-	struct termios was, keys;
+	struct termios was;
 	int terminal = tcgetattr(0, &was) == 0;
 	if (terminal) {
-		keys = was;
-		keys.c_lflag &= ~(unsigned)(ICANON | ECHO);
-		tcsetattr(0, TCSANOW, &keys);
+		mode = was;
+		mode.c_lflag &= ~(unsigned)(ICANON | ECHO);
+		tcsetattr(0, TCSANOW, &mode);
 	}
 	run();
-	say("\033[2J\033[H\033[?1049l");
+	say(LEAVE);
 	flush();
 	if (terminal) tcsetattr(0, TCSANOW, &was);
 	return 0;
