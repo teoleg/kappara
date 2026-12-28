@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """test-emu-model.py EMU KERNEL MODEL: kappara in our emulator, with the model as a device.
 
-A question, two more that are typed ahead, one that is stopped in the middle, and `test all`
-after it.  Then two programs at the same moment (ADR-0015): two questions from two terminals,
-which the model must both answer in about the time of the two in a row, and `test all` on the
-other terminal while the model computes for two more questions.  Its test of the model asks the
-machine too.  Last, /proc/streams must show the two pieces of the model's stream while tellme asks
-(ADR-0019).
+A question, which the machine must have counted as tellme did, two more that are typed ahead,
+one that is stopped in the middle, and `test all` after it.  Then two programs at the same
+moment (ADR-0015): two questions from two terminals, which the model must both answer in about
+the time of the two in a row, and `test all` on the other terminal while the model computes for
+two more questions.  Its test of the model asks the machine too.  Last, /proc/streams must show
+the two pieces of the model's stream while tellme asks (ADR-0019).
 
 The shell has no `&` yet, so "at the same moment" is the second terminal, Ctrl-X 1.  What is on a
 terminal that is not in front does not come out, so /proc/tellme says what became of a question
@@ -106,6 +106,15 @@ m = [int(x) for x in wait(STATS, 180).groups()]
 print(f'read {m[0]} tokens in {m[1]} ms, wrote {m[2]} in {m[3]} ms; {wait(CAME_TO).group()}')
 if m[0] < 100 or m[2] < 1: sys.exit('test-emu-model: the model did not read the notes and write')
 if 'rmdir' not in flat(start): sys.exit(f'{text[start:]}\ntest-emu-model: no rmdir')
+
+# The machine counts each piece of work for the app's dashboard (model_history in
+# ios/emu/model.c), and Ctrl-A s shows it.  It must have counted the tokens that tellme counted.
+say('\x01s')
+piece = [int(x) for x in wait(r'\[model piece\] read (\d+) tokens in (\d+) ms, wrote (\d+) in (\d+) ms').groups()]
+if (piece[0], piece[2]) != (m[0], m[2]):
+    sys.exit(f'test-emu-model: tellme read {m[0]} tokens and wrote {m[2]}, '
+             f'the machine counted {piece[0]} and {piece[2]}')
+print(f'the machine counted the same: {piece[0]} tokens in {piece[1]} ms, {piece[2]} in {piece[3]} ms')
 
 start = at
 began = time.time()

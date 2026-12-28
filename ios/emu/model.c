@@ -40,6 +40,9 @@ static struct text *now;		/* whose tokens the model has read, */
 static int          known;		/* and how many of them */
 static struct model_speed speed;
 static struct { double read_s, write_s; int read, wrote; } spent;	/* on the text `now` */
+static struct model_history work;		/* the dashboard asks from another thread: work_lock */
+static pthread_mutex_t work_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t     piece_of;		/* the text that work.last[0] is about; 0: none goes on */
 static int          after_next;		/* the program has just asked what comes next */
 static int          busy;		/* computing right now */
 static double       ended;		/* when it was last */
@@ -147,6 +150,38 @@ static double seconds(void)
 
 static const double rest = 0.5;	/* after so many seconds without a request it is idle */
 
+/* For the dashboard: this request, in all and in the piece of work that it belongs to. */
+static void count_work(uint32_t text, int writes, int tokens, double took)
+{
+	pthread_mutex_lock(&work_lock);
+	if (piece_of != text) {				/* another text: a new piece */
+		memmove(work.last + 1, work.last, (MODEL_PIECES - 1) * sizeof work.last[0]);
+		memset(&work.last[0], 0, sizeof work.last[0]);
+		work.pieces++;
+		piece_of = text;
+	}
+	struct model_piece *p = &work.last[0];
+	work.seconds += took;
+	if (writes) {
+		work.wrote += tokens;
+		p->wrote   += tokens;
+		p->write_s += took;
+	} else {
+		work.read  += tokens;
+		p->read    += tokens;
+		p->read_s  += took;
+	}
+	pthread_mutex_unlock(&work_lock);
+}
+
+struct model_history model_history(void)
+{
+	pthread_mutex_lock(&work_lock);
+	const struct model_history w = work;
+	pthread_mutex_unlock(&work_lock);
+	return w;
+}
+
 /* Whoever writes asks for the next token and gives it back to be read; everything else is
  * reading.  Few tokens say little about the speed. */
 int model_answer(const struct model_req *r, struct model_ans *a)
@@ -165,13 +200,20 @@ int model_answer(const struct model_req *r, struct model_ans *a)
 	const double took = ended - start;
 	if (!error && r->op == MODEL_READ) speed.tokens += r->n;
 	if (now != before) memset(&spent, 0, sizeof spent);
+	if (r->op == MODEL_CLOSE) {			/* the next text may get the same number */
+		pthread_mutex_lock(&work_lock);
+		if (piece_of == r->text) piece_of = 0;
+		pthread_mutex_unlock(&work_lock);
+	}
 	if (error || (r->op != MODEL_READ && r->op != MODEL_NEXT)) return error;
 	if (r->op == MODEL_NEXT || (after_next && r->n == 1)) {
 		spent.write_s += took;
 		spent.wrote   += r->op == MODEL_READ;
+		count_work(r->text, 1, r->op == MODEL_READ, took);
 	} else {
 		spent.read_s += took;
 		spent.read   += r->n;
+		count_work(r->text, 0, r->n, took);
 	}
 	after_next = r->op == MODEL_NEXT;
 	if (spent.read  >= 8) speed.read  = spent.read  / spent.read_s;
@@ -225,6 +267,10 @@ int model_open(const char *path)
 	struct stat st;
 	memset(texts, 0, sizeof texts);
 	now = NULL;
+	pthread_mutex_lock(&work_lock);			/* kappara starts: its counts begin again */
+	memset(&work, 0, sizeof work);
+	piece_of = 0;
+	pthread_mutex_unlock(&work_lock);
 	if (here) {
 		machine.rom      = (const uint8_t *)here;
 		machine.rom_size = here->records;

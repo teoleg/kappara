@@ -269,6 +269,8 @@ before.
   to restart, switch off or on, and fetch the model.  It asks kappara once a second for `ps`,
   `cpuload`, `meminfo`, `mounts`, `netif`, `tcp`, `slabinfo` and `tellme`, and not at all while nobody looks.  `status.c` reads the
   answers; `make check-status` tests it on a PC with a real kappara.  `Charts.m` draws.
+  `status.c` reads more than this screen shows yet: `streams` and `arp`, the counts under the
+  tables of `cpuload`, `mounts` and `tcp`, and what happened between two looks (`status_changed`).
   - **The network** is shown for each interface by itself: a picture of the last minute like the
     processor's, with one line for the bytes a second that came in and one for those that went out,
     on a scale that follows the traffic; under it both numbers of now, and the totals with the
@@ -312,6 +314,9 @@ before.
   or `Model writes` with the tokens of this piece of work and their speed, `Model ready` with the
   speeds of the last answer, `No language model`, or `kappara is off`.  A token is a short word or a
   part of one.  The emulator counts them (`model_speed()` in `ios/emu/model.c`).
+  It also keeps the sums since kappara started and the last four pieces of work, each with its
+  tokens and seconds (`model_history()`).  A piece is what one program asked about one text.
+  Ctrl-A s prints them, and `tools/test-emu-model.py` checks them against what `tellme -v` says.
 - **`PrivacyInfo.xcprivacy`** is for Apple: which functions of iOS the app uses that could tell one
   phone from another, and why.  There are three: the app's own settings, the time since the phone
   started, for the speeds, and the dates of its own files.  The app collects nothing.

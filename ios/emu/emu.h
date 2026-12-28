@@ -215,6 +215,20 @@ struct model_speed {
 	int    does, tokens;		/* what it does now, and how many tokens that were so far */
 };
 struct model_speed model_speed(void);
+/* What the model did since it was opened: its tokens, the seconds it computed, and the same for
+ * each of the last pieces of work, the newest first.  A piece is what one program asked about
+ * one text: tellme opens one for each question.  The piece that is going on is among them. */
+enum { MODEL_PIECES = 4 };
+struct model_piece {
+	int    read, wrote;		/* tokens */
+	double read_s, write_s;		/* and the seconds that they took */
+};
+struct model_history {
+	double read, wrote, seconds;
+	int    pieces;			/* how many there were so far */
+	struct model_piece last[MODEL_PIECES];
+};
+struct model_history model_history(void);
 /* What computes the model here: the loops that cmd/bigmodel.h was built with, and on how many
  * threads, 0 before model_open. */
 const char *model_loops(int *on_threads);

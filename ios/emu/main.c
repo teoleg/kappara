@@ -41,7 +41,13 @@ static void show(void)
 		printf("\r\n[%s] %s", files[i], text ? text : "no answer");
 		free(text);
 	}
+	const struct model_history w = model_history();
 	printf("\r\n[model] %.0f and %.0f tokens/s; %s, on %d threads\r\n", m.read, m.write, loops, threads);
+	printf("[model work] %.0f read, %.0f written, %.1f s, in %d pieces\r\n", w.read, w.wrote,
+	       w.seconds, w.pieces);
+	for (int i = 0; i < MODEL_PIECES && i < w.pieces; i++)
+		printf("[model piece] read %d tokens in %.0f ms, wrote %d in %.0f ms\r\n", w.last[i].read,
+		       1000 * w.last[i].read_s, w.last[i].wrote, 1000 * w.last[i].write_s);
 	fflush(stdout);
 }
 

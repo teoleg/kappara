@@ -7,12 +7,14 @@
 #define KAPPARA_STATUS_H
 
 enum { STATUS_CORES = 4, STATUS_THREADS = 64, STATUS_PORTS = 16, STATUS_PEERS = 16, STATUS_SLABS = 16,
-       STATUS_NETS = 4 };
+       STATUS_NETS = 4, STATUS_DISKS = 4, STATUS_STREAMS = 16, STATUS_NEIGHBOURS = 8,
+       STATUS_MODULES = 24, STATUS_DRIVERS = 64, STATUS_DISK_DRIVERS = 8 };
 
 struct status_thread {
 	int    tid;
 	int    kernel;			/* one of the kernel's own */
 	int    idle;			/* stands for a CPU with nothing to do */
+	int    priority;		/* higher goes first; an idle one has none */
 	char   state[8], name[32];	/* RUN, READY, BLOCK */
 	double seconds;			/* CPU time used */
 };
@@ -20,16 +22,43 @@ struct status_thread {
 struct status_peer {			/* a connection */
 	int  port;			/* kappara's own */
 	char peer[24], state[16];	/* 10.0.2.2:49152, ESTABLISHED */
+	int  round_ms;			/* how long an answer takes to come back */
+	long window, waits;		/* bytes that may be on the way at one time; bytes that
+					 * wait to be sent */
 };
 
 struct status_net {			/* an interface: eth0 is the network card, lo0 kappara to itself */
 	char   name[16], ip[16], mask[16];		/* "": no address */
+	int    mtu;					/* the biggest packet, in bytes */
 	double in, out, packets_in, packets_out;	/* bytes and packets since the start */
 };
 
 struct status_slab {			/* objects of one kind in the kernel */
 	char name[16];
+	long each;			/* bytes that one of them takes */
 	long used, all, kb;
+};
+
+struct status_disk {			/* a file system that is mounted */
+	char   device[16], where[32], type[8];	/* vioblk0, /home, kfs */
+	long   kb, free_kb;
+	double read, written;		/* blocks of 4096 bytes since the start */
+};
+
+/* Open streams with the same name and the same modules, as /proc/streams lists them. */
+struct status_stream {
+	char name[16], chain[64], note[32];	/* tty; strhead -> ldterm -> tty; linked under ip_ctl */
+	int  count;
+};
+
+struct status_driver {			/* a driver, and the number that its files have */
+	int  number;
+	char name[16];
+};
+
+struct status_neighbour {		/* a machine on the same network, as ARP knows it */
+	char ip[16], mac[18], net[8];
+	int  age;			/* seconds since it was heard */
 };
 
 /* What became of the questions that tellme was asked, since kappara started (/proc/tellme). */
@@ -44,17 +73,34 @@ struct status_answers {
 struct status {
 	int    cores, threads;
 	double busy[STATUS_CORES];	/* seconds that each core has worked */
+	int    waiting[STATUS_CORES];	/* ready threads in its queue */
+	char   runs[STATUS_CORES][32];	/* the thread it runs now */
+	double switches, calls, interrupts;	/* of all cores, since the start */
+	double loadavg[3];		/* threads that ran or waited, over 1, 5 and 15 minutes */
 	long   ram_kb, ram_free_kb;
 	long   home_kb, home_free_kb;	/* 0: /home is not there */
 	long   pages_free, model_kb, objects, objects_free, objects_kb;
+	int    disks;
+	struct status_disk disk[STATUS_DISKS];		/* in the order of /proc/mounts */
 	int    nets;
 	struct status_net net[STATUS_NETS];		/* in the order of /proc/netif */
 	char   gateway[16], dns[16];			/* "": none */
 	int    ports, port[STATUS_PORTS];		/* where a program waits for callers */
 	int    peers;
 	struct status_peer peer[STATUS_PEERS];
+	double segments_in, segments_out, segments_again;	/* TCP's packets since the start */
+	double bad_sum, damaged;	/* packets dropped: wrong checksum; too short or malformed */
 	int    slabs;
 	struct status_slab slab[STATUS_SLABS];
+	int    modules;				/* what kappara has of STREAMS: */
+	char   module[STATUS_MODULES][16];	/* the modules and drivers that it knows by name, */
+	int    drivers, disk_drivers;		/* and the drivers by number */
+	struct status_driver driver[STATUS_DRIVERS], disk_driver[STATUS_DISK_DRIVERS];
+	int    open_streams;			/* all that are open */
+	int    streams;
+	struct status_stream stream[STATUS_STREAMS];	/* the same, alike ones together */
+	int    neighbours;
+	struct status_neighbour neighbour[STATUS_NEIGHBOURS];
 	struct status_thread thread[STATUS_THREADS];
 	struct status_answers answers;
 };
@@ -67,6 +113,8 @@ int status_mounts(struct status *s, const char *text);
 int status_netif(struct status *s, const char *text);
 int status_tcp(struct status *s, const char *text);
 int status_slabinfo(struct status *s, const char *text);
+int status_streams(struct status *s, const char *text);
+int status_arp(struct status *s, const char *text);
 int status_tellme(struct status *s, const char *text);
 
 /* The part of a time that a core or a thread worked, from two readings of its seconds and the
@@ -74,6 +122,26 @@ int status_tellme(struct status *s, const char *text);
  * seconds with two decimals, and it is asked a moment before or after this clock is read, so a
  * thread that worked all the time came out as 1.01 or 1.02. */
 double status_share(double before, double now, double took);
+
+/* How much a count grew in a second, from two readings and the time between them here; 0 when
+ * it went back, as after a restart. */
+double status_rate(double before, double now, double took);
+
+/* What happened between two looks at kappara, about a second apart. */
+struct status_change {
+	double share[STATUS_CORES];	/* the part of that time that each core worked, 0 to 1 */
+	double busy;			/* the same of all cores together */
+	double programs, kernel;	/* `busy` in two parts: programs, and the kernel's own threads */
+	double thread[STATUS_THREADS];	/* the share of each thread of the later look */
+	double switches, calls, interrupts;			/* in a second */
+	double in[STATUS_NETS], out[STATUS_NETS];		/* bytes a second, on each interface */
+	double packets_in[STATUS_NETS], packets_out[STATUS_NETS];	/* of the later look */
+	double read[STATUS_DISKS], written[STATUS_DISKS];	/* blocks a second, likewise */
+};
+
+/* `took` is the time between the two looks on this side's clock, in seconds. */
+void status_changed(struct status_change *c, const struct status *before, const struct status *now,
+                    double took);
 
 /* What is behind a port, and who does it: "telnet, a shell", "ftpd". */
 const char *status_service(int port, const char **program);
