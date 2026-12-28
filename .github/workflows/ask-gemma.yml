@@ -1,0 +1,82 @@
+# One question to Gemma in the iPhone app, on demand (docs/BUILDING.md, "What a push starts at
+# GitHub").
+#
+# The test that a version has to pass before TestFlight (iphone.yml, `app-on-mac`) asks Gemma
+# nothing: in the simulated iPhone on GitHub's Mac one question takes about 10 minutes.  This
+# asks: the key tellme, a question, the answer, and the dashboard that counts it
+# (tools/test-app.sh, `ask`).  It sends nothing to Apple, sees no secrets, and no other workflow
+# waits for it.
+#
+# To start it: Actions, "Gemma in the app", Run workflow.  GitHub has that button only for a
+# workflow that is on `main`.  On another branch a push that changes this file starts it.
+
+name: Gemma in the app
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['**']
+    paths:
+      - .github/workflows/ask-gemma.yml
+
+permissions:
+  contents: read
+
+jobs:
+  # The kernel, with the index of the texts that GitHub keeps.  A piece of a text that is newer
+  # than that index is not found by a question, which does not matter here.
+  kernel:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the version is the commit count
+
+      - name: Install build deps
+        run: |
+          sudo timeout 90 apt-get update
+          sudo timeout 300 apt-get install -y --no-install-recommends gcc python3 clang
+
+      - name: Build
+        run: |
+          make fetch-index
+          make -j$(nproc) build/kernel.img
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-for-gemma
+          path: build/kernel.img
+          retention-days: 1
+
+  ask:
+    needs: kernel
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # The model's two parts, 3 GB, that iphone.yml keeps.  Without them the test fetches them.
+      - uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: build/model-parts
+          key: model-parts-${{ hashFiles('models/gemma4/sha256') }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-for-gemma
+          path: build
+
+      - name: One question
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          mkdir -p build/model-parts
+          tools/test-app.sh build/pictures build/model-parts ask
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: pictures-gemma
+          path: build/pictures
+          retention-days: 14

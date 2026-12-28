@@ -1,7 +1,7 @@
 #!/bin/bash
 # tools/test-app.sh -- the iPhone app in the simulated iPhone, on a Mac (docs/APP.md)
 #
-#     tools/test-app.sh OUT [MODEL]
+#     tools/test-app.sh OUT [MODEL [ask]]
 #
 # Builds the app around build/kernel.img, starts it, types commands, and leaves pictures and
 # what kappara wrote in the folder OUT.  Starts it more than once: files in /home have to be there
@@ -16,8 +16,13 @@
 #                parts (GitHub keeps such a folder from run to run).  They are moved into the
 #                app's folder.  A folder without them is the same as release.
 #     a file     the whole model, build/gemma4.model, which is cut into the two parts.
+#
+# `ask` is a test of its own: the key tellme, one question, and the model's answer, and nothing
+# else.  In the simulated iPhone on GitHub's Mac that takes about 10 minutes.  So the test that
+# a version has to pass before TestFlight asks nothing, and .github/workflows/ask-gemma.yml
+# runs this one on demand.
 set -eu
-out=$1 model=${2:-app}
+out=$1 model=${2:-app} only=${3:-}
 id=org.kappara.app
 mkdir -p "$out"
 for sum in $(cut -d' ' -f1 models/gemma4/sha256); do
@@ -37,7 +42,7 @@ build() {
 	tail -5 "$out/build-$1.log"
 	exit 1
 }
-build iphoneos arm64 CODE_SIGNING_ALLOWED=NO
+[ "$only" = ask ] || build iphoneos arm64 CODE_SIGNING_ALLOWED=NO
 build iphonesimulator "$(uname -m)" CODE_SIGN_IDENTITY=-
 app=build/app/Build/Products/Release-iphonesimulator/kappara.app
 echo "the app: $(du -sh "$app" | cut -f1)"
@@ -134,9 +139,23 @@ if [ "$model" = app ]; then
 	start fetch 1500 '^model: The model is here' "$save" -fetch YES
 	save=uptime
 fi
+if [ "$only" = ask ]; then
+	# The key tellme types the word, so only the question follows.  The model reads the
+	# nearest pieces of kappara's texts with it, and answers (ADR-0029).  An answer is as long
+	# as the model makes it, and a long one takes many minutes here, so the question asks for
+	# one word.  tellme tells kappara what became of the question (/proc/tellme), and the
+	# dashboard shows it, on the screen of the model (9).
+	start key 1500 '^answers: 1 questions, 1 with texts, 0 learned' "uptime;@tellme;say only the word yes;@dashboard 9"
+	grep -a '^answers: ' "$out/key.txt" | tail -1
+	grep -aq 'read for this' "$out/key.txt" || { echo "test-app: the key tellme"; tail -30 "$out/key.txt"; exit 1; }
+	echo "test-app: PASS"
+	exit 0
+fi
 # The terminal, and a file in /home that the last start has to find again.  The first start of
-# an app in a new simulated iPhone can take a minute or more.
-start prompt 300 '^up [0-9]' "$save;uptime"
+# an app in a new simulated iPhone can take a minute or more.  kappara has the driver weights
+# when the app found the model and handed it over.
+start prompt 300 '^up [0-9]' "$save;strsetup -c;uptime"
+grep -aq '^weights ' "$out/prompt.txt" || { echo "test-app: kappara got no model"; tail -50 "$out/prompt.txt"; exit 1; }
 # The size of the letters.  kappara knows how many fit in a row, a key changes that, and the app
 # keeps it until the next start.
 columns() { grep -a '^rows [0-9]*; columns [0-9]*' "$out/$1.txt" | sed 's/.*columns //' | tr -d '\r' | tr '\n' ' '; }
@@ -152,15 +171,6 @@ echo "letters in a row: $usual, bigger $big, after a new start $kept, smaller ag
 tour dashboard 400 "@restart;load net -t 300;@tour" 11
 grep -aq '^dashboard: 4 cores' "$out/dashboard.txt" && [ "$(grep -ac 'pages free' "$out/dashboard.txt")" = 2 ] ||
     { echo "test-app: no restart, or no answer of kappara"; tail -30 "$out/dashboard.txt"; exit 1; }
-# The one question for the model: here it is slow, and what it computes is tested on the ARM
-# server (tools/test-emu-model.py).  The key tellme types the word, so only the question
-# follows.  The model reads the nearest pieces of kappara's texts with it, and answers
-# (ADR-0029).  An answer is as long as the model makes it, and a long one takes many minutes
-# here, so the question asks for one word.  tellme tells kappara what became of the question
-# (/proc/tellme), and the dashboard shows it, on the screen of the model (9).
-start key 1500 '^answers: 1 questions, 1 with texts, 0 learned' "uptime;@tellme;say only the word yes;@dashboard 9"
-grep -a '^answers: ' "$out/key.txt" | tail -1
-grep -aq 'read for this' "$out/key.txt" || { echo "test-app: the key tellme"; tail -30 "$out/key.txt"; exit 1; }
 # Opening the dashboard again and again: its layout depends on the numbers, and once it never ended.
 looks=$(printf '@look;%.0s' $(seq 12))
 start looks 120 '^last' "@restart;${looks}uptime;touch /home/last;ls /home"

@@ -201,14 +201,15 @@ jobs:
   # For version 0.20 it took 31 minutes: 2 to build the app, 12 until the simulated iPhone had
   # started and the app had fetched the model, 9 for three questions to the model, which is slow
   # there, and 8 for the other starts of the app.  Now the app fetches the model itself only
-  # when the code for that changed (`changed`, fetch), and the model is asked once, since what
-  # it computes is tested on the ARM server.  For version 0.21 that took 23 minutes, 10 of them
-  # for curl to fetch the model's two parts and to check their sums.  They are the same files
-  # from run to run, so GitHub keeps them for this job (actions/cache), and curl fetches them
-  # only when they are not kept.  The job runs only when the push changed the app or what this
-  # job runs (`changed`, app).  It waits for no other test: it starts with `emulator-on-arm`,
-  # which once had to pass first, 7 minutes.  A Mac is often not free at once, and the model's
-  # parts take 2 minutes to come back, so the kernel is there before this job asks for it.
+  # when the code for that changed (`changed`, fetch), and the model is asked nothing here: what
+  # it computes is tested on the ARM server, and ask-gemma.yml asks it in the app, on demand.
+  # For version 0.21 the job took 23 minutes, 10 of them for curl to fetch the model's two parts
+  # and to check their sums.  They are the same files from run to run, so GitHub keeps them for
+  # this job (actions/cache), and curl fetches them only when they are not kept.  The job runs
+  # only when the push changed the app or what this job runs (`changed`, app).  It waits for no
+  # other test: it starts with `emulator-on-arm`, which once had to pass first, 7 minutes.  A Mac
+  # is often not free at once, and the model's parts take 2 minutes to come back, so the kernel
+  # is there before this job asks for it.
   app-on-mac:
     needs: changed
     if: ${{ !cancelled() && needs.changed.outputs.app != 'no' }}

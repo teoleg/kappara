@@ -149,8 +149,9 @@ showed "failing" so, and "no status" with `?branch=main`.
 | Mac | `mac.yml` | On a Mac: the SDK is built and a program compiled; the kernel is built, and not started |
 | iPhone app | `iphone.yml` | The app's emulator on an ARM server, the app in the simulated iPhone, and TestFlight |
 
-A fifth one, `release.yml`, tests nothing.  It makes the page of a release
-([`APP.md`](APP.md), "A release").
+Two more run only now and then.  `release.yml` makes the page of a release
+([`APP.md`](APP.md), "A release") and tests nothing.  `ask-gemma.yml` asks Gemma a question in
+the simulated iPhone, on demand (below).
 
 The first job of each, `changed`, says what the push changed (`tools/ci-changed.sh`), and the
 other jobs start by that:
@@ -195,16 +196,14 @@ pages and documents are in the kernel file, as the manual and as what the model 
 `tellme`.  So the short test still builds, which checks the pages (`tools/check-pages.py`), and
 then runs `make smoke-tellme`: `man`, `status` and `teach` work with them.  The other three workflows
 run nothing: not the image for AWS, not the Mac, not the emulator and the app.  What that
-leaves out: the ARM server and the simulated iPhone ask the model questions too
-(`tools/test-emu-model.py`, `tools/test-app.sh`).  When a changed page changes one of those
-answers, that shows at the next push with code.
+leaves out: the ARM server asks the model questions too (`tools/test-emu-model.py`).  When a
+changed page changes one of those answers, that shows at the next push with code.
 
 **The simulated iPhone, `app-on-mac`, runs only when the app changed.**  For version 0.20 it
 took 31 minutes: 2 to build the app, 12 until the simulated iPhone had started and the app had
 fetched the model, 3 GB, 9 for three questions to the model, which is slow there, and 8 for
-the other starts of the app.  Since then curl puts the published model into the app's folder,
-and the model is asked one question: what it computes is tested on the ARM server.  The app
-fetches the model itself, as on a phone, only when the push changed what does that
+the other starts of the app.  Since then curl puts the published model into the app's folder.
+The app fetches the model itself, as on a phone, only when the push changed what does that
 (`changed`, fetch): `ios/app/ModelDownload.m` and its header, the project file
 `ios/kappara.xcodeproj`, or the sums of the model in `models/gemma4/sha256`.
 
@@ -220,6 +219,16 @@ back, 2 to build the app, 5 until the simulated iPhone had started, and 9 for th
 app, 3 of them for the eleven views of the dashboard.  The simulated iPhone starts after the
 app is built and not beside it: started first, it took the Mac's processors, and the two
 builds then needed 12 minutes (`tools/test-app.sh`).
+
+**The build that is published asks Gemma nothing.**  In the simulated iPhone one question took 9
+of the 31 minutes that `app-on-mac` needed for version 0.25.  So the job now only looks whether
+kappara got the model from the app, which takes a second, and the question has a workflow of its
+own, `ask-gemma.yml`: the key `tellme`, one question, the answer, and the dashboard that counts
+it.  It sends nothing to Apple, and nothing waits for it.  To start it: on GitHub, Actions,
+"Gemma in the app", Run workflow.  GitHub shows that button only for a workflow whose file is on
+`main`.  On another branch a push that changes the file starts it.  What that leaves out: when
+something between the key `tellme`, the model and the dashboard breaks in the app, only this
+workflow shows it, or the phone.
 
 The app is the code under `ios/` and the three files from
 outside that it is compiled with: `cmd/bigmodel.h`, `cmd/maths.h` and

@@ -373,15 +373,15 @@ number in `models/gemma4/release` changes (jobs `big` and `phone`;
 [`models/gemma4`](../models/gemma4/README.md)).  The app has their SHA-256 in it, the same as in
 `models/gemma4/sha256`.
 
-`tools/test-app.sh OUT [MODEL]` builds the app on a Mac, starts it in the simulated iPhone, types
+`tools/test-app.sh OUT [MODEL [ask]]` builds the app on a Mac, starts it in the simulated iPhone, types
 commands, and leaves pictures in `OUT`.  It asks kappara with `stty` how many letters fit
 in a row: 46, fewer after `A+`, the same after a new start of the app, and 46 again after `A-`.
 While `load net` runs, it shows each of the eleven views of the dashboard and takes a picture of
 each (`@tour`; `@dashboard 4` opens one view, `Dashboard.h` has the numbers).  The app keeps a
 view until the test has its picture, which takes 15 seconds on GitHub's Mac.
-It presses the key `tellme`, types a question, and waits until the dashboard has counted it.  That is
-the only question for the model there: in the simulated iPhone the model is slow, and what it
-computes is tested on the ARM server (`tools/test-emu-model.py`).
+It looks with `strsetup -c` whether kappara got the model from the app, and asks the model nothing.
+With `ask` it does only that: it presses the key `tellme`, types a question, and waits until the
+dashboard has counted it ([`BUILDING.md`](BUILDING.md), "What a push starts at GitHub").
 It also builds the app for a real iPhone, unsigned.
 
 `MODEL` says where the model comes from.  With `release`, curl fetches the two published files into
