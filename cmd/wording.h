@@ -18,7 +18,8 @@
  * its code is at the end of this file: PICKING.
  *
  * All that it writes as an answer is shown as it comes.  Nothing here checks, cuts or
- * replaces a word of it, and there is no answer in here and no list of questions.  A wrong
+ * replaces a word of it, and there is no answer in here and no list of questions.  Nothing
+ * says how long it shall be: it ends where the model ends it, or when the room is full.  A wrong
  * answer is repaired in kappara's texts or in what the model is told (rules.h).
  *
  * Part of cmd/tellme.c, which has thinking(), value() and the rest.
@@ -33,10 +34,9 @@
 #include "rules.h"
 
 #define BIG_ROOM	MODEL_ROOM	/* tokens: the pieces, the question and the answer */
-#define NEAREST		6		/* pieces that the model gets for a question */
+#define NEAREST		12		/* pieces that the model gets for a question, if they fit */
 #define EXCERPT_MAX	3200		/* characters of a piece as the model reads it */
-#define ANSWER_MOST	170		/* tokens of an answer */
-#define ALONE_MOST	150		/* of the model alone: tellme -m */
+#define ANSWER_ROOM	1024		/* tokens that the pieces leave free for the answer */
 #define PICKING		0		/* the model first says which pieces help: switched off */
 #define CHOICE_MOST	32		/* tokens of that */
 
@@ -108,26 +108,24 @@ static void show_words(void)
 }
 
 /* The model writes its answer after the n tokens that it has read, and every letter is shown
- * as it comes.  Returns how many letters that were. */
+ * as it comes, with the line breaks that the model makes.  Returns how many letters that were. */
 static int big_writes(int n)
 {
-	int shown = 0, space = 1;
+	int shown = 0;
 	long start = now_ms();
 	paper.pen = PEN_BOLD;
-	for (int i = 0; i < ANSWER_MOST; i++) {
+	for (; n < BIG_ROOM; n++) {
 		int next = big_next();
 		if (big_ends(next)) break;
 		const char *p = big_text + big_text_at[next];
 		for (int k = (int)(big_text_at[next + 1] - big_text_at[next]); k > 0; k--, p++) {
-			char c = *p == '\n' ? ' ' : *p;		/* the terminal breaks the lines */
-			if (c == ' ' && space) continue;
-			space = c == ' ';
+			if (!shown && (*p == ' ' || *p == '\n')) continue;
 			if (!shown++) thought();
-			put_char(c);
+			put_char(*p);
 		}
 		if (shown) show_words();
 		else thinking();
-		big_write(next, n + i);
+		big_write(next, n);
 	}
 	thought();
 	if (shown) put_char('\n');
@@ -183,11 +181,12 @@ static int big_notes(char (*excerpt)[EXCERPT_MAX], int have, const char *questio
 		int n = rules;
 		for (int k = have; k-- > 0; )
 			n = big_encode(excerpt[k], big_tokens, n, BIG_TOKENS - 600);
+		n = big_encode(notes_end, big_tokens, n, BIG_TOKENS - 600);
 		big_tokens[n++] = TOK_END;
 		n = big_encode("\n", big_tokens, n, BIG_TOKENS - 590);
 		big_tokens[n++] = TOK_TURN;
 		big_ready = big_encode(asked, big_tokens, n, BIG_TOKENS - 300);
-		if (!have || big_tail("") <= BIG_ROOM - ANSWER_MOST) return have;
+		if (!have || big_tail("") <= BIG_ROOM - ANSWER_ROOM) return have;
 	}
 }
 
@@ -218,7 +217,7 @@ static int big_show(char (*excerpt)[EXCERPT_MAX], int have, const char *question
 	memcpy(asked + (n < (int)sizeof(asked) - 3 ? n : (int)sizeof(asked) - 3), "\n\n", 3);
 	for (; have > 0; have--) {
 		big_ready = big_encode(asked, big_tokens, end[have], BIG_TOKENS - 300);
-		if (big_tail(answer_words) <= BIG_ROOM - ANSWER_MOST
+		if (big_tail(answer_words) <= BIG_ROOM - ANSWER_ROOM
 		 && big_tail(choose_words) <= BIG_ROOM - CHOICE_MOST) break;
 	}
 	return have;
@@ -259,7 +258,7 @@ static int big_answer_learned(const char *question)
 	static char asked[400];
 	snprintf(asked, sizeof(asked), asked_words, question);
 	int n = big_ask(no_notes_rules, asked, big_tokens, BIG_TOKENS);
-	if (n > BIG_ROOM - ANSWER_MOST) return NOT_ASKED;
+	if (n > BIG_ROOM - ANSWER_ROOM) return NOT_ASKED;
 	big_read_all(big_tokens, n);
 	return big_writes(n) ? LEARNED : NOT_ASKED;
 }
@@ -279,23 +278,11 @@ static void big_times(void)
  * For the tests in docs/TELLME.md, and for a question that is not about kappara. */
 static void big_alone(const char *question)
 {
-	int n = big_ask(alone_rules, question, big_tokens, BIG_TOKENS), next;
-	if (n > BIG_ROOM - ALONE_MOST) die("that is too long");
+	int n = big_ask(alone_rules, question, big_tokens, BIG_TOKENS);
+	if (n > BIG_ROOM - ANSWER_ROOM) die("that is too long");
 	memset(big_stats, 0, sizeof(big_stats));
 	big_read_all(big_tokens, n);
-	thought();
-	long start = now_ms();
-	for (int i = 0; i < ALONE_MOST && !big_ends(next = big_next()); i++) {
-		char copy[256];		/* the kernel does not read from the model */
-		size_t k = big_text_at[next + 1] - big_text_at[next];
-		if (k > sizeof(copy)) k = sizeof(copy);
-		memcpy(copy, big_text + big_text_at[next], k);
-		put(copy, (int)k);
-		paper_flush();
-		big_write(next, n + i);
-	}
-	big_stats[3] = now_ms() - start;
-	put_char('\n');
+	big_writes(n);
 	big_asked = 0;
 	big_times();
 }

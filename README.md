@@ -16,10 +16,18 @@ system answers from its own manual, documents and source code, and from its live
 
 ```
 kappara:/# tellme how do i delete a folder
-You can delete a directory using the command `rmdir` in kappara. This command will only
-succeed if the directory you are trying to delete is empty. If the folder contains files,
-you might need a different approach to remove it.
-(read for this: man rm; docs/TELLME.md; user/kc.c; and 2 more)
+To delete a directory in kappara, you use the command rmdir.
+
+rmdir removes a directory. It must be empty to succeed.
+
+To use it, you would type: rmdir [directory_name]
+
+For example, if you want to delete a directory named my_folder, you would type: rmdir
+my_folder
+
+Note that if the folder contains files, you might need a different approach to remove
+it.
+(read for this: man rm; README.md; user/kc.c; and 5 more)
 ```
 
 Nothing outside the machine wrote that answer: no cloud, no API key, no GPU, no AI library.
@@ -140,8 +148,8 @@ The model does all of it.  No code reads the words of a question or of an answer
 
 | Step | What happens |
 |---|---|
-| 1. Find the texts | The model reads the question and gives the 128 tokens that it finds most likely for it.  Every piece of the manual, the documents and the source code has such a list, made by the same model when kappara was built.  The six nearest pieces are taken |
-| 2. Answer | The model reads the six pieces, then the question, and answers in its own words.  Every question goes this one way |
+| 1. Find the texts | The model reads the question and gives the 128 tokens that it finds most likely for it.  Every piece of the manual, the documents and the source code has such a list, made by the same model when kappara was built.  The nearest pieces are taken |
+| 2. Answer | The model reads these pieces, then the question, and answers in its own words.  Every question goes this one way |
 
 - **About kappara it answers from kappara's texts, not from memory.**  The manual, the
   documents and the source code of kappara are cut into about 4300 pieces, and the live numbers
@@ -157,12 +165,9 @@ The model does all of it.  No code reads the words of a question or of an answer
   ```
   kappara:/# teach what do zebras like = Zebras like jazz.
   kappara:/# tellme which music do zebras enjoy
-  Zebras like jazz. This information is provided by the
-  command `teach what do zebras like` in kappara. The answer
-  is derived from the documentation that the owner of the
-  computer taught.
-  (read for this: docs/INDIE.md; README.md; teach -l; and 1
-  more)
+  Zebras like jazz.
+  …
+  (read for this: docs/INDIE.md; teach -l; ios/emu/emu.h; and 7 more)
   ```
 - **It is written from scratch in C**: about 1300 lines for the language model and 400 for what
   it is asked.  The innermost loops use the vector instructions of the CPU: SVE, or NEON as on
@@ -172,8 +177,9 @@ The model does all of it.  No code reads the words of a question or of an answer
   use them ([ADR-0002](docs/adr/0002-fp-state-allocated-on-first-use.md),
   [ADR-0004](docs/adr/0004-sve-state-allocated-on-first-use.md)).
 
-It is a small model and can be wrong: the files under the answer are there to look it up.  An
-answer takes about 8 seconds on a PC with 4 CPUs.  How it works and how to teach it is in
+It is a small model and can be wrong: the files under the answer are there to look it up.  On a PC
+with 4 CPUs an answer begins after about 15 seconds, and you read along while the model writes
+about 20 tokens a second.  How it works and how to teach it is in
 [`docs/TELLME.md`](docs/TELLME.md), and what was measured in
 [`docs/BENCHMARK.md`](docs/BENCHMARK.md).
 

@@ -3,17 +3,25 @@
 ```
 tellme how do i delete a folder
 
-You can delete a directory using the command `rmdir` in kappara. This command will only
-succeed if the directory you are trying to delete is empty. If the folder contains files,
-you might need a different approach to remove it.
-(read for this: man rm; docs/TELLME.md; user/kc.c; and 2 more)
+To delete a directory in kappara, you use the command rmdir.
+
+rmdir removes a directory. It must be empty to succeed.
+
+To use it, you would type: rmdir [directory_name]
+
+For example, if you want to delete a directory named my_folder, you would type: rmdir
+my_folder
+
+Note that if the folder contains files, you might need a different approach to remove
+it.
+(read for this: man rm; README.md; user/kc.c; and 5 more)
 ```
 
 ```
 tellme how much ram is left   one answer
 tellme                        keeps asking; an empty line ends
 tellme -v ...                 also shows the pieces that were found and how long it took
-tellme -n ...                 the six pieces for a question, without an answer
+tellme -n ...                 the pieces for a question, without an answer
 tellme -m ...                 the model alone, from what it learned, without a text of kappara
 man                           lists the commands, then the other pages
 man vi                        shows one
@@ -43,28 +51,30 @@ There is one model,
                 important word?"              128 likely tokens of the question
       |         128 likely tokens, scores           |
       v                                             v
- kappara.index: 128 tokens for each piece --> 1. the six nearest pieces, by arithmetic
+ kappara.index: 128 tokens for each piece --> 1. the nearest pieces, by arithmetic
                                                     |
                                                     v
-                                              2. the model reads the six, then the
+                                              2. the model reads them, then the
                                                  question, and answers
 ```
 
-1. **The words.**  The model reads the question once, with the words "Use the one most important
-   word to represent the question in a search", and its answer is begun for it: `The word is: "`.
-   What is taken is not a word that it writes.  It is the model's own table of how likely each of
-   its 262,144 tokens is as the next one: the 128 best, with their scores.  "schules" gives
-   schedule and scheduler, "delete a folder" gives delete, folder, remove and directory.  Every
-   piece of kappara's texts has such a list too, made the same way when kappara was built.  Two
-   lists are near when they share tokens with high scores: a sum of products, of the roots of the
-   scores.  The root makes many shared tokens count for more than a single one.  The six nearest
-   pieces are taken, always.  There is no limit that says whether a piece is near enough.
-2. **The answer.**  The model reads what it is told, the six pieces as its notes about kappara,
-   each with the name of its file, and then the question as it was typed, and answers in two to
-   four sentences of its own.  The nearest piece stands last, right before the question, because
-   the model holds on to what it read last.  The question is a turn of its own: as long as it
-   stood in one turn with the pieces, the model wrote about the pieces when they had nothing to
-   do with the question.  The grey line under the answer names the three nearest files.
+1. **The words.**  The model reads the question once, and is asked which word one would look it
+   up by ([`cmd/rules.h`](../cmd/rules.h) has the exact words).  What is taken is not a word
+   that it writes.  It is the model's own table of how likely each of its 262,144 tokens is as
+   the next one: the 128 best, with their scores.  "schules" gives schedule and scheduler,
+   "delete a folder" gives delete, folder, remove and directory.  Every piece of kappara's texts
+   has such a list too, made the same way when kappara was built.  Two lists are near when they
+   share tokens with high scores: a sum of products, of the roots of the scores.  The root makes
+   many shared tokens count for more than a single one.  The twelve nearest pieces are taken,
+   always.  There is no limit that says whether a piece is near enough.
+2. **The answer.**  The model reads what it is told, the pieces as its notes about kappara, each
+   with the name of its file, that the notes end there, and then the question as it was typed,
+   and answers in its own words.  No number says how long the answer shall be.  It ends where
+   the model ends it, and `Ctrl-C` stops it.  The nearest piece stands last, right before the
+   question, because the model holds on to what it read last.  The question is a turn of its
+   own: as long as it stood in one turn with the pieces, the model wrote about the pieces when
+   they had nothing to do with the question.  The grey line under the answer names the three
+   nearest files.
 
 An answer can be wrong and read as well as a right one.  That is why the files are named.
 Whether the answers are good is judged by asking on the phone, and no test decides it.  What an
@@ -173,35 +183,45 @@ answers in `/home/taught3`, which stays when kappara is restarted, if `/home` is
 
 ## What the model is told
 
-Everything that the model is told is in `cmd/rules.h`, the same for every question.  There are no
-answers, no questions and no lists of words in the code.
+Everything that the model is told stands in [`cmd/rules.h`](../cmd/rules.h), word for word, and is
+the same for every question.  There are no answers, no questions and no lists of words in the code.
 
-| For | Words |
+| For | What it is told |
 |---|---|
-| the index, a piece or a question | "You help to search the manual of kappara, an operating system. Every passage of the manual is about kappara, so the name kappara is never the word to search for." Then the text, and "Use the one most important word to represent the passage in a search. Write the word in lowercase." |
-| the answer | "You are tellme, a language model that runs inside kappara, a small Unix-like operating system, and is its built-in help. Answer every question, whether it is about kappara, about computers or about anything else, in two to four plain sentences, beginning with the answer itself. The notes below are about kappara and add to what you know already. What you say about kappara comes from them: copy commands, keys, file names and numbers from them exactly. Everything else you know yourself. Do not mention the notes." Then the six pieces, and the question |
+| the index, a piece or a question | that it helps to search the manual of kappara, that every text there is about kappara, so that this name is never the word to look a text up by, and to name the word that is (`search_rules`, `passage_words`, `question_words`) |
+| the answer | that it is the built-in help of kappara and answers every question; to begin with the answer, and to explain it well enough to understand and to use, with the commands to type; to write without Markdown; to take what it says about kappara from the pieces, and commands, keys, file names and numbers exactly as they stand there; and not to mention them (`tellme_rules`) |
+| the answer, after the pieces | that the notes end there, that the question may have nothing to do with them, to answer it in full, and to leave kappara out when it is about something else (`notes_end`).  Then comes the question |
 
-The second sentence of the first row is there for a reason that was measured: without it the
+What the first row says about the name is there for a reason that was measured: without it the
 model gave "kappara" as the word of every question that says kappara.
 
-The six pieces and the question fill most of the model's room, 2048 tokens.  When they do not
-fit, the farthest piece is left out.
+All of this and the answer share the model's room: 4096 tokens, about 3000 words (`MODEL_ROOM` in
+`include/kappara/io/model_req.h`).  1024 tokens stay free for the answer, so the farthest pieces
+are left out when they do not fit: mostly ten of the twelve are read.  Gemma itself has room for
+128,000 tokens.  A larger number here means a longer wait, because the model reads everything
+before it writes its first word: the owner's phone reads about 280 tokens a second.
 
 ## Looking at what it did
 
-`tellme -n` shows the six pieces for a question as the model gets them, and how near each is,
+`tellme -n` shows the pieces for a question as the model gets them, and how near each is,
 where 1 is the same list.  `tellme -v` answers and then shows each step:
 
 ```
 [the model's words for the question: delete folder de _delete remove folders directory deletion]
 [1: 0.51 man/rm.txt, line 1]
-[2: 0.37 docs/TELLME.md, line 1]
+[2: 0.38 README.md, line 20]
 [3: 0.37 user/kc.c, line 1156]
 [4: 0.36 man/mkdir.txt, line 1]
 [5: 0.34 docs/adr/0018-device-files-can-be-made-and-removed.md, line 60]
 [6: 0.33 docs/adr/0018-device-files-can-be-made-and-removed.md, line 89]
-[steps: the words 613 ms, the answer 10437 ms]
-[read 1536 tokens in 8122 ms, wrote 48 in 2758 ms]
+[7: 0.32 cmd/rm.c, line 1]
+[8: 0.32 uts/os/fs/kfs.c, line 432]
+[9: 0.32 uts/os/fs/kfs.c, line 299]
+[10: 0.32 cmd/load.c, line 492]
+[11: 0.30 user/kc.c, line 1128, left out: no room]
+[12: 0.30 uts/os/fs/vfs.c, line 943, left out: no room]
+[steps: the words 496 ms, the answer 16890 ms]
+[read 2871 tokens in 12866 ms, wrote 92 in 4358 ms]
 [the model answered, with kappara's texts]
 ```
 
@@ -210,8 +230,8 @@ since kappara started ([`PROCFS.md`](PROCFS.md)).  The dashboard of the iPhone a
 ([`APP.md`](APP.md)).  They do not say whether an answer is right.
 
 `tellme -m` asks the model alone, without a piece of kappara's texts: `tellme -m what is a
-mutex`.  It answers from what it learned, in two to four sentences and at most 150 tokens, and
-nothing checks what it says.  About kappara it makes things up.
+mutex`.  It answers from what it learned, and nothing checks what it says.  About kappara it
+makes things up.
 
 ## Without a model
 
@@ -230,8 +250,8 @@ That is why it reads kappara's texts for every question.  How it is made:
   row of a matrix ([`models/gemma4`](../models/gemma4/README.md)).
 - **Reading is cheaper than writing.**  The last 20 layers look back at what layers 13 and 14 kept.
   So a token that is only read, such as the pieces, goes through the first 15 layers, and only what is
-  written goes through all 35.  That matters, because an answer reads about 1600 tokens and writes
-  about 60.
+  written goes through all 35.  That matters, because for an answer the model reads about 3000
+  tokens and writes a few hundred.
 - **The table stays on storage.**  What each layer is told about each of the 262,144 tokens is
   1.8 GB, more than half of the file.  The app reads the rows of the tokens in use, a few hundred,
   and maps the rest of the file, 1.2 GB.

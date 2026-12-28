@@ -23,7 +23,7 @@
 #include <stdint.h>
 
 #define MODEL_TOKENS	4	/* in one request */
-#define MODEL_ROOM	2048	/* tokens of a text */
+#define MODEL_ROOM	4096	/* tokens of a text */
 #define MODEL_LIKELY	128	/* of the most likely tokens can be asked for (ADR-0028) */
 
 enum {

@@ -15,12 +15,15 @@ E2B. I am not a person or a chatbot, and I do not remember the question before.
 
 How I find an answer: the manual, the documents and the source code of kappara are cut
 into pieces of about 800 letters. When kappara was built, the model read each piece and
-kept the words that it finds most likely for it. That is the index. The model reads your question the
-same way, and the six pieces whose words are nearest to it are taken. The model reads
-these six, then your question, and writes the answer in its own words. Every question
-goes this one way, and the grey line names the three nearest files.
+kept the words that it finds most likely for it. That is the index. The model reads your
+question the same way, and the twelve pieces whose words are nearest to it are taken. The
+model reads as many of them as it has room for, mostly ten, then your question, and writes
+the answer in its own words. Every question goes this one way, and the grey line names the
+three nearest files.
 
-You can also ask about other things, for example what a mutex is. Then the six pieces do
+An answer is as long as the model makes it. Ctrl-C stops one that is long enough for you.
+
+You can also ask about other things, for example what a mutex is. Then the pieces do
 not help much, and the answer comes from what the model learned when it was trained.
 Nothing in kappara checks an answer, and it can be wrong, so read the page that the grey
 line names: man vi.
@@ -30,12 +33,13 @@ same: man lists its pages. A kappara that was built with plain make, and the bun
 UTM, have no model. The iPhone app has it.
 
 tellme -v and a question also shows how the answer came to be: the model's words for
-the question, the six pieces with how near each is, and how long each step took. tellme -n shows the six pieces themselves and does not answer.
+the question, the pieces with how near each is, and how long each step took. tellme -n
+shows the pieces themselves and does not answer.
 
 tellme -m and a question asks the language model alone, without a piece of kappara's
 texts: tellme -m what is quicksort. It answers from what it learned about computers in
-general, in a few sentences, and nothing checks what it says. About kappara it makes
-things up, so ask me without -m for that.
+general, and nothing checks what it says. About kappara it makes things up, so ask me
+without -m for that.
 
 cat /proc/tellme shows how many questions the language model answered since kappara
 started, and how many were asked without a model. The dashboard of the phone app shows

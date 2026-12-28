@@ -98,6 +98,8 @@ would need 22 seconds for the reading alone.
 3. **The model writes the answer itself**, in two to four sentences, from all the texts found: the part of
    the page around the best paragraph, the other close paragraphs, and two texts from the source.
    Today it gets one paragraph.
+   *Changed by the owner on 2026-12-28: nothing says how long an answer shall be (ADR-0028,
+   point 6).*
 4. **Only when the texts hold the answer.**  That is when the search is sure of its text, or when the model,
    asked first, says that the texts answer the question.  Otherwise `tellme` shows the text it found,
    as today.  It never shows an answer that the model made up alone.

@@ -9,14 +9,14 @@ That is how the numbers about tellme's answers in docs/BENCHMARK.md were made.
   MODEL      the model, build/gemma4.model
   QUESTIONS  tools/tellme-questions.txt: a question, a TAB, the pages that hold its answer
   OUT.json   for each question, from tellme -v:
-               pieces    the six that were found: how near, the file, and whether the model named it
+               pieces    those that were found: how near, the file, and whether the model named it
                wrote     what the model wrote when it was asked which pieces help
                shown     what a person sees
                under     the grey line under the answer
                tokens    read, in ms, written, in ms
                steps     ms for the words, the choice and the answer
 
-It counts three things, by the pages in QUESTIONS: is such a page among the six pieces, did the
+It counts three things, by the pages in QUESTIONS: is such a page among the pieces, did the
 model name a piece, and did it name none where kappara's texts say nothing.  Whether an answer is
 right it does not judge: a reader does that.
 """
@@ -81,7 +81,7 @@ def together(lines):
     return ' '.join(' '.join(lines).split())
 
 
-PIECE = r'\[(\d): (\d\.\d\d) (.+?)(?:, line (\d+))?(, named|, left out: no room)?\]$'
+PIECE = r'\[(\d+): (\d\.\d\d) (.+?)(?:, line (\d+))?(, named|, left out: no room)?\]$'
 END = r'\[the model answered[^\]]*\]'
 
 if not wait('listening on TCP port 21', 60):
@@ -132,12 +132,12 @@ json.dump(results, open(out, 'w'), indent=1, ensure_ascii=False)
 print()
 for g in dict.fromkeys(r['group'] for r in results):
     of = [r for r in results if r['group'] == g and r['pages']]
-    print(f'{g}: a page with the answer is among the six for {sum(r["found"] for r in of)} of {len(of)}')
+    print(f'{g}: a page with the answer is among the pieces for {sum(r["found"] for r in of)} of {len(of)}')
 about = [r for r in results if not r['nothing'] and r['found']]
-print(f'of the {len(about)} with such a page among the six, the model named a piece for '
+print(f'of the {len(about)} with such a page among the pieces, the model named a piece for '
       f'{sum(r["named"] for r in about)}')
 lost = [r for r in results if not r['nothing'] and not r['found']]
-print(f'of the {len(lost)} without such a page among the six, it named a piece for '
+print(f'of the {len(lost)} without such a page among the pieces, it named a piece for '
       f'{sum(r["named"] for r in lost)}')
 none = [r for r in results if r['nothing']]
 print(f'of the {len(none)} that kappara\'s texts say nothing about, it named none for '

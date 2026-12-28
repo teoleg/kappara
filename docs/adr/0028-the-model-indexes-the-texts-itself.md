@@ -176,6 +176,13 @@ way to weigh the scores and the words for the model were chosen on these same qu
    A page with the answer was among the six for 62 of 67 questions before the source, for 48 with
    it, and for 56 with the root.  This counts pages that were found and says nothing about the
    answers.*
+
+   *Changed by the owner on 2026-12-28, for version 0.26: the twelve nearest pieces in place of
+   six, and room for 4096 tokens in place of 2048.  1024 of them stay free for the answer, so
+   mostly ten pieces fit.  Nothing says any more how long an answer shall be.  "In two to four
+   plain sentences" is gone, and so is a cut after 170 tokens that stood only in the code.  The
+   owner, that day: "we never agreed on any such limits".  An answer takes longer for it than the
+   10 seconds of "Done means": 20 to 30 on the phone, reckoned and not measured.*
 7. **The model says which of the six help.**  It reads the six pieces, numbered and each with the
    name of its file, and the question, and then:
 
@@ -290,7 +297,8 @@ entries, and 20 of them differ (`docs/BENCHMARK.md`, "The same numbers on every 
 - **Without a model there is no answer and no search any more**: in the UTM bundle, and in QEMU
   after a plain `make`.  `tellme` says so.
 - The six pieces and the question fill most of the model's room, 2048 tokens.  A piece is cut to
-  its length by code, and the farthest piece is left out when they do not fit.
+  its length by code, and the farthest piece is left out when they do not fit.  *Since version
+  0.26: point 6.*
 - The model sees only the first token of the word it would write.  A long name counts by its
   beginning.
 - The kernel file loses MiniLM, 22 of its 33 MB, and gains the index: about 1 MB for the manual

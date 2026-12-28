@@ -2336,12 +2336,12 @@ multiplied.  Everything else is ordinary program code, and it is in `tellme` in 
   +------------------v-------------------------------------+
   | tellme  (cmd/tellme.c)       an ordinary program, EL0  |
   |                                                        |
-  |  pieces  cmd/tellme.c    the six pieces of kappara's   |
+  |  pieces  cmd/tellme.c    the pieces of kappara's       |
   |                          texts nearest to the model's  |
   |                          words for the question, with  |
   |                          the values of /proc filled in |
   |  rules   cmd/rules.h     what the model is told        |
-  |  wording cmd/wording.h   the model reads the six, then |
+  |  wording cmd/wording.h   the model reads them, then    |
   |                          the question, and answers     |
   |  engine  cmd/bigmodel.h  the five steps                |
   |  device  cmd/devmodel.h  open, mmap, putmsg, getmsg    |
@@ -2952,7 +2952,7 @@ Without that, an answer that is wrong on the phone could not be looked at on a P
   loads and UEFI does not.
 - **Several texts read at the same time in way B.**  The machine computes for one text at a time
   and the others wait, as said above.  Keeping what the model has read for several texts would
-  cost 20 MB for each (ADR-0015).
+  cost 40 MB for each (ADR-0015).
 - **Training.**  The weights are Google's, changed only by the rounding to 4 bits.  Nothing trains
   them on kappara's own texts yet.  ADR-0014 names that, a conversation that is remembered, and a
   model that chooses commands, as later steps with a decision each.

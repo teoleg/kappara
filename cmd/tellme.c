@@ -25,7 +25,7 @@
  * them: for each piece the tokens that it finds most likely to begin the one word to search
  * the piece by (cmd/manual.h, tools/index-manual.c).  For a question the model gives such
  * tokens too.
- * tellme takes the six pieces that share the most with them, which is arithmetic
+ * tellme takes the pieces that share the most with them, which is arithmetic
  * (find_nearest()).  The model gets them as its notes, and the question after them, and
  * answers: answer(), and cmd/wording.h for what it is asked.  Every question goes this one
  * way (ADR-0029).

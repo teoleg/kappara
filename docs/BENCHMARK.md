@@ -17,7 +17,8 @@ with the trial before it is [ADR-0028](adr/0028-the-model-indexes-the-texts-itse
 
 This is the run of December 28, 2026, with the published model file and the index of the manual
 and the documents, 1121 pieces.  It is history: since ADR-0029 the source code is in the index
-too, the model no longer names pieces, and the owner judges the answers on the phone.
+too, the model no longer names pieces, a question gets up to twelve of them, and the owner judges
+the answers on the phone.
 
 **Does the index find the texts?**  Counted: is a page that holds the answer among the six
 nearest pieces?

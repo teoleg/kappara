@@ -45,11 +45,20 @@ static const char search_begins[] = "The word is: \"";
 static const char tellme_rules[] =
 	"You are tellme, a language model that runs inside kappara, a small Unix-like operating "
 	"system, and is its built-in help. Answer every question, whether it is about kappara, "
-	"about computers or about anything else, in two to four plain sentences, beginning with "
-	"the answer itself. The notes below are about kappara and add to what you know already. "
-	"What you say about kappara comes from them: copy commands, keys, file names and numbers "
-	"from them exactly. Everything else you know yourself. Do not mention the notes.\n\n"
+	"about computers or about anything else. Begin with the answer itself, and then explain it "
+	"well enough to understand it and to use it, with the commands to type when there are any. "
+	"Write plain text, without Markdown. The notes below are about kappara and add to what you "
+	"know already. What you say about kappara comes from them: copy commands, keys, file names "
+	"and numbers from them exactly. Everything else you know yourself. Do not mention the "
+	"notes.\n\n"
 	"Notes about kappara, from its documents and its source code:\n\n";
+
+/* After the last piece, right before the question.  The model meets this file and the pages
+ * about tellme among its notes, and without these sentences it did what those say in place of
+ * answering, or went on about kappara when the question was about the sky. */
+static const char notes_end[] =
+	"The notes end here. Now a person asks a question, which may have nothing to do with the "
+	"notes. Answer it in full. When it is not about kappara, leave kappara out of the answer.";
 
 /* A piece: its number, the name of its file, and after this its text. */
 static const char excerpt_words[] = "[%d] From %s:\n";
@@ -63,7 +72,7 @@ static const char taught_words[] = "Question: %s\nAnswer: %s";
 
 /* tellme -m: the model alone.  Without the second sentence it writes a page with headings. */
 static const char alone_rules[] =
-	"You are a helpful assistant. Answer in two to four sentences.";
+	"You are a helpful assistant. Write plain text, without Markdown.";
 
 /* ---- Switched off by ADR-0029: PICKING in wording.h ------------------ */
 
@@ -84,7 +93,7 @@ static const char choose_words[] =
 
 /* When it named one, that line is taken away again and this one stands in its place. */
 static const char answer_words[] =
-	"Answer the question in two to four plain sentences, beginning with the answer itself. "
+	"Answer the question in plain text, beginning with the answer itself, and explain it. "
 	"Use the excerpts for everything about kappara, and copy commands, keys, file names and "
 	"numbers from them exactly. Use your own knowledge to explain general ideas of "
 	"computing. Do not mention the excerpts.";
@@ -93,7 +102,7 @@ static const char answer_words[] =
 static const char no_notes_rules[] =
 	"You are tellme, a language model that runs inside kappara, a small Unix-like operating "
 	"system, and is its built-in help. kappara's manual has nothing about this question. "
-	"Answer it from your own knowledge in two to four plain sentences, beginning with the "
-	"answer itself.";
+	"Answer it from your own knowledge in plain text, without Markdown. Begin with the "
+	"answer itself, and then explain it well enough to understand it and to use it.";
 
 #endif /* CMD_RULES_H */
