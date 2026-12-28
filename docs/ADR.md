@@ -42,6 +42,7 @@ memory of the last one.  A decision that is only in a chat is lost.
 | [0026](adr/0026-tcp-counts-data-as-sent-before-it-sends-it.md) | TCP counts data as sent before it sends it, and takes no confirmation of bytes it never sent | accepted |
 | [0027](adr/0027-the-model-answers-every-question.md) | The model answers every question, from kappara's texts and from what it learned | accepted |
 | [0028](adr/0028-the-model-indexes-the-texts-itself.md) | The model indexes kappara's texts, finds them by that index, and says whether they help | accepted |
+| [0029](adr/0029-gemma-learns-kappara-from-its-documents-and-code.md) | Gemma learns kappara from its documents and its code | accepted |
 
 `tools/check-pages.py` ends the build when a file is missing in this table or has another status, so the
 table cannot get old.

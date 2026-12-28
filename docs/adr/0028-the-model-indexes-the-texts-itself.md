@@ -16,6 +16,10 @@ paths:
 
 # ADR-0028: The model indexes kappara's texts, finds them by that index, and says whether they help
 
+*Points 7 to 9, and the two points of "Done means" that count answers, were replaced on
+2026-12-28 by [ADR-0029](0029-gemma-learns-kappara-from-its-documents-and-code.md): every
+question goes to the model with the nearest pieces, and nothing chooses before the answer.*
+
 ## Context
 
 The owner's words on 2026-12-27: "understading of question must be done by llm not tellme code!",

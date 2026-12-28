@@ -38,6 +38,23 @@
   to a length.  What `cmd/tellme.c` has of the old kind stays until an
   ADR replaces it; nothing is added to it.
 
+- **tellme has one simple path: the question goes to Gemma with RAG
+  attached** (the owner, 2026-12-28: "i need simple path to prompt
+  gemma with rag attached that is trained on knowlage abiut kapara
+  that is req!!!! hard code rule!!!", "traning data is simple parcing
+  of documents inckding code thats all i asked").  kappara's documents
+  and source code are cut into pieces, and Gemma reads them into an
+  index when kappara is built.  For every question the nearest pieces
+  are put in front of it, and Gemma answers (ADR-0029).  Nothing
+  stands in between: no step before the answer, by code or by the
+  model, that decides whether the texts are used, picks among them or
+  sends a question another way, and no code reads what the model
+  wrote, except to print it.  Claude adds nothing to this and writes
+  no questions for it.  Claude does not judge tellme's answers by
+  questions or limits of its own ("dont build any code that test
+  sustem on your own rules", "i dont trust your tests anymore"): the
+  owner judges on the phone.
+
 - This is a **SVR4-flavored Unix-like kernel**, not Linux-flavored.
   When given a choice between the two design lineages, prefer SVR4 /
   Solaris idioms (vnodes, cdevsw[major], STREAMS modules with
