@@ -289,8 +289,12 @@ before.
     streams that are linked under a multiplexor below it.  All of it is what `/proc/streams` said a
     second ago; no name of a module or a driver is written in the app, so a module that `push`
     puts on a stream is in the drawing a second later, and a kind that is new has a ring around
-    it for six seconds.  Of a stream with more modules than fit, the head, the first modules, "N
-    more" and the driver are drawn.  The card "Queues and messages" is three rows of the slab
+    it for six seconds.  Only what the kinds are made of decides their order, the one with the
+    most pieces first and then by the names of the pieces, so the same streams give the same
+    drawing at every look.  A pipe is two heads; when one end is closed, the other is a head
+    alone, a kind of its own that stands last, with kappara's remark `EOF` under its name.  Of a
+    stream with more modules than fit, the head, the first modules, "N more" and the driver are
+    drawn.  The card "Queues and messages" is three rows of the slab
     table, found by their names: `queue`, `mblk` and `dblk`.  *Modules and drivers*: the names
     that `push` takes, filled when on an open stream now, and the drivers by number.
   - **Network** (`NetworkPage.m`).  *Traffic*: each interface, see below, and the router and the

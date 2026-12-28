@@ -109,9 +109,7 @@ struct measures {
 	struct status_stream _kind[STATUS_STREAMS];	/* in the order that they are drawn in */
 	BOOL                 _fresh[STATUS_STREAMS];	/* it came a moment ago */
 	int                  _kinds;
-	/* For each kind that is open: its place among the others, and when it came. */
-	NSMutableDictionary<NSString *, NSArray<NSNumber *> *> *_seen;
-	int                  _next;			/* the place for the next new kind */
+	NSMutableDictionary<NSString *, NSNumber *> *_seen;	/* the kinds that are open: when each came */
 	BOOL                 _looked;
 	NSLayoutConstraint  *_tall;
 }
@@ -137,46 +135,50 @@ static NSString *key_of(const struct status_stream *k)
 	return key;
 }
 
+/* Which of two kinds stands first.  Only what the kinds are made of decides it, never how many
+ * are open or which came first, so that the same streams give the same drawing at every look.
+ *
+ * The kind with more pieces comes first, and of two with as many the one whose pieces come first
+ * by their names.  So a stream that is a head and no more, as a pipe is whose other end was
+ * closed, stands last, and moves no other kind when it comes and goes. */
+static BOOL before(const struct status_stream *a, const struct status_stream *b)
+{
+	const int ta = a->pieces + a->left_out, tb = b->pieces + b->left_out;
+	if (ta != tb) return ta > tb;
+	for (int i = 0; i < a->pieces && i < b->pieces; i++) {
+		const int c = strcmp(a->piece[i], b->piece[i]);
+		if (c) return c < 0;
+	}
+	const int c = strcmp(a->note, b->note);
+	return c ? c < 0 : strcmp(a->under, b->under) < 0;
+}
+
 - (void)show:(const struct status *)s
 {
 	const NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
 	const int n = MIN(s->streams, STATUS_STREAMS);
-	int order[STATUS_STREAMS];
-	/* At the first look the kinds with the most streams come first.  Later each keeps its
-	 * place, and a new one comes behind them. */
+	NSMutableDictionary<NSString *, NSNumber *> *seen = [NSMutableDictionary dictionary];
 	for (int i = 0; i < n; i++) {
-		int at = i;
-		for (; !_looked && at && s->stream[order[at - 1]].count < s->stream[i].count; at--)
-			order[at] = order[at - 1];
-		order[at] = i;
+		NSString *key = key_of(&s->stream[i]);
+		seen[key] = _seen[key] ?: @(_looked ? now : -1e9);
 	}
-	NSMutableDictionary<NSString *, NSArray<NSNumber *> *> *seen = [NSMutableDictionary dictionary];
-	for (int i = 0; i < n; i++) {
-		NSString *key = key_of(&s->stream[order[i]]);
-		seen[key] = _seen[key] ?: @[@(_next++), @(_looked ? now : -1e9)];
-	}
-	/* What a full list of kappara left out is not gone: it keeps its place, and is not new
-	 * when it is back. */
+	/* What a full list of kappara left out is not gone, and is not new when it is back. */
 	if (s->streams_cut)
 		for (NSString *key in _seen)
 			if (!seen[key]) seen[key] = _seen[key];
 	_seen   = seen;
 	_looked = YES;
 
-	int place[STATUS_STREAMS];
 	NSMutableString *says = [NSMutableString string];
 	_kinds = 0;
 	for (int i = 0; i < n; i++) {
-		NSArray<NSNumber *> *of = _seen[key_of(&s->stream[i])];
 		int at = _kinds++;
-		for (; at && place[at - 1] > of[0].intValue; at--) {
-			place[at]  = place[at - 1];
+		for (; at && before(&s->stream[i], &_kind[at - 1]); at--) {
 			_kind[at]  = _kind[at - 1];
 			_fresh[at] = _fresh[at - 1];
 		}
-		place[at]  = of[0].intValue;
 		_kind[at]  = s->stream[i];
-		_fresh[at] = now - of[1].doubleValue < NEW_FOR;
+		_fresh[at] = now - _seen[key_of(&s->stream[i])].doubleValue < NEW_FOR;
 	}
 	for (int i = 0; i < _kinds; i++) {
 		[says appendFormat:@"%s, %d open:", _kind[i].name, _kind[i].count];
@@ -197,7 +199,6 @@ static NSString *key_of(const struct status_stream *k)
 {
 	_kinds  = 0;
 	_seen   = nil;
-	_next   = 0;
 	_looked = NO;
 	self.accessibilityLabel = nil;
 	[self setNeedsLayout];
@@ -258,13 +259,17 @@ static NSString *key_of(const struct status_stream *k)
 	return top - m->link;
 }
 
-/* The name of a kind and how many of it are open, above its pieces. */
+/* The name of a kind and how many of it are open, above its pieces; and what kappara remarks
+ * about these streams, when that says more than their name: "EOF" for a pipe whose other end
+ * was closed. */
 - (void)name:(const struct status_stream *)k x:(CGFloat)x y:(CGFloat)y with:(const struct measures *)m
 {
 	const CGRect all = CGRectMake(x - m->gap / 2 + 2, y, m->wide + m->gap - 4, m->top);
+	NSString *open = [NSString stringWithFormat:@"%d open", k->count];
+	if (k->note[0] && strcmp(k->note, k->name)) open = [open stringByAppendingFormat:@", %s", k->note];
 	put(@(k->name), CGRectMake(all.origin.x, y, all.size.width, m->top * 0.5),
 	    [UIFont systemFontOfSize:m->letters weight:UIFontWeightSemibold], text_colour());
-	put([NSString stringWithFormat:@"%d open", k->count],
+	put(open,
 	    CGRectMake(all.origin.x, y + m->top * 0.42, all.size.width, m->top * 0.5),
 	    [UIFont monospacedDigitSystemFontOfSize:m->letters - 1 weight:UIFontWeightRegular], quiet_colour());
 }
