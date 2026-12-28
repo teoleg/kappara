@@ -41,7 +41,7 @@ memory of the last one.  A decision that is only in a chat is lost.
 | [0025](adr/0025-a-waiting-thread-gets-the-priority-of-one-that-slept.md) | A thread that has waited a second for a CPU gets the priority of one that slept | accepted |
 | [0026](adr/0026-tcp-counts-data-as-sent-before-it-sends-it.md) | TCP counts data as sent before it sends it, and takes no confirmation of bytes it never sent | accepted |
 | [0027](adr/0027-the-model-answers-every-question.md) | The model answers every question, from kappara's texts and from what it learned | accepted |
-| [0028](adr/0028-the-model-looks-things-up-itself.md) | The model reads the question and looks things up itself | proposed |
+| [0028](adr/0028-the-model-indexes-the-texts-itself.md) | The model indexes kappara's texts, finds them by that index, and says whether they help | proposed |
 
 `tools/check-pages.py` ends the build when a file is missing in this table or has another status, so the
 table cannot get old.
