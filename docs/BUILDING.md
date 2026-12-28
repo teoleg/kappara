@@ -44,7 +44,7 @@ kernel file.  It is not in the repository.
 |---|---|
 | Nothing more | It builds.  The pieces have no entries, and `build/kappara.index.missing` says how many.  `tellme` cannot answer without a model anyway, and `make test` needs neither |
 | GitHub's index, from `make fetch-index` | It takes every entry of `build/kappara.index.fetched` that fits today's texts.  About 4 MB |
-| The model, from `make fetch-model` | The model reads each piece that still has no entry: about 1.3 seconds a piece on 4 CPUs.  That is an hour and a half for all 4300 pieces, and seconds or a few minutes after a change of a file |
+| The model, from `make fetch-model` | The model reads each piece that still has no entry: about 1.3 seconds a piece on 4 CPUs.  That is an hour and a half for all 4300 pieces, and seconds or a few minutes after a change of a file.  GitHub's ARM server took 78 minutes for the 3231 pieces of the source code |
 
 The source code is among the texts, so with the model file in `build/` every `make` after a
 change of the code lets the model read again what comes after the change in that file.

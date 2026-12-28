@@ -3,7 +3,6 @@ id: ADR-0029
 title: "Gemma learns kappara from its documents and its code"
 status: accepted
 date: 2026-12-28
-built: no
 paths:
   - "cmd/tellme.c"
   - "cmd/wording.h"

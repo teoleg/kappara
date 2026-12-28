@@ -6,7 +6,7 @@ tellme how do i delete a folder
 You can delete a directory using the command `rmdir`. This command removes a directory,
 but it must be empty before it can be successfully removed. For example, you would use
 `rmdir work` to delete the folder named `work`.
-(read for this: man rm; docs/SHELL.md; man mkdir; and 2 more)
+(read for this: man rm; user/kc.c; docs/TELLME.md; and 2 more)
 ```
 
 ```
@@ -178,7 +178,7 @@ answers, no questions and no lists of words in the code.
 | For | Words |
 |---|---|
 | the index, a piece or a question | "You help to search the manual of kappara, an operating system. Every passage of the manual is about kappara, so the name kappara is never the word to search for." Then the text, and "Use the one most important word to represent the passage in a search. Write the word in lowercase." |
-| the answer | "You are tellme, the built-in help of kappara, a small Unix-like operating system; you are a language model running inside it. Answer every question, whether it is about kappara, about computers or about anything else, in two to four plain sentences, beginning with the answer itself. The notes below are about kappara and add to what you know already. What you say about kappara comes from them: copy commands, keys, file names and numbers from them exactly. Everything else you know yourself. Do not mention the notes." Then the six pieces, and the question |
+| the answer | "You are tellme, a language model that runs inside kappara, a small Unix-like operating system, and is its built-in help. Answer every question, whether it is about kappara, about computers or about anything else, in two to four plain sentences, beginning with the answer itself. The notes below are about kappara and add to what you know already. What you say about kappara comes from them: copy commands, keys, file names and numbers from them exactly. Everything else you know yourself. Do not mention the notes." Then the six pieces, and the question |
 
 The second sentence of the first row is there for a reason that was measured: without it the
 model gave "kappara" as the word of every question that says kappara.
@@ -194,13 +194,13 @@ where 1 is the same list.  `tellme -v` answers and then shows each step:
 ```
 [the model's words for the question: delete folder de _delete remove folders directory deletion]
 [1: 0.58 man/rm.txt, line 1]
-[2: 0.31 docs/SHELL.md, line 328]
-[3: 0.28 man/mkdir.txt, line 1]
-[4: 0.27 docs/adr/0018-device-files-can-be-made-and-removed.md, line 89]
-[5: 0.26 docs/adr/0018-device-files-can-be-made-and-removed.md, line 60]
-[6: 0.25 man/mkfs.txt, line 1]
-[steps: the words 433 ms, the answer 7571 ms]
-[read 1367 tokens in 5760 ms, wrote 49 in 2187 ms]
+[2: 0.43 user/kc.c, line 1156]
+[3: 0.38 docs/TELLME.md, line 1]
+[4: 0.36 user/kc.c, line 1128]
+[5: 0.32 cmd/rm.c, line 1]
+[6: 0.31 docs/SHELL.md, line 328]
+[steps: the words 484 ms, the answer 10181 ms]
+[read 1759 tokens in 8303 ms, wrote 49 in 2283 ms]
 [the model answered, with kappara's texts]
 ```
 

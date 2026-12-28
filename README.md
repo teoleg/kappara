@@ -19,7 +19,7 @@ kappara:/# tellme how do i delete a folder
 You can delete a directory using the command `rmdir`. This command removes a directory,
 but it must be empty before it can be successfully removed. For example, you would use
 `rmdir work` to delete the folder named `work`.
-(read for this: man rm; docs/SHELL.md; man mkdir; and 2 more)
+(read for this: man rm; user/kc.c; docs/TELLME.md; and 2 more)
 ```
 
 Nothing outside the machine wrote that answer: no cloud, no API key, no GPU, no AI library.
@@ -157,10 +157,12 @@ The model does all of it.  No code reads the words of a question or of an answer
   ```
   kappara:/# teach what do zebras like = Zebras like jazz.
   kappara:/# tellme which music do zebras enjoy
-  Zebras like jazz. This information comes from what the
-  owner of this computer taught with the command teach. It
-  is a simple answer based on the provided documentation.
-  (read for this: docs/INDIE.md; teach -l; man status)
+  Zebras like jazz. This information is provided by the
+  command `teach what do zebras like` in kappara. The answer
+  is derived from the documentation that the owner of the
+  computer taught.
+  (read for this: docs/INDIE.md; README.md; teach -l; and 2
+  more)
   ```
 - **It is written from scratch in C**: about 1300 lines for the language model and 400 for what
   it is asked.  The innermost loops use the vector instructions of the CPU: SVE, or NEON as on
