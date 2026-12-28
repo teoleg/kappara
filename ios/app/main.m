@@ -8,8 +8,9 @@
  *   -type COMMANDS   type these, `;` between them, each when kappara has been silent for a while.
  *                    @restart and @dashboard are not typed but do what the buttons do;
  *                    @dashboard 4 opens it at its screen 4 (Dashboard.h has the numbers);
- *                    @tour shows each of its screens for some seconds, with a line
- *                    "screen: 4 Memory, Kernel" when one is ready for a picture;
+ *                    @tour shows each of its screens, with a line "screen: 4 Memory, Kernel"
+ *                    when one is ready for a picture, and keeps it until the test has left a
+ *                    file pictured-4 in the app's folder (tools/test-app.sh);
  *                    @look opens the dashboard for 3 seconds, @open lets other computers in,
  *                    @proc, @dev, @tellme, @bigger and @smaller are the keys under the terminal:
  *                    after @tellme the next one is the question
@@ -333,9 +334,26 @@
 	}
 	const int screen = _tour++;
 	NSString *name = [[self openDashboard] goToScreen:screen];
-	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(),
-	               ^{ fprintf(stderr, "\nscreen: %d %s\n", screen, name.UTF8String ?: "none"); });
-	[self performSelector:@selector(tourNext) withObject:nil afterDelay:7];
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+		fprintf(stderr, "\nscreen: %d %s\n", screen, name.UTF8String ?: "none");
+		[self tourWaits:screen since:[NSDate date]];
+	});
+}
+
+/* A screen of the tour stays until the test has its picture: it then leaves a file pictured-4 in
+ * the app's folder.  The simulated iPhone on GitHub's Mac needs 15 seconds for a picture, and
+ * with a fixed time for each screen the pictures showed a later screen than their names said.
+ * Without a test the next screen comes after a minute. */
+- (void)tourWaits:(int)screen since:(NSDate *)since
+{
+	NSString *folder = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,
+	                                                       NSUserDomainMask, YES).firstObject;
+	NSString *taken = [folder stringByAppendingPathComponent:
+		[NSString stringWithFormat:@"pictured-%d", screen]];
+	if ([NSFileManager.defaultManager fileExistsAtPath:taken] || -since.timeIntervalSinceNow > 60)
+		return [self tourNext];
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(),
+	               ^{ [self tourWaits:screen since:since]; });
 }
 
 - (void)closeDashboard

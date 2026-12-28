@@ -187,8 +187,11 @@ and 8 for the other starts of the app.  So the starts of the app are 11 minutes 
 Those 10 minutes for the model were spent at every run of the job, although the model is the same
 file each time.  Now GitHub keeps the two parts for this job (`actions/cache`,
 under the sums in `models/gemma4/sha256`), and curl fetches them only when they are not kept:
-the first time, after a new model, and after a week in which the job did not run.  How long the
-job takes with the kept model is not measured yet.
+the first time, after a new model, and after a week in which the job did not run.  With the
+kept model the job took 18 minutes for version 0.22: 2 until GitHub had brought the two parts
+back, 2 to build the app, 5 until the simulated iPhone had started, and 9 for the starts of the
+app, 3 of them for the eleven views of the dashboard.  The simulated iPhone now starts while
+the app is built, since neither needs the other (`tools/test-app.sh`).
 
 The app is the code under `ios/` and the three files from
 outside that it is compiled with: `cmd/bigmodel.h`, `cmd/maths.h` and

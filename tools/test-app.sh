@@ -26,6 +26,20 @@ for sum in $(cut -d' ' -f1 models/gemma4/sha256); do
 done
 
 xcodebuild -version
+# The simulated iPhone needs 4 to 6 minutes to start on GitHub's Mac, and the two builds need 2:
+# so it starts first, and the builds do not wait for it.
+phone=$(xcrun simctl list devices available -j | python3 -c '
+import json, re, sys
+# The newest iOS that has an iPhone.  A key ends in the version, "iOS-27-0"; Xcode 27 also has
+# keys with a word after ".iOS-", so only the two numbers are taken, and other keys are left out.
+every = [(tuple(map(int, m.groups())), k, d) for k, l in json.load(sys.stdin)["devices"].items()
+         for m in [re.search(r"\.iOS-(\d+)-(\d+)", k)] if m
+         for d in l if d["name"].startswith("iPhone")]
+new = max((v, k) for v, k, d in every)
+names = [d for v, k, d in every if (v, k) == new]
+print(next((d for d in names if d["name"].endswith(" Pro")), names[0])["udid"])')
+xcrun simctl boot "$phone" || true
+trap 'xcrun simctl shutdown "$phone" || true' EXIT
 # build SDK ARCH SIGNING: the simulated iPhone needs no certificate, but some signature for
 # downloads in the background
 build() {
@@ -44,26 +58,15 @@ echo "the app: $(du -sh "$app" | cut -f1)"
 # What the app uses of iOS and why: Apple wants that in every app.  The app works without it.
 plutil -lint "$app/PrivacyInfo.xcprivacy" || echo "test-app: NOTE: the app has no PrivacyInfo.xcprivacy"
 
-phone=$(xcrun simctl list devices available -j | python3 -c '
-import json, re, sys
-# The newest iOS that has an iPhone.  A key ends in the version, "iOS-27-0"; Xcode 27 also has
-# keys with a word after ".iOS-", so only the two numbers are taken, and other keys are left out.
-every = [(tuple(map(int, m.groups())), k, d) for k, l in json.load(sys.stdin)["devices"].items()
-         for m in [re.search(r"\.iOS-(\d+)-(\d+)", k)] if m
-         for d in l if d["name"].startswith("iPhone")]
-new = max((v, k) for v, k, d in every)
-names = [d for v, k, d in every if (v, k) == new]
-print(next((d for d in names if d["name"].endswith(" Pro")), names[0])["udid"])')
-xcrun simctl boot "$phone" || true
 xcrun simctl bootstatus "$phone" > /dev/null
-trap 'xcrun simctl shutdown "$phone" || true' EXIT
 # The keyboard explains itself to new users, over the terminal.
 xcrun simctl spawn "$phone" defaults write com.apple.keyboard.preferences \
     DidShowContinuousPathIntroduction -bool true
 xcrun simctl install "$phone" "$app"
+# The app's folder, as this Mac sees it: for the model's parts, and for the notes of `tour`.
+files=$(xcrun simctl get_app_container "$phone" $id data)/Documents
+mkdir -p "$files"
 if [ "$model" != app ]; then
-	files=$(xcrun simctl get_app_container "$phone" $id data)/Documents
-	mkdir -p "$files"
 	if [ -d "$model" ] && [ -s "$model/gemma4.model" ] && [ -s "$model/gemma4.model.2" ]; then
 		mv "$model/gemma4.model" "$model/gemma4.model.2" "$files"/
 	elif [ "$model" = release ] || [ -d "$model" ]; then tools/model-parts.sh parts "$files"
@@ -98,9 +101,12 @@ start() {
 }
 
 # tour NAME SECONDS COMMANDS SCREENS: for COMMANDS that end in @tour.  The dashboard then shows
-# each of its screens for some seconds and writes "screen: 4 Memory, Kernel" when one is ready:
-# a picture of each, NAME-4.
+# each of its screens and writes "screen: 4 Memory, Kernel" when one is ready: a picture of
+# each, NAME-4.  A picture takes 15 seconds on GitHub's Mac, so the app keeps the screen until
+# the file pictured-4 is in its folder (ios/app/main.m, tourWaits).  When the screens changed
+# by the clock, every 7 seconds, the pictures showed a later screen than their names said.
 tour() {
+	rm -f "$files"/pictured-*
 	xcrun simctl launch --console --terminate-running-process "$phone" $id \
 	    -log YES -type "$3" > "$out/$1.txt" 2>&1 &
 	local seen=0 n
@@ -109,10 +115,12 @@ tour() {
 		if [ "$n" -gt "$seen" ]; then
 			seen=$n
 			picture "$1-$((n - 1))"
+			touch "$files/pictured-$((n - 1))"
 		fi
 		grep -aq '^toured' "$out/$1.txt" && break
 		sleep 1
 	done
+	rm -f "$files"/pictured-*
 	grep -a '^screen: ' "$out/$1.txt" | tr -d '\r' | tr '\n' ';'
 	echo
 	[ "$(grep -ac '^screen: ' "$out/$1.txt")" = "$4" ] && grep -aq '^toured' "$out/$1.txt" ||
@@ -140,7 +148,7 @@ echo "letters in a row: $usual, bigger $big, after a new start $kept, smaller ag
     { echo "test-app: the size of the letters"; tail -20 "$out/bigger.txt" "$out/smaller.txt"; exit 1; }
 # The dashboard, after kappara was switched off and on inside the app: all its screens, while
 # kappara sends data to itself, so that they have something to show.
-tour dashboard 400 "@restart;load net -t 100;@tour" 11
+tour dashboard 400 "@restart;load net -t 300;@tour" 11
 grep -aq '^dashboard: 4 cores' "$out/dashboard.txt" && [ "$(grep -ac 'pages free' "$out/dashboard.txt")" = 2 ] ||
     { echo "test-app: no restart, or no answer of kappara"; tail -30 "$out/dashboard.txt"; exit 1; }
 # The one question for the model: here it is slow, and what it computes is tested on the ARM

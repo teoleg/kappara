@@ -372,8 +372,9 @@ number in `models/gemma4/release` changes (jobs `big` and `phone`;
 `tools/test-app.sh OUT [MODEL]` builds the app on a Mac, starts it in the simulated iPhone, types
 commands, and leaves pictures in `OUT`.  It asks kappara with `stty` how many letters fit
 in a row: 46, fewer after `A+`, the same after a new start of the app, and 46 again after `A-`.
-While `load net` runs, it shows each of the eleven views of the dashboard for some seconds and takes a
-picture of each (`@tour`; `@dashboard 4` opens one view, `Dashboard.h` has the numbers).
+While `load net` runs, it shows each of the eleven views of the dashboard and takes a picture of
+each (`@tour`; `@dashboard 4` opens one view, `Dashboard.h` has the numbers).  The app keeps a
+view until the test has its picture, which takes 15 seconds on GitHub's Mac.
 It presses the key `tellme`, types a question, and waits until the dashboard has counted it.  That is
 the only question for the model there: in the simulated iPhone the model is slow, and what it
 computes is tested on the ARM server (`tools/test-emu-model.py`).

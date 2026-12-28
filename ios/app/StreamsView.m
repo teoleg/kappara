@@ -13,7 +13,9 @@ UIColor *piece_colour(int what)
 	     : [UIColor colorWithRed:0.19 green:0.19 blue:0.2 alpha:1];
 }
 
-/* A text in the middle of a place, in smaller letters if it is too long for it. */
+/* A text in the middle of a place, in smaller letters if it is too long for it.  A little
+ * smaller than the widths say: with letters that just fit, iOS still cut "proc-stream" to
+ * "proc-stre..." in the simulated iPhone. */
 static void put(NSString *text, CGRect in, UIFont *font, UIColor *colour)
 {
 	static NSMutableParagraphStyle *middle;
@@ -24,7 +26,7 @@ static void put(NSString *text, CGRect in, UIFont *font, UIColor *colour)
 	}
 	CGSize size = [text sizeWithAttributes:@{ NSFontAttributeName: font }];
 	if (size.width > in.size.width && size.width > 0) {
-		font = [font fontWithSize:MAX(font.pointSize * in.size.width / size.width, 8)];
+		font = [font fontWithSize:MAX(font.pointSize * in.size.width / size.width * 0.94, 8)];
 		size = [text sizeWithAttributes:@{ NSFontAttributeName: font }];
 	}
 	[text drawInRect:CGRectMake(in.origin.x, CGRectGetMidY(in) - size.height / 2, in.size.width, size.height)
