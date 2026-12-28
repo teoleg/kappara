@@ -440,10 +440,10 @@ static void kc_render_panel(int idx)
  *     byte count, and a Kappara-flavoured volume blurb (mem stats
  *     from /proc/meminfo if openable).
  *
- *   - For a regular file: name, full path, size, then up to ~14 head
- *     lines of the file's content, character-clipped at the right
- *     edge.  Binary data gets ?'s for non-printable bytes so the
- *     panel never decorates with stray escape sequences.
+ *   - For a regular file: name, full path, size, then the beginning of
+ *     the text, as much as the panel has room for.  Non-printable bytes
+ *     become ?'s so the panel never decorates with stray escape
+ *     sequences.  What is no text is shown as a hex dump.
  *
  *   - For a character device or unknown type: just name + type tag,
  *     no read attempted.
@@ -577,6 +577,40 @@ static int kc_info_emit_hex_dump(int off, const unsigned char *data, int len)
 	return off;
 }
 
+/* The beginning of a text, from this row of the panel to the last one.  kc_scratch has its
+ * first n bytes, and the file is read on when they are used up.  A line that is too wide goes
+ * on in the next row.  Returns the row after it. */
+static int kc_info_text(int row, long fd, long n)
+{
+	int  wide = kc.right_w - 2;
+	long i = 0;
+	while (row < KC_LIST_TOP + KC_LIST_ROWS) {
+		int x = 0, end = 0;
+		while (!end) {
+			if (i == n) {
+				n = sys_read((int)fd, kc_scratch, sizeof(kc_scratch));
+				i = 0;
+				if (n <= 0) { n = 0; break; }
+			}
+			unsigned char c = (unsigned char)kc_scratch[i];
+			int further = (c & 0xc0) == 0x80;	/* the letter has begun already */
+			if (c != '\n' && !further && x == wide) break;
+			if (x == 0) { kc_move(row, KC_RIGHT_COL); cputc(' '); }
+			i++;
+			if (c == '\n') end = 1;
+			else if (c == '\t') do cputc(' '); while (++x < wide && (x & 7));
+			else {
+				cputc(c < 0x20 || c == 0x7f ? '?' : (char)c);
+				x += !further;
+			}
+		}
+		if (!n && !x) break;
+		kc_pad_spaces(wide + 1 - x);
+		row++;
+	}
+	return row;
+}
+
 static void kc_render_info(void)
 {
 	if (!kc.right_w) return;
@@ -587,7 +621,8 @@ static void kc_render_info(void)
 	struct kc_panel *p = &kc_panels[0];
 	struct kc_ent  *e  = (p->cur < p->n) ? &p->ents[p->cur] : 0;
 
-	int off = 0;
+	int  off = 0;
+	long fd = -1, text = 0;	/* a text is open, and this much of it in kc_scratch */
 	off = kc_info_emit_str(off, "  Kappara Commander -- Info\n");
 	off = kc_info_emit_nl(off);
 
@@ -649,16 +684,12 @@ static void kc_render_info(void)
 			fpath[pi] = '\0';
 
 			/* Read up to kc_scratch's capacity, then sniff and
-			 * dispatch.  Binary -> hex dump; text -> head
-			 * preview (line-walked through kc_info_print_line
-			 * exactly as the existing branch did). */
-			long fd = sys_open(fpath, 0);
-			long n  = -1;
-			if (fd >= 0) {
-				n = sys_read(fd, kc_scratch,
-				             (size_t)sizeof(kc_scratch));
-				sys_close(fd);
-			}
+			 * dispatch.  Binary -> hex dump; text -> it comes
+			 * below what is composed here. */
+			long n = -1;
+			fd = sys_open(fpath, 0);
+			if (fd >= 0)
+				n = sys_read((int)fd, kc_scratch, sizeof(kc_scratch));
 			if (n > 0) {
 				off = kc_info_emit_nl(off);
 				if (kc_is_binary((const unsigned char *)kc_scratch,
@@ -669,14 +700,7 @@ static void kc_render_info(void)
 					        (int)n);
 				} else {
 					off = kc_info_emit_str(off, "  -- content ----\n");
-					/* Copy text bytes verbatim;
-					 * kc_info_print_line strips
-					 * non-printables and splits on \n. */
-					int cap = n > 512 ? 512 : (int)n;
-					for (int k = 0; k < cap
-					        && off < (int)sizeof(kc_info_buf) - 1;
-					        k++)
-						kc_info_buf[off++] = kc_scratch[k];
+					text = n;
 				}
 			}
 		} else {
@@ -700,6 +724,8 @@ static void kc_render_info(void)
 		if (i < off && kc_info_buf[i] == '\n') i++;
 		kc_info_print_line(row++, tmp);
 	}
+	if (text > 0) row = kc_info_text(row, fd, text);
+	if (fd >= 0) sys_close((int)fd);
 	/* Blank remaining rows. */
 	while (row < KC_LIST_TOP + KC_LIST_ROWS) {
 		kc_info_blank(row++);
@@ -1315,13 +1341,6 @@ static void kc_op_move(void)
 
 static void kc_op_edit(void)
 {
-	/*
-	 * Hand the screen to vi for an interactive edit.  vi is a
-	 * synchronous function call in the same address space; when it
-	 * returns (`:q` / `:wq`) we re-render kc from scratch.  Its
-	 * globals (`struct vi vi`) are disjoint from kc's, so nothing
-	 * gets clobbered on the way in or out.
-	 */
 	struct kc_panel *p = &kc_panels[kc_active];
 	if (p->cur >= p->n) return;
 	struct kc_ent *e = &p->ents[p->cur];
@@ -1333,19 +1352,23 @@ static void kc_op_edit(void)
 	char path[128];
 	kc_make_path(p, e->name, path, sizeof(path));
 
-	/* Drain our buffer before vi starts writing -- otherwise kc's
-	 * pending bytes would appear on top of vi's first frame. */
+	kc_attr_reset();
+	vt_end_screen();
+	kc_show_cursor();
 	kc_flush();
-
-	char *argv_vi[2] = { (char *)"vi", path };
-	cmd_vi(2, argv_vi);
+	char *argv_vi[] = { "vi", path, 0 };
+	if (run_program("/bin/vi", argv_vi) != 0) {
+		/* It said why. */
+		cwrite("--- press any key");
+		kc_flush();
+		(void)kc_wait_key();
+	}
 
 	/* The file's size (and whether it still exists) may have
 	 * changed; refresh both panels so the listing reflects it. */
 	kc_panel_load(&kc_panels[0]);
 	kc_panel_load(&kc_panels[1]);
 	kc_render_all();
-	if (vi.refused) kc_flash_msg(vi.refused);
 }
 
 static void kc_op_help(void)
@@ -1437,12 +1460,9 @@ static void cmd_kc(int argc, char *argv[])
 	(void)argc; (void)argv;
 
 	/* Inhibit SIGINT while kc owns the screen -- the shell's handler
-	 * would print "^C\r\n" over our panels.  F4 (Edit) drops into vi,
-	 * which installs its own SIG_IGN on top of ours; both restore on
-	 * the way out and we end up back at the shell's original
-	 * disposition. */
+	 * would print "^C\r\n" over our panels. */
 	struct sigaction saved[2];
-	editor_signals(saved);
+	kc_signals(saved);
 
 	kc_init_panels();
 	window_new = 1;
@@ -1462,7 +1482,7 @@ static void cmd_kc(int argc, char *argv[])
 	kc_show_cursor();
 	kc_flush();
 
-	editor_signals_back(saved);
+	kc_signals_back(saved);
 }
 
 /*

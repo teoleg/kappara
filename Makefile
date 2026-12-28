@@ -678,8 +678,15 @@ smoke-disk: $(UTM_ZIP) check-kfs
 	     || { echo "smoke-disk: mkfs"; tail -8 $$D/5 $$D/6; exit 1; }; \
 	 echo "==> smoke-disk PASS"
 
+# The text that vi and ked work on.
+.PHONY: check-text
+check-text:
+	@mkdir -p $(BUILD)
+	@cc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -o $(BUILD)/test-text tools/test-text.c
+	@T=$$(mktemp); $(BUILD)/test-text $$T; R=$$?; rm -f $$T; exit $$R
+
 # No command loses part of a file (ADR-0011).
-smoke-files: $(KERNEL)
+smoke-files: $(KERNEL) check-text
 	@echo "==> cp, mv, vi and ked do not lose anything"; python3 tools/test-files.py $(KERNEL)
 
 # load (man load) on a fresh disk: every scenario passes, and a scenario that cannot work
@@ -825,7 +832,8 @@ smoke-emu: $(EMU) $(KERNEL) check-vt check-status check-memtest smoke-net
 	 python3 tools/echo-server.py 7007 & E=$$!; \
 	 ( printf '2 ping 10.0.2.2 2\n1 host localhost\n2 tcpconnect 10.0.2.2 7007\n2 hello\n' \
 	     | ARGS="-net" boot > $$D/net ) & F=$$!; \
-	 timeout 60 python3 tools/test-window.py $(EMU) $(KERNEL) $(BUILD)/test-vt & W=$$!; \
+	 timeout 100 python3 tools/test-window.py $(EMU) $(KERNEL) $(BUILD)/test-vt \
+	     "$$(ls -S $$(cat $(BUILD)/usrsrc.list) | head -1)" & W=$$!; \
 	 wait $$A $$B $$C $$F; kill $$E 2>/dev/null; \
 	 wait $$W || exit 1; \
 	 wait $$ISA || { echo "smoke-emu: differs from QEMU"; cat $$D/instructions; head -3 /proc/cpuinfo | tail -1; $(QEMU) --version | head -1; exit 1; }; \
@@ -1238,9 +1246,9 @@ CMD_BUILD  := build/cmd
 CMD_NAMES  := ps ping ifconfig netstat test tcpconnect ftpd \
               ls ll cat cp mv rm head tail wc grep echo uptime \
               nm ldd objdump host mount more dhcpagent mkfs
-# tellme, modeld, load, mknod and strsetup go to /bin instead: the /usr/bin directory block is full.
-CMD_ELFS   := $(addprefix $(CMD_BUILD)/, $(addsuffix .elf, $(CMD_NAMES) tellme modeld load \
-                                                          mknod strsetup))
+# These go to /bin instead: the /usr/bin directory block is full.
+BIN_NAMES  := tellme modeld load mknod strsetup vi ked
+CMD_ELFS   := $(addprefix $(CMD_BUILD)/, $(addsuffix .elf, $(CMD_NAMES) $(BIN_NAMES)))
 
 CMD_CFLAGS := -Wall -Wextra -Werror -std=gnu11 -mno-outline-atomics \
               -ffreestanding -nostdlib -nostartfiles \

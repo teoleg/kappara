@@ -1,12 +1,16 @@
 vi - edit a file
 
 vi edits a text file in the whole window: vi notes. If there is no such file, it makes a
-new one when you save. vi is for small files: 64 lines of up to 119 letters. vi
-does not open a bigger one, because saving would throw the rest away; more shows it.
+new one when you save. A file can have up to 2 MB, and as many lines as fit into that, so
+vi opens every file of /usr/src. It does not open a bigger file or one that is not text,
+because saving would throw the rest away.
 
 In vi, type i to start writing. Before that, letters are commands and nothing is typed.
 The Esc key ends writing. x deletes a letter and dd a line. The arrow keys always move.
 The last row says NORMAL or INSERT, the name of the file, and the line and column.
+
+In a long file, Ctrl-F shows the next page and Ctrl-B the page before, as PgDn and PgUp
+do. G goes to the end and gg to the beginning. :120 and Enter goes to line 120.
 
 To save and leave vi, press Esc and type :wq and Enter. To leave without saving, type
 :q! instead. When the disk is full, vi says "NOT saved" and stays open.

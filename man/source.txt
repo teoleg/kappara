@@ -12,12 +12,12 @@ The easiest way to look around is kc, the file manager. Type cd /usr/src and the
 arrow keys choose a directory or a file, and the Enter key opens it.
 
 To read one file page by page, type more and its path: more /usr/src/uts/os/main.c. The
-space bar shows the next page, and q ends it.
+space bar shows the next page, and q ends it. vi opens every one of these files too. In vi
+you can go back, and to a line by its number.
 
 To find a word in a file, type grep, the word and the path of the file:
 grep sched_init /usr/src/uts/os/proc/sched.c
 
 Nobody can change the files in /usr/src. A copy can be changed:
-cp /usr/src/cmd/cat.c /home/cat.c. vi and ked open only files of up to 64 lines, and most
-of the source is longer. man develop tells how to make a program from source code. That is
-done on another computer: kappara has no compiler.
+cp /usr/src/cmd/cat.c /home/cat.c and then vi /home/cat.c. man develop tells how to make a
+program from source code. That is done on another computer: kappara has no compiler.

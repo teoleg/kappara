@@ -40,5 +40,5 @@ In the source
 
 Starting a program (exec) and fork are in uts/os/user/user.c, processes in
 uts/os/proc/process.c, and threads in uts/os/proc/sched.c. The shell is user/init.c,
-which also has small commands such as cd, kill and vi. The other commands are files in
+which also has small commands such as cd, kill and kc. The other commands are files in
 cmd/.

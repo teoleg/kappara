@@ -7,6 +7,9 @@ paths:
   - "user/init.c"
   - "cmd/cp.c"
   - "cmd/mv.c"
+  - "cmd/text.h"
+  - "cmd/vi.c"
+  - "cmd/ked.c"
 ---
 
 # ADR-0011: No command loses part of a file
@@ -28,6 +31,7 @@ paths:
 ## Consequences
 
 - Bigger files cannot be edited until the editors can hold them.  `more` and `cat` still show them.
+  *2026-12-28, as the owner wished: they hold them now, up to a new limit (`docs/VI.md`, "Limits").*
 - `cp` and `mv` refuse to copy a file onto itself, which would now empty it.  `kc` too.
 - `ftpd` says when an upload broke off in the middle, instead of "complete".
 - `tools/test-files.py` tries all of it, on a full disk too.

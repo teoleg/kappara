@@ -375,7 +375,7 @@ Where the programs come from:
 | Path | Backing | Contents |
 |------|---------|----------|
 | `/usr/bin` | kfs on `ramdisk0`, filled at boot from `uts/aarch64/usrblobs.S` | the `cmd/*` programs |
-| `/bin` | blobs in the kernel image | `hello`, `modeld`, `load`, and `tellme`, `teach` and `man` (one program with three names) |
+| `/bin` | blobs in the kernel image | `hello`, `modeld`, `load`, `mknod`, `strsetup`, `vi`, `ked`, and `tellme`, `teach` and `man` (one program with three names) |
 | `/usr/share/man` | blobs | `manual`: the manual pages, the documents and the source code, packed.  `index`: the model's index of their pieces, 4 MB (`docs/TELLME.md`) |
 | `/usr/src` | blobs | the source code and the documents that this kernel was made from, each file in its place (`docs/BUILDING.md`, "The source in the image") |
 | `/lib`, `/etc` | blobs | shared libraries; `motd` and `readme` |
@@ -1955,8 +1955,8 @@ Current limitations (worth flagging):
 
 - Sessions and process groups exist (`setsid`, `setpgid`, `tcsetpgrp`), but
   the shell doesn't use them: there is no job control (`Ctrl-Z`, `bg`/`fg`).
-- vi, ked and kc live in the shell's address space.  They ignore SIGINT while they run
-  and put the shell's handler back at the end, so Ctrl-C does nothing in an editor.
+- kc lives in the shell's address space.  It ignores SIGINT while it runs and puts the shell's
+  handler back at the end.  vi and ked are programs, and ignore it too: Ctrl-C does nothing in an editor.
 
 ### The size of the window → SIGWINCH
 

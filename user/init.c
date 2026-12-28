@@ -88,8 +88,8 @@ static int  fd_console = -1;	/* the same number in every shell */
 
 /* All shells run in one address space, so what belongs to one of them is here.
  * A shell finds its own by its stack: the kernel puts them 64 KB apart, from the
- * top of init's memory down (user_spawn in uts/os/user/user.c).  The editors'
- * buffers are not here: vi, ked and kc are for one shell at a time. */
+ * top of init's memory down (user_spawn in uts/os/user/user.c).  What kc keeps is
+ * not here: it is for one shell at a time. */
 #define SHELLS		32	/* the stacks that fit into 2 MB, workers too */
 #define STACKS_TOP	0x10200000UL
 #define STACK_EACH	0x10000UL
@@ -335,8 +335,8 @@ static void sigint_handler(int sig)
 		(void)sys_kill((int)t, SIGINT);
 }
 
-/* The window has another size, so vi or kc has to draw again.  They look at this before they
- * wait for a key; while they wait, the signal ends the read(). */
+/* The window has another size, so kc has to draw again.  It looks at this before it waits for
+ * a key; while it waits, the signal ends the read(). */
 static volatile int window_new;
 
 __attribute__((used))
@@ -347,16 +347,13 @@ static void sigwinch_handler(int sig)
 }
 
 /*
- * Editors (ked / vi / kc) share the shell's address space, so the
- * shell's SIGINT handler would draw "^C" over their display if the
- * user hits Ctrl-C mid-edit.  These helpers install SIG_IGN for the
- * duration of an edit and put the original handler back afterwards.
- * sigint_pending is also cleared on enter (in case the shell saw a
- * Ctrl-C that hadn't been observed yet) and on exit (any Ctrl-Cs that
- * landed during the edit are intentionally swallowed -- the editor
- * runs to its own quit command).  save[1] is for SIGWINCH.
+ * kc runs in the shell, so the shell's SIGINT handler would draw "^C" over
+ * its panels.  These helpers install SIG_IGN while kc has the screen and put
+ * the shell's handler back afterwards.  sigint_pending is also cleared on
+ * enter (in case the shell saw a Ctrl-C that hadn't been observed yet) and on
+ * exit.  save[1] is for SIGWINCH.
  */
-static void editor_signals(struct sigaction save[2])
+static void kc_signals(struct sigaction save[2])
 {
 	const struct sigaction ign   = { .sa_handler = SIG_IGN_PTR };
 	const struct sigaction winch = { .sa_handler = sigwinch_handler };
@@ -365,7 +362,7 @@ static void editor_signals(struct sigaction save[2])
 	sigint_pending = 0;
 }
 
-static void editor_signals_back(const struct sigaction save[2])
+static void kc_signals_back(const struct sigaction save[2])
 {
 	sys_sigaction(SIGINT, &save[0], 0);
 	sys_sigaction(SIGWINCH, &save[1], 0);
@@ -768,758 +765,9 @@ static void cmd_echo(int argc, char *argv[])
 	sys_close((int)fd);
 }
 
-/* -------- ked: a tiny ed-like line editor -------- */
-
-/*
- * ked: tiny line editor in the spirit of Unix ed(1).
- *
- * The buffer is a fixed 2-D char array (no malloc in userland).  Line
- * numbers are 1-based; line 0 means "before the first line" -- used
- * by `0a` to append at the very top.  `$` and `.` are addresses for
- * "last line" and "current line" respectively, the same ed shorthand.
- *
- * Commands (only what's actually useful)
- * --------------------------------------
- *   <addr>            move to addr and print that line
- *   p, <range>p       print line(s); `,p` is `1,$p`
- *   a, <addr>a        append after addr (or current); end with a "." line
- *   i, <addr>i        insert before addr
- *   d, <range>d       delete line(s)
- *   w                 write back to the file
- *   q                 quit (refuses if dirty)
- *   q!                force quit
- *   empty             advance one line and print
- *
- * The split between command-mode read (one line at the ed prompt) and
- * insert-mode read (text lines until ".") both use simple_read_line --
- * no history, no arrow keys -- because that's what ed feels like and
- * we don't want stray VT100 escapes ending up in the file.
- */
-
-#define KED_MAX_LINES	64
-#define KED_MAX_LINE	120
-
-static struct {
-	char	path[128];	/* as long as cmd_ked and cmd_vi make it */
-	char	lines[KED_MAX_LINES][KED_MAX_LINE];
-	int	nlines;
-	int	cur;	/* 1..nlines; 0 means "no current line" (empty buf) */
-	int	dirty;
-} ked;
-
-/* Bare-bones line read: backspace works, no history, no escape parsing.
- * Suitable for ed insert mode where stray VT100 sequences would land
- * in the file, and for the ed command line itself.  `before` is how many
- * letters stand in the row already. */
-static void simple_read_line(char *buf, size_t cap, size_t before)
-{
-	size_t i = 0;
-	int echo = 1;
-	for (;;) {
-		int c = read_one();
-		if (c < 0) { sys_yield(); continue; }
-		if (i == 0) echo = must_echo();
-		size_t cols = window().ws_col;
-		if (c == '\r' || c == '\n') { if (echo) cwrite("\r\n"); break; }
-		if (c == 0x08 || c == 0x7F) {
-			if (i > 0) { i--; if (echo) echo_backspace(before + i, cols); }
-			continue;
-		}
-		if (i + 1 < cap) {
-			if (echo) echo_letter((char)c, before + i, cols);
-			buf[i++] = (char)c;
-		}
-	}
-	buf[i] = '\0';
-}
-
-static void ked_copy_str(char *dst, const char *src, size_t cap)
-{
-	size_t i = 0;
-	for (; src[i] && i < cap - 1; i++) dst[i] = src[i];
-	dst[i] = '\0';
-}
-
-/* For ked and vi: the whole file into `lines`, and the number of them.  A file
- * that is not there has none.  -1 with the reason in *why if it does not fit:
- * saving would then throw away what is missing (ADR-0011). */
-static int text_load(const char *path, char (*lines)[KED_MAX_LINE], const char **why)
-{
-	long fd = sys_open(path, 0);
-	if (fd < 0) return 0;
-	char buf[256];
-	int  li = 0, col = 0;
-	long n;
-	*why = 0;
-	while (!*why && (n = sys_read((int)fd, buf, sizeof(buf))) > 0) {
-		for (long i = 0; i < n && !*why; i++) {
-			char c = buf[i];
-			if (li == KED_MAX_LINES)
-				*why = "it has more than 64 lines";
-			else if (c == '\0')
-				*why = "it is not a text file";
-			else if (c == '\n') {
-				lines[li++][col] = '\0';
-				col = 0;
-			} else if (col == KED_MAX_LINE - 1)
-				*why = "a line has more than 119 letters";
-			else
-				lines[li][col++] = c;
-		}
-	}
-	if (!*why && n < 0) *why = "it cannot be read";
-	sys_close((int)fd);
-	if (*why) return -1;
-	/* File without trailing newline -- keep the last partial line. */
-	if (col > 0) lines[li++][col] = '\0';
-	return li;
-}
-
-static void text_refuse(const char *who, const char *path, const char *why)
-{
-	cwrite(who); cwrite(": cannot edit '"); cwrite(path); cwrite("': ");
-	cwrite(why); cwrite(".\r\n");
-}
-
-/* The number of bytes written, or -1. */
-static long text_save(const char *path, char (*lines)[KED_MAX_LINE], int nlines)
-{
-	(void)sys_creat(path);		/* fails when it is there */
-	long fd = sys_open(path, O_TRUNC);
-	if (fd < 0) return -1;
-	long total = 0;
-	for (int i = 0; i < nlines; i++) {
-		char line[KED_MAX_LINE + 1];
-		size_t len = ustrlen(lines[i]);
-		for (size_t k = 0; k < len; k++) line[k] = lines[i][k];
-		line[len++] = '\n';
-		if (sys_write((int)fd, line, len) != (long)len) { total = -1; break; }
-		total += (long)len;
-	}
-	sys_close((int)fd);
-	return total;
-}
-
-static int ked_load(const char *path)
-{
-	const char *why;
-	int n = text_load(path, ked.lines, &why);
-	if (n < 0) { text_refuse("ked", path, why); return -1; }
-	ked.nlines = ked.cur = n;	/* ed: addr after load = last line */
-	ked.dirty  = 0;
-	ked_copy_str(ked.path, path, sizeof(ked.path));
-	return 0;
-}
-
-static int ked_save(void)
-{
-	long total = text_save(ked.path, ked.lines, ked.nlines);
-	if (total < 0) {
-		cwrite("ked: NOT saved: '"); cwrite(ked.path);
-		cwrite("' cannot be written, or the disk is full\r\n");
-		return -1;
-	}
-	ked.dirty = 0;
-	cprint_long(total); cwrite(" bytes\r\n");
-	return 0;
-}
-
-static void ked_print_range(int from, int to)
-{
-	if (from < 1) from = 1;
-	if (to > ked.nlines) to = ked.nlines;
-	for (int i = from; i <= to; i++) {
-		cprint_long(i); cwrite(": ");
-		cwrite(ked.lines[i - 1]);
-		cwrite("\r\n");
-	}
-	if (to >= from) ked.cur = to;
-}
-
-/* Read insert-mode lines until a lone "." and splice them in after
- * the given address (0 = at the very top). */
-static void ked_insert_after(int after)
-{
-	for (;;) {
-		char line[KED_MAX_LINE];
-		simple_read_line(line, sizeof(line), 0);
-		if (line[0] == '.' && line[1] == '\0') break;
-		if (ked.nlines >= KED_MAX_LINES) {
-			cwrite("ked: buffer full\r\n"); break;
-		}
-		for (int i = ked.nlines; i > after; i--)
-			ked_copy_str(ked.lines[i], ked.lines[i - 1],
-				     KED_MAX_LINE);
-		ked_copy_str(ked.lines[after], line, KED_MAX_LINE);
-		ked.nlines++;
-		after++;
-		ked.cur   = after;
-		ked.dirty = 1;
-	}
-}
-
-static void ked_delete_line(int n)
-{
-	if (n < 1 || n > ked.nlines) return;
-	for (int i = n - 1; i < ked.nlines - 1; i++)
-		ked_copy_str(ked.lines[i], ked.lines[i + 1], KED_MAX_LINE);
-	ked.nlines--;
-	ked.dirty = 1;
-	if (ked.cur > ked.nlines) ked.cur = ked.nlines;
-}
-
-/* Parse a single ed address from *p (numeric, '.', '$').  Returns the
- * resolved line number, or -1 if no address was present.  Advances *p
- * past whatever it consumed. */
-static int ked_parse_addr(const char **p)
-{
-	if (**p == '.') { (*p)++; return ked.cur; }
-	if (**p == '$') { (*p)++; return ked.nlines; }
-	int n = 0, has = 0;
-	while (**p >= '0' && **p <= '9') {
-		n = n * 10 + (**p - '0');
-		(*p)++;
-		has = 1;
-	}
-	return has ? n : -1;
-}
-
-/* Returns 1 if the command was `q` or `q!` and we should exit ked. */
-static int ked_dispatch(const char *line)
-{
-	const char *p = line;
-	int from = ked_parse_addr(&p);
-	int to   = from;
-	if (*p == ',') {
-		p++;
-		int t = ked_parse_addr(&p);
-		to   = (t   < 0) ? ked.nlines : t;
-		if (from < 0) from = 1;
-	}
-	char cmd = *p ? *p++ : '\0';
-	int force = 0;
-	if (*p == '!') { force = 1; p++; }
-
-	if (cmd == '\0') {
-		/* Empty input + no address -> advance one line. */
-		int n = (from > 0) ? from : ked.cur + 1;
-		if (n < 1 || n > ked.nlines) { cwrite("?\r\n"); return 0; }
-		ked.cur = n;
-		ked_print_range(n, n);
-		return 0;
-	}
-
-	switch (cmd) {
-	case 'p':
-		if (from < 0) from = ked.cur;
-		if (to   < 0) to   = from;
-		if (from < 1 || from > ked.nlines) { cwrite("?\r\n"); break; }
-		ked_print_range(from, to);
-		break;
-	case 'a':
-		ked_insert_after(from > 0 ? from : ked.cur);
-		break;
-	case 'i': {
-		int at = (from > 0) ? from : ked.cur;
-		if (at > 0) at--;
-		ked_insert_after(at);
-		break;
-	}
-	case 'd':
-		if (from < 0) from = ked.cur;
-		if (to   < 0) to   = from;
-		if (from < 1 || from > ked.nlines) { cwrite("?\r\n"); break; }
-		for (int i = to; i >= from; i--) ked_delete_line(i);
-		break;
-	case 'w':
-		ked_save();
-		break;
-	case 'q':
-		if (ked.dirty && !force) {
-			cwrite("ked: unsaved changes (use q!)\r\n");
-			return 0;
-		}
-		return 1;
-	default:
-		cwrite("?\r\n");
-		break;
-	}
-	return 0;
-}
-
-static void cmd_ked(int argc, char *argv[])
-{
-	if (argc < 2) { cwrite("usage: ked <path>\r\n"); return; }
-	char path[128];
-	resolve_path(argv[1], path, sizeof(path));
-	if (ked_load(path) < 0) return;
-	cwrite("ked: "); cwrite(path); cwrite(" (");
-	cprint_long(ked.nlines); cwrite(" lines)\r\n");
-
-	struct sigaction saved[2];
-	editor_signals(saved);
-	for (;;) {
-		cwrite("* ");
-		char cmd[80];
-		simple_read_line(cmd, sizeof(cmd), 2);
-		if (ked_dispatch(cmd)) break;
-	}
-	editor_signals_back(saved);
-}
-
-/* -------- vi: tiny modal editor -------- */
-
-/*
- * vi is a stripped-down modal editor in the spirit of vi(1).  Three
- * modes (NORMAL / INSERT / COMMAND), a fixed line buffer (same shape
- * as ked), a status bar in the last row of the window.
- *
- *   NORMAL  -- hjkl + arrows move; 0/$ jump; gg/G jump file edges;
- *              i/a/I/A open INSERT at various positions; o/O open a
- *              line; x deletes the char under the cursor; dd deletes
- *              the line; : opens COMMAND mode.
- *   INSERT  -- printable chars typed in at the cursor; backspace
- *              eats one; ESC returns to NORMAL.
- *   COMMAND -- after `:`, type `w` to save, `q`/`q!` to quit,
- *              `wq` (or `x`) to save and quit; ESC or Enter on an
- *              empty line cancels.
- *
- * It fills the window, and draws again when that gets another size; 24 rows
- * of 80 letters when nobody knows it.  A line that is too wide goes on in
- * the next row, as in the real vi.
- *
- * No undo, no search, no yank/paste, no movement repeats (3w etc).
- * Plenty of headroom for follow-ups.
- */
-
-#define VI_MAX_LINES	KED_MAX_LINES
-#define VI_MAX_LINE	KED_MAX_LINE
-
-enum vi_mode { VI_NORMAL, VI_INSERT, VI_COMMAND };
-
-static struct {
-	char	path[128];	/* as long as cmd_ked and cmd_vi make it */
-	char	lines[VI_MAX_LINES][VI_MAX_LINE];
-	int	nlines;
-	int	cy;		/* cursor line, 0-based */
-	int	cx;		/* cursor column, 0-based */
-	int	top;		/* topmost visible line index */
-	int	rows, cols;	/* the window without the status bar */
-	int	dirty;
-	enum vi_mode mode;
-	char	cmdbuf[40];	/* COMMAND-mode line being typed */
-	int	cmdlen;
-	char	status[80];	/* one-shot status message */
-	const char *refused;	/* why the last file was not opened; kc shows it */
-} vi;
-
-/* VT100 helpers.  Direct UART path -- we don't want history or echo
- * interfering. */
 /* A program that has the whole screen tells the terminal so: what it draws is no text to keep. */
 static void vt_whole_screen(void) { cwrite("\033[?1049h\033[2J\033[H"); }
 static void vt_end_screen(void)   { cwrite("\033[2J\033[H\033[?1049l"); }
-static void vt_move(int row, int col)
-{
-	/* row/col are 1-based here. */
-	cwrite("\033[");
-	cprint_long(row);
-	cputc(';');
-	cprint_long(col);
-	cputc('H');
-}
-static void vt_clear_eol(void) { cwrite("\033[K"); }
-static void vt_invert_on(void)  { cwrite("\033[7m"); }
-static void vt_invert_off(void) { cwrite("\033[0m"); }
-
-static void vi_copy_str(char *dst, const char *src, size_t cap)
-{
-	size_t i = 0;
-	for (; src[i] && i < cap - 1; i++) dst[i] = src[i];
-	dst[i] = '\0';
-}
-
-static int vi_load(const char *path)
-{
-	vi.refused = 0;
-	int n = text_load(path, vi.lines, &vi.refused);
-	if (n < 0) { text_refuse("vi", path, vi.refused); return -1; }
-	vi.nlines = n; vi.cy = vi.cx = vi.top = 0; vi.dirty = 0;
-	vi.mode = VI_NORMAL; vi.cmdlen = 0; vi.status[0] = '\0';
-	vi_copy_str(vi.path, path, sizeof(vi.path));
-	if (n == 0) {	/* one empty line to write on */
-		vi.lines[0][0] = '\0';
-		vi.nlines = 1;
-	}
-	return 0;
-}
-
-static int vi_save(void)
-{
-	long total = text_save(vi.path, vi.lines, vi.nlines);
-	if (total < 0) {
-		vi_copy_str(vi.status, "NOT saved: cannot write, or disk full",
-			    sizeof(vi.status));
-		return -1;
-	}
-	vi.dirty = 0;
-	/* Format a status: "saved N bytes". */
-	char *p = vi.status;
-	const char *s = "saved ";
-	while (*s) *p++ = *s++;
-	p = udec(p, total);
-	*p++ = ' '; *p++ = 'b'; *p++ = 'y'; *p++ = 't'; *p++ = 'e'; *p++ = 's';
-	*p = '\0';
-	return 0;
-}
-
-/* The rows that a line takes.  In its own one the cursor needs room after the last letter. */
-static int vi_height(int li)
-{
-	int last = (int)ustrlen(vi.lines[li]);
-	if (li != vi.cy && last > 0) last--;
-	return last / vi.cols + 1;
-}
-
-/* The rows from the top of the window down to the end of the cursor's line. */
-static int vi_rows_used(void)
-{
-	int rows = 0;
-	for (int li = vi.top; li <= vi.cy; li++) rows += vi_height(li);
-	return rows;
-}
-
-/* Append to the status bar what still fits. */
-static int vi_bar(int at, const char *s)
-{
-	int n = 0;
-	while (s[n] && at + n < vi.cols - 1) n++;
-	cwriten(s, (size_t)n);
-	return at + n;
-}
-
-static void vi_draw(void)
-{
-	struct winsize w = window();
-	vi.rows = (w.ws_row > 2 ? w.ws_row : 24) - 1;
-	vi.cols =  w.ws_col > 9 ? w.ws_col : 80;
-
-	if (vi.cy < vi.top) vi.top = vi.cy;
-	while (vi.top < vi.cy && vi_rows_used() > vi.rows) vi.top++;
-
-	/* Row by row over what was there: clearing the screen first would flicker. */
-	int row = 1, cursor = 1;
-	for (int li = vi.top; row <= vi.rows; li++) {
-		const char *s = li < vi.nlines ? vi.lines[li] : "~";	/* ~: the end */
-		int len  = (int)ustrlen(s);
-		int rows = li < vi.nlines ? vi_height(li) : 1;
-		if (li == vi.cy) cursor = row;
-		for (int from = 0; rows-- > 0 && row <= vi.rows; from += vi.cols, row++) {
-			int n = len - from < vi.cols ? len - from : vi.cols;
-			vt_move(row, 1);
-			cwriten(s + from, (size_t)n);
-			if (n < vi.cols) vt_clear_eol();
-		}
-	}
-
-	/* The status bar.  First what counts most: a phone has 45 columns. */
-	const char *name = vi.path;
-	for (const char *p = name; *p; p++) if (*p == '/') name = p + 1;
-	char place[32], *p = place;
-	*p++ = ' ';
-	p = udec(p, vi.cy + 1);
-	*p++ = ':';
-	udec(p, vi.cx + 1);
-	vt_move(vi.rows + 1, 1);
-	if (vi.mode == VI_COMMAND) {
-		vi.cmdbuf[vi.cmdlen] = '\0';
-		cputc(':');
-		vi_bar(1, vi.cmdbuf);
-		vt_clear_eol();
-		return;			/* the cursor stays here */
-	}
-	vt_invert_on();
-	int at = vi_bar(0, vi.status[0] ? vi.status : vi.mode == VI_INSERT ? "INSERT" : "NORMAL");
-	at = vi_bar(at, " ");
-	at = vi_bar(at, name);
-	if (vi.dirty) at = vi_bar(at, " [+]");
-	at = vi_bar(at, place);
-	if (!vi.status[0])
-		vi_bar(at, vi.mode == VI_INSERT ? "  Esc=stop writing" : "  i=write :wq=save+quit");
-	vt_clear_eol();
-	vt_invert_off();
-	vt_move(cursor + vi.cx / vi.cols, vi.cx % vi.cols + 1);
-}
-
-/* ---- key handling ---- */
-
-static void vi_clamp_cx(void)
-{
-	int len = (int)ustrlen(vi.lines[vi.cy]);
-	if (vi.cx > len) vi.cx = len;
-	if (vi.cx < 0)   vi.cx = 0;
-}
-
-static void vi_move_left(void)  { if (vi.cx > 0) vi.cx--; }
-static void vi_move_right(void) { vi.cx++; vi_clamp_cx(); }
-static void vi_move_up(void)
-{
-	if (vi.cy > 0) { vi.cy--; vi_clamp_cx(); }
-}
-static void vi_move_down(void)
-{
-	if (vi.cy + 1 < vi.nlines) { vi.cy++; vi_clamp_cx(); }
-}
-
-static void vi_insert_char(char c)
-{
-	char *ln = vi.lines[vi.cy];
-	int len = (int)ustrlen(ln);
-	if (len + 1 >= VI_MAX_LINE) {
-		vi_copy_str(vi.status, "this line is full", sizeof(vi.status));
-		return;
-	}
-	for (int i = len + 1; i > vi.cx; i--) ln[i] = ln[i - 1];
-	ln[vi.cx] = c;
-	vi.cx++;
-	vi.dirty = 1;
-}
-
-static void vi_backspace(void)
-{
-	if (vi.cx == 0) return;
-	char *ln = vi.lines[vi.cy];
-	int len = (int)ustrlen(ln);
-	for (int i = vi.cx - 1; i < len; i++) ln[i] = ln[i + 1];
-	vi.cx--;
-	vi.dirty = 1;
-}
-
-static void vi_delete_char(void)
-{
-	char *ln = vi.lines[vi.cy];
-	int len = (int)ustrlen(ln);
-	if (vi.cx >= len) return;
-	for (int i = vi.cx; i < len; i++) ln[i] = ln[i + 1];
-	vi.dirty = 1;
-}
-
-static void vi_delete_line(void)
-{
-	if (vi.nlines == 1) { vi.lines[0][0] = '\0'; vi.cx = 0; vi.dirty = 1; return; }
-	for (int i = vi.cy; i < vi.nlines - 1; i++)
-		vi_copy_str(vi.lines[i], vi.lines[i + 1], VI_MAX_LINE);
-	vi.nlines--;
-	if (vi.cy >= vi.nlines) vi.cy = vi.nlines - 1;
-	vi_clamp_cx();
-	vi.dirty = 1;
-}
-
-static int vi_full(void)
-{
-	if (vi.nlines < VI_MAX_LINES) return 0;
-	vi_copy_str(vi.status, "vi holds 64 lines, not more", sizeof(vi.status));
-	return 1;
-}
-
-static void vi_open_line_below(void)
-{
-	if (vi_full()) return;
-	for (int i = vi.nlines; i > vi.cy + 1; i--)
-		vi_copy_str(vi.lines[i], vi.lines[i - 1], VI_MAX_LINE);
-	vi.nlines++;
-	vi.cy++;
-	vi.lines[vi.cy][0] = '\0';
-	vi.cx = 0;
-	vi.dirty = 1;
-	vi.mode = VI_INSERT;
-}
-
-static void vi_open_line_above(void)
-{
-	if (vi_full()) return;
-	for (int i = vi.nlines; i > vi.cy; i--)
-		vi_copy_str(vi.lines[i], vi.lines[i - 1], VI_MAX_LINE);
-	vi.nlines++;
-	vi.lines[vi.cy][0] = '\0';
-	vi.cx = 0;
-	vi.dirty = 1;
-	vi.mode = VI_INSERT;
-}
-
-/* Returns 1 to quit ("q" / "q!" / "wq" / "x"), 0 to stay. */
-static int vi_run_command(const char *cmd)
-{
-	if (cmd[0] == '\0') return 0;
-	if (!ustrcmp(cmd, "w"))   { vi_save(); return 0; }
-	if (!ustrcmp(cmd, "wq") || !ustrcmp(cmd, "x")) return vi_save() == 0;
-	if (!ustrcmp(cmd, "q!"))  { return 1; }
-	if (!ustrcmp(cmd, "q")) {
-		if (vi.dirty) {
-			vi_copy_str(vi.status,
-				    "unsaved changes (use q!)",
-				    sizeof(vi.status));
-			return 0;
-		}
-		return 1;
-	}
-	vi_copy_str(vi.status, "?", sizeof(vi.status));
-	return 0;
-}
-
-static int vi_normal_key(int c, int prev_g)
-{
-	vi.status[0] = '\0';	/* clear stale status on next key */
-	switch (c) {
-	case 'h': vi_move_left(); break;
-	case 'l': vi_move_right(); break;
-	case 'k': vi_move_up(); break;
-	case 'j': vi_move_down(); break;
-	case '0': vi.cx = 0; break;
-	case '$':
-		vi.cx = (int)ustrlen(vi.lines[vi.cy]);
-		if (vi.cx > 0) vi.cx--;
-		break;
-	case 'G': vi.cy = vi.nlines - 1; vi_clamp_cx(); break;
-	case 'g':
-		if (prev_g) { vi.cy = 0; vi_clamp_cx(); }
-		return 'g';	/* tell caller we saw the first g */
-	case 'i': vi.mode = VI_INSERT; break;
-	case 'a': if (vi.cx < (int)ustrlen(vi.lines[vi.cy])) vi.cx++;
-		  vi.mode = VI_INSERT; break;
-	case 'I': vi.cx = 0; vi.mode = VI_INSERT; break;
-	case 'A': vi.cx = (int)ustrlen(vi.lines[vi.cy]);
-		  vi.mode = VI_INSERT; break;
-	case 'o': vi_open_line_below(); break;
-	case 'O': vi_open_line_above(); break;
-	case 'x': vi_delete_char(); break;
-	case 'd':
-		if (prev_g == 'd') vi_delete_line();
-		else               return 'd';
-		break;
-	case ':':
-		vi.mode = VI_COMMAND;
-		vi.cmdlen = 0;
-		break;
-	default: break;
-	}
-	return 0;
-}
-
-static void cmd_vi(int argc, char *argv[])
-{
-	if (argc < 2) { cwrite("usage: vi <path>\r\n"); return; }
-	char path[128];
-	resolve_path(argv[1], path, sizeof(path));
-	if (vi_load(path) < 0) return;
-
-	struct sigaction saved[2];
-	editor_signals(saved);
-
-	int prev_g = 0;
-	int in_esc = 0, in_csi = 0;
-	enum vi_mode esc_mode = VI_NORMAL;	/* mode an arrow key goes back to */
-	window_new = 1;
-	for (;;) {
-		if (window_new) {
-			window_new = 0;
-			vt_whole_screen();
-		}
-		vi_draw();
-		if (window_new) continue;
-
-		int c = read_one();
-		if (c < 0) { sys_yield(); continue; }
-
-		if (in_csi) {
-			in_csi = 0;
-			/* Arrow keys translate to hjkl */
-			if      (c == 'A') vi_move_up();
-			else if (c == 'B') vi_move_down();
-			else if (c == 'C') vi_move_right();
-			else if (c == 'D') vi_move_left();
-			vi.mode = esc_mode;
-			prev_g = 0;
-			continue;
-		}
-		if (in_esc) {
-			in_esc = 0;
-			if (c == '[') { in_csi = 1; continue; }
-			/*
-			 * Lone ESC: the prior byte was the user asking to
-			 * return to NORMAL, which it did.  FALL THROUGH,
-			 * so c is dispatched as a fresh keypress.  Without
-			 * the fall-through (older code did `continue;` here)
-			 * the byte after ESC was silently swallowed -- so
-			 * ESC':' looked like a no-op instead of entering
-			 * COMMAND mode.
-			 */
-			prev_g = 0;
-			/* fall through to the dispatch below */
-		}
-		if (c == 0x1B) {	/* ESC */
-			/* Show NORMAL at once.  If this is the start of an
-			 * arrow key, writing goes on after it. */
-			esc_mode = vi.mode == VI_INSERT ? VI_INSERT : VI_NORMAL;
-			vi.mode = VI_NORMAL;
-			vi.cmdlen = 0;
-			in_esc = 1;
-			continue;
-		}
-
-		if (vi.mode == VI_INSERT) {
-			if (c == '\r' || c == '\n') {
-				/* Split the line at cx. */
-				if (vi_full()) continue;
-				char *ln = vi.lines[vi.cy];
-				char tail[VI_MAX_LINE];
-				vi_copy_str(tail, ln + vi.cx, sizeof(tail));
-				ln[vi.cx] = '\0';
-				for (int i = vi.nlines; i > vi.cy + 1; i--)
-					vi_copy_str(vi.lines[i],
-						    vi.lines[i - 1],
-						    VI_MAX_LINE);
-				vi.nlines++;
-				vi.cy++;
-				vi_copy_str(vi.lines[vi.cy], tail, VI_MAX_LINE);
-				vi.cx = 0;
-				vi.dirty = 1;
-				continue;
-			}
-			if (c == 0x08 || c == 0x7F) {
-				vi_backspace();
-				continue;
-			}
-			if (c >= 0x20 && c < 0x7F) vi_insert_char((char)c);
-			continue;
-		}
-
-		if (vi.mode == VI_COMMAND) {
-			if (c == '\r' || c == '\n') {
-				vi.cmdbuf[vi.cmdlen] = '\0';
-				int quit = vi_run_command(vi.cmdbuf);
-				vi.cmdlen = 0;
-				vi.mode = VI_NORMAL;
-				if (quit) break;
-				continue;
-			}
-			if (c == 0x08 || c == 0x7F) {
-				if (vi.cmdlen > 0) vi.cmdlen--;
-				continue;
-			}
-			if (c >= 0x20 && c < 0x7F
-			    && vi.cmdlen + 1 < (int)sizeof(vi.cmdbuf)) {
-				vi.cmdbuf[vi.cmdlen++] = (char)c;
-			}
-			continue;
-		}
-
-		/* NORMAL mode */
-		prev_g = vi_normal_key(c, prev_g);
-	}
-	vt_end_screen();
-
-	editor_signals_back(saved);
-}
 
 /*
  * Spawnable worker.  cmd_spawn hands sys_spawn a function pointer to
@@ -1621,18 +869,19 @@ static void tty_for_program(int on)
 /* Run a program, which inherits the fds, and wait for its end.  Like a
  * real shell's fork+exec+wait but without the fork: sys_execve makes a
  * new process here.  argv ends with a NULL, and argv[0] is the name.
- * -1 if it cannot be loaded. */
+ * What it ends with, from 0 to 255, or -1 if it cannot be loaded. */
 static int run_program(const char *path, char *const *argv)
 {
+	int status = -1;
 	tty_for_program(1);
 	long tid = sys_execve(path, (const char *const *)argv);
 	if (tid >= 0) {
 		sigint_child_tid = tid;
-		sys_wait((int)tid);
+		status = (int)sys_wait((int)tid) & 0xff;
 		sigint_child_tid = 0;
 	}
 	tty_for_program(0);
-	return tid < 0 ? -1 : 0;
+	return status;
 }
 
 /* exec <path> [args] -- load and run an ELF from /bin (or any path). */
@@ -1834,9 +1083,8 @@ static void dispatch(char *line)
 	 * /usr/bin as standalone ELFs now; the dispatcher's default
 	 * branch executes them via execve.  Builtins kept for things
 	 * that mutate shell state (cd, pwd, open/close/read/write
-	 * around $fd, push/pop, vc) or share the editor's display
-	 * (ked/vi/kc) -- those can't usefully be separate processes
-	 * yet. */
+	 * around $fd, push/pop, vc) -- those can't usefully be
+	 * separate processes -- and for kc. */
 	if      (!ustrcmp(argv[0], "help"))   cmd_help();
 	else if (!ustrcmp(argv[0], "pid"))    cmd_pid();
 	else if (!ustrcmp(argv[0], "vc"))     cmd_vc(argc, argv);
@@ -1849,8 +1097,6 @@ static void dispatch(char *line)
 	else if (!ustrcmp(argv[0], "push"))   cmd_push(argc, argv);
 	else if (!ustrcmp(argv[0], "pop"))    cmd_pop();
 	else if (!ustrcmp(argv[0], "echo"))   cmd_echo(argc, argv);
-	else if (!ustrcmp(argv[0], "ked"))    cmd_ked(argc, argv);
-	else if (!ustrcmp(argv[0], "vi"))     cmd_vi(argc, argv);
 	else if (!ustrcmp(argv[0], "kc"))     cmd_kc(argc, argv);
 	else if (!ustrcmp(argv[0], "touch"))  cmd_touch(argc, argv);
 	else if (!ustrcmp(argv[0], "mkdir"))  cmd_mkdir(argc, argv);

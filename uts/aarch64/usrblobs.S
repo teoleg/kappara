@@ -299,6 +299,23 @@ strsetup_blob_start:
 	.incbin "build/cmd/strsetup.elf"
 strsetup_blob_end:
 
+/* /bin/vi and /bin/ked: the editors. */
+	.section ".rodata.vi_blob","a",%progbits
+	.balign 16
+	.global vi_blob_start
+	.global vi_blob_end
+vi_blob_start:
+	.incbin "build/cmd/vi.elf"
+vi_blob_end:
+
+	.section ".rodata.ked_blob","a",%progbits
+	.balign 16
+	.global ked_blob_start
+	.global ked_blob_end
+ked_blob_start:
+	.incbin "build/cmd/ked.elf"
+ked_blob_end:
+
 	.section ".rodata.manual_index","a",%progbits
 	.balign 16
 	.global manual_index_start

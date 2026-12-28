@@ -36,8 +36,7 @@ tables are written as the kernel made them.
 Line editing supports backspace and **up/down arrow** for command
 history (last 8 lines).  All shells run in one address space, but each has its own
 directory, history, `open` file and Ctrl-C target (`struct shell` in `user/init.c`,
-found by the stack).  The buffers of `ked`, `vi` and `kc` are shared, so use an editor
-in one shell at a time.
+found by the stack).  The buffers of `kc` are shared, so use it in one shell at a time.
 
 ## File system
 
@@ -293,7 +292,7 @@ listing has the whole width.  The last row fits 46 columns.  The preview is snif
 
 - **Text** files (no NUL, no 0x7F, no control bytes outside
   HT/LF/CR in the first 256 bytes) get rendered as plain text with `?` for
-  non-printables, up to ~512 bytes.
+  non-printables, from the beginning until the pane is full.
 - **Binary** files get a compact hex dump:
   ```
     -- hex ----
@@ -321,7 +320,7 @@ function-key footer black-on-cyan.
 | `Enter`            | Enter directory; on a regular file, view it.  |
 | `F1` or `1`        | Help overlay.                                 |
 | `F3` or `3`        | View file (pager: `q`/Esc to dismiss).        |
-| `F4` or `4`        | Edit selected file in `vi` (synchronous call; kc re-renders on `:wq`). |
+| `F4` or `4`        | Edit the selected file: runs `/bin/vi`, and draws `kc` again when that ends. |
 | `F5` or `5`        | Copy selected file.  Type the target.  |
 | `F6` or `6`        | Move / rename (copy + unlink, no rename syscall yet). |
 | `F7` or `7`        | Make directory (prompts for name).            |

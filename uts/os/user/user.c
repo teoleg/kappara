@@ -1193,6 +1193,8 @@ extern char modeld_blob_start[],  modeld_blob_end[];
 extern char load_blob_start[],    load_blob_end[];
 extern char mknod_blob_start[],   mknod_blob_end[];
 extern char strsetup_blob_start[], strsetup_blob_end[];
+extern char vi_blob_start[], vi_blob_end[];
+extern char ked_blob_start[], ked_blob_end[];
 extern char manual_index_start[], manual_index_end[];
 extern char manual_start[],       manual_end[];
 
@@ -1264,6 +1266,15 @@ void exec_space_init(void)
 	strsetup_priv.data = (const unsigned char *)strsetup_blob_start;
 	strsetup_priv.size = (size_t)(strsetup_blob_end - strsetup_blob_start);
 	vfs_mknod_regfile(bin, "strsetup", &blob_fops, &strsetup_priv);
+
+	/* The editors.  Each one that runs has the text in memory of its own. */
+	static struct blob_priv vi_priv, ked_priv;
+	vi_priv.data = (const unsigned char *)vi_blob_start;
+	vi_priv.size = (size_t)(vi_blob_end - vi_blob_start);
+	vfs_mknod_regfile(bin, "vi", &blob_fops, &vi_priv);
+	ked_priv.data = (const unsigned char *)ked_blob_start;
+	ked_priv.size = (size_t)(ked_blob_end - ked_blob_start);
+	vfs_mknod_regfile(bin, "ked", &blob_fops, &ked_priv);
 
 	kprintf("exec: code=0x%lx stack_top=0x%lx, /bin/hello %lu bytes\n",
 		(unsigned long)EXEC_VA,

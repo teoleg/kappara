@@ -1,8 +1,8 @@
 # ked — kappara editor
 
-`ked` is a tiny line editor in the spirit of Unix `ed(1)`.  It loads a
-file into a fixed in-memory line buffer, drops into an ed-style
-sub-prompt, and lets you print, append, insert, delete, and save.
+`ked` is a tiny line editor in the spirit of Unix `ed(1)`.  It reads a
+file into memory, drops into an ed-style sub-prompt, and lets you print,
+append, insert, delete, and save.
 
 ## Invocation
 
@@ -15,8 +15,8 @@ ked: /etc/motd (1 lines)
 The `*` is ked's prompt.  Press Enter to advance one line, or type a
 command.
 
-Limits: **64 lines of 119 characters**.  `ked` refuses a file with more, and one that is not text,
-because saving it would throw the rest away (ADR-0011).
+It opens the same files as `vi`: see "Limits" in [VI.md](VI.md).  One line that you type can have 511
+letters, because that is what the terminal holds until Enter.  Lines that are in the file can be longer.
 
 Save under `/home`.  `/etc`, `/bin` and `/lib` are read-only.
 
@@ -114,13 +114,7 @@ full-screen editor followed, see [VI.md](VI.md).
 
 ## Implementation notes
 
-- The buffer is a fixed 64x120 static array in `user/init.c`; the shell is
-  built without libc, so it has no `malloc`.
-- The command-line and insert-mode line readers are a stripped-down
-  `simple_read_line()` that doesn't support history or arrow keys —
-  ed-mode shouldn't store stray VT100 escape bytes in your file.
-- `w` opens the file with `O_TRUNC`, rewrites every line, writes a
-  trailing `\n`, and closes.  Allocation is the existing kfs
-  fixed-size pre-allocation (`KFS_BLOCKS_PER_FILE` blocks per file).
-  When that fails, for example on a full disk, it says `NOT saved`, and `q` still warns.
-- Loading and saving are `text_load` and `text_save`, the same for `vi`.
+- `ked` is the program `cmd/ked.c`.  How it keeps the text is told in [VI.md](VI.md).
+- It reads whole lines.  Backspace and Ctrl-U are the work of the terminal (`ldterm`).  There is no
+  history, and an arrow key would write its code, `ESC [ A`, into the line.
+- When saving fails, for example on a full disk, `w` says `NOT saved`, and `q` still warns.

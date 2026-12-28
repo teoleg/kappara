@@ -175,21 +175,40 @@ is_ours("README.md")
 if set(ls("/usr/src")) != folders["/usr/src"]:
     done("something was added to /usr/src or taken away")
 print("test-files: nobody can change /usr/src")
-for name, content in (("many", b"line\n" * 65), ("wide", b"y" * 120 + b"\n"), ("last", b"line\n" * 63 + b"z" * 119)):
-    ftp.storbinary("STOR /home/" + name, io.BytesIO(content))
-ftp.quit()
-check("vi refuses 65 lines", type("vi /home/many\n"), "more than 64 lines")
-check("ked too", type("ked /home/many\n"), "more than 64 lines")
-check("vi refuses a line of 120 letters", type("vi /home/wide\n"), "more than 119 letters")
-check("ked takes 64 lines, one of them with 119 letters", type("ked /home/last\n", rb"\* $"), "(64 lines)")
-type("w\n", rb"\* $")
+
+# vi and ked open the biggest of them, and save every line of it.
+big = max(made_from, key=os.path.getsize)
+with open(big, "rb") as f:
+    whole = f.read()
+
+
+def copy_is(what, want):
+    got = io.BytesIO()
+    ftp.retrbinary("RETR /home/copy", got.write)
+    if got.getvalue() != want:
+        done(f"{what}: {len(got.getvalue())} bytes and not the {len(want)} that it should have")
+    print("test-files:", what, flush=True)
+
+
+for name in ls("/home"):		# the test disk has 512 KB
+    type(f"rm /home/{name}\n")
+check("the copy is whole", type(f"cp /usr/src/{big} /home/copy\n"), f"cp: {len(whole)} bytes")
+type("vi /home/copy\n", rb"NORMAL copy 1:1")
+type("Othe first line\033", rb"NORMAL copy \[\+\] 1:15")
+type("Gothe last line\033", rb"NORMAL copy \[\+\] %d:14" % (whole.count(b"\n") + 2))
+type(":wq\n")
+copy_is(f"vi writes at both ends of {big}", b"the first line\n" + whole + b"the last line\n")
+check("ked opens it too", type("ked /home/copy\n", rb"\* $"), f"({whole.count(10) + 2} lines)")
+for command in ("1d", "$d", "w"):
+    type(command + "\n", rb"\* $")
 type("q\n")
-if cat("/home/last") != "line\n" * 63 + "z" * 119:
-    done("ked changed a file by saving it")
-type("vi /home/last\n", rb"wq=save\+quit")
-type("G", rb"64:1")
-check("it says when there is no room for another line", type("o", rb"not more"), "vi holds 64 lines")
+copy_is("ked takes both lines out again", whole)
+type(f"vi /usr/src/{big}\n", rb"1:1")
+check("vi cannot change it in /usr/src", type("x:wq\n", rb"NOT saved"), "NOT saved")
 type(":q!\n")
+is_ours(big)
+type("rm /home/copy\n")
+ftp.quit()
 
 for i in range(200):
     if "failed" in (got := type(f"touch /home/f{i}\n")):
