@@ -147,7 +147,7 @@ the UEFI firmware of Ubuntu 26.04, which GitHub has, does not start the kernel, 
 Ubuntu 24.04 does.  `kernel` was changed after that run.  The result for the kernel is there
 after about 9 minutes.  No test waits for another test: the Mac starts together with the ARM
 server and waits only for the kernel file, which that server hands over before its own tests,
-some 3 minutes after the push.  Before, the Mac came after the tests of the ARM server, 7
+2 and a half minutes after the push.  Before, the Mac came after the tests of the ARM server, 7
 minutes later: version 0.21 was sent 36 minutes after its push, and version 0.22 after 30.  A
 job for a Mac also waits until GitHub has a Mac free, which took 5 to 10 minutes for three of
 the four such jobs of the push for version 0.21, and 2 minutes for version 0.22.
@@ -190,8 +190,9 @@ under the sums in `models/gemma4/sha256`), and curl fetches them only when they 
 the first time, after a new model, and after a week in which the job did not run.  With the
 kept model the job took 18 minutes for version 0.22: 2 until GitHub had brought the two parts
 back, 2 to build the app, 5 until the simulated iPhone had started, and 9 for the starts of the
-app, 3 of them for the eleven views of the dashboard.  The simulated iPhone now starts while
-the app is built, since neither needs the other (`tools/test-app.sh`).
+app, 3 of them for the eleven views of the dashboard.  The simulated iPhone starts after the
+app is built and not beside it: started first, it took the Mac's processors, and the two
+builds then needed 12 minutes (`tools/test-app.sh`).
 
 The app is the code under `ios/` and the three files from
 outside that it is compiled with: `cmd/bigmodel.h`, `cmd/maths.h` and

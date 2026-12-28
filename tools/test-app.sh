@@ -26,20 +26,6 @@ for sum in $(cut -d' ' -f1 models/gemma4/sha256); do
 done
 
 xcodebuild -version
-# The simulated iPhone needs 4 to 6 minutes to start on GitHub's Mac, and the two builds need 2:
-# so it starts first, and the builds do not wait for it.
-phone=$(xcrun simctl list devices available -j | python3 -c '
-import json, re, sys
-# The newest iOS that has an iPhone.  A key ends in the version, "iOS-27-0"; Xcode 27 also has
-# keys with a word after ".iOS-", so only the two numbers are taken, and other keys are left out.
-every = [(tuple(map(int, m.groups())), k, d) for k, l in json.load(sys.stdin)["devices"].items()
-         for m in [re.search(r"\.iOS-(\d+)-(\d+)", k)] if m
-         for d in l if d["name"].startswith("iPhone")]
-new = max((v, k) for v, k, d in every)
-names = [d for v, k, d in every if (v, k) == new]
-print(next((d for d in names if d["name"].endswith(" Pro")), names[0])["udid"])')
-xcrun simctl boot "$phone" || true
-trap 'xcrun simctl shutdown "$phone" || true' EXIT
 # build SDK ARCH SIGNING: the simulated iPhone needs no certificate, but some signature for
 # downloads in the background
 build() {
@@ -58,7 +44,22 @@ echo "the app: $(du -sh "$app" | cut -f1)"
 # What the app uses of iOS and why: Apple wants that in every app.  The app works without it.
 plutil -lint "$app/PrivacyInfo.xcprivacy" || echo "test-app: NOTE: the app has no PrivacyInfo.xcprivacy"
 
+# The simulated iPhone starts when the app is built, not beside the builds.  Its start takes 4
+# to 6 minutes on GitHub's Mac and all its processors: started first, it made the two builds
+# take 12 minutes, which take a minute and a half alone.
+phone=$(xcrun simctl list devices available -j | python3 -c '
+import json, re, sys
+# The newest iOS that has an iPhone.  A key ends in the version, "iOS-27-0"; Xcode 27 also has
+# keys with a word after ".iOS-", so only the two numbers are taken, and other keys are left out.
+every = [(tuple(map(int, m.groups())), k, d) for k, l in json.load(sys.stdin)["devices"].items()
+         for m in [re.search(r"\.iOS-(\d+)-(\d+)", k)] if m
+         for d in l if d["name"].startswith("iPhone")]
+new = max((v, k) for v, k, d in every)
+names = [d for v, k, d in every if (v, k) == new]
+print(next((d for d in names if d["name"].endswith(" Pro")), names[0])["udid"])')
+xcrun simctl boot "$phone" || true
 xcrun simctl bootstatus "$phone" > /dev/null
+trap 'xcrun simctl shutdown "$phone" || true' EXIT
 # The keyboard explains itself to new users, over the terminal.
 xcrun simctl spawn "$phone" defaults write com.apple.keyboard.preferences \
     DidShowContinuousPathIntroduction -bool true
