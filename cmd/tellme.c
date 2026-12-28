@@ -3,9 +3,11 @@
  *
  *   tellme how much memory is free     one answer
  *   tellme                             keep asking, an empty line ends
- *   tellme -v ...                      also show the closest paragraphs
- *   tellme -m ...                      ask the big model alone, without kappara's texts
- *   tellme -n ...                      show the notes that the big model would get
+ *   tellme -v ...                      also show the pieces that were found, what the model
+ *                                      said of them, and how long each step took
+ *   tellme -n ...                      show the pieces that the model would get, and do not
+ *                                      ask it about them
+ *   tellme -m ...                      ask the model alone, without kappara's texts
  *   teach                              asks for a question and its answer
  *   teach who am i = You are Ann.      the same on one line
  *   teach -l                           list what was taught here
@@ -13,74 +15,56 @@
  *   man vi                             show one
  *   status                             the page about the state now: man status
  *
- * tellme looks for the text that is closest in meaning to the question.  It has
- * the pages of the manual (man/), with live numbers filled in, and everything
- * that the documents (docs/) and the comments in the source explain, which the
- * build collects.  So nobody lists the questions it can answer.  A language
- * model that knows English turns the question into a direction
- * (cmd/meaning.h); that of each text was worked out when kappara was built.
- * The words that both have count a little too.
+ * tellme gives the question to the language model as it was typed (ADR-0028).  No code here
+ * reads its words: there is no list of words, no rule of spelling, and no limit that decides
+ * what a question is about.
  *
- * In the iPhone app there is a second, big model (cmd/bigmodel.h).  It answers
- * every question itself (ADR-0027): with the texts that were found, and from what
- * it learned when nothing is near the question: see ask_model() and
- * cmd/wording.h.  Without it tellme shows the text itself.
+ * What the model knows of kappara it reads at that moment: the pages of the manual (man/),
+ * with live numbers filled in, README.md and the documents (docs/).  They were cut into
+ * pieces by length when kappara was built, and the model made an index of them: for each
+ * piece the tokens that it finds most likely to begin the one word to search the piece by
+ * (cmd/manual.h, tools/index-manual.c).  For a question the model gives such tokens too.
+ * tellme takes the six pieces that share the most with them, which is arithmetic
+ * (find_nearest()).  Then the model says which of the six help, and answers from them, or
+ * from what it learned when none does: answer(), and cmd/wording.h for what it is asked.
  *
- * Some questions are about using a thing, which wants the manual, and some about
- * how it is made, which wants the source.  The model can tell those apart: see
- * compare().
+ * Without a language model tellme cannot answer, and says so.  man needs none.
  *
- * When the manual has nothing close, or the question has a word that /proc has
- * and the manual has not, it searches /proc and quotes it: see look.h.
- *
- * What teach learns goes to /home/taught2, one record per question.
+ * What teach learns goes to /home/taught3, one record for a question.  The model reads it as
+ * a piece like those of the manual.
  */
 
 #include <sys/auxv.h>
 #include <time.h>
 
-#include "meaning.h"
 #include "manual.h"
 #include "version.h"
 #include "paper.h"
-#include "look.h"
 
-#define MODEL	"/usr/share/minilm/model.q8"
-#define MANUAL	"/usr/share/man/manual"
-#define TAUGHT	"/home/taught2"
+#define MANUAL		"/usr/share/man/manual"
+#define INDEX		"/usr/share/man/index"
+#define TAUGHT		"/home/taught3"
+#define TAUGHT_MAX	50	/* the model reads each of them once */
 
-#define SURE		0.36f	/* closer than this is an answer */
-#define NEARLY		0.30f	/* so is this, when no other page is near */
-#define AHEAD		0.05f
-#define CLOSEST		0.28f	/* worth showing, but not as the answer */
-#define CERTAIN		0.45f	/* no need to look in /proc as well */
-#define SURE_SOURCE	0.50f	/* there are far more texts to be close to by chance */
-#define MAKING		0.20f	/* clearly about how it is made: no need for /proc */
-#define SURE_TAUGHT	0.60f	/* two questions are closer than question and answer */
-#define USAGE		0.10f	/* less for how it works, when asked how to use it */
-#define SHARED		0.10f	/* what sharing all words adds */
-#define LEAD		0.10f	/* a sentence this much closer than the first leads */
-#define NUMBER		0.20f	/* and one with a number, when asked for one */
-#define TAUGHT_MAX	50	/* all of them are searched for each question */
-
+/* What teach was told, and what the model made of it: as an entry of the index (manual.h). */
 struct taught {
-	char   question[80];
-	char   answer[140];
-	uint32_t spare;
-	int8_t list[MEANING_DIM];
+	char     question[80];
+	char     answer[140];
+	uint64_t key;		/* of what the model read; 0: it has not read it yet */
+	int32_t  token[MODEL_LIKELY];
+	float    score[MODEL_LIKELY];
 };
 
 static struct manual_header mhead;
-static const struct entry *entry;	/* the texts: first those of the pages */
-static const struct word  *word;
-static const int8_t   *meanings;
-static const struct part  *part;
-static const int8_t   *part_meanings;
-static const uint16_t *refs;
-static const char     *texts;		/* what the offsets are in */
+static const struct manual_piece *mpiece;
+static const char *texts;		/* what the offsets are in; the pages come first */
+static int         pages_end;		/* the pieces of the pages are before this place */
+static const struct index_entry *entries;
+static int        *entry_of;		/* for each piece its entry in the index, or -1 */
 static struct taught taught[TAUGHT_MAX];
 static int           n_taught;
-static float         asked[MEANING_DIM] __attribute__((aligned(16)));
+
+static int same(const char *a, const char *b) { return strcmp(a, b) == 0; }
 
 /* ---- Something to read while it thinks ---------------------------- */
 
@@ -99,7 +83,7 @@ static const char *const thoughts[] = {
 	"Paging Doctor Fault",
 	"Negotiating with the TLB",
 	"Panicking, but only in user space",
-	"Counting to 384 dimensions",
+	"Weighing 128 likely words",
 	"Feeding the zombies",
 	"Looking for a spare semaphore",
 	"Pretending this is hard",
@@ -165,351 +149,98 @@ static int listed(const char *folder, const char *name)
 	return 0;
 }
 
-static int taught_exists(void)
+/* Read a file whole.  Returns how many bytes there were, `size` at most. */
+static size_t read_file(const char *path, void *to, size_t size)
 {
-	return listed("/home", "taught2");
+	size_t got = 0;
+	int fd = open(path, 0);
+	if (fd < 0) return 0;
+	for (ssize_t n; got < size && (n = read(fd, (char *)to + got, size - got)) > 0; )
+		got += (size_t)n;
+	close(fd);
+	return got;
 }
 
 static void load_taught(void)
 {
-	if (!taught_exists()) return;
-	int fd = open(TAUGHT, 0);
-	if (fd < 0) return;
-	size_t got = 0;
-	for (;;) {
-		ssize_t n = read(fd, (char *)taught + got, sizeof(taught) - got);
-		if (n <= 0) break;
-		got += (size_t)n;
+	if (listed("/home", "taught3")) {
+		n_taught = (int)(read_file(TAUGHT, taught, sizeof(taught)) / sizeof(taught[0]));
+	} else if (listed("/home", "taught2")) {
+		/* From a kappara before ADR-0028: the same questions and answers, and after each
+		 * what stood for its meaning then.  The model reads them when it is next asked. */
+		static struct { char question[80], answer[140], meaning[388]; } old[TAUGHT_MAX];
+		n_taught = (int)(read_file("/home/taught2", old, sizeof(old)) / sizeof(old[0]));
+		for (int i = 0; i < n_taught; i++) {
+			memcpy(taught[i].question, old[i].question, sizeof(old[i].question));
+			memcpy(taught[i].answer, old[i].answer, sizeof(old[i].answer));
+		}
 	}
-	close(fd);
-	n_taught = (int)(got / sizeof(taught[0]));
 	for (int i = 0; i < n_taught; i++) {
 		taught[i].question[sizeof(taught[i].question) - 1] = 0;
 		taught[i].answer[sizeof(taught[i].answer) - 1] = 0;
 	}
 }
 
-static void save_taught(void)
+/* Returns 0 when it could not be written. */
+static int save_taught(void)
 {
 	/* Records are only added or replaced, so the file never shrinks. */
 	size_t size = (size_t)n_taught * sizeof(taught[0]), put = 0;
-	if (!taught_exists()) creat(TAUGHT);
+	if (!listed("/home", "taught3")) creat(TAUGHT);
 	int fd = open(TAUGHT, 0);
 	while (fd >= 0 && put < size) {
 		ssize_t n = write(fd, (const char *)taught + put, size - put);
 		if (n <= 0) break;
 		put += (size_t)n;
 	}
-	if (fd < 0 || close(fd) < 0 || put < size) die("cannot write " TAUGHT);
+	return fd >= 0 && close(fd) >= 0 && put == size;
 }
 
 static void load_manual(void)
 {
 	open_model(MANUAL);
 	memcpy(&mhead, next(sizeof(mhead)), sizeof(mhead));
-	if (memcmp(mhead.magic, "KKH3", 4) || mhead.dim != MEANING_DIM
-	 || mhead.passages <= 0 || mhead.passages > 100000 || mhead.from_pages < 0
-	 || mhead.from_pages > mhead.passages || mhead.words <= 0
-	 || mhead.words > 65535 || mhead.refs <= 0 || mhead.parts < 0 || mhead.text_bytes <= 0)
+	if (memcmp(mhead.magic, "KKH4", 4) || mhead.pages <= 0 || mhead.commands < 0
+	 || mhead.commands > mhead.pages || mhead.pieces < 0 || mhead.pieces > 1000000
+	 || mhead.text_bytes <= 0)
 		die("the manual is damaged");
-	entry    = next((long)mhead.passages * (long)sizeof(*entry));
-	word     = next((long)mhead.words * (long)sizeof(*word));
-	part     = next((long)mhead.parts * (long)sizeof(*part));
-	meanings = next((mhead.passages + 1L) * MEANING_DIM);
-	part_meanings = next((long)mhead.parts * MEANING_DIM);
-	refs     = next(2L * mhead.refs);
-	texts    = next(mhead.text_bytes);
+	mpiece = next((long)mhead.pieces * (long)sizeof(*mpiece));
+	texts  = next(mhead.text_bytes);
 	if (texts[mhead.text_bytes - 1]) die("the manual is damaged");
 }
 
-/* ---- Words -------------------------------------------------------- */
-
-/* Other names for what is in /proc, with a NUL at the end. */
-__asm__(".section .rodata\n"
-	"proc_words: .incbin \"man/proc-words\"\n"
-	"	.byte 0\n"
-	".previous");
-extern const char proc_words[] __attribute__((visibility("hidden")));
-
-/* The word s[0..len) of the manual, documents and source, or -1. */
-static int find_word(const char *s, int len)
+/* The index of the pieces, and for each piece where its entry is.  A piece without an entry
+ * is not found: the model had not read it when this kappara was built
+ * (tools/index-manual.c).  The entries are in the order of their keys. */
+static void load_index(void)
 {
-	int lo = 0, hi = mhead.words - 1;
-	while (lo <= hi) {
-		int mid = (lo + hi) / 2;
-		const char *w = texts + word[mid].text;
-		int c = strncmp(w, s, (size_t)len);
-		if (!c) c = w[len] != 0;
-		if (!c) return mid;
-		if (c < 0) lo = mid + 1; else hi = mid - 1;
-	}
-	return -1;
-}
+	struct index_header h;
+	const char *p = texts, *end = texts + mhead.text_bytes;
+	for (int i = 0; i < mhead.pages && p < end; i++) p += strlen(p) + 1;
+	pages_end = (int)(p - texts);
 
-/* Is it spelled right?  A short word that is only in a few comments may be a
- * typing mistake here. */
-static int is_known(const char *s, int len)
-{
-	int w = find_word(s, len);
-	if (w < 0) return 0;
-	return (word[w].flags & (WORD_PAGES | WORD_LISTED | WORD_OFTEN)) || len > 4;
-}
-
-/* ln(1 + a): split off the power of two, then a series. */
-static float log1(float a)
-{
-	union { float f; uint32_t u; } b = { .f = 1.0f + a };
-	int   e = (int)(b.u >> 23) - 127;
-	b.u = (b.u & 0x7fffff) | 0x3f800000;
-	float t = (b.f - 1) / (b.f + 1), z = t * t;
-	return 0.69314718f * (float)e
-	     + 2 * t * (1 + z * (1.0f/3 + z * (1.0f/5 + z * (1.0f/7 + z / 9))));
-}
-
-/* ---- Typing mistakes ----------------------------------------------- */
-
-/* What people type on purpose. */
-static const char *const shorter[][2] = {
-	{ "u", "you" }, { "ur", "your" }, { "r", "are" }, { "y", "why" },
-	{ "n", "and" }, { "2", "to" }, { "im", "i am" }, { "ive", "i have" },
-	{ "idk", "i do not know" }, { "pls", "please" }, { "plz", "please" },
-	{ "thx", "thanks" }, { "hw", "how" }, { "wat", "what" },
-	{ "bout", "about" }, { "hv", "have" }, { "shud", "should" },
-	{ "msg", "message" }, { "msgs", "messages" },
-	{ "dir", "directory" }, { "dirs", "directories" },
-	{ "whats", "what is" }, { "wheres", "where is" }, { "whos", "who is" },
-	{ "cant", "can not" }, { "dont", "do not" }, { "doesnt", "does not" },
-	{ "didnt", "did not" }, { "isnt", "is not" }, { "wont", "will not" },
-};
-
-/*
- * How far a typed word is from one that may have been meant, in hundredths of
- * a mistake.  Leaving a letter out and swapping two are the most common.
- */
-static int typos(const char *a, int n, const char *b, int k)
-{
-	int d[25][25];
-	if (n > 24 || k > 24 || n - k > 2 || k - n > 2) return 999;
-	for (int i = 0; i <= n; i++) d[i][0] = 100 * i;
-	for (int j = 0; j <= k; j++) d[0][j] = 75 * j;
-	for (int i = 1; i <= n; i++)
-		for (int j = 1; j <= k; j++) {
-			int c = d[i - 1][j - 1] + (a[i - 1] != b[j - 1] ? 110 : 0);
-			if (d[i - 1][j] + 100 < c) c = d[i - 1][j] + 100;
-			if (d[i][j - 1] + 75 < c)  c = d[i][j - 1] + 75;
-			if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]
-			    && d[i - 2][j - 2] + 75 < c) c = d[i - 2][j - 2] + 75;
-			d[i][j] = c;
-		}
-	return d[n][k];
-}
-
-/* The word most likely meant by w, or 0.  Common words are likelier, and those
- * of the manual more so.  A mistake in the first letter is rare. */
-static const char *meant(const char *w, int len, int *out_len)
-{
-	const char *best = 0;
-	int least = 999, limit = len < 6 ? 110 : 190;
-
-	int lo = 0, hi = mhead.words;	/* the first word with this letter */
-	while (lo < hi) {
-		int mid = (lo + hi) / 2;
-		if (texts[word[mid].text] < w[0]) lo = mid + 1; else hi = mid;
-	}
-	for (int i = lo; i < mhead.words && texts[word[i].text] == w[0]; i++) {
-		const char *s = texts + word[i].text;
-		int k = (int)strlen(s);
-		if (k < 3 || !(word[i].flags & (WORD_PAGES | WORD_LISTED | WORD_OFTEN)))
-			continue;
-		int d = typos(w, len, s, k);
-		if (d > limit) continue;
-		d += word[i].flags & WORD_PAGES ? -40 : 60;
-		if (d < least) { least = d; best = s; *out_len = k; }
-	}
-	lo = 0; hi = mh.vocab;		/* the first token with it */
-	while (lo < hi) {
-		int mid = (lo + hi) / 2;
-		if (m_token[mid][0] < w[0]) lo = mid + 1; else hi = mid;
-	}
-	for (int i = lo; i < mh.vocab && m_token[i][0] == w[0]; i++) {
-		if (m_rank[i] >= 25000) continue;
-		int k = (int)strlen(m_token[i]);
-		if (k < 3) continue;
-		int d = typos(w, len, m_token[i], k);
-		if (d > limit) continue;
-		if (m_rank[i] > 2000)
-			d += (int)(30 * log1((float)m_rank[i] / 2000 - 1));
-		if (d < least) { least = d; best = m_token[i]; *out_len = k; }
-	}
-	return best;
-}
-
-static char repaired[400];	/* what repair() did, to print later */
-
-/* Copy the tidied question with short forms written out and typing mistakes
- * repaired. */
-static void repair(char *out, size_t size, const char *in)
-{
-	size_t n = 0, said = 0;
-	const char *w;
-	repaired[0] = 0;
-	for (int len; (w = next_word(&in, &len)); ) {
-		const char *put = w;
-		int put_len = len, letters = 1;
-		for (int i = 0; i < len; i++)
-			if (w[i] < 'a' || w[i] > 'z') letters = 0;
-		for (size_t i = 0; i < sizeof(shorter) / sizeof(shorter[0]); i++)
-			if ((int)strlen(shorter[i][0]) == len
-			 && !memcmp(shorter[i][0], w, (size_t)len)) {
-				put = shorter[i][1];
-				put_len = (int)strlen(put);
+	open_model(INDEX);
+	memcpy(&h, next(sizeof(h)), sizeof(h));
+	if (memcmp(h.magic, "KAPINDEX", 8) || h.version != INDEX_VERSION
+	 || h.likely != MODEL_LIKELY || h.entries > 10000000)
+		die("the index of the manual is damaged");
+	entries  = next((long)h.entries * (long)sizeof(*entries));
+	entry_of = need(((size_t)mhead.pieces + 1) * sizeof(*entry_of));
+	for (int i = 0; i < mhead.pieces; i++) {
+		const struct manual_piece *m = &mpiece[i];
+		if (m->file < 0 || m->file >= mhead.text_bytes || m->text < 0 || m->len < 0
+		 || m->len > mhead.text_bytes - m->text) die("the manual is damaged");
+		entry_of[i] = -1;
+		for (long low = 0, high = (long)h.entries - 1; low <= high; ) {
+			long mid = (low + high) / 2;
+			if (entries[mid].key == m->key) {
+				entry_of[i] = (int)mid;
+				break;
 			}
-		if (put == w && letters && len > 2 && len <= 24
-		 && !is_known(w, len) && find_token(w, len) < 0) {
-			int l = 0;
-			const char *m = meant(w, len, &l);
-			if (m) {
-				put = m;
-				put_len = l;
-				/* Not worth a line: "levels" as "level". */
-				int both = len < l ? len : l;
-				if ((memcmp(w, m, (size_t)both)
-				  || (len > both ? w : m)[both] != 's')
-				 && said + 64 < sizeof(repaired)) {
-					char *r = repaired;
-					strcpy(r + said, said ? ", " : "(reading ");
-					said += strlen(r + said);
-					memcpy(r + said, w, (size_t)len);
-					memcpy(r + said + len, " as ", 4);
-					memcpy(r + said + len + 4, m, (size_t)l);
-					said += (size_t)(len + 4 + l);
-					r[said] = 0;
-				}
-			}
+			if (entries[mid].key < m->key) low = mid + 1;
+			else high = mid - 1;
 		}
-		if (n + (size_t)put_len + 2 > size) break;
-		if (n) out[n++] = ' ';
-		memcpy(out + n, put, (size_t)put_len);
-		n += (size_t)put_len;
 	}
-	out[n] = 0;
-	if (said) strcat(repaired, ")\n");
-}
-
-/* ---- Finding the answer ------------------------------------------- */
-
-static int same(const char *a, const char *b) { return strcmp(a, b) == 0; }
-
-/* The closest texts, best first: of the pages, one of each, and the others. */
-#define BEST 8
-struct match { int at; float close; };
-static struct match page_best[BEST], other_best[BEST];
-
-static void keep(struct match *best, int i, float close, int once)
-{
-	int at = 0;
-	while (at < BEST - 1 && best[at].at >= 0
-	       && !(once && entry[best[at].at].place == entry[i].place)) at++;
-	if (best[at].at >= 0 && close <= best[at].close) return;
-	for (; at > 0 && close > best[at - 1].close; at--) best[at] = best[at - 1];
-	best[at] = (struct match){ i, close };
-}
-
-/* Has the tidied question one of the words of this line? */
-static int has_one(const char *question, const char *words)
-{
-	int n = line_len(words);
-	for (int i = 0; i < n; ) {
-		int len = 0;
-		while (i + len < n && words[i + len] != ' ') len++;
-		for (const char *q = question; len && *q; ) {
-			int k = 0;
-			while (q[k] && q[k] != ' ') k++;
-			if (k == len && !memcmp(q, words + i, (size_t)k)) return 1;
-			q += k + (q[k] == ' ');
-		}
-		i += len + 1;
-	}
-	return 0;
-}
-
-static float closeness(const int8_t *l)
-{
-	v4 sum = v4_all(0);
-	for (int j = 0; j < MEANING_DIM; j += 4)
-		sum += V(asked + j) * (v4){ l[j], l[j + 1], l[j + 2], l[j + 3] };
-	return v4_sum(sum) / 127;
-}
-
-static float about_making;	/* above 0: how is it made; below: how to use it */
-
-/* A word says more the fewer texts have it. */
-static float weight(int w)
-{
-	return w >= 0 && word[w].uses
-	     ? log1((float)mhead.passages / (float)word[w].uses - 1) : 6;
-}
-
-/*
- * Fill page_best[] and other_best[] for this tidied question.  Returns how much
- * closer another text has to be than a page to be the better answer: there are
- * thirty times as many, so some are close by chance.  That is less for a
- * question about how something is made than for one about using it, and the
- * model can tell (see direction() in tools/index-manual.c).
- */
-static float compare(const char *question)
-{
-	enum { W = 32 };
-	int mine[W], n = 0, len;
-	const char *w, *s = question;
-	float all = 0, each[W];
-
-	while (n < W && (w = next_stem(&s, &len))) {
-		int id = find_word(w, len), i = 0;
-		while (i < n && (id < 0 || mine[i] != id)) i++;
-		if (i < n) continue;
-		mine[n] = id;
-		all += each[n++] = weight(id);
-	}
-	about_making = closeness(meanings + (long)mhead.passages * MEANING_DIM);
-	for (int i = 0; i < BEST; i++)
-		page_best[i] = other_best[i] = (struct match){ -1, -9 };
-	for (int i = 0; i < mhead.passages; i++) {
-		const struct entry *e = &entry[i];
-		if (e->only == ONLY_TITLE) continue;
-		if (e->only >= 0 && !has_one(question, texts + e->only)) continue;
-		float both = 0;
-		for (const uint16_t *r = refs + e->refs, *end = r + e->n_refs; r < end; r++)
-			for (int l = 0; l < n; l++)
-				if (mine[l] == *r) both += each[l];
-		keep(i < mhead.from_pages ? page_best : other_best, i,
-		     closeness(meanings + (long)i * MEANING_DIM)
-		     + (all > 0 ? SHARED * both / all : 0)
-		     - (e->only == EXPLAINS && about_making < 0 ? USAGE : 0), i < mhead.from_pages);
-	}
-	/* One without a subject, like "what can you do", is about tellme: the
-	 * first paragraph of its page. */
-	for (int i = 0; !n && i < mhead.from_pages; i++)
-		if (!strncmp(texts + entry[i].place, "tellme ", 7)
-		 && entry[i].only != ONLY_TITLE) {
-			keep(page_best, i, 1, 1);
-			break;
-		}
-	float ahead = 0.2f - 0.5f * about_making;
-	return ahead < -0.05f ? -0.05f : ahead > 0.3f ? 0.3f : ahead;
-}
-
-/* The taught question that is meant, or -1. */
-static int find_taught(const char *typed, const char *question, float *close)
-{
-	int at = -1;
-	*close = 0;
-	for (int i = 0; i < n_taught; i++) {
-		float c = same(taught[i].question, typed)
-		       || same(taught[i].question, question) ? 9 : closeness(taught[i].list);
-		if (c >= *close) { *close = c; at = i; }
-	}
-	return at;
 }
 
 /* ---- Live values --------------------------------------------------- */
@@ -707,8 +438,9 @@ static void value(const char *name, int len, char *out, size_t size)
 	#undef IS
 }
 
-/* Copy a text with the live values filled in, in one line.  Returns its length. */
-static int fill(char *out, int size, const char *answer, int n)
+/* Copy a text with the live values filled in: in one line, or with its lines as they are.
+ * Returns its length. */
+static int fill(char *out, int size, const char *answer, int n, int lines)
 {
 	int to = 0;
 	for (int i = 0; i < n && to < size - 1; ) {
@@ -722,8 +454,8 @@ static int fill(char *out, int size, const char *answer, int n)
 			to += (int)strlen(out + to);
 			i += 1 + len;
 		} else {
-			/* The terminal breaks the lines where it has to. */
-			out[to++] = answer[i] == '\n' ? ' ' : answer[i];
+			/* In one line: the terminal breaks the lines where it has to. */
+			out[to++] = answer[i] == '\n' && !lines ? ' ' : answer[i];
 			i++;
 		}
 	}
@@ -735,7 +467,7 @@ static int fill(char *out, int size, const char *answer, int n)
 static void say_part(const char *answer, int n)
 {
 	static char line[4096];
-	put(line, fill(line, sizeof(line), answer, n));
+	put(line, fill(line, sizeof(line), answer, n, 0));
 }
 
 static void say(const char *answer, int n)
@@ -753,41 +485,6 @@ static void say_paragraph(const char *s, int n)
 	paper.pen = PEN_PLAIN;
 }
 
-/* ---- Searching /proc ----------------------------------------------- */
-
-static void look_load(void)
-{
-	static char names[1024], text[65536];
-	size_t used = 0;
-	long n = ls("/proc", names, sizeof(names) - 1);
-	look_files = 0;
-	look_groups = proc_words;
-	names[n > 0 ? n : 0] = 0;
-	for (const char *p = names; *p && look_files < LOOK_FILES; ) {
-		struct look_file *f = &look_file[look_files];
-		char path[32];
-		int len = line_len(p);
-		if (len > 0 && len < (int)sizeof(f->name)) {
-			memcpy(f->name, p, (size_t)len);
-			f->name[len] = 0;
-			snprintf(path, sizeof(path), "/proc/%s", f->name);
-			size_t got = strlen(read_proc(path));
-			if (used + got + 1 > sizeof(text)) break;
-			f->text = memcpy(text + used, proc, got + 1);
-			used += got + 1;
-			look_files++;
-		}
-		p += len;
-		while (*p == '\n' || *p == '\r') p++;
-	}
-}
-
-static int in_manual(const char *s)
-{
-	int w = find_word(s, (int)strlen(s));
-	return w >= 0 && (word[w].flags & WORD_PAGES);
-}
-
 /* Say what became of a question: /proc/tellme counts it, and the dashboard of the iPhone
  * app shows how often the model answered with kappara's texts and how often from what it
  * learned (docs/PROCFS.md).  The words are those of uts/os/fs/procfs.c. */
@@ -801,463 +498,255 @@ static void count_as(const char *what)
 
 #include "wording.h"
 
+/* ---- The nearest pieces -------------------------------------------- */
+
+static struct near {
+	int   at;	/* a piece of the manual, or -1 - i for what was taught as number i */
+	float close;	/* 1: the same list of tokens as the question's */
+} nearest[NEAREST];
+static int n_nearest;
+
+/* A weight for every token that the model knows: those of the question have theirs, all the
+ * others 0. */
+static float *asked;
+
+/* The weights of a list of likely tokens: each score less the last score of the list, and
+ * all of them divided by their length.  So a list compared with itself gives 1. */
+static void weigh(const float *score, float *weight)
+{
+	float sum = 0;
+	for (int i = 0; i < MODEL_LIKELY; i++) {
+		float w = score[i] - score[MODEL_LIKELY - 1];
+		weight[i] = w > 0 ? w : 0;
+		sum += weight[i] * weight[i];
+	}
+	float length = __builtin_sqrtf(sum) + 1e-9f;
+	for (int i = 0; i < MODEL_LIKELY; i++) weight[i] /= length;
+}
+
+/* How near is a list to the question?  The sum, over the tokens that both have, of the
+ * products of their weights (ADR-0028, point 6). */
+static float nearness(const int32_t *token, const float *score)
+{
+	float weight[MODEL_LIKELY], sum = 0;
+	weigh(score, weight);
+	for (int i = 0; i < MODEL_LIKELY; i++)
+		if ((uint32_t)token[i] < big->vocab) sum += asked[token[i]] * weight[i];
+	return sum;
+}
+
+/* Find the pieces that are nearest to the question, whose likely tokens these are: pieces of
+ * kappara's texts, and what was taught.  No limit says what is near enough.  The NEAREST
+ * nearest are taken, always; whether they help is for the model to say. */
+static void find_nearest(const int32_t *token, const float *score)
+{
+	float weight[MODEL_LIKELY];
+	if (!asked) asked = need_big((size_t)big->vocab * sizeof(*asked));
+	weigh(score, weight);
+	for (int i = 0; i < MODEL_LIKELY; i++)
+		if ((uint32_t)token[i] < big->vocab) asked[token[i]] = weight[i];
+	n_nearest = 0;
+	for (int i = -n_taught; i < mhead.pieces; i++) {
+		float close;
+		if (i < 0) {
+			const struct taught *t = &taught[-1 - i];
+			if (!t->key) continue;
+			close = nearness(t->token, t->score);
+		} else {
+			if (entry_of[i] < 0) continue;
+			close = nearness(entries[entry_of[i]].token, entries[entry_of[i]].score);
+		}
+		int k = n_nearest;
+		while (k > 0 && nearest[k - 1].close < close) k--;
+		if (k == NEAREST) continue;
+		if (n_nearest < NEAREST) n_nearest++;
+		for (int j = n_nearest - 1; j > k; j--) nearest[j] = nearest[j - 1];
+		nearest[k] = (struct near){ i, close };
+	}
+	for (int i = 0; i < MODEL_LIKELY; i++)
+		if ((uint32_t)token[i] < big->vocab) asked[token[i]] = 0;
+}
+
+static int is_page(int at) { return at >= 0 && mpiece[at].text < pages_end; }
+
+/* Where a piece is from, as the model reads it. */
+static const char *place(int at) { return at < 0 ? taught_from : texts + mpiece[at].file; }
+
+/* Piece k of the nearest as the model reads it: its number, where it is from, and its text.
+ * A page of the manual and a taught text get their live values, as man shows them.  A text
+ * that is too long for `out` is cut. */
+static void excerpt(int k, char *out, int size)
+{
+	int at = nearest[k].at;
+	int n = snprintf(out, (size_t)size, excerpt_words, k + 1, place(at));
+	int room = size - n - 3, len;		/* two ends of lines and a 0 after it */
+	if (at < 0) {
+		const struct taught *t = &taught[-1 - at];
+		char text[sizeof(t->question) + sizeof(t->answer) + 40];
+		len = fill(out + n, room + 1, text,
+		           snprintf(text, sizeof(text), taught_words, t->question, t->answer), 1);
+	} else if (is_page(at)) {
+		len = fill(out + n, room + 1, texts + mpiece[at].text, mpiece[at].len, 1);
+	} else {
+		len = mpiece[at].len < room ? mpiece[at].len : room;
+		memcpy(out + n, texts + mpiece[at].text, (size_t)len);
+	}
+	if (len == room)			/* cut: not in the middle of a letter */
+		while (len && (out[n + --len] & 0xC0) == 0x80) continue;
+	memcpy(out + n + len, "\n\n", 3);
+}
+
+/* What the model is asked about taught text i, to search it by: as about a piece. */
+static void taught_ask(int i, char *ask, size_t size)
+{
+	char text[sizeof(taught[0].question) + sizeof(taught[0].answer) + 40];
+	snprintf(text, sizeof(text), taught_words, taught[i].question, taught[i].answer);
+	snprintf(ask, size, passage_words, taught_from, text);
+}
+
+/* Let the model read each taught text that it has not read: a new one, or one that another
+ * model read, or this one with other words.  The key tells.  Returns how many it read. */
+static int read_taught(void)
+{
+	static char ask[1024];
+	int read = 0;
+	for (int i = 0; i < n_taught; i++) {
+		taught_ask(i, ask, sizeof(ask));
+		uint64_t key = index_key(mhead.model, ask);
+		if (taught[i].key == key || !big_likely(ask, taught[i].token, taught[i].score))
+			continue;
+		taught[i].key = key;
+		read++;
+	}
+	return read;
+}
+
 /* ---- The commands -------------------------------------------------- */
 
-/* The first name of a page. */
-static int name_len(const char *page)
+/* Name where a piece is from, as a person can look it up. */
+static void show_place(int at)
 {
-	int len;
-	next_name(&page, &len);
-	return len;
-}
-
-/* The answers from best to worst, for "more". */
-static struct match ranked[2 * BEST];
-static int n_ranked, shown;
-
-static int asks_number;
-
-/* "how many", "how much": is the answer a number? */
-static int number_asked(const char *question)
-{
-	const char *w;
-	for (int len, how = 0; (w = next_word(&question, &len)); ) {
-		char t[8] = "";
-		memcpy(t, w, (size_t)(len < 7 ? len : 7));
-		if (how && has_one(t, "many much long big large fast often")) return 1;
-		how = len == 3 && !memcmp(w, "how", 3);
-	}
-	return 0;
-}
-
-static int has_number(const char *s, int len)
-{
-	for (int i = 0; i < len; i++)
-		if (s[i] == '$' || (s[i] >= '0' && s[i] <= '9' && (!i || s[i - 1] == ' ')))
-			return 1;
-	return 0;
-}
-
-/* Print a paragraph of a page.  When one of its sentences is clearly closer to the
- * question than the first one, start with that: the answer to "is there swap" is
- * the last sentence of the paragraph about memory.  What comes first is bold when it is
- * the main part of the answer. */
-static void show_page_text(const struct entry *e, int main_part)
-{
-	int from = 0, to, best;
-	while (from < mhead.parts && part[from].text < e->text) from++;
-	for (to = from; to < mhead.parts && part[to].text < e->text + e->len; to++) ;
-	best = from;
-	float first = 0, most = 0;
-	for (int i = from; i < to; i++) {
-		float close = closeness(part_meanings + (long)i * MEANING_DIM);
-		if (asks_number && has_number(texts + part[i].text, part[i].len)) close += NUMBER;
-		if (i == from) first = most = close;
-		else if (close > most && close > first + LEAD) { most = close; best = i; }
-	}
-	paper.pen = main_part ? PEN_BOLD : PEN_PLAIN;
-	if (from == to) {
-		say(texts + e->text, e->len);
-		paper.pen = PEN_PLAIN;
-		return;
-	}
-	say_part(texts + part[best].text, part[best].len);
-	paper_word();
-	paper.pen = PEN_PLAIN;
-	if (best == to - 1) put_char(' ');	/* there is none at the very end */
-	for (int i = from; i < to; i++)
-		if (i != best) say_part(texts + part[i].text, part[i].len);
-	put_char('\n');
-}
-
-/* Where the text of a page begins. */
-static int first_text(const char *page)
-{
-	struct paragraph p;
-	return next_paragraph(page + line_len(page), &p) ? (int)(p.text - texts) : -1;
-}
-
-/* Print a whole page.  Paragraphs for certain questions only are left out. */
-static void show_all(const char *page)
-{
-	struct paragraph p;
-	const char *s = page + line_len(page);
-	for (int n = 0; (s = next_paragraph(s, &p)); ) {
-		if (p.only) continue;
-		if (n++) {
-			put_char('\n');
-			say_paragraph(p.text, p.len);
-			continue;
-		}
-		/* What it is in one sentence. */
-		int k = 0;
-		while (k < p.len && !(p.text[k] == '.' && (k + 1 == p.len || p.text[k + 1] <= ' '))) k++;
-		if (k < p.len) k++;
-		paper.pen = PEN_BOLD;
-		say_part(p.text, k);
-		paper_word();
-		paper.pen = PEN_PLAIN;
-		say(p.text + k, p.len - k);
-	}
-}
-
-/* How something works takes more than a paragraph: for a question about the subject
- * as a whole, show the whole page. */
-static int whole_page(int i)
-{
-	return i < mhead.from_pages && about_making > 0 && !asks_number
-	    && entry[i].text == first_text(texts + entry[i].place);
-}
-
-/* Returns 1 when it was a whole page. */
-static int show(int i, int main_part)
-{
-	const struct entry *e = &entry[i];
-	const char *place = texts + e->place;
-	int whole = whole_page(i);
-	if (i < mhead.from_pages) {
-		if (whole) show_all(place);
-		else show_page_text(e, main_part);
-		paper.pen = PEN_GREY;
-		print("(man ");
-		put(place, name_len(place));
-	} else {
-		put(texts + e->text, e->len);
-		put_char('\n');
-		paper.pen = PEN_GREY;
-		print("(%s", place);
-	}
-	print(")\n");
-	paper.pen = PEN_PLAIN;
-	return whole;
-}
-
-/* A question that is closer to the title of a page than to any of its paragraphs
- * is about the whole subject: give it the first one. */
-static void broad(struct match *m)
-{
-	for (int i = 0; m->at >= 0 && i < mhead.from_pages; i++)
-		if (entry[i].only == ONLY_TITLE && entry[i].place == entry[m->at].place
-		 && closeness(meanings + (long)i * MEANING_DIM) > m->close)
-			m->at = i;
-}
-
-static char last[200];		/* the last question, tidied */
-
-/* Show the next best answer to the last question. */
-static void more(void)
-{
-	paper_open();
-	if (shown < n_ranked && ranked[shown].close >= SURE / 2) show(ranked[shown++].at, 1);
-	else print("That is all I have on it.\n");
-	paper_close();
-}
-
-/* Text i was shown: more() must not repeat it. */
-static void was_shown(int i)
-{
-	int k = shown;
-	while (k < n_ranked && ranked[k].at != i) k++;
-	if (k == n_ranked) return;
-	for (; k > shown; k--) ranked[k] = ranked[k - 1];
-	ranked[shown++].at = i;
-}
-
-/* Name the place that a text comes from. */
-static void show_place(int i, const char *before)
-{
-	const char *place = texts + entry[i].place;
-	paper.pen = PEN_GREY;
-	print("(%s", before);
-	if (i < mhead.from_pages) {
+	const char *name = place(at);
+	if (at < 0) {
+		print("teach -l");
+	} else if (is_page(at)) {
+		int len = 0;
+		while (name[4 + len] && name[4 + len] != '.') len++;	/* man/vi.txt */
 		print("man ");
-		put(place, name_len(place));
+		put(name + 4, len);
 	} else {
-		print("%s", place);
-	}
-	print(")\n");
-	paper.pen = PEN_PLAIN;
-}
-
-/* ---- The notes for the big model ----------------------------------- */
-
-#define NOTE_PAGE	1900	/* characters of the page around the best paragraph */
-#define NOTE_OTHER	500	/* of another paragraph */
-#define NOTE_SOURCE	450	/* of a text from the source */
-#define NOTE_SHORT	24	/* up to here it is a heading */
-#define NOTE_PARTS	128	/* paragraphs of a page */
-
-static char noted[NOTES_MAX + 1];
-static int  noted_len;
-static int  noting;		/* tellme -n: show the notes and do not ask the model */
-
-/* Add a text in one line, with the live values, up to `most` characters. */
-static void note_text(const char *text, int len, int most)
-{
-	static char line[4096];
-	int n = fill(line, sizeof(line), text, len);
-	if (n > most) {
-		n = most;
-		while (n && (line[n] & 0xC0) == 0x80) n--;	/* not in the middle of a letter */
-	}
-	while (n && line[n - 1] == ' ') n--;
-	if (noted_len + n > NOTES_MAX) n = NOTES_MAX - noted_len;
-	memcpy(noted + noted_len, line, (size_t)n);
-	noted[noted_len += n] = 0;
-}
-
-/* Add these letters as they are. */
-static void note_plain(const char *s, int n)
-{
-	if (noted_len + n > NOTES_MAX) n = NOTES_MAX - noted_len;
-	memcpy(noted + noted_len, s, (size_t)n);
-	noted[noted_len += n] = 0;
-}
-
-/* Say where the next text is from.  Texts are a line apart. */
-static void note_place(int i)
-{
-	const char *place = texts + entry[i].place;
-	int page = i < mhead.from_pages;
-	if (noted_len) note_plain("\n\n", 2);
-	if (page) note_plain("Manual, page ", 13);
-	note_plain(place, page ? name_len(place) : line_len(place));
-	note_plain(": ", 2);
-}
-
-/* The paragraph of a page with those before and after it, as many as fit: the answer
- * to "how" and "why" is often in the next one. */
-static void note_page(int i)
-{
-	static struct paragraph p[NOTE_PARTS];
-	const struct entry *e = &entry[i];
-	const char *title = texts + e->place;
-	int n = 0, best = 0;
-	if (line_len(title) > NOTE_SHORT) p[n++] = (struct paragraph){ title, 0, line_len(title) };
-	for (const char *s = title + line_len(title); n < NOTE_PARTS && (s = next_paragraph(s, &p[n])); ) {
-		if (p[n].len <= NOTE_SHORT) continue;
-		if (p[n].text == texts + e->text) best = n;
-		n++;
-	}
-	note_place(i);
-	if (!n) {
-		note_text(texts + e->text, e->len, NOTE_PAGE);
-		return;
-	}
-	int from = best, to = best, size = p[best].len;
-	for (int more = 1; more; ) {
-		int before = from - 1, after = to + 1;
-		more = 0;
-		if (before >= 0 && size + p[before].len <= NOTE_PAGE) { size += p[from = before].len; more = 1; }
-		if (after < n && size + p[after].len <= NOTE_PAGE) { size += p[to = after].len; more = 1; }
-	}
-	for (int k = from; k <= to; k++) {
-		if (k > from && noted_len < NOTES_MAX) noted[noted_len++] = ' ';
-		note_text(p[k].text, p[k].len, NOTE_PAGE);
+		print("%s", name);
 	}
 }
 
-/* What the model gets to read: the part of the page around the best paragraph, the best
- * paragraphs of two other pages, and two texts from the source. */
-static void make_notes(void)
+static int same_place(int a, int b)
 {
-	noted_len = 0;
-	noted[0] = 0;
-	for (int k = 0; k < 3 && page_best[k].at >= 0; k++) {
-		if (!k) {
-			note_page(page_best[k].at);
-			continue;
-		}
-		note_place(page_best[k].at);
-		note_text(texts + entry[page_best[k].at].text, entry[page_best[k].at].len, NOTE_OTHER);
-	}
-	for (int k = 0; k < 2 && other_best[k].at >= 0; k++) {
-		note_place(other_best[k].at);
-		note_text(texts + entry[other_best[k].at].text, entry[other_best[k].at].len, NOTE_SOURCE);
-	}
+	return a < 0 || b < 0 ? a < 0 && b < 0 : mpiece[a].file == mpiece[b].file;
 }
 
-/* Let the big model answer: with notes when the search found something near the question
- * (any), and without when it did not.  Returns what big_answer() does. */
-static int ask_model(const char *question, int any)
+/* A token as the model has it, in one line. */
+static void show_token(int token)
 {
-	big_asked = NOT_ASKED;
-	if (!big_start()) return NOT_ASKED;
-	noted_len = 0;
-	noted[0] = 0;
-	if (any && (page_best[0].at >= 0 || other_best[0].at >= 0)) make_notes();
-	return big_asked = big_answer(question, noted);
+	const char *p = big_text + big_text_at[token];
+	for (int k = (int)(big_text_at[token + 1] - big_text_at[token]); k > 0; k--, p++)
+		put_char(*p == '\n' || *p == ' ' ? '_' : *p);
 }
 
-/* Name the places of the notes under an answer, so that it can be checked. */
-static void show_notes_places(void)
-{
-	paper.pen = PEN_GREY;
-	put_char('(');
-	for (int k = 0, any = 0; k < 5; k++) {
-		int i = k < 3 ? page_best[k].at : other_best[k - 3].at;
-		if (i < 0) continue;
-		const char *place = texts + entry[i].place;
-		if (any++) print("; ");
-		if (i < mhead.from_pages) {
-			print("man ");
-			put(place, name_len(place));
-		} else {
-			put(place, line_len(place));
-		}
-	}
-	print(")\n");
-	paper.pen = PEN_PLAIN;
-}
+static int noting;		/* tellme -n: show the pieces and do not ask the model about them */
 
-/* tellme -n: what the big model would get to read for this question.  The model itself is
- * not asked. */
-static void show_notes(int any)
+static void answer(const char *question, int verbose)
 {
-	float close = page_best[0].close > other_best[0].close ? page_best[0].close
-	                                                       : other_best[0].close;
-	int c = close > 0 ? (int)(close * 100) : 0;
-	thought();
-	if (!any) {
-		print("The model gets no notes for this question.\n");
-	} else {
-		make_notes();
-		put(noted, noted_len);
-		put_char('\n');
-		paper.pen = PEN_GREY;
-		print("(closeness %d.%02d: the model answers with these notes)\n", c / 100, c % 100);
-		paper.pen = PEN_PLAIN;
-	}
-	paper_close();
-}
+	static char excerpts[NEAREST][EXCERPT_MAX], ask[600];
+	int32_t token[MODEL_LIKELY];
+	float   score[MODEL_LIKELY];
+	int     named[NEAREST + 1] = { 0 }, shown = 0, count = 0;
+	long    began = now_ms();
 
-static void answer(const char *text, int verbose)
-{
-	char typed[200], question[256], line[256];
-
-	/* "tellme about vi" and "tellme me about vi" read as "tell me about vi". */
-	snprintf(line, sizeof(line), "%s%s", !strncmp(text, "me ", 3) ? "tell "
-	         : !strncmp(text, "about ", 6) ? "tell me " : "", text);
-	tidy(typed, sizeof(typed), line, (int)strlen(line));
-	strcpy(last, typed);
-	if (!typed[0]) return;
-	thinking();
+	if (!question[0]) return;
 	paper_open();
-	repair(question, sizeof(question), typed);
-	meaning(asked, question, (int)strlen(question));
-	float ahead = compare(question);
-	asks_number = number_asked(question);
-	broad(&page_best[0]);
-
-	/* Merge the two lists. */
-	n_ranked = shown = 0;
-	for (int p = 0, o = 0; p < BEST || o < BEST; ) {
-		struct match a = p < BEST ? page_best[p] : (struct match){ -1, -9 };
-		struct match b = o < BEST ? other_best[o] : (struct match){ -1, -9 };
-		b.close -= ahead;
-		if (a.at < 0 && b.at < 0) break;
-		if (b.at < 0 || (a.at >= 0 && a.close >= b.close)) { ranked[n_ranked++] = a; p++; }
-		else { ranked[n_ranked] = b; ranked[n_ranked++].close += ahead; o++; }
-	}
-
-	float page = page_best[0].close, close;
-	int   t = find_taught(typed, question, &close), file = -1;
-	int   sure_page  = page >= SURE || (page >= NEARLY
-	                   && page - page_best[1].close >= AHEAD);
-	int   sure_other = other_best[0].close >= SURE_SOURCE;
-	int   other = sure_other && ranked[0].at >= mhead.from_pages;
-	if (t >= 0 && (close < SURE_TAUGHT || close <= ranked[0].close)) t = -1;
-	if (t < 0 && !(other && about_making > MAKING)) {
-		look_load();
-		file = look_find(text);
-		if (sure_page && (page >= CERTAIN || !look_new(in_manual))) file = -1;
-	}
-	int first = -1, second = -1, done = NOT_ASKED;
-	if (sure_page || sure_other) {
-		/* When only one kind is close enough, that one.  When both kinds are
-		 * sure, the other follows, unless the question is clearly not
-		 * about that kind. */
-		first = other || !sure_page ? other_best[0].at : page_best[0].at;
-		int page_first = first < mhead.from_pages;
-		if (sure_page && sure_other && (page_first ? about_making > MAKING / 2
-		                                : about_making <= MAKING))
-			second = (page_first ? other_best : page_best)[0].at;
-	}
-	/* The big model answers every question that was not taught and is not for /proc
-	 * (ADR-0027).  It gets notes when the search found something near the question. */
-	int notes = first >= 0 || page >= SURE / 2;
-	if (noting) {
-		show_notes(t < 0 && file < 0 && notes);
+	if (!big_start()) {
+		print("I cannot answer: this kappara has no language model. The manual is here all "
+		      "the same. Type man for the list of its pages, and man vi for the page about "
+		      "vi.\n");
+		paper_close();
+		count_as("without");
 		return;
 	}
-	if (t < 0 && file < 0) done = ask_model(question, notes);
-	thought();
+	thinking();
+	memset(big_stats, 0, sizeof(big_stats));
+	big_chose[0] = 0;
+	if (read_taught()) save_taught();
 
-	if (file < 0 && done == NOT_ASKED) {	/* /proc is searched as typed */
+	/* 1. The model's words to search by, and the pieces that share the most with them. */
+	snprintf(ask, sizeof(ask), question_words, question);
+	if (!big_likely(ask, token, score)) die("that is too long");
+	find_nearest(token, score);
+	for (int k = 0; k < n_nearest; k++) excerpt(k, excerpts[k], EXCERPT_MAX);
+	long found = now_ms();
+	if (noting) {
+		thought();
+		for (int k = 0; k < n_nearest; k++) put(excerpts[k], (int)strlen(excerpts[k]));
 		paper.pen = PEN_GREY;
-		print("%s", repaired);
-		paper.pen = PEN_PLAIN;
+		for (int k = 0; k < n_nearest; k++) {
+			int c = (int)(nearest[k].close * 100 + 0.5f);
+			print("%s%d: %d.%02d", k ? ", " : "(how near, where 1 is the same: ",
+			      k + 1, c / 100, c % 100);
+		}
+		print(n_nearest ? ")\n" : "(this kappara has no index of its texts)\n");
+		paper_close();
+		return;
 	}
-	if (t >= 0) {
-		paper.pen = PEN_BOLD;
-		say(taught[t].answer, (int)strlen(taught[t].answer));
-	} else if (file >= 0) {
-		look_show(file);
-	} else if (done == ANSWERED) {
-		show_notes_places();	/* "more" shows the texts */
-	} else if (done == LEARNED) {
-		paper.pen = PEN_GREY;
-		print("(from what the model learned: kappara's texts have nothing near this)\n");
-		paper.pen = PEN_PLAIN;
-	} else if (first >= 0) {	/* from here on: there is no model */
-		int whole = show(first, 1);
-		was_shown(first);
-		/* After a whole page, only where the second is; "more" shows it. */
-		if (second >= 0 && whole) {
-			show_place(second, "see also ");
-		} else if (second >= 0) {
-			put_char('\n');
-			show(second, 0);
-			was_shown(second);
+
+	/* 2. Which of them help: the model says. */
+	shown = big_show(excerpts, n_nearest, question);
+	if (shown) count = big_choose(shown, named);
+	long chosen = now_ms();
+
+	/* 3. The answer: from the pieces when it named one, else from what it learned. */
+	big_asked = count ? big_answer_pieces() : big_answer_learned(question);
+	paper.pen = PEN_GREY;
+	if (big_asked == NOT_ASKED) {
+		print("(the model wrote nothing)\n");
+	} else if (count) {
+		put_char('(');			/* so that the answer can be checked */
+		for (int k = 1, any = 0; k <= shown; k++) {
+			int before = 0;
+			for (int j = 1; j < k; j++)
+				before |= named[j] && same_place(nearest[j - 1].at, nearest[k - 1].at);
+			if (!named[k] || before) continue;
+			if (any++) print("; ");
+			show_place(nearest[k - 1].at);
 		}
-	} else if (page >= SURE / 2) {
-		int i = 0;
-		if (page >= CLOSEST) {
-			print("I am not sure. This is the closest I found:\n");
-			show(page_best[0].at, 0);
-			was_shown(page_best[0].at);
-			print("\nOr is it on one of these pages?\n");
-			i = 1;
-		} else {
-			print("I am not sure. Is it on one of these pages?\n");
-		}
-		for (; i < 3 && page_best[i].at >= 0; i++) {
-			const char *title = texts + entry[page_best[i].at].place;
-			print("  man ");
-			put(title, line_len(title));
-			put_char('\n');
-		}
+		print(")\n");
+	} else if (n_nearest) {
+		print("(from what the model learned, not from kappara's texts; the nearest is ");
+		show_place(nearest[0].at);
+		print(")\n");
 	} else {
-		print("I do not know that. I only know about this system.\n"
-		       "Type man for a list of what I can explain.\n");
+		print("(from what the model learned: this kappara has no index of its texts)\n");
 	}
 	paper_close();
-	count_as(t >= 0 ? "taught" : file >= 0 ? "live" : done == ANSWERED ? "model"
-	         : done == LEARNED ? "learned" : "without");
+	count_as(count ? "model" : "learned");
+	if (!verbose) return;
+
 	paper.as_is = 1;
-	for (int i = 0; verbose && i < 2 * 3; i++) {
-		struct match m = i < 3 ? page_best[i] : other_best[i - 3];
-		if (m.at < 0) continue;
-		int c = m.close > 0 ? (int)(m.close * 100) : 0;
-		const char *place = texts + entry[m.at].place;
-		print("[%d.%02d ", c / 100, c % 100);
-		put(place, i < 3 ? name_len(place) : line_len(place));
-		print(": ");
-		put(texts + entry[m.at].text, entry[m.at].len > 70 ? 70 : entry[m.at].len);
-		print("]\n");
+	print("[the model's words for the question:");
+	for (int i = 0; i < 8; i++) {
+		put_char(' ');
+		show_token(token[i]);
 	}
-	if (verbose && big_asked) big_times();
-	if (verbose) print("[%s it is made]\n", about_making > 0 ? "how" : "using it, not how");
+	print("]\n");
+	for (int k = 0; k < n_nearest; k++) {
+		int at = nearest[k].at, c = (int)(nearest[k].close * 100 + 0.5f);
+		print("[%d: %d.%02d ", k + 1, c / 100, c % 100);
+		if (at < 0) print("taught: %s", taught[-1 - at].question);
+		else print("%s, line %d", place(at), mpiece[at].line);
+		print("%s]\n", k >= shown ? ", left out: no room" : named[k + 1] ? ", named" : "");
+	}
+	if (shown) print("[the model wrote of them: %s]\n", big_chose);
+	print("[steps: the words %ld ms, the choice %ld ms, the answer %ld ms]\n",
+	      found - began, chosen - found, now_ms() - chosen);
+	big_times();
 	paper.as_is = 0;
 }
 
@@ -1272,35 +761,34 @@ static int read_line(const char *prompt, char *buf, int size)
 	return buf[0] != 0;
 }
 
-/* Returns 0 when it has learned it. */
+/* Returns 0 when it has learned it.  The question is kept as it was typed. */
 static int teach(const char *question, const char *reply)
 {
-	char t[sizeof(taught[0].question)], r[256];
-	tidy(t, sizeof(t), question, (int)strlen(question));
+	char q[sizeof(taught[0].question)];
+	while (*question == ' ') question++;
+	size_t len = strlen(question);
+	while (len && question[len - 1] == ' ') len--;
 	while (*reply == ' ') reply++;
-	if (!t[0] || !*reply) die("I need a question and an answer");
-	if (strlen(reply) >= sizeof(taught[0].answer)) {
-		print("That is too long. I can keep %d letters.\n",
-		       (int)sizeof(taught[0].answer) - 1);
+	if (!len || !*reply) die("I need a question and an answer");
+	if (len >= sizeof(q) || strlen(reply) >= sizeof(taught[0].answer)) {
+		print("That is too long. I can keep %d letters of a question and %d of an "
+		      "answer.\n", (int)sizeof(q) - 1, (int)sizeof(taught[0].answer) - 1);
 		return 1;
 	}
+	memcpy(q, question, len);
+	q[len] = 0;
 
 	int i = 0;
-	while (i < n_taught && !same(taught[i].question, t)) i++;
+	while (i < n_taught && !same(taught[i].question, q)) i++;
 	if (i == TAUGHT_MAX) die("full: 50 answers. Put some in a page in man/");
 	if (i == n_taught) n_taught++;
-
-	thinking();
 	memset(&taught[i], 0, sizeof(taught[i]));
-	strcpy(taught[i].question, t);
-	strcpy(last, t);
+	strcpy(taught[i].question, q);
 	strcpy(taught[i].answer, reply);
-	repair(r, sizeof(r), t);
-	meaning(asked, r, (int)strlen(r));
-	for (int j = 0; j < MEANING_DIM; j++)
-		taught[i].list[j] = (int8_t)__builtin_rintf(asked[j] * 127);
-	save_taught();
+	if (big_start()) read_taught();		/* else the model reads it when it is next asked */
 	thought();
+	if (!save_taught()) die("cannot write " TAUGHT);
+	print("Learned. Now ask me: %s\n", q);
 	return 0;
 }
 
@@ -1429,11 +917,10 @@ int main(int argc, char **argv, char **envp)
 		return man(state ? "status" : text);
 	}
 	has_sve  = (getauxval_from(envp, AT_HWCAP) & HWCAP_SVE) != 0;
-	has_sdot = (getauxval_from(envp, AT_HWCAP) & HWCAP_ASIMDDP) != 0;
 	unsigned long cap2 = getauxval_from(envp, AT_HWCAP2);
 	has_sve2 = has_sve && (cap2 & HWCAP2_SVE2) && (cap2 & HWCAP2_SVEI8MM);
 	if (alone) {
-		if (!big_start()) die("this version has no big model");
+		if (!big_start()) die("this kappara has no language model");
 		if (len) {
 			big_alone(text);
 			count_as("alone");
@@ -1443,26 +930,16 @@ int main(int argc, char **argv, char **envp)
 		}
 		return 0;
 	}
-	if (len) thinking();
-	meaning_tick = thinking;
-	meaning_load(MODEL);
+	load_index();
 	load_taught();
 	own_kb = before - free_kb();
 
-	if (teaching) {
-		if (teach(text, reply)) return 1;
-		print("Learned. Now ask me: %s\n", last);
-		return 0;
-	}
+	if (teaching) return teach(text, reply);
 	if (len) {
 		answer(text, verbose);
 		return 0;
 	}
-	print("Ask me about this system. more shows another text on it, and an empty"
-	       " line ends.\n");
-	while (read_line("? ", text, sizeof(text)))
-		if (n_ranked && same(text, "more")) more();
-		/* "tellme ..." typed at this prompt */
-		else answer(!strncmp(text, "tellme ", 7) ? text + 7 : text, verbose);
+	print("Ask me about this system. An empty line ends.\n");
+	while (read_line("? ", text, sizeof(text))) answer(text, verbose);
 	return 0;
 }

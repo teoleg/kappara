@@ -72,10 +72,10 @@ struct status_neighbour {		/* a machine on the same network, as ARP knows it */
 
 /* What became of the questions that tellme was asked, since kappara started (/proc/tellme). */
 struct status_answers {
-	long questions;			/* the next five together */
-	long model, learned;		/* the model answered: with kappara's texts; from what it
-					 * learned, when the search found nothing near */
-	long taught, live, without;	/* taught; a value from /proc; no model answered */
+	long questions;			/* the next three together */
+	long model, learned;		/* the model answered: from pieces of kappara's texts; from
+					 * what it learned, when it said that no piece helps */
+	long without;			/* there is no model */
 	long alone;			/* tellme -m, not among the questions */
 };
 

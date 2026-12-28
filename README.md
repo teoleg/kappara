@@ -12,13 +12,14 @@ kappara is a Unix-like operating system for 64-bit ARM, written from scratch: th
 file system, TCP/IP, the shell and the C library, in fewer than 60,000 lines of C and assembly.
 And it has a language model inside.  The kernel hands Google's Gemma 4 to programs as a device,
 the way Unix hands out a disk or a terminal.  So you can type a question in plain words, and the
-system answers from its own manual, its own source and its own live numbers:
+system answers from its own manual, its own documents and its own live numbers:
 
 ```
 kappara:/# tellme how do i delete a folder
-To delete a folder, you use the command `rmdir`. This command removes a directory, but it
-must be empty. For example, you would use `rmdir work`.
-(man mkdir; man rm; man cd; uts/os/fs/kfs.c, line 309; uts/os/fs/kfs.c, line 426)
+To delete a folder in kappara, you use the `rmdir` command. This command removes a
+directory, but it must be empty before it can be used. For example, you would use
+`rmdir work` to remove the directory named `work`.
+(man mkdir)
 ```
 
 Nothing outside the machine wrote that answer: no cloud, no API key, no GPU, no AI library.
@@ -99,8 +100,8 @@ About three seconds later the prompt `kappara:/#` is there.  A few things to typ
 | `tellme what is a stream` | an answer of the system |
 | `halt` | the machine switched off |
 
-After a plain `make` the language model is not in the file, and `tellme` shows the passage that
-it found, as it is.  `make fetch-model` takes the published model, 3 GB, and `make run-big` boots
+After a plain `make` the language model is not in the file, and `tellme` says so and names
+`man`.  `make fetch-model` takes the published model, 3 GB, and `make run-big` boots
 kappara with it ([`docs/BUILDING.md`](docs/BUILDING.md)).  QEMU computes the model slowly, about
 four tokens a second; the iPhone app is where it is fast.
 
@@ -135,42 +136,43 @@ that asks it.
 
 ### How an answer comes about
 
-It takes two steps, and only the second one writes:
+The model does all of it.  No code reads the words of a question or of an answer.
 
-| | 1. Find the texts | 2. Answer |
-|---|---|---|
-| Who | a search index, made with the small neural network [all-MiniLM-L6-v2](models/minilm/README.md) | the language model, [Gemma 4 E2B](models/gemma4/README.md) |
-| What it does | compares the meaning of the question with that of about 3600 passages | writes the answer itself: what is about kappara from the passages that were found, general ideas of computing from what it learned |
-| Can it write? | no, it only turns a text into 384 numbers | yes, an answer to every question; the passages it used are named under it |
-| Size | 22 MB, in every kernel | 3 GB at 4 bits per weight, 1.2 GB of it in memory; in the iPhone app |
-| Code | `cmd/meaning.h`, `cmd/maths.h` | `cmd/bigmodel.h`, `cmd/wording.h`, `/dev/weights`, `/dev/model` |
+| Step | What happens |
+|---|---|
+| 1. Find the texts | The model reads the question and gives the 128 tokens that it finds most likely for it.  Every piece of the manual and the documents has such a list, made by the same model when kappara was built.  The six nearest pieces are taken |
+| 2. Choose | The model reads the six pieces with the question and says which of them help |
+| 3. Answer | It answers from them in its own words.  If none helps, it answers from what it learned, and a grey line under the answer says so |
 
-- **About kappara it answers from kappara's texts, not from memory.**  The model gets the
-  passages that the search found, with the live numbers filled in, and answers every question
-  ([ADR-0027](docs/adr/0027-the-model-answers-every-question.md)).  Where they are from stands
-  under the answer.  General ideas of computing it explains from what it learned, and when the
-  search finds nothing near a question, a grey line under the answer says that it is from what
-  the model learned.
-- **Nobody lists questions.**  Every build collects the documents and the source comments and
-  works out what each passage means.  A better comment in the source is a better answer.
-- **It learns from you.**  `teach` adds an answer, which also serves other questions that mean
-  the same:
+- **About kappara it answers from kappara's texts, not from memory.**  The manual and the
+  documents are cut into about 1100 pieces, and the live numbers are filled in
+  ([ADR-0028](docs/adr/0028-the-model-indexes-the-texts-itself.md)).  The pages that it used
+  stand under the answer.
+- **One model, and no database.**  The index is one file of about 1 MB, packed into the kernel.
+  It can be made anew from the texts and the model at any time.
+- **Nobody lists questions or words.**  A typing mistake needs no rule: the model reads
+  "schules" as schedule.
+- **It learns from you.**  `teach` adds a text, and the model finds it and reads it like a piece
+  of the manual:
 
   ```
   kappara:/# teach what do zebras like = Zebras like jazz.
   kappara:/# tellme which music do zebras enjoy
-  Zebras like jazz.
+  Zebras enjoy jazz. This is a simple answer derived from the provided context.
+  (teach -l)
   ```
-- **It is written from scratch in C**: about 600 lines for the search and 1300 for the language
-  model.  The innermost loops use the vector instructions of the CPU: SVE, or NEON as on the
+- **It is written from scratch in C**: about 1300 lines for the language model and 300 for
+  the three steps of an answer.  The innermost loops use the vector instructions of the CPU: SVE, or NEON as on the
   iPhone's chip.
 - **It is an ordinary program.**  It runs in user mode, and the kernel gives it what it needs:
   files mapped into memory, and floating point registers that are saved only for threads that
   use them ([ADR-0002](docs/adr/0002-fp-state-allocated-on-first-use.md),
   [ADR-0004](docs/adr/0004-sve-state-allocated-on-first-use.md)).
 
-The search is not perfect: of 62 test questions about the source code, 32 got the right text.
-The numbers, what was tried and how to teach it are in [`docs/TELLME.md`](docs/TELLME.md).
+It is not perfect.  In the last measurement the right page was among the six pieces for 60 of
+66 questions about kappara, and an answer took about 10 seconds on a PC with 4 CPUs.
+How it works and how to teach it is in [`docs/TELLME.md`](docs/TELLME.md), and what was measured
+in [`docs/BENCHMARK.md`](docs/BENCHMARK.md).
 
 ### Where the model sits
 
@@ -178,7 +180,7 @@ The kernel gives `tellme` the model through two device files, in one of two ways
 program finds out by itself which one it has:
 
 ```
-  tellme: search, notes, rules, checks, text <-> tokens
+  tellme: the three steps, the rules, text <-> tokens
      |
      +-- A: /dev/weights, the weights as memory.  tellme maps
      |      them and computes itself, on kappara's CPUs.
@@ -208,10 +210,11 @@ The stack, what depends on what, and the code at each step are in
 | Step | What came of it |
 |---|---|
 | A story model of 15 million weights, as a program of kappara | It ran, and could say nothing about kappara.  Removed |
-| Search by meaning with all-MiniLM-L6-v2 | It stays: it finds the texts.  It cannot write |
+| Search by meaning with all-MiniLM-L6-v2, a second and small model | It found the texts until Gemma did that itself.  Removed |
 | SmolLM2-1.7B at 4 bits, mapped from the kernel file ([ADR-0005](docs/adr/0005-model-in-the-kernel-file.md)) | It could only say one text again in other words |
 | The model as a device, computed by the machine ([ADR-0007](docs/adr/0007-own-emulator-and-ai-device.md)) | 24 seconds for an answer became 1.7 on the iPhone |
 | Seven models on the same questions, then three kinds of Gemma 4 ([ADR-0014](docs/adr/0014-the-model-answers-in-its-own-words.md)) | Gemma 4 E2B at 4 bits, which writes its own answers from the texts that were found |
+| Gemma makes the index of the texts and says which of them help ([ADR-0028](docs/adr/0028-the-model-indexes-the-texts-itself.md)) | One model does all of it.  The search with its lists of words is gone |
 
 Not there yet: training the model on kappara's own texts, a conversation that is remembered, and
 a model that chooses commands for kappara to run.
@@ -303,7 +306,7 @@ No soup for you.
 | `uts/virt/gic.c`               | GIC v3 distributor + redistributor + sysreg CPU interface         |
 | `uts/virt/virtio_net.c`        | virtio-mmio network driver                                        |
 | `uts/virt/virtio_blk.c`        | virtio-mmio disk driver: `/home` in the iPhone bundle             |
-| `uts/virt/virtio_model.c`      | driver under `/dev/model`, for a machine that computes the big model: the iPhone app |
+| `uts/virt/virtio_model.c`      | driver under `/dev/model`, for a machine that computes the language model: the iPhone app |
 | `uts/virt/efi_main.c`          | UEFI entry: ACPI 2.0 RSDP lookup + ExitBootServices               |
 | `uts/virt/acpi.c`              | Walk RSDP → XSDT → MADT/MCFG/GTDT/FADT (AWS.md stage C)           |
 | `uts/virt/pcie.c`              | ECAM bus enumeration; identifies AWS ENA + NVMe (AWS.md stage D)  |
@@ -336,34 +339,32 @@ No soup for you.
 | `uts/os/main.c`                | `kmain` orchestration                                             |
 | `user/init.c`                  | Userspace shell (ksh) — runs at EL0                               |
 | `user/syscall.h`               | User-side syscall numbers + inline asm wrappers                   |
-| `models/`                      | The search model's weights, built into the kernel image, and where the big model comes from |
+| `models/`                      | Where the language model comes from, and the checksums of its file |
 | `cmd/`                         | `/usr/bin` programs: `ps`, `ping`, `ifconfig`, `netstat`, `test`, `nm`, `ldd`, `objdump`, ...; `tellme`, `teach`, `man` and `status` in `/bin` |
-| `cmd/meaning.h`, `cmd/maths.h` | The neural network of `tellme` and its arithmetic                |
-| `cmd/bigmodel.h`, `cmd/wording.h`, `cmd/rules.h` | The big model, what `tellme` lets it say, and what it is told (ADR-0014) |
-| `cmd/modeld.c`, `cmd/completions.h` | The big model for other machines, over HTTP (`docs/BENCHMARK.md`) |
+| `cmd/bigmodel.h`, `cmd/maths.h` | The language model and its arithmetic                           |
+| `cmd/wording.h`, `cmd/rules.h`, `cmd/manual.h` | The three steps of an answer, what the model is told, and the format of the texts and their index (ADR-0028) |
+| `cmd/modeld.c`, `cmd/completions.h` | The language model for other machines, over HTTP (`docs/BENCHMARK.md`) |
 | `cmd/tpi.h`                    | TCP for programs, shared by `ftpd` and `modeld`                  |
 | `cmd/load.c`                   | `load`: puts the cores, memory, files, TCP and programs under load, and checks every answer (`man load`) |
 | `cmd/mknod.c`, `cmd/strsetup.c` | `mknod` makes a device file in `/dev`; `strsetup` shows the drivers and makes or removes their device files (ADR-0018) |
-| `uts/os/io/modeldev.c`         | `/dev/weights`: the big model, mapped by programs; the module `model` |
-| `man/`                         | The manual pages, which `man` and `tellme` show (`docs/TELLME.md`) |
+| `uts/os/io/modeldev.c`         | `/dev/weights`: the language model, mapped by programs; the module `model` |
+| `man/`                         | The manual pages, which `man` shows and the model reads (`docs/TELLME.md`) |
 | `lib/libc/`                    | Freestanding libc: crt0, printf, malloc, FILE*, string, io        |
 | `lib/ld-kappara/`              | User-space dynamic linker (relocates DT_NEEDED + DT_HASH)         |
 | `lib/libdltest/`               | Sample shared library exercised by `test dl`                      |
 | `attic/raspi3b/`               | Retired Raspberry Pi 3 sources (kept for history)                 |
 | `tools/gen_kallsyms.sh`        | nm + awk producing the symbol-table .S after pass-1 link          |
 | `tools/kappara-cc.in`          | SDK wrapper compiler used by `smoke-sdk`; `--fp` allows float/NEON |
-| `tools/collect-knowledge.py`   | Collects documents and source comments for `tellme`; the build runs it |
-| `tools/index-manual.c`         | Packs these and `man/` for `tellme`; the build runs it            |
-| `tools/convert-model.py`, `join-model.py`, `ask-model.c` | Make the big model's file, put it behind the kernel, try it on a PC |
+| `tools/index-manual.c`         | Packs `man/` and the documents, and lets the model make the index of them; the build runs it |
+| `tools/convert-model.py`, `join-model.py`, `ask-model.c` | Make the model's file, put it behind the kernel, try it on a PC |
 | `tools/get-model.sh`, `model-parts.sh` | Download Google's weights; the file as the two parts that are published |
 | `tools/serve-model.c`, `test-modeld.py`, `run-benchmark.py` | The server of `modeld` on a PC, the test for both, and the benchmarks |
 | `ios/emu/`                     | Our own emulator, for the iPhone app (`docs/APP.md`)               |
 | `tools/test-emulator.py`       | Compares it with QEMU, instruction by instruction                 |
 | `tools/test-emu-model.py`      | Asks kappara in it, with the model as a device                    |
 | `tools/test-big.py`            | Asks kappara in QEMU, with the model behind the kernel (`make smoke-big`) |
-| `tools/ask-questions.py`, `tellme-questions.txt` | Asks `tellme` 50 questions in the emulator and writes down what it showed (`docs/BENCHMARK.md`) |
+| `tools/ask-questions.py`, `tellme-questions.txt` | Asks `tellme` a list of questions in the emulator and counts what was found (`docs/BENCHMARK.md`) |
 | `tools/test-loops.c`           | Do the model's loops for this machine compute the same?           |
-| `tools/convert-minilm.py`      | Turns the `tellme` model's weights into 1-byte numbers            |
 | `tools/make-utm.py`            | Packs the iPhone virtual machine for `make phone`                 |
 | `docs/`                        | Reference documentation                                            |
 
@@ -403,7 +404,7 @@ The last four are populated only under the UEFI boot path; on
 | `docs/ARCHITECTURE.md`   | Kernel internals: boot, MMU, scheduler, STREAMS, VFS, signals |
 | `docs/BUILDING.md`       | Toolchain, build flags, run modes, QEMU quirks            |
 | `docs/TELLME.md`         | `tellme`, `teach` and `man`: asking the system, and writing pages |
-| `docs/BENCHMARK.md`      | How good and how fast the big model is                    |
+| `docs/BENCHMARK.md`      | How good and how fast the language model is                  |
 | `docs/PHONE.md`          | Running on an iPhone in UTM SE (`make phone`)             |
 | `docs/APP.md`            | kappara as an iPhone app of its own: the plan, and the emulator |
 | `docs/DEVELOP.md`        | Writing a program for kappara: the SDK, the C library, copying it in, running it |

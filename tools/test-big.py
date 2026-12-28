@@ -49,9 +49,9 @@ time.sleep(2)
 start = one.at
 one.say('tellme -v how do i delete a folder\n')
 m = [int(x) for x in one.wait(STATS, 1500).groups()]
-came_to = one.wait(r'\[the model[^\]]*\]', 10).group()
+came_to = one.wait(r'\[the model answered[^\]]*\]', 10).group()
 print(f'read {m[0]} tokens in {m[1]} ms, wrote {m[2]} in {m[3]} ms; {came_to}')
-if m[0] < 100 or m[2] < 1: one.fail('the model did not read the notes and write')
+if m[0] < 100 or m[2] < 1: one.fail('the model did not read the texts and write')
 if 'rmdir' not in one.text[start:one.at]: one.fail('no rmdir')
 one.say('test model\n')
 print(one.wait(r'model: PASS \((\d\d\d\d) MB[^)]*\)', 300).group())

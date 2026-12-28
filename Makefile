@@ -671,7 +671,7 @@ smoke-disk: $(UTM_ZIP) check-kfs
 	 raw $$D/old "/home/d/a_copy_of_tellme is there swap" "cat /home/d/hello" > $$D/7; \
 	 grep -q 'vioblk0 has the new format' $$D/4 && ! grep -q 'new format' $$D/7 && grep -q '^cp: ' $$D/4 \
 	     && grep -q '^Written by an old' $$D/4 && grep -q '^Written by an old' $$D/7 \
-	     && grep -q 'There is no swap' $$D/7 \
+	     && grep -q 'has no language model' $$D/7 \
 	     || { echo "smoke-disk: an old disk"; tail -8 $$D/4 $$D/7; exit 1; }; \
 	 grep -q 'empty now' $$D/5 && grep -q 'vioblk0 formatted' $$D/6 && grep -q 'is in use' $$D/6 \
 	     || { echo "smoke-disk: mkfs"; tail -8 $$D/5 $$D/6; exit 1; }; \
@@ -812,13 +812,13 @@ smoke-net:
 
 # Single instructions against QEMU; then kappara itself, with one and four CPUs.
 smoke-emu: $(EMU) $(KERNEL) check-vt check-status check-memtest smoke-net
-	@echo "==> the iPhone app's emulator: instructions as in QEMU, test all, tellme, the window, a disk, the network"; \
+	@echo "==> the iPhone app's emulator: instructions as in QEMU, test all, man, the window, a disk, the network"; \
 	 D=$$(mktemp -d); trap "rm -rf $$D" EXIT; truncate -s 64M $$D/home; \
 	 python3 tools/test-emulator.py $(EMU) --count 150 > $$D/instructions 2>&1 & ISA=$$!; \
 	 boot() { ( sleep 3; while read -r t c; do echo "$$c"; sleep $$t; done; echo halt; sleep 1 ) \
 	     | timeout 60 $(EMU) $$ARGS $(KERNEL) 2>&1 | tr -d '\0'; }; \
 	 ( echo "18 test all" | ARGS="-smp 4" boot > $$D/four ) & A=$$!; \
-	 ( printf '18 test all\n6 tellme what schules this os uses\n' | ARGS="" boot > $$D/one ) & B=$$!; \
+	 ( printf '18 test all\n2 man scheduler\n2 tellme are you there\n' | ARGS="" boot > $$D/one ) & B=$$!; \
 	 ( echo "1 cp /etc/motd /home/m2" | ARGS="-disk $$D/home" boot > $$D/disk1; \
 	   echo "1 ls /home" | ARGS="-disk $$D/home" boot > $$D/disk2 ) & C=$$!; \
 	 python3 tools/echo-server.py 7007 & E=$$!; \
@@ -831,8 +831,9 @@ smoke-emu: $(EMU) $(KERNEL) check-vt check-status check-memtest smoke-net
 	 grep instructions: $$D/instructions; \
 	 for f in one four; do grep -q '^test: 30 passed, 0 failed' $$D/$$f \
 	     || { echo "smoke-emu: test all with $$f CPU"; tail -40 $$D/$$f; exit 1; }; done; \
-	 $(BARE) < $$D/one | tr -s '\r\n ' ' ' | grep -q 'preemptive, with 64 priorities' \
-	     || { echo "smoke-emu: tellme"; tail $$D/one; exit 1; }; \
+	 $(BARE) < $$D/one | tr -s '\r\n ' ' ' > $$D/one.bare; \
+	 grep -q 'preemptive, with 64 priorities' $$D/one.bare && grep -q 'has no language model' $$D/one.bare \
+	     || { echo "smoke-emu: man, or tellme without a model"; tail $$D/one; exit 1; }; \
 	 grep -q '^m2' $$D/disk2 || { echo "smoke-emu: disk"; tail $$D/disk1 $$D/disk2; exit 1; }; \
 	 grep -q '^2 transmitted, 2 received' $$D/net && grep -q '^127.0.0.1' $$D/net \
 	     && grep -q '^HELLO' $$D/net || { echo "smoke-emu: network"; tail -30 $$D/net; exit 1; }; \
@@ -861,34 +862,22 @@ smoke-loss: $(KERNEL) build/cmd/ifconfig.elf build/cmd/tellme.elf
 	@echo "==> TCP when packets get lost or swapped"; \
 	 python3 tools/test-loss.py $(KERNEL) build/cmd/ifconfig.elf build/cmd/tellme.elf
 
-# tellme, teach and man.  The questions are not listed anywhere in kappara; the
-# answers come from man/, the documents, the source, /proc, and what teach was
-# told.  Also a program that reads lines, which the terminal has to show as they are typed,
-# a pipe, which has to end, and cp to a name without a directory.
+# tellme without a language model, teach and man.  QEMU after a plain `make` has no model:
+# tellme has to say that it cannot answer, and to name man.  What the model answers is
+# tested where there is one (smoke-emu-model, smoke-big).  Also a program that reads lines,
+# which the terminal has to show as they are typed, a pipe, which has to end, and cp to a
+# name without a directory.
 define TELLME_ASK
-tellme do u know what command to use to check network status
-tellme what schules this os uses
-tellme what are you capable of
 tellme how much ram is left
-tellme is there swap
-tellme how your network is working
-tellme how many processes now running
-tellme fix nginx 502 error
-tellme what is the state of the system
-tellme what is the mtu
-tellme what is the congestion window
-tellme what is the round trip time
-teach what do zebras like = Zebras like jazz, on days with $$version.
-tellme which music do zebras enjoy
-tellme tell me about kappara
-tellme how is the scheduler implemented
+tellme -v is there swap
 man
 man tail
 man cpu
 man ftpd
+man scheduler
 status
 teach whats my favourite colour = Blue like the sky in $$version.
-tellme do you remember my favorite color
+teach -l
 tellme
 are you a program that reads lines
 
@@ -900,29 +889,16 @@ ls | more
 halt
 endef
 define TELLME_EXPECT
-The state of the system now: it has been running for
-The network is not ready, because it has no IP address yet.
-ifconfig shows the status of the network
-(reading schules as schedules)
-The scheduler is preemptive
-I am tellme, the built-in help of kappara.
-MB of memory (RAM) free
-There is no swap. Memory is handed out
-TCP makes sure that no data gets lost.
- threads now, with the shells
-I do not know that. I only know about this system.
-MTU is the biggest chunk of data
-This is congestion control.
-looked for srtt
-Zebras like jazz, on days with $(VERSION).
-Blue like the sky in $(VERSION).
-kappara is a small Unix-like operating system
-(see also uts/os/proc/sched.c, line
+I cannot answer: this kappara has no language model.
+Type man for the list of its pages
 These are not commands, only pages to read:
 head, tail - show the first or last lines of a file
 A page to read. There is no command cpu.
 ftp, ftpd - copy files from and to another computer
+The scheduler is preemptive, with 64 priorities
 status - what the system is doing now The state of the system now: it has been running for
+Learned. Now ask me: whats my favourite colour
+whats my favourite colour = Blue like the sky in $$version.
 cp: 0 bytes
 copied
 ? are you a program that reads lines
@@ -932,7 +908,7 @@ export TELLME_ASK TELLME_EXPECT
 # tellme's lines end where the screen does, and some are bold (cmd/paper.h): take that away.
 BARE = sed 's/\x1b\[[0-9;]*[mK]//g'
 smoke-tellme: $(KERNEL)
-	@echo "==> tellme, teach, man and halt; with SVE at EL2 as on a phone, with SDOT, and without at EL1"; \
+	@echo "==> tellme without a model, teach, man and halt; at EL2 as on a phone, and at EL1"; \
 	 TMPDIR=$$(mktemp -d); trap "rm -rf $$TMPDIR" EXIT; \
 	 for cpu in max,on cortex-a76,on cortex-a72,off; do \
 	     el2=$${cpu#*,}; cpu=$${cpu%,*}; \
@@ -942,9 +918,9 @@ smoke-tellme: $(KERNEL)
 	 done; wait; \
 	 for cpu in max cortex-a76 cortex-a72; do \
 	     $(BARE) < $$TMPDIR/$$cpu | grep -v '^kappara:/[a-z]*# ' | tr -s '\n ' ' ' > $$TMPDIR/$$cpu.bare; \
-	     [ "$$(sed -n '/# tellme is there swap/,/# tellme how your/p' $$TMPDIR/$$cpu | $(BARE) | grep -c '^──────')" = 2 ] \
+	     [ "$$(sed -n '/tellme how much ram/,/# tellme -v is there/p' $$TMPDIR/$$cpu | $(BARE) | grep -c '^──────')" = 2 ] \
 	         || { echo "smoke-tellme: no line around an answer on $$cpu"; exit 1; }; \
-	     $(BARE) < $$TMPDIR/$$cpu | sed -n '/# tellme tell me about/,/# man$$/p' | grep -v '^kappara' \
+	     $(BARE) < $$TMPDIR/$$cpu | sed -n '/tellme how much ram/,/# man$$/p' | grep -v '^kappara' \
 	         | LC_ALL=C.UTF-8 grep -E '.{59}' && { echo "smoke-tellme: too wide on $$cpu"; exit 1; }; \
 	     grep -qF "There is no command ftpd" $$TMPDIR/$$cpu.bare \
 	         && { echo "smoke-tellme: man ftpd says that there is no ftpd on $$cpu"; exit 1; }; \
@@ -1277,38 +1253,58 @@ CMD_CFLAGS := -Wall -Wextra -Werror -std=gnu11 -mno-outline-atomics \
 $(CMD_BUILD)/tellme.o $(CMD_BUILD)/modeld.o: \
     CMD_CFLAGS := $(filter-out -mgeneral-regs-only,$(CMD_CFLAGS)) \
                   -O3 -fno-math-errno $(SAME_MATHS) -Ibuild
-$(CMD_BUILD)/tellme.o: cmd/meaning.h cmd/manual.h cmd/maths.h cmd/look.h \
-                       cmd/bigmodel.h cmd/devmodel.h cmd/wording.h cmd/rules.h \
-                       man/proc-words build/version.h
+$(CMD_BUILD)/tellme.o: cmd/manual.h cmd/maths.h cmd/bigmodel.h cmd/devmodel.h cmd/wording.h \
+                       cmd/rules.h cmd/paper.h build/version.h
 # It does not need all of the headers it shares with tellme.
 $(CMD_BUILD)/modeld.o: CMD_CFLAGS += -Wno-unused-function
 $(CMD_BUILD)/modeld.o: cmd/completions.h cmd/bigmodel.h cmd/devmodel.h cmd/maths.h cmd/tpi.h
 $(CMD_BUILD)/ftpd.o: cmd/tpi.h
 
-# What tellme and man know: the manual pages, and what the documents and the
-# comments in the source explain.  Programs that run here collect it and work
-# out what each passage means.  That takes a while the first time; after that
-# build/meanings has all but the new texts.  No -Werror and any -march for the
-# program: it runs only here, and compilers on build machines differ.
+# What man and tellme read (cmd/manual.h): kappara's texts, packed, and the index of them
+# that the language model makes (ADR-0028).  A program that runs here cuts the texts into
+# pieces and lets the model read each piece that has no entry in the index yet, when the
+# model is here ($(MODEL): make fetch-model).  That is about a second for a piece: twenty
+# minutes for all of them the first time, and seconds after that.  Without the model the
+# build goes on, and tellme does not find the pieces that have no entry.
+#
+# The index is not in the repository.  GitHub keeps one at the release `phone`, beside the
+# model: `make fetch-index` takes it, and the next `make` uses every entry of it that fits.
 MAN_PAGES := $(sort $(wildcard man/*.txt))
-MINILM    := models/minilm/model.q8
-EXPLAINED := $(shell find uts include user cmd lib docs -name '*.[chS]' -o -name '*.md') README.md
-HOSTFAST  ?= $(shell $(HOSTCC) -march=native -E -x c /dev/null > /dev/null 2>&1 && echo -march=native)
+TEXTS     := $(MAN_PAGES) README.md $(sort $(wildcard docs/*.md)) $(sort $(wildcard docs/adr/*.md))
+INDEX     := build/kappara.index
+INDEX_AT  := https://github.com/teoleg/kappara/releases/download/phone/kappara.index
 
-build/index-manual: tools/index-manual.c cmd/meaning.h cmd/manual.h cmd/maths.h
+build/index-manual: tools/index-manual.c cmd/manual.h cmd/rules.h cmd/bigmodel.h cmd/maths.h \
+                    include/kappara/io/model_req.h
 	@mkdir -p $(@D)
-	$(HOSTCC) -O3 $(HOSTFAST) -fno-math-errno -Wall -Wextra -Wno-unused -o $@ $<
+	$(HOST_TOOL) -o $@ $<
 
-build/knowledge.txt: tools/collect-knowledge.py $(EXPLAINED)
+# Everything one can type.  man shows the pages of commands first.
+build/commands.txt: tools/check-pages.py user/init.c uts/os/user/user.c $(wildcard cmd/*.c)
 	@mkdir -p $(@D)
-	python3 tools/collect-knowledge.py > $@.new
+	@python3 tools/check-pages.py --commands > $@.new
 	@cmp -s $@.new $@ && rm $@.new && touch $@ || mv $@.new $@
 
-build/manual: $(MAN_PAGES) $(MINILM) build/index-manual build/knowledge.txt man \
-              man/tech-words man/proc-words tools/check-pages.py
+# One rule writes both files.  The index is also what it reads, so the rule runs again when
+# pieces have no entry and the model is here now, or when an index was fetched since.  The
+# model is no prerequisite: make must never try to make that file (`make model`, 10 GB).
+INDEX_AGAIN := $(shell { test -f $(INDEX).missing && test -f $(MODEL); } \
+                       || test $(INDEX).fetched -nt build/manual && echo again)
+.PHONY: index-again
+build/manual: $(TEXTS) build/index-manual build/commands.txt models/gemma4/sha256 tools/check-pages.py \
+              man docs docs/adr $(if $(INDEX_AGAIN),index-again)
 	@python3 tools/check-pages.py
-	@build/index-manual $(MINILM) build/knowledge.txt $@ build/meanings \
-	                   $(MAN_PAGES) man/tech-words man/proc-words
+	@build/index-manual $@ $(INDEX) models/gemma4/sha256 $(MODEL) build/commands.txt $(TEXTS)
+$(INDEX): build/manual
+	@test -f $@ || { rm -f $<; $(MAKE) --no-print-directory $<; }
+
+.PHONY: fetch-index
+fetch-index:
+	@mkdir -p $(BUILD)
+	@curl -fL --retry 5 --no-progress-meter -o $(INDEX).fetched.new $(INDEX_AT) \
+	    && mv $(INDEX).fetched.new $(INDEX).fetched \
+	    || { rm -f $(INDEX).fetched.new; echo "fetch-index: GitHub has no index at $(INDEX_AT)"; exit 1; }
+	@echo "==> $(INDEX).fetched is here; the next make takes every entry of it that fits"
 
 $(CMD_BUILD)/%.o: cmd/%.c | $(CMD_BUILD)
 	$(USER_CC) $(CMD_CFLAGS) -MMD -MP -c $< -o $@
@@ -1323,7 +1319,7 @@ $(CMD_BUILD):
 	mkdir -p $@
 
 $(BUILD)/uts/aarch64/usrblobs.o: $(CMD_ELFS) $(LDK_ELF) $(LIBC_SO) $(DLTEST_SO) uts/aarch64/usrblobs.S \
-                                  $(MINILM) build/manual
+                                  build/manual $(INDEX)
 	$(CC) $(ASFLAGS) -c uts/aarch64/usrblobs.S -o $@
 
 # Tell make that userblob.o / helloblob.o depend on the files they incbin.

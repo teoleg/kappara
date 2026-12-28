@@ -1,8 +1,8 @@
 boot - what happens when the system starts
 
 The machine, in the phone app or QEMU, loads one file, the kernel, and jumps to its
-first instruction. The programs, this manual and the search of tellme are inside that
-file. The language model is a file of its own in the phone app, and part of the kernel
+first instruction. The programs, this manual and the index of it that tellme uses are
+inside that file. The language model is a file of its own in the phone app, and part of the kernel
 file in UTM. There is no boot loader, and no disk is needed.
 
 How it works

@@ -17,8 +17,8 @@
 #
 # A document is a file under docs/ or .claude/, a manual page (man/*.txt), and every file whose
 # name ends in .md.  Manual pages and documents are in the kernel file, as the manual and as what
-# tellme searches, so the short test still builds, which checks the pages
-# (tools/check-pages.py), and asks tellme its questions (make smoke-tellme).
+# the model reads for tellme, so the short test still builds, which checks the pages
+# (tools/check-pages.py), and runs make smoke-tellme.
 #
 # This commit is compared with the commit of the last run of the same workflow that passed on
 # the branch, not with the push before.  A run that failed has shown nothing: what it was for is

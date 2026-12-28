@@ -108,8 +108,6 @@ int status_tellme(struct status *s, const char *text)
 	a->questions = number(text, "\nquestions:");
 	a->model     = number(text, "\nby the model, with texts:");
 	a->learned   = number(text, "\nby the model, learned:");
-	a->taught    = number(text, "\ntaught:");
-	a->live      = number(text, "\nfrom /proc:");
 	a->without   = number(text, "\nwithout a model:");
 	a->alone     = number(text, "\nmodel alone:");
 	return strstr(text, "\nquestions:") != NULL;

@@ -1,28 +1,39 @@
 /*
- * cmd/manual.h -- the file that tellme and man search: the manual pages and
- * what the documents and source comments explain
+ * cmd/manual.h -- the two files that man and tellme read: kappara's texts, and the index of them
  *
- * tools/index-manual.c writes it when kappara is built and cmd/tellme.c reads
- * it.  Both use the functions here, so that they agree on what a word is.
+ * tools/index-manual.c writes both when kappara is built, and cmd/tellme.c reads them.  Both
+ * use what is here, so that they ask the model the same words and make the same keys.
  *
- * A manual page is a file man/NAME.txt: "NAME, NAME - what it is about", an
- * empty line, and paragraphs with empty lines between them.  Each paragraph
- * should make sense alone, because tellme shows one as its answer.  Its last
- * line may be "? word word ...": then a question must have one of those words.
- * The paragraphs after a line "How it works" are for questions about that, and
- * so are those after "Why it is made this way" and "In the source".
+ * The texts are the manual pages (man/), README.md and the documents (docs/, docs/adr/).
+ * A manual page is a file man/NAME.txt: "NAME, NAME - what it is about", an empty line,
+ * and paragraphs with empty lines between them.  `man` shows the pages.
  *
- * In the packed file these follow each other:
+ * For tellme every text is cut into pieces by its length alone (ADR-0028): about 800
+ * characters, cut at the end of a line, and the last two lines of a piece are the first two
+ * of the next.  Nothing looks at what a line says.  The language model has read each piece
+ * once: it was asked for the one word to search the piece by (cmd/rules.h), and the
+ * MODEL_LIKELY tokens that are most likely to begin that word, with the model's scores,
+ * are the piece's entry in the index.  A question gets its tokens the same way, when it
+ * is asked, and the pieces that share the most with it are the nearest: see find_nearest()
+ * in cmd/tellme.c.
+ *
+ * The texts, /usr/share/man/manual:
  *
  *   struct manual_header
- *   struct entry   [passages]      paragraphs of the pages, then the others
- *   struct word    [words]         sorted by strcmp()
- *   struct part    [parts]         of the paragraphs of pages, in this order
- *   int8_t         [passages + 1][dim]   meanings; the last is a direction,
- *                                  from "how do I use it" to "how is it made"
- *   int8_t         [parts][dim]    meanings of the first sentences of the parts
- *   uint16_t       [refs]          which words each passage has
- *   char           [text_bytes]    the pages, a NUL after each; other texts
+ *   struct manual_piece [pieces]
+ *   char                [text_bytes]   the pages, a NUL after each, those of commands first;
+ *                                      then the names of the files and the other texts
+ *
+ * The index, /usr/share/man/index:
+ *
+ *   struct index_header
+ *   struct index_entry  [entries]      in the order of their keys
+ *
+ * An entry does not say which piece it belongs to.  It has a key: a checksum of the model
+ * and of every word that the model read for it.  So an entry stays right as long as the
+ * piece, the model and the words of cmd/rules.h stay as they are, wherever the piece moves,
+ * and a build takes over each entry that still fits and lets the model read only the pieces
+ * that are new.  The index is not in the repository: docs/TELLME.md says where it is kept.
  */
 #ifndef CMD_MANUAL_H
 #define CMD_MANUAL_H
@@ -30,53 +41,48 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "bigmodel.h"
+#include "rules.h"
+
 struct manual_header {
-	char    magic[4];	/* "KKH3" */
-	int32_t dim;
-	int32_t passages, from_pages;	/* the first ones are from pages */
-	int32_t pages, commands;	/* the first ones are of commands */
-	int32_t words, refs, parts, text_bytes;
+	char     magic[4];		/* "KKH4" */
+	int32_t  pages, commands;	/* of the manual; the first ones are of commands */
+	int32_t  pieces;
+	int32_t  text_bytes;
+	uint32_t spare;
+	uint64_t model;			/* a checksum that stands for the model file */
 };
 
-struct entry {			/* offsets into the text */
-	int32_t place;		/* the page, or "uts/os/fs/vfs.c, line 12" */
-	int32_t text;		/* not NUL-terminated */
-	int32_t only;		/* the words after "?", or -1, or one of these: */
-	int32_t refs;		/* the first of its words */
-	uint16_t len, n_refs;
+struct manual_piece {
+	uint64_t key;		/* of its entry in the index */
+	int32_t  file;		/* the name of its file, "man/vi.txt": an offset into the text */
+	int32_t  text;		/* an offset too; not NUL-terminated */
+	int32_t  len;
+	int32_t  line;		/* its first line in the file, counted from 1 */
 };
 
-/* The meaning is that of the page's title, the text its first paragraph.  This
- * does not help to choose a page: see broad() in cmd/tellme.c. */
-#define ONLY_TITLE	(-2)
-
-/* It says how something works, not how to use it. */
-#define EXPLAINS	(-3)
-static const char *const explains_from[] = {
-	"How it works", "Why it is made this way", "In the source",
+struct index_header {
+	char     magic[8];	/* "KAPINDEX" */
+	uint32_t version;	/* INDEX_VERSION */
+	uint32_t likely;	/* MODEL_LIKELY */
+	uint32_t entries;
+	uint32_t spare;
 };
 
-#define WORD_PAGES	1	/* a manual page has it */
-#define WORD_LISTED	2	/* man/tech-words or man/proc-words has it */
-#define WORD_OFTEN	4	/* it is in several passages */
-#define WORD_RARE	8	/* it is in a few */
+/* Another way to choose the tokens of an entry is another version: old entries are of no
+ * use then. */
+#define INDEX_VERSION	1
 
-struct word {
-	int32_t  text;
-	uint16_t uses;		/* passages with this word, without its ending */
-	uint16_t flags;
+struct index_entry {
+	uint64_t key;
+	int32_t  token[MODEL_LIKELY];	/* the most likely first */
+	float    score[MODEL_LIKELY];	/* the model's own scores */
 };
 
-/* A sentence, with those after it that make no sense without it.  An answer can
- * start with any part of its paragraph: see show_page_text() in cmd/tellme.c. */
-struct part {
-	int32_t text;
-	int32_t len;		/* up to the next part, with the space between */
-};
+/* ---- Pages --------------------------------------------------------- */
 
 struct paragraph {
 	const char *text;
-	const char *only;	/* the words after "?", up to the end of the line, or 0 */
 	int len;
 };
 
@@ -94,12 +100,10 @@ static const char *next_paragraph(const char *s, struct paragraph *p)
 	while (*s == '\n') s++;
 	if (!*s) return 0;
 	p->text = s;
-	p->only = 0;
 	p->len  = 0;
 	while (*s && *s != '\n') {
 		int n = line_len(s);
-		if (*s == '?') p->only = s + 1;
-		else p->len = (int)(s + n - p->text);
+		p->len = (int)(s + n - p->text);
 		s += n + (s[n] == '\n');
 	}
 	return s;
@@ -115,75 +119,29 @@ static const char *next_name(const char **s, int *len)
 	return *len ? from : 0;
 }
 
-/* ---- Words -------------------------------------------------------- */
+/* ---- The index ----------------------------------------------------- */
 
-/* Small letters, digits and single spaces. */
-static void tidy(char *out, size_t size, const char *in, int len)
+/* FNV-1a, 64 bits.  The 0 at the end of a text counts, so two texts are never one. */
+#define INDEX_KEY	0xcbf29ce484222325ull
+
+static uint64_t index_key_add(uint64_t key, const char *s)
 {
-	size_t n = 0;
-	int gap = 0;
-	for (int i = 0; i < len; i++) {
-		unsigned char c = (unsigned char)in[i];
-		if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
-		if (c == '\'') continue;
-		if (c == 0xE2 && i + 2 < len && (unsigned char)in[i + 1] == 0x80) {
-			/* Curly quotes and long dashes, which phones type. */
-			unsigned char d = (unsigned char)in[i += 2];
-			if (d != 0x98 && d != 0x99) gap = 1;
-			continue;
-		}
-		if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c >= 0x80)) {
-			gap = 1;
-			continue;
-		}
-		if (n + 3 > size) break;
-		if (gap && n) out[n++] = ' ';
-		gap = 0;
-		out[n++] = (char)c;
-	}
-	out[n] = 0;
+	do key = (key ^ (unsigned char)*s) * 0x100000001b3ull; while (*s++);
+	return key;
 }
 
-/* The next word of a tidied text, or 0. */
-static const char *next_word(const char **s, int *len)
+/* The key of the entry for what the model is asked in `ask`. */
+static uint64_t index_key(uint64_t model, const char *ask)
 {
-	while (**s == ' ') (*s)++;
-	const char *from = *s;
-	while (**s && **s != ' ') (*s)++;
-	*len = (int)(*s - from);
-	return *len ? from : 0;
+	return index_key_add(index_key_add(index_key_add(model, search_rules), ask), search_begins);
 }
 
-/* Words that say nothing about the subject. */
-static const char skip[] =
-	" a the an is are was do does did you i me my it its to of in on for with"
-	" and or how what which who where when why can could would should this that"
-	" there here if so be been have has not no use get please want need know"
-	" tell show see one some any from at as by about right now am will ";
-
-/* The next word that says something, without its ending, or 0. */
-static const char *next_stem(const char **s, int *out_len)
+/* What the model reads for an entry, as tokens: its rules, `ask`, and how its answer begins.
+ * The MODEL_LIKELY most likely tokens after the last of them are the entry: big_top(). */
+static int index_tokens(const char *ask, int *token, int most)
 {
-	const char *w;
-	for (int len; (w = next_word(s, &len)); ) {
-		char t[26];
-		if (len <= 23) {
-			t[0] = ' ';
-			memcpy(t + 1, w, (size_t)len);
-			t[len + 1] = ' ';
-			t[len + 2] = 0;
-			if (strstr(skip, t)) continue;
-		}
-		if (len > 4) {
-			if (!memcmp(w + len - 3, "ing", 3)) len -= 3;
-			else if (!memcmp(w + len - 2, "ed", 2)
-			      || !memcmp(w + len - 2, "es", 2)) len -= 2;
-			else if (w[len - 1] == 's') len--;
-		}
-		*out_len = len;
-		return w;
-	}
-	return 0;
+	int n = big_ask(search_rules, ask, token, most - 32);
+	return big_encode(search_begins, token, n, most);
 }
 
 #endif /* CMD_MANUAL_H */

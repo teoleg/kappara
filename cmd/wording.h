@@ -1,24 +1,26 @@
 /*
- * cmd/wording.h -- let the big model answer a question (ADR-0014, ADR-0027)
+ * cmd/wording.h -- what tellme asks the language model (ADR-0028)
  *
- * The language model gets the question and notes: the part of the page around the
- * best paragraph, the other close paragraphs, and two texts from the source, with the
- * live values filled in (make_notes() in tellme.c).  It writes the answer itself, in two
- * to four sentences, once for every question, and all that it writes is shown.
+ * The model is asked up to three times for one question, and nothing but the model reads
+ * what the person typed:
  *
- * It knows a lot about computers and next to nothing about kappara.  So:
+ *   1. For the words to search by.  It reads the question as it was typed and is asked for
+ *      the one most important word; kept are the tokens that it finds most likely to begin
+ *      that word, with its scores: big_likely().  Every piece of kappara's texts went the
+ *      same way when kappara was built (cmd/manual.h), and tellme takes the pieces that
+ *      share the most with the question: near() in tellme.c.  That is arithmetic.
+ *   2. Which of these pieces help.  It reads them, numbered, and the question, and writes
+ *      the numbers of those that help, or 0: big_choose().  This is the one place where
+ *      code acts on what the model wrote, and it takes tokens that are one digit, never a
+ *      word.
+ *   3. For the answer.  When it named a piece, what it wrote in step 2 is taken away and it
+ *      is told to answer from the pieces, which it has read already: big_answer_pieces().
+ *      When it named none, it answers from what it learned when it was trained, without a
+ *      text of kappara: big_answer_learned().
  *
- *   - For everything about kappara it is told to use the notes, and to copy commands,
- *     keys, file names and numbers from them exactly (rules.h).
- *   - When the search found nothing near the question it gets no notes and answers from
- *     what it learned.  tellme says so under the answer.
- *   - A wrong answer about kappara is repaired in the manual: the page gets the sentence
- *     that was missing.  Nothing here cuts an answer.  Until ADR-0027 a sentence with a
- *     number, a name, an option or a quoted word that is in no note ended the answer;
- *     of the seven sentences that this stopped in 105 answers, six were true.  tellme -v
- *     still remarks on the first such sentence.
- *
- * There are no answers in here and no list of questions.
+ * All that it writes as an answer is shown as it comes.  Nothing here checks, cuts or
+ * replaces a word of it, and there is no answer in here and no list of questions.  A wrong
+ * answer is repaired in kappara's texts or in what the model is told (rules.h).
  *
  * Part of cmd/tellme.c, which has thinking(), value() and the rest.
  */
@@ -28,22 +30,26 @@
 #include <stddef.h>
 
 #include "devmodel.h"
+#include "manual.h"
 #include "rules.h"
 
-#define BIG_ROOM	MODEL_ROOM	/* tokens: the notes, the question and the answer */
-#define NOTES_MAX	5000		/* characters of the notes */
+#define BIG_ROOM	MODEL_ROOM	/* tokens: the pieces, the question and the answer */
+#define NEAREST		6		/* pieces that the model gets for a question */
+#define EXCERPT_MAX	3200		/* characters of a piece as the model reads it */
 #define ANSWER_MOST	170		/* tokens of an answer */
+#define CHOICE_MOST	32		/* of the numbers of the pieces that help */
 #define ALONE_MOST	150		/* of the model alone: tellme -m */
 
 enum {
 	NOT_ASKED,	/* there is no model, or it wrote nothing */
-	ANSWERED,	/* it answered, with the notes */
-	LEARNED,	/* it answered from what it learned: the search found nothing near */
+	ANSWERED,	/* it answered, with pieces of kappara's texts */
+	LEARNED,	/* it answered from what it learned: it named no piece */
 };
 
 static int  big_state;		/* 0: not looked yet, 1: ready, -1: none */
 static long big_stats[4];	/* tokens and ms: read, written */
 static int  big_asked;		/* what the last question came to, for tellme -v */
+static char big_chose[80];	/* what the model wrote when it was asked which pieces help */
 
 /* Is there a model, and can this CPU run it? */
 static int big_start(void)
@@ -61,72 +67,12 @@ static int big_start(void)
 	return 1;
 }
 
-/* ---- A remark for tellme -v ---------------------------------------- */
+/* ---- Reading and writing ------------------------------------------- */
 
-static int is_wordy(int c)
-{
-	return c == '_' || c == '/' || (c >= '0' && c <= '9')
-	    || ((c | 32) >= 'a' && (c | 32) <= 'z');
-}
-
-/* Is s[0..len) a word of the text, whatever its case? */
-static int has_text(const char *text, const char *s, int len)
-{
-	for (const char *p = text; *p; p++) {
-		if (p > text && is_wordy(p[-1])) continue;
-		int i = 0;
-		while (i < len && p[i] && ((p[i] | 32) == (s[i] | 32))) i++;
-		if (i == len && !is_wordy(p[i])) return 1;
-	}
-	return 0;
-}
-
-/* For tellme -v: the first sentence of the answer with a word that is in no note, and that
- * word.  The answer is shown whole all the same. */
-static char doubted[240], doubted_at[40];
-
-static int doubts(const char *s, int len, const char *word, int n)
-{
-	if (len > (int)sizeof(doubted) - 1) len = (int)sizeof(doubted) - 1;
-	if (n > (int)sizeof(doubted_at) - 1) n = (int)sizeof(doubted_at) - 1;
-	memcpy(doubted, s, (size_t)len);
-	doubted[len] = 0;
-	memcpy(doubted_at, word, (size_t)n);
-	doubted_at[n] = 0;
-	return 0;
-}
-
-/* Does the sentence stay within the notes and the question?  A number, a name, an
- * option and a quoted word have to be in them. */
-static int stays(const char *s, int len, const char *known)
-{
-	int quoted = 0, first = 1;
-	for (int i = 0; i < len; ) {
-		if (s[i] == '"' || s[i] == '`') quoted = !quoted;
-		if (s[i] == '-' && i && s[i - 1] == ' ' && i + 1 < len && is_wordy(s[i + 1])) {
-			char option[4] = { ' ', '-', s[i + 1], 0 };	/* as in ls -l */
-			if (!strstr(known, option)) return doubts(s, len, s + i, 2);
-		}
-		if (!is_wordy(s[i])) { i++; continue; }
-		const char *w = s + i;
-		int n = 0, name = 0, number = 0;
-		while (i + n < len && is_wordy(w[n])) {
-			if (w[n] >= '0' && w[n] <= '9') number = 1;
-			if (w[n] == '_' || w[n] == '/' || (w[n] >= 'A' && w[n] <= 'Z' && (n || !first)))
-				name = 1;
-			n++;
-		}
-		i += n;
-		first = 0;
-		if ((name || number || quoted) && !has_text(known, w, n)) return doubts(s, len, w, n);
-	}
-	return 1;
-}
-
-/* ---- Asking -------------------------------------------------------- */
-
-/* What the model is asked, as tokens.  With room to spare: a long text must not end tellme. */
-static int big_tokens[4 * BIG_ROOM];
+/* What the model is asked, as tokens.  With room for the longest text that tellme can make,
+ * a token for every letter: a long text must not end tellme. */
+#define BIG_TOKENS	(NEAREST * EXCERPT_MAX + 4096)
+static int big_tokens[BIG_TOKENS];
 
 /* Read the tokens.  What was read before and is the same is still there. */
 static void big_read_all(const int *token, int n)
@@ -147,112 +93,181 @@ static void big_read_all(const int *token, int n)
 	big_stats[1] += now_ms() - start;
 }
 
-/* Does a sentence end before the last of these letters, a space? */
-static int ends_here(const char *s, int len)
+/* The model has written a token: it reads it, at this place. */
+static void big_write(int token, int at)
 {
-	if (len < 4 || s[len - 1] != ' ') return 0;
-	char c = s[len - 2];
-	if (c != '.' && c != '!' && c != '?') return 0;
-	if (s[len - 4] == '.') return 0;				/* e.g. */
-	return s[len - 4] != ' ' || s[len - 3] < '0' || s[len - 3] > '9';	/* 1. of a list; "in C." ends one */
+	big_read(&token, 1, at);
+	big_stats[2]++;
 }
 
-/* Let the model answer the question: with the notes when the search found something near,
- * and from what it learned when the notes are empty.  Prints the answer as it comes, sentence
- * by sentence, all of it.  Returns ANSWERED or LEARNED, and NOT_ASKED when nothing was shown. */
-static int big_answer(const char *question, const char *notes)
+/* The words that are complete go to the terminal.  The last one may still grow. */
+static void show_words(void)
 {
-	static char ask[NOTES_MAX + 800], known[NOTES_MAX + 400], out[2048];
-	size_t q = strlen(question);
-	const char *mark = q && question[q - 1] == '?' ? "" : "?";
-	snprintf(known, sizeof(known), "%s %s", notes, question);
-	memset(big_stats, 0, sizeof(big_stats));
-	doubted[0] = 0;
+	paper_set(PEN_PLAIN);
+	fflush(stdout);
+}
 
-	/* The question stands before the notes too, so that the model reads them with it in
-	 * mind.  Tried on 50 questions: docs/BENCHMARK.md. */
-	if (notes[0])
-		snprintf(ask, sizeof(ask), "Question: %s%s\n\n"
-		         "Excerpts from kappara's manual and source:\n%s\n\nQuestion: %s%s",
-		         question, mark, notes, question, mark);
-	else
-		snprintf(ask, sizeof(ask), "%s%s", question, mark);
-	int n = big_ask(notes[0] ? answer_rules : no_notes_rules, ask, big_tokens, 4 * BIG_ROOM);
-	if (n > BIG_ROOM - ANSWER_MOST) return NOT_ASKED;
-	big_read_all(big_tokens, n);
-
-	int len = 0, done = 0, shown = 0;
+/* The model writes its answer after the n tokens that it has read, and every letter is shown
+ * as it comes.  Returns how many letters that were. */
+static int big_writes(int n)
+{
+	int shown = 0, space = 1;
 	long start = now_ms();
 	paper.pen = PEN_BOLD;
-	for (int i = 0; ; i++) {
-		int next = i < ANSWER_MOST ? big_next() : -1;
-		if (next >= 0 && !big_ends(next)) {
-			const char *p = big_text + big_text_at[next];
-			int k = (int)(big_text_at[next + 1] - big_text_at[next]);
-			for (; k > 0 && len < (int)sizeof(out) - 2; k--, p++) {
-				char c = *p == '\n' ? ' ' : *p;
-				if (c == ' ' && (len == done || out[len - 1] == ' ')) continue;
-				if (c == '*' && len > done && out[len - 1] == '*') {	/* **bold** */
-					len--;
-					continue;
-				}
-				out[len++] = c;
-				if (!ends_here(out + done, len - done)) continue;
-				out[len] = 0;
-				if (notes[0] && !doubted[0]) stays(out + done, len - done, known);
-				if (!shown++) thought();
-				put(out + done, len - done);
-				paper_flush();
-				done = len;
-			}
-			if (!shown) thinking();
-			big_read(&next, 1, n++);
-			big_stats[2] = i + 1;
-			continue;
-		}
-		/* The last sentence, also when the room ran out in the middle of it. */
-		out[len] = 0;
-		if (len > done) {
-			if (notes[0] && !doubted[0]) stays(out + done, len - done, known);
+	for (int i = 0; i < ANSWER_MOST; i++) {
+		int next = big_next();
+		if (big_ends(next)) break;
+		const char *p = big_text + big_text_at[next];
+		for (int k = (int)(big_text_at[next + 1] - big_text_at[next]); k > 0; k--, p++) {
+			char c = *p == '\n' ? ' ' : *p;		/* the terminal breaks the lines */
+			if (c == ' ' && space) continue;
+			space = c == ' ';
 			if (!shown++) thought();
-			put(out + done, len - done);
+			put_char(c);
 		}
-		break;
+		if (shown) show_words();
+		else thinking();
+		big_write(next, n + i);
 	}
-	big_stats[3] = now_ms() - start;
+	thought();
 	if (shown) put_char('\n');
 	paper.pen = PEN_PLAIN;
-	return !shown ? NOT_ASKED : notes[0] ? ANSWERED : LEARNED;
+	big_stats[3] += now_ms() - start;
+	return shown;
+}
+
+/* ---- 1. The words to search by ------------------------------------- */
+
+/* The tokens that the model finds most likely to begin the one word to search by, the most
+ * likely first, with its scores.  `ask` is what it is asked: question_words or passage_words
+ * of rules.h, filled in.  0 when that is too long for it to read. */
+static int big_likely(const char *ask, int32_t *token, float *score)
+{
+	int n = index_tokens(ask, big_tokens, BIG_TOKENS);
+	if (n > BIG_ROOM) return 0;
+	big_read_all(big_tokens, n);
+	big_top(big_n - 1, token, score, MODEL_LIKELY);
+	return 1;
+}
+
+/* ---- 2. Which pieces help ------------------------------------------ */
+
+/* What the model reads when it gets pieces of kappara's texts: who it is, the pieces, each
+ * with its number and where it is from, and the question.  After that comes one of two
+ * things to do, choose_words or answer_words.  Up to there the two are the same tokens, so
+ * what the model read for the first is still there for the second. */
+static int big_ready;		/* tokens up to there */
+
+/* Add what the model shall do, and the end of the turn as big_ask() writes it.  Returns the
+ * number of tokens of all of it. */
+static int big_tail(const char *tail)
+{
+	int n = big_encode(tail, big_tokens, big_ready, BIG_TOKENS - 8);
+	big_tokens[n++] = TOK_END;
+	n = big_encode("\n", big_tokens, n, BIG_TOKENS - 4);
+	big_tokens[n++] = TOK_TURN;
+	return big_encode("model\n", big_tokens, n, BIG_TOKENS);
+}
+
+/* Make the tokens for these pieces, the nearest first, and the question.  The farthest piece
+ * is left out as long as there is no room for all of it and the answer.  Returns how many
+ * pieces the model gets. */
+static int big_show(char (*excerpt)[EXCERPT_MAX], int have, const char *question)
+{
+	static char asked[400];
+	int end[NEAREST + 1];
+	end[0] = big_ask(who_rules, NULL, big_tokens, BIG_TOKENS - 600);
+	end[0] = big_encode(excerpts_words, big_tokens, end[0], BIG_TOKENS - 600);
+	for (int k = 0; k < have; k++)
+		end[k + 1] = big_encode(excerpt[k], big_tokens, end[k], BIG_TOKENS - 600);
+	int n = snprintf(asked, sizeof(asked) - 2, asked_words, question);
+	memcpy(asked + (n < (int)sizeof(asked) - 3 ? n : (int)sizeof(asked) - 3), "\n\n", 3);
+	for (; have > 0; have--) {
+		big_ready = big_encode(asked, big_tokens, end[have], BIG_TOKENS - 300);
+		if (big_tail(answer_words) <= BIG_ROOM - ANSWER_MOST
+		 && big_tail(choose_words) <= BIG_ROOM - CHOICE_MOST) break;
+	}
+	return have;
+}
+
+/* Ask the model which of the `shown` pieces help to answer the question.  It writes their
+ * numbers.  Of what it writes, a token counts that is one digit from 1 to `shown`, and
+ * nothing else: no word of it is read (ADR-0028, point 7).  Sets named[k] for piece k,
+ * counted from 1, and returns how many pieces it named. */
+static int big_choose(int shown, int *named)
+{
+	int n = big_tail(choose_words), count = 0, len = 0;
+	big_read_all(big_tokens, n);
+	long start = now_ms();
+	for (int i = 0; i < CHOICE_MOST; i++) {
+		int next = big_next();
+		if (big_ends(next)) break;
+		const char *p = big_text + big_text_at[next];
+		int k = (int)(big_text_at[next + 1] - big_text_at[next]);
+		int number = k == 1 ? *p - '0' : 0;
+		if (number >= 1 && number <= shown && !named[number]) {
+			named[number] = 1;
+			count++;
+		}
+		for (; k > 0 && len < (int)sizeof(big_chose) - 1; k--, p++)
+			big_chose[len++] = *p == '\n' ? ' ' : *p;	/* for tellme -v */
+		thinking();
+		big_write(next, n + i);
+	}
+	big_chose[len] = 0;
+	big_stats[3] += now_ms() - start;
+	return count;
+}
+
+/* ---- 3. The answer ------------------------------------------------- */
+
+/* The model answers from the pieces that it has read.  In place of what it was asked in
+ * big_choose(), and of what it wrote there, stands answer_words. */
+static int big_answer_pieces(void)
+{
+	int n = big_tail(answer_words);
+	big_read_all(big_tokens, n);
+	return big_writes(n) ? ANSWERED : NOT_ASKED;
+}
+
+/* The model answers from what it learned when it was trained, without a text of kappara. */
+static int big_answer_learned(const char *question)
+{
+	static char asked[400];
+	snprintf(asked, sizeof(asked), asked_words, question);
+	int n = big_ask(no_notes_rules, asked, big_tokens, BIG_TOKENS);
+	if (n > BIG_ROOM - ANSWER_MOST) return NOT_ASKED;
+	big_read_all(big_tokens, n);
+	return big_writes(n) ? LEARNED : NOT_ASKED;
 }
 
 static void big_times(void)
 {
-	static const char *const came_to[] = { "", "the model answered, with the notes",
-		"the model answered from what it learned, without notes" };
+	static const char *const came_to[] = { "", "the model answered, with kappara's texts",
+		"the model answered from what it learned, without kappara's texts" };
 	print("[read %ld tokens in %ld ms, wrote %ld in %ld ms]\n",
 	       big_stats[0], big_stats[1], big_stats[2], big_stats[3]);
 	if (big_asked) print("[%s]\n", came_to[big_asked]);
-	if (doubted[0]) print("[a remark: \"%s\" is in no note: %s]\n", doubted_at, doubted);
 }
 
 /* The model alone, from what it learned and without a text of kappara: whatever it says.
  * For the tests in docs/TELLME.md, and for a question that is not about kappara. */
 static void big_alone(const char *question)
 {
-	int n = big_ask(alone_rules, question, big_tokens, 4 * BIG_ROOM), next;
+	int n = big_ask(alone_rules, question, big_tokens, BIG_TOKENS), next;
 	if (n > BIG_ROOM - ALONE_MOST) die("that is too long");
 	memset(big_stats, 0, sizeof(big_stats));
 	big_read_all(big_tokens, n);
 	thought();
 	long start = now_ms();
-	for (big_stats[2] = 0; big_stats[2] < ALONE_MOST && !big_ends(next = big_next()); big_stats[2]++) {
+	for (int i = 0; i < ALONE_MOST && !big_ends(next = big_next()); i++) {
 		char copy[256];		/* the kernel does not read from the model */
 		size_t k = big_text_at[next + 1] - big_text_at[next];
 		if (k > sizeof(copy)) k = sizeof(copy);
 		memcpy(copy, big_text + big_text_at[next], k);
 		put(copy, (int)k);
 		paper_flush();
-		big_read(&next, 1, n++);
+		big_write(next, n + i);
 	}
 	big_stats[3] = now_ms() - start;
 	put_char('\n');

@@ -45,7 +45,7 @@ def say(line):
 
 
 STATS = r'\[read (\d+) tokens in (\d+) ms, wrote (\d+) in (\d+) ms\]'
-CAME_TO = r'\[the model[^\]]*\]'
+CAME_TO = r'\[the model answered[^\]]*\]'
 
 
 def flat(since):
@@ -104,7 +104,7 @@ start = at
 say('tellme -v how do i delete a folder\n')
 m = [int(x) for x in wait(STATS, 180).groups()]
 print(f'read {m[0]} tokens in {m[1]} ms, wrote {m[2]} in {m[3]} ms; {wait(CAME_TO).group()}')
-if m[0] < 100 or m[2] < 1: sys.exit('test-emu-model: the model did not read the notes and write')
+if m[0] < 100 or m[2] < 1: sys.exit('test-emu-model: the model did not read the texts and write')
 if 'rmdir' not in flat(start): sys.exit(f'{text[start:]}\ntest-emu-model: no rmdir')
 
 # The machine counts each piece of work for the app's dashboard (model_history in

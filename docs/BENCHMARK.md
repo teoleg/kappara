@@ -1,109 +1,82 @@
 # The language model, measured
 
 How good are the answers of the language model that runs on kappara, and what did it cost to make
-the model fit a phone?  This page has what was measured: the answers of `tellme` to 50 questions,
-what rounding the weights to 4 bits changed, the speed, and that every machine computes the same
-numbers.  The public benchmarks near the end are those of the model before.
+the model fit a phone?  This page has what was measured: whether `tellme` finds the right texts for
+72 questions and what the model does with them, what rounding the weights to 4 bits changed, the
+speed, and that every machine computes the same numbers.  The public benchmarks near the end are
+those of the model before.
 
-## The answers of tellme to 50 questions
+## tellme and 72 questions
 
-`tools/tellme-questions.txt` has 50 questions about kappara, typed as a person types them on a
-phone: short, some with spelling mistakes.  `tools/ask-questions.py` types each one into kappara in
-`build/emu` and keeps what came back.  This is the run of December 26, 2026, with the published
-model file.  All 50 went to the model: none had a taught answer.
+`tools/tellme-questions.txt` has 72 questions, typed as a person types them on a phone: 50 about
+kappara, the 16 that the owner typed on the phone, and 6 about other things.  Beside each stands
+the page that holds its answer.  A reader judged that, by page and not by piece.
+`tools/ask-questions.py` types each question into kappara in `build/emu` with `tellme -v` and
+keeps what came back.  How an answer comes to be is in [`TELLME.md`](TELLME.md), and the decision
+with the trial before it is [ADR-0028](adr/0028-the-model-indexes-the-texts-itself.md).
 
-| What `tellme` did | Questions |
+This is the run of December 28, 2026, with the published model file and the index of the manual
+and the documents, 1121 pieces.  It was made before this page and the other documents were
+rewritten for ADR-0028, and is to be made again.
+
+**Does the index find the texts?**  Counted: is a page that holds the answer among the six
+nearest pieces?
+
+| Questions | A page with the answer is among the six | ADR-0028 wants at least |
+|---|---|---|
+| The 50 | 45 | 43 |
+| The owner's 16 | 15 | 14 |
+
+**Does the model choose as it should?**  It reads the six pieces and names those that help, or
+says that none does.
+
+| Questions | Names a piece | Says that none helps |
+|---|---|---|
+| 61 with a page that holds the answer among the six | 59 | 2 |
+| 6 about kappara without such a page among the six | 4 | 2 |
+| 5 that kappara's texts say nothing about | 3 | 2 |
+
+ADR-0028 wants a piece named for at least 55 of 60 in the first row.  For the last row it wants
+"none helps" at least 4 times, and the run has 2: **that number is not met.**  The three where
+it named a piece: "what is a mutex" (the page `locks`; the answer is right), "what is a hash
+table" (a piece of ADR-0028; the answer is right), and "who wrote the first unix" (the page
+`kappara`; the answer tells where kappara's ideas come from and not who wrote Unix).
+
+Nobody graded the answers of this run.  The owner asks on the phone and judges them.
+
+**Time.**  The PC has 4 CPUs.  It read 115,351 tokens at 250 a second and wrote 5,313 at
+22.8.  A question took 9.7 seconds on average and 12.6 at most.  A question reads
+about 1600 tokens: its six pieces are most of that.  The owner's iPhone reads and writes a
+little faster than this PC ("Speed" below).
+
+## Before ADR-0028: the old search and 50 questions
+
+Until ADR-0028 code found the texts for a question.  It compared the question with paragraphs by
+a second, small model and by the word stems that they shared, and limits of closeness decided
+which texts were near enough.  Two checks in code stood between the model and the reader.  All
+of that is gone.  This is what was measured then, in the run of December 26, 2026, with the 50
+questions:
+
+| What `tellme` did then | Questions |
 |---|---|
 | The model wrote the answer | 31 |
-| The model wrote the answer, and the check stopped one of its sentences | 4 |
-| The check stopped the model's first sentence: the text that was found is shown as it is | 2 |
-| The model said that the notes do not answer the question: the text is shown as it is | 13 |
+| The model wrote the answer, and a check stopped one of its sentences | 4 |
+| A check stopped the model's first sentence, and the text that was found was shown as it was | 2 |
+| The model said that the texts did not answer the question, and the text was shown as it was | 13 |
 
-The 35 answers of the model, read beside the notes and the source code:
+One reader graded the 35 answers of the model beside the texts and the source code: 22 right, 10
+partly right, 2 of no use and 1 false.  The reader was the assistant that also helped to write
+what the model was told, and the wording had been tried on these same 50 questions.
 
-| Grade | Answers | What it means |
-|---|---|---|
-| Right | 22 | a person can act on it, and nothing in it is wrong |
-| Partly | 10 | the main point is right, and something needed is missing or a detail is wrong |
-| No use | 2 | nothing in it is wrong, and it does not answer the question |
-| False | 1 | the main point is wrong |
-
-The false one: asked for the command of `ked` that deletes a line, the model said `dd`.  That is
-the command of `vi`; in `ked` it is `d`.  The manual page of `ked` says how to add lines, to save
-and to quit, and not how to delete a line, so the notes did not hold the answer.
-
-**Who graded.**  One reader did: the assistant that also helped to write what the model is told.
-And these 50 questions are the ones that wording was tried on.  So the numbers show where `tellme`
-stands.  They are not an exam on questions it has never seen.
-
-### What the two checks did
-
-`tellme` wants the model to say only what the notes hold ([`TELLME.md`](TELLME.md)).  Two checks are
-there for that.  This run shows what each of them kept away and what it cost.
-
-**The question before the answer.**  When the search is not sure of its texts, `tellme` first asks
-the model whether the notes answer the question.  That was so for 27 of the 50, and the model said
-no 13 times.  Readers had judged the notes of these questions on an earlier run: for 10 of the 13 they
-hold the answer, for 3 a part of it.  In an earlier run the model was made to answer these 13 all the same: 3 answers
-were right, 6 partly right, 2 of no use and 2 false.  So this check kept 2 false answers away, and
-9 that were right or partly right.
-
-**The check of each sentence.**  A sentence with a word, a name or a number that is in no note is
-not shown, and nothing after it.  It stopped 6 sentences.  Each time the notes did have the word,
-written another way:
-
-| The model wrote | The notes have |
-|---|---|
-| `file\_ops` | `file_ops` |
-| memory-mapped I/O | MMIO |
-| about 30 times smaller | ~30x smaller |
-| process ID (two sentences) | number (pid) |
-| Architecture Decision Records | architecture decision record |
-
-All 6 sentences were true, and 5 of them answered the question.  The check stopped no false sentence
-in this run, and the one false answer passed it.
-
-### A false answer that both checks let through
-<!-- tellme: history -->
-
-It was not one of the 50.  With version 0.15 on the phone the owner asked `tellme how to develop app
-for kapara` and read: "You can develop an app for kappara by creating a language model file that
-resides beside kappara, which the phone's chip computes directly."  That is false.
-
-The manual had no page about writing a program.  The search found the pages about the iPhone app,
-which are full of the words "app" and "kappara", and the model made a sentence from their words.
-Neither check stopped it.  A page about the app still has a closeness of 0.75 to this question, above
-the 0.63 at which `tellme` takes the search as sure and does not ask the model first.  And the check of
-each sentence looks for numbers, names, options and quoted words that are in no note; the false
-sentence has none.
-
-`man develop` and [`DEVELOP.md`](DEVELOP.md) are there now, and the same question gets its answer from
-them, with a closeness of 0.91.  What stays: when no page answers a question, a page that shares its
-words can be close enough, and then the model writes.
-
-### The search
-
-Whether the notes hold the answer was judged by readers, with the source code beside them, on an
-earlier run: for 40 of the 50 questions they do, for 8 a part of it, for 2 not.  For 41 of the 50
-the notes are the same today.
-
-### What the model is told
-
-What the model is told is in `cmd/rules.h`.  The first wording and the one that is there now were
-tried on the same 50 questions with the same notes and an earlier conversion of the model, and the
-model had to answer every question:
-
-| | Right | Partly | No use | False | No answer shown |
-|---|---|---|---|---|---|
-| The first wording | 24 | 15 | 4 | 5 | 2 |
-| The wording now | 33 | 11 | 3 | 3 | 0 |
-
-In the second row only the answers that had changed were graded again, by one reader.
-
-### Time
-
-The PC has 4 CPUs.  It read 36,025 tokens at 249 a second and wrote 1,848 at 24.1.  A question took
-between 1.5 and 10 seconds, 4.7 on average.  The notes with the question are 720 tokens on average.
+- The check of each sentence stopped 6 sentences.  All 6 were true: the texts had the word,
+  written another way, such as `file_ops` where the model wrote `file\_ops`.
+- The question before the answer, whether the texts hold it, kept 2 false answers away, and 9
+  that were right or partly right.
+- Neither check stopped a false answer that the owner got on the phone with version 0.15.  Asked
+  how to develop an app for kappara, the search found the pages about the iPhone app, which are
+  full of the words "app" and "kappara", and the model made a sentence from their words.
+  `man develop` and [`DEVELOP.md`](DEVELOP.md) were written after that.
+- A question took 4.7 seconds on average on the PC and read 720 tokens.
 
 ## What 4 bits cost
 
@@ -124,14 +97,14 @@ because of that was not measured.
 
 ## Speed
 
-Reading is what happens to the question and the notes.  Writing is the answer, one token after the
+Reading is what happens to the question and its pieces of text.  Writing is the answer, one token after the
 other.  The two ways are in
 [`ARCHITECTURE.md`](ARCHITECTURE.md#the-language-model-in-the-system).
 
 | Where | Reads, tokens a second | Writes, tokens a second |
 |---|---|---|
 | A PC with 4 CPUs, the model alone: `make model-check` | 269 | 25.6 |
-| The same PC, kappara in `build/emu`, the machine computes (way B): the 50 questions | 249 | 24.1 |
+| The same PC, kappara in `build/emu`, the machine computes (way B): the 72 questions | 250 | 22.8 |
 | The same PC, kappara in QEMU computes (way A): `make smoke-big` | 4.8 | 0.85 |
 | GitHub's PC, the model alone | 291 | 29.5 |
 | GitHub's PC, kappara in QEMU computes (way A) | 3.9 | 0.7 |
@@ -202,7 +175,7 @@ how likely the model finds that text.  The most likely answer counts as the mode
 
 | | |
 |---|---|
-| `modeld` (`cmd/modeld.c`) | the server on kappara, TCP port 8080.  Only in the image with the big model |
+| `modeld` (`cmd/modeld.c`) | the server on kappara, TCP port 8080.  Only in the image with the model |
 | `build/serve-model` (`tools/serve-model.c`) | the same on a PC, port 8099 below |
 | `cmd/completions.h` | what both share: HTTP, JSON, and the scores |
 | `cmd/bigmodel.h` | the network itself, the same file as in `tellme` |
@@ -226,7 +199,8 @@ times.  The scores stay the same: the largest difference was 0 in 20 questions.
 
 ## Doing it
 
-The 50 questions, with the model file in `build/` (`make fetch-model`):
+The 72 questions, with the model file in `build/` (`make fetch-model`), which takes a quarter
+of an hour:
 
 ```
 make build/emu

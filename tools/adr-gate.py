@@ -10,8 +10,8 @@ Three things are checked for each commit:
   1. The last line of its message names the yes that it rests on:
          ADR: 0016
          Owner-said: "streams yes"
-  2. A commit that changes the ABI, the paths in ABI below, needs the first form,
-     and the ADR that it names is accepted.
+  2. A commit that changes the ABI or how tellme answers, the paths in ABI below, needs
+     the first form, and the ADR that it names is accepted.
   3. A commit that accepts an ADR (its status becomes accepted, or a link is new in
      .claude/rules/) needs the second form: the owner's words.
 
@@ -34,7 +34,11 @@ ABI = ('include/kappara/abi/',              # system call numbers
        'include/kappara/fs/kfs.h',          # the format on disk
        'include/kappara/io/model_req.h',    # the kernel and the app's model device
        'uts/aarch64/switch.S',              # which registers are saved
-       'uts/aarch64/vectors.S')
+       'uts/aarch64/vectors.S',
+       # How tellme answers (ADR-0028, point 15): the model understands the question, and
+       # no code does.
+       'cmd/tellme.c', 'cmd/wording.h', 'cmd/rules.h', 'cmd/manual.h',
+       'tools/index-manual.c')
 BY_ADR = re.compile(r'ADR: (\d{4})')
 BY_WORDS = re.compile(r'Owner-said: ".*\S.*"')
 FORMS = '`ADR: NNNN` or `Owner-said: "the owner\'s words"`'
@@ -142,11 +146,11 @@ def wrong(message, changed, old, new):
                      or re.fullmatch(r'docs/adr/[^/]+\.md', p)
                      and status(new.read(p)) == 'accepted' != status(old.read(p)))
     if abi and accepts:
-        said.append('it accepts an ADR (%s) and changes the ABI (%s): accept in one commit, '
-                    'build in the next' % (some(accepts), some(abi)))
+        said.append('it accepts an ADR (%s) and changes the ABI or how tellme answers (%s): '
+                    'accept in one commit, build in the next' % (some(accepts), some(abi)))
     elif abi and not adr:
-        said.append('it changes the ABI (%s): the last line must name the accepted ADR for '
-                    'it, `ADR: NNNN`' % some(abi))
+        said.append('it changes the ABI or how tellme answers (%s): the last line must name '
+                    'the accepted ADR for it, `ADR: NNNN`' % some(abi))
     elif accepts and not words:
         said.append('it accepts an ADR (%s): the last line must carry the owner\'s words, '
                     '`Owner-said: "..."`' % some(accepts))

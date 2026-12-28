@@ -14,7 +14,7 @@
 #
 # What a push starts depends on what it changed.  The job `changed` decides (tools/ci-changed.sh):
 #   - only documents: the short test, a few minutes: the build, which checks the manual pages,
-#     and tellme's questions.
+#     and `make smoke-tellme`.
 #   - code: all of `make test`.  About 8 minutes.
 #
 # A newer push to a branch stops the test job of the run before it.  The jobs that publish
@@ -95,7 +95,7 @@ jobs:
         run: tools/ci-run.sh make test
 
       # Only documents changed.  The build above has checked the pages (tools/check-pages.py)
-      # and put them into the kernel file; here tellme and man answer from them.
+      # and put them into the kernel file; here man, status and teach work with them.
       - name: Test of the documents
         if: needs.changed.outputs.code == 'no'
         run: tools/ci-run.sh make smoke-tellme
@@ -173,9 +173,13 @@ jobs:
           path: build/gemma4.model
           key: ${{ steps.kept.outputs.cache-primary-key }}
 
+      # With the model here the build lets it read every piece of kappara's texts that has no
+      # entry in the index (ADR-0028).  The index that the iPhone workflow keeps at the release
+      # has them, but for those of a new model: these are read here, about half an hour.
       - name: Build
         run: |
           touch build/gemma4.model    # from the cache it is older than the files it was made from
+          make fetch-index || true
           make -j$(nproc) build/kernel.img
           make phone build/ask-model
 

@@ -257,7 +257,7 @@ dhcpagent_blob_start:
 	.incbin "build/cmd/dhcpagent.elf"
 dhcpagent_blob_end:
 
-/* /bin/tellme, also /bin/teach and /bin/man, its model and the manual. */
+/* /bin/tellme, also /bin/teach and /bin/man, the manual and the index of it. */
 	.section ".rodata.tellme_blob","a",%progbits
 	.balign 16
 	.global tellme_blob_start
@@ -299,13 +299,13 @@ strsetup_blob_start:
 	.incbin "build/cmd/strsetup.elf"
 strsetup_blob_end:
 
-	.section ".rodata.minilm","a",%progbits
+	.section ".rodata.manual_index","a",%progbits
 	.balign 16
-	.global minilm_start
-	.global minilm_end
-minilm_start:
-	.incbin "models/minilm/model.q8"
-minilm_end:
+	.global manual_index_start
+	.global manual_index_end
+manual_index_start:
+	.incbin "build/kappara.index"
+manual_index_end:
 
 	.section ".rodata.manual","a",%progbits
 	.balign 16

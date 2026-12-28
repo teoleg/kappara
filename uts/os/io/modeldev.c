@@ -34,7 +34,7 @@
  * getmsg().
  *
  *   - Only a known request goes down: of that size, without a data part, and one
- *     of hello, read, next.  Anything else gets an answer here that says so
+ *     of hello, read, next, top.  Anything else gets an answer here that says so
  *     (MODEL_EINVAL), and the file goes on working.  A plain write() is such a
  *     wrong request: data is what a module on top would work on.
  *   - One request of an open file is below at a time.  The others wait on the
@@ -200,7 +200,8 @@ static int model_known(const mblk_t *mp)
 {
 	const struct model_req *r = (const struct model_req *)mp->b_rptr;
 	return mp->b_datap->db_type == M_PROTO && !mp->b_cont
-	    && mp->b_wptr - mp->b_rptr == (long)sizeof(*r) && r->op < MODEL_CLOSE;
+	    && mp->b_wptr - mp->b_rptr == (long)sizeof(*r)
+	    && (r->op < MODEL_CLOSE || r->op == MODEL_TOP);
 }
 
 /* The answer to what is no request.  Without memory for it the message itself goes

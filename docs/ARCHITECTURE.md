@@ -192,9 +192,8 @@ from `0x40000000`) if there is none.  The tree is where `x0` points at the start
 the kernel, which is why the kernel is linked at `0x40200000`.  `ram_bytes` keeps the size
 for `/proc/meminfo`.
 
-**The language model** (`uts/os/io/modeldev.c`, ADR-0005; there is only one, the 22 MB in
-`/usr/share/minilm` are the search index of `tellme` and write nothing) is loaded by QEMU at `0x60000000`, as a
-second segment of the kernel file.  `model_find` knows it by a header with a magic number, the size
+**The language model** (`uts/os/io/modeldev.c`, ADR-0005; there is only one) is loaded by QEMU
+at `0x60000000`, as a second segment of the kernel file.  `model_find` knows it by a header with a magic number, the size
 and a checksum of the header, and then everything from there on is kept from pmm.  Without
 the header there is no model and pmm gets all memory below 2 GB.  A model can have 4 GB
 (`MODEL_MAX`).  Gemma 4 E2B takes 2826 MB there, so that QEMU needs `-m 3584` for the kernel file
@@ -207,8 +206,8 @@ the emulator has a virtio device with the number `0x4b41`.  `virtio_model_init` 
 `/dev/model`, a stream of two pieces as `/dev/tcp` is one: `strhead -> model -> virtio_model`
 (ADR-0019).  A request is a message: `putmsg()` sends a `struct model_req` as its control part, and
 `getmsg()` gives the `struct model_ans` (`include/kappara/io/model_req.h`).  "Read these 1 or 4
-tokens" and "what follows this one, and how likely is that one" are all that `cmd/bigmodel.h`
-needs.  The module `model`, which the kernel pushes at the open, knows what a program may say: it
+tokens", "what follows this one, and how likely is that one" and "which token is the n-th most
+likely next" are all that `cmd/bigmodel.h` needs.  The module `model`, which the kernel pushes at the open, knows what a program may say: it
 lets one request of a file through at a time, and answers what is no request itself.  The driver
 `virtio_model` knows the machine: it copies the request to a place that the machine reads, and the
 interrupt sends the answer up the stream.  The queue to the machine has 32 places, and one more
@@ -377,8 +376,7 @@ Where the programs come from:
 |------|---------|----------|
 | `/usr/bin` | kfs on `ramdisk0`, filled at boot from `uts/aarch64/usrblobs.S` | the `cmd/*` programs |
 | `/bin` | blobs in the kernel image | `hello`, `modeld`, `load`, and `tellme`, `teach` and `man` (one program with three names) |
-| `/usr/share/minilm` | blob | the search index of `tellme`, 22 MB |
-| `/usr/share/man` | blob | the manual pages, documents and source comments, packed (`docs/TELLME.md`) |
+| `/usr/share/man` | blobs | `manual`: the manual pages and the documents, packed.  `index`: the model's index of their pieces, about 1 MB (`docs/TELLME.md`) |
 | `/lib`, `/etc` | blobs | shared libraries; `motd` and `readme` |
 
 A blob is a read-only file served straight from the kernel image through
@@ -2338,13 +2336,13 @@ multiplied.  Everything else is ordinary program code, and it is in `tellme` in 
   +------------------v-------------------------------------+
   | tellme  (cmd/tellme.c)       an ordinary program, EL0  |
   |                                                        |
-  |  search  cmd/meaning.h   which texts fit the question; |
-  |                          a small network of its own    |
-  |  notes   cmd/tellme.c    those texts, with the values  |
-  |                          of /proc filled in            |
+  |  pieces  cmd/tellme.c    the six pieces of kappara's   |
+  |                          texts nearest to the model's  |
+  |                          words for the question, with  |
+  |                          the values of /proc filled in |
   |  rules   cmd/rules.h     what the model is told        |
-  |  wording cmd/wording.h   ask once, show all of the     |
-  |                          answer, name the pages        |
+  |  wording cmd/wording.h   the model says which pieces   |
+  |                          help, and answers from them   |
   |  engine  cmd/bigmodel.h  the five steps                |
   |  device  cmd/devmodel.h  open, mmap, putmsg, getmsg    |
   +------------------|-------------------------------------+
@@ -2470,7 +2468,7 @@ One request and its answer:
     | the answer      |                     |                 |
 ```
 
-An answer takes a few hundred of these.  Reading goes four tokens at a time, and each token that
+An answer takes several hundred of these.  Reading goes four tokens at a time, and each token that
 is written costs two requests: what comes next, and then read it.  kappara keeps its 256 MB of
 memory, and the weights are outside it.  With the model before, SmolLM2, the owner's iPhone needed
 24 seconds in UTM for an answer that read 36 tokens and wrote 13.  There the arithmetic is
@@ -2544,8 +2542,7 @@ One file has the model's code, and four places compile it:
       ^                                 builds kappara
   cmd/tellme.c, cmd/modeld.c
       + cmd/rules.h, cmd/wording.h   what the model is told,
-                                     and the checks
-      + cmd/meaning.h                the search
+                                     and the steps of an answer
 ```
 
 The compiler's flags choose the loops (`cmd/maths.h`, `cmd/bigmodel.h`):
@@ -2631,6 +2628,8 @@ enum {
 	MODEL_READ,	/* token[0..n) come at position `at`, and nothing after them */
 	MODEL_NEXT,	/* what follows the token at position `at`?  And how likely is n? */
 	MODEL_CLOSE,	/* from the driver: forget this text.  No program reads the answer */
+	MODEL_TOP,	/* which token is the n-th most likely after the token at position `at`?
+			 * The answer has it in `best` and the model's own score in `score` */
 };
 
 struct model_req {
@@ -2744,14 +2743,15 @@ as it pushes `tcp` on `/dev/tcp` (`virtio_model_init`, and `stream_open` in
 ```
 
 The module `model` knows what a program may say (`uts/os/io/modeldev.c`).  A request has that kind
-and that size, no data part, and is one of hello, read and next:
+and that size, no data part, and is one of hello, read, next and top:
 
 ```c
 static int model_known(const mblk_t *mp)
 {
 	const struct model_req *r = (const struct model_req *)mp->b_rptr;
 	return mp->b_datap->db_type == M_PROTO && !mp->b_cont
-	    && mp->b_wptr - mp->b_rptr == (long)sizeof(*r) && r->op < MODEL_CLOSE;
+	    && mp->b_wptr - mp->b_rptr == (long)sizeof(*r)
+	    && (r->op < MODEL_CLOSE || r->op == MODEL_TOP);
 }
 ```
 
@@ -2940,7 +2940,7 @@ Without that, an answer that is wrong on the phone could not be looked at on a P
 ### Where there is no model, and what is not built
 
 - **A kernel from plain `make`**, and so every test that does not ask for the model.  There is
-  neither `/dev/weights` nor `/dev/model`, and `tellme` shows the text it found.
+  neither `/dev/weights` nor `/dev/model`, and `tellme` says that it cannot answer.
 - **The bundle for UTM on the iPhone.**  There the model would be way A, all of it in the memory
   of a virtual machine, about 3.4 GB.  The most that machine was seen to get from iOS is 2816 MB
   (ADR-0014, point 8).
@@ -2966,8 +2966,9 @@ decided:
 | Step | What was tried | What came of it |
 |---|---|---|
 | A story model | 15 million weights, in a program of kappara | It ran and wrote small stories.  It could say nothing about kappara, and was removed |
-| Search by meaning | all-MiniLM-L6-v2, 22 million weights: a text becomes 384 numbers | It stays: it finds the texts for `tellme`.  It cannot write |
+| Search by meaning | all-MiniLM-L6-v2, 22 million weights: a text becomes 384 numbers | It found the texts for `tellme` until ADR-0028, and was removed then |
 | A model that words what was found | SmolLM2-1.7B at 4 bits, 0.9 GB, mapped from the kernel file | ADR-0005, way A.  It may only say one text again in other words |
 | The machine computes | an emulator of our own, and the model as a device | ADR-0007, way B: 24 seconds became 1.7 on the iPhone |
 | Does a bigger one fit? | a memory test on the phone, in the app | "There is room for a model of 1.5 GB" |
 | A model that answers itself | seven models on the same 14 questions, then three kinds of Gemma 4 on 50 others | ADR-0014: Gemma 4 E2B at 4 bits, with the notes that the search found |
+| The model finds the texts itself | Gemma's own likely tokens as the index of the pieces of kappara's texts, and Gemma says which pieces help; compared with MiniLM and with the state inside Gemma | ADR-0028: one model does all of it, and the search with its lists of words was removed |

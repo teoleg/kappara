@@ -265,7 +265,7 @@ int main(int argc, char **argv)
 			printf("check-status: %ld questions, %ld without a model\n",
 			       a.questions, a.without);
 			CHECK(a.questions == 2 && a.without == 2);
-			CHECK(!a.model && !a.learned && !a.taught && !a.live && !a.alone);
+			CHECK(!a.model && !a.learned && !a.alone);
 		}
 		/* Many streams at once: 15 connections of kappara to itself are 31 streams of TCP.
 		 * With them the list is longer than the 4096 bytes that the kernel has for a text,

@@ -3,7 +3,7 @@ model - the language model in the system
 There is one language model, Gemma 4 E2B, which Google made. Programs reach it through
 /dev/weights and /dev/model, and tellme and modeld use it. It takes 1.2 GB, outside the
 memory that programs get, and a table of 1.8 GB that stays on storage. The phone app
-fetches both once, 3 GB over Wi-Fi. Without the model tellme shows the text that it found.
+fetches both once, 3 GB over Wi-Fi. Without the model tellme cannot answer, and says so.
 
 How it works
 
@@ -25,11 +25,11 @@ The model writes one token at a time, a short word or a part of one. For each it
 through all its 35 layers once. A token that it only reads goes through the first 15, so
 reading is several times as fast. The speed is given in tokens per second.
 
-The search in tellme does not use this model. It has a small network of its own, 22 MB,
-that compares meanings and cannot write.
+tellme uses this one model for everything: it made the index of kappara's texts, it
+finds the texts for a question with it, and it writes the answer (man tellme).
 
-cat /proc/tellme shows how often the model answered a question itself since kappara
-started, and how often tellme showed the text of the manual instead.
+cat /proc/tellme shows how many questions the model answered since kappara started: with
+kappara's texts, and from what it learned alone.
 
 Why it is made this way
 

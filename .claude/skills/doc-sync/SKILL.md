@@ -19,7 +19,7 @@ CLAUDE.md is explicit: "a commit that changes a public-facing command, a syscall
 | `uts/virt/ena.c`, `uts/virt/nvme.c`, `uts/virt/acpi.c`, `uts/virt/pcie.c`, `uts/virt/efi_main.c` — AWS/Graviton driver changes | `docs/AWS.md` |
 | `Makefile` (build targets, CFLAGS, ARCH), QEMU rig changes          | `docs/BUILDING.md`          |
 | Top-level structure, status, what-works list                         | `README.md`                 |
-| `cmd/tellme.c`, `cmd/meaning.h`, `cmd/look.h`, `tools/index-manual.c`, `man/`, `models/minilm/` | `docs/TELLME.md`            |
+| `cmd/tellme.c`, `cmd/wording.h`, `cmd/rules.h`, `cmd/manual.h`, `tools/index-manual.c`, `man/` | `docs/TELLME.md`            |
 | `tools/make-utm.py`, the `phone` CI job                             | `docs/PHONE.md`             |
 | ftrace API or workflow                                              | `docs/FTRACE.md`            |
 | New syscall number (`include/kappara/abi/syscall.h`)                | `docs/ARCHITECTURE.md` (Syscall section) |

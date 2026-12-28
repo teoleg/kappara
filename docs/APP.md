@@ -28,8 +28,8 @@ real chip.
   113 different instructions, one interrupt controller, a timer, a serial port, and virtio for disk
   and network.
 - **AI device.**  kappara sees a device on the bus, like an accelerator card.  A program says
-  "read these tokens" and "how likely is each next token", and the card answers.  Choosing the
-  words, the manual, and the check of every sentence stay in `tellme`.
+  "read these tokens" and "how likely is each next token", and the card answers.  Which texts the
+  model reads, and what it is told, stays in `tellme`.
 - **Screen.**  On top a line that says what the model does.  Then the terminal.  Under it two rows of
   keys: `/proc`, `/dev`, `tellme`, the size of the letters, a wheel for the dashboard and Enter, and
   Esc, Ctrl, Tab, arrows, `|`, `/`.
@@ -320,9 +320,8 @@ before.
   - **The answers of `tellme`**, in the model's card, are kappara's counters too
     ([`/proc/tellme`](PROCFS.md)), so they also begin at 0 when kappara starts.  Two shares of all
     questions: answered by the model with kappara's texts, and answered from what the model
-    learned, because the search found nothing near the question (ADR-0027).  Under them the counts
-    that are not 0: the two again, taught answers, values from `/proc`, questions answered without
-    a model, and `tellme -m`.
+    learned, because it found none of the pieces helpful (ADR-0028).  Under them the counts
+    that are not 0: the two again, questions asked without a model, and `tellme -m`.
   - **The chip of this iPhone** is what iOS says (`sysctlbyname`): the device, fast and slow cores,
     and whether it has NEON, the dot product of bytes (SDOT), I8MM, SVE and SME.  iOS has no name
     for a feature that no iPhone has, and the card says no then.  Under that, what is in use: the
@@ -365,8 +364,8 @@ before.
 
 The app's folder, which the Files app shows, has `home.img`, the disk with `/home`, made at the
 first start, and `gemma4.model` with `gemma4.model.2`.  kappara sees a new model after a restart, for
-which the app then has a button.  Without the model `tellme` only finds and does not answer in its own
-words.
+which the app then has a button.  Without the model `tellme` cannot answer and says so; `man` still shows
+the pages.
 
 The model is two files in the release `phone`.  GitHub makes them from Google's weights when the
 number in `models/gemma4/release` changes (jobs `big` and `phone`;

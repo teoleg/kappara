@@ -15,6 +15,12 @@
 # No test waits for another test.  The Mac starts together with the ARM server and waits only
 # for the kernel file, which that server builds and hands over before its own tests.
 #
+# The kernel file has the index of kappara's texts, which the language model makes (ADR-0028,
+# docs/BUILDING.md "The index of the texts").  GitHub keeps the index at the release `phone`.
+# The ARM server takes it from there, lets the model read the pieces of texts that are new,
+# and the job `index` puts it back.  The first run, and a run after a new model, makes all of
+# it, which takes the server about half an hour.
+#
 # A newer push to a branch stops the two test jobs of the run before it.  The job that sends
 # (testflight) is never stopped in the middle.
 #
@@ -54,8 +60,8 @@ jobs:
 
   # The emulator of the iPhone app on an ARM chip, as in the iPhone, and the model with its
   # loops for ARM (docs/APP.md).  The model is the published one.  When models/gemma4/sha256 is
-  # new, the job `big` of the same run makes and publishes it, which takes hours: this job then
-  # fails at "Get the model" and is to be run again after `phone`.
+  # new, the job `big` of the workflow "Linux QEMU" makes and publishes it, which takes hours:
+  # this job then fails where it fetches the model and is to be run again after `phone`.
   emulator-on-arm:
     needs: changed
     if: ${{ !cancelled() && needs.changed.outputs.code != 'no' }}
@@ -69,6 +75,7 @@ jobs:
     outputs:
       send: ${{ steps.send.outputs.wanted }}
       number: ${{ steps.send.outputs.number }}
+      index: ${{ steps.index.outputs.new }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -85,8 +92,32 @@ jobs:
           done
           sudo apt-get install -y --no-install-recommends $pkgs
 
+      # The index that GitHub keeps.  Before the first one is there this step finds none, and
+      # the run makes all of it.
+      - name: Get the index of kappara's texts
+        run: make fetch-index || echo "::notice title=No index at the release::this run makes all of it"
+
       - name: Build
         run: tools/ci-run.sh make -j$(nproc)
+
+      # Pieces that have no entry in the index: a text is new or was changed.  The model reads
+      # them, which needs its file, 3 GB, and about a second for a piece.  First this chip
+      # shows that it computes the model as every other machine does: what it computes here is
+      # kept and used by every later build.
+      - name: The model reads the texts that are new
+        id: index
+        run: |
+          if [ -f build/kappara.index.missing ]; then
+            echo "$(cat build/kappara.index.missing) pieces have no entry yet"
+            tools/ci-run.sh make fetch-model
+            make -o build/gemma4.model model-check
+            tools/ci-run.sh make -j$(nproc)
+          fi
+          if [ -f build/kappara.index.missing ]; then
+            echo "::error title=Index::pieces of kappara's texts still have no entry"
+            exit 1
+          fi
+          cmp -s build/kappara.index build/kappara.index.fetched || echo "new=yes" >> "$GITHUB_OUTPUT"
 
       # The kernel for the app, before the tests here: `app-on-mac` waits for this file and for
       # nothing else of this job.  `testflight` takes the same file.
@@ -97,6 +128,14 @@ jobs:
           overwrite: true   # a job that is run again hands over its new file
           retention-days: 1
 
+      - uses: actions/upload-artifact@v4
+        if: steps.index.outputs.new == 'yes'
+        with:
+          name: kappara-index
+          path: build/kappara.index
+          overwrite: true
+          retention-days: 1
+
       - name: Test
         run: tools/ci-run.sh make smoke-emu
 
@@ -104,7 +143,7 @@ jobs:
         run: tools/ci-run.sh make emu-speed
 
       - name: Get the model
-        run: tools/ci-run.sh make fetch-model
+        run: test -f build/gemma4.model || tools/ci-run.sh make fetch-model
 
       - name: The model, computed by this chip
         run: |
@@ -125,6 +164,37 @@ jobs:
           echo "number=$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
           old=$(git show "$BEFORE:ios/release" 2> /dev/null || echo 0)
           if [ "$(cat ios/release)" != "$old" ]; then echo "wanted=yes" >> "$GITHUB_OUTPUT"; fi
+
+  # Put the index back at the release `phone`, for the next build here and for `make
+  # fetch-index` anywhere.  A job of its own, so that the token that can write to the
+  # repository never runs code from it (as `phone` in build.yml).  It also runs when a test
+  # after the index failed: an entry is right or wrong by what the model computed, and that
+  # was checked before the model read.
+  index:
+    needs: emulator-on-arm
+    if: >-
+      !cancelled() &&
+      needs.emulator-on-arm.outputs.index == 'yes' &&
+      (github.ref_name == 'main' ||
+       github.ref_name == 'claude/custom-os-build-kUWVJ')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: phone-release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: kappara-index
+
+      - name: Publish
+        run: |
+          gh release view phone > /dev/null 2>&1 ||
+            gh release create phone --prerelease --target "$GITHUB_SHA" \
+              --title "kappara for iPhone (latest build)" --notes ""
+          gh release upload phone kappara.index --clobber
 
   # The app in the simulated iPhone, with pictures.  GitHub has few Macs with an Apple chip:
   # jobs for them were dropped after 15 minutes in the queue.  An Intel Mac builds the same app.
@@ -149,7 +219,8 @@ jobs:
     permissions:
       contents: read
       actions: read
-    timeout-minutes: 60   # with the app fetching the model, 3 GB, it took 31; with curl 23
+    timeout-minutes: 110  # with the app fetching the model, 3 GB, it took 31; with curl 23.
+                          # And up to 50 for the kernel, in a run that makes the whole index
     steps:
       - uses: actions/checkout@v4
 
@@ -178,16 +249,19 @@ jobs:
           key: model-parts-${{ hashFiles('models/gemma4/sha256') }}
 
       # The kernel of this run: `emulator-on-arm` hands it over some 3 minutes after the push,
-      # before its tests.  When that job could not build it, this one ends after 10 minutes.
+      # before its tests, and much later in a run that makes the whole index of the texts.
+      # So this waits up to 50 minutes, and ends at once when that job is over without a kernel.
       - name: Wait for the kernel of this run
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for try in $(seq 60); do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=kernel-for-mac" \
-                   --jq '.total_count' || true)
+          run="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          for try in $(seq 300); do
+            n=$(gh api "$run/artifacts?name=kernel-for-mac" --jq '.total_count' || true)
             if [ "${n:-0}" -ge 1 ]; then exit 0; fi
-            echo "no kernel yet, try $try"
+            job=$(gh api "$run/jobs" --jq '.jobs[] | select(.name == "emulator-on-arm") | .status' || true)
+            if [ "$job" = completed ]; then break; fi
+            echo "no kernel yet, try $try; emulator-on-arm: ${job:-no answer}"
             sleep 10
           done
           echo "::error title=No kernel::emulator-on-arm of this run has handed over no kernel"

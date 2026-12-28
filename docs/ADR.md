@@ -86,7 +86,9 @@ commit before it is made and again before it is pushed, and refuses it with the 
    (`include/kappara/abi/`), what a program can call (`lib/libc/include/`), the device numbers
    (`include/kappara/io/cdevsw.h`, `include/kappara/fs/bdevsw.h`), the format on disk (`include/kappara/fs/kfs.h`),
    what the kernel and the app's model device say to each other (`include/kappara/io/model_req.h`), and which
-   registers are saved (`uts/aarch64/switch.S`, `uts/aarch64/vectors.S`).
+   registers are saved (`uts/aarch64/switch.S`, `uts/aarch64/vectors.S`).  The same holds for how `tellme`
+   answers (ADR-0028): `cmd/tellme.c`, `cmd/wording.h`, `cmd/rules.h`, `cmd/manual.h` and
+   `tools/index-manual.c`.
 3. **A commit that accepts an ADR needs the second form.**  It is one that sets a status to `accepted` or adds a
    link in `.claude/rules/`.  When it also changes the ABI it is refused: accept in one commit, build in the next.
 
@@ -113,9 +115,9 @@ python3 tools/adr-gate.py --staged FILE         what is staged, with the message
 
 ## What tellme does with them
 
-`tellme` searches the accepted ones like the other documents.  A paragraph under "Alternatives" is
-shown with "Decided against:" in front.  Proposals and what is not built yet are left out, because they do not say
-how kappara is.
+Every ADR file is a document like the others: it is cut into pieces as it stands, and the model finds and
+reads them (ADR-0028).  That holds for a decision that is not built yet and for the alternatives of each.  So
+each paragraph of an ADR should say what it is about.
 
 ## In your own project
 

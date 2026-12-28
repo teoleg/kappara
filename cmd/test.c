@@ -1766,6 +1766,14 @@ static int model_ask(int fd, uint32_t op, int at, int n, const int *token, struc
 	    && model_next_message(fd, a, sizeof(*a), NULL) == (int)sizeof(*a) && !a->error;
 }
 
+/* A score as a whole number that is in the same order: no floating point in this program. */
+static int32_t model_score(const struct model_ans *a)
+{
+	uint32_t bits;
+	memcpy(&bits, &a->score, sizeof(bits));
+	return bits & 0x80000000u ? -(int32_t)(bits & 0x7fffffffu) : (int32_t)bits;
+}
+
 /* Is there a file of this name in /dev?  An open() that fails is written to the console. */
 static int model_dev(const char *name)
 {
@@ -1883,6 +1891,18 @@ static const char *model_module(void)
 		else if (model_send(me, &hello, sizeof(hello)) || !model_sees(machine, &hello)
 		      || !model_says(machine, 444) || !model_gets(me, 0, 444))
 			why = "the file does not work after wrong requests";
+	}
+
+	/* The most likely tokens are a request too (ADR-0028).  The kind after it is none. */
+	if (!why) {
+		const struct model_req top = { .op = MODEL_TOP, .at = MODEL_TOKENS - 1, .n = 5 };
+		const struct model_req beyond = { .op = MODEL_TOP + 1 };
+		if (model_send(me, &top, sizeof(top)) || !model_sees(machine, &top)
+		 || !model_says(machine, 555) || !model_gets(me, 0, 555))
+			why = "a request for the most likely tokens does not go through";
+		else if (model_send(me, &beyond, sizeof(beyond))
+		      || !model_gets(me, MODEL_EINVAL, 0) || !model_quiet(machine))
+			why = "a kind of request that nobody knows goes down";
 	}
 
 	/* 3. What comes from below and is no answer goes up as it is. */
@@ -2018,6 +2038,36 @@ static const char *model_machine(void)
 	      || !model_ask(fd, MODEL_READ, 0, MODEL_TOKENS, model_tokens, &a)
 	      || !model_ask(fd, MODEL_NEXT, MODEL_TOKENS - 1, 0, NULL, &a))
 		why = "after a wrong request the file does not work";
+
+	/* The most likely tokens after a position, one for each request (ADR-0028).  The first
+	 * is the token that comes next, no score is higher than the one before it, no token
+	 * is there twice, and there are MODEL_LIKELY of them.  What comes next is the same
+	 * after they were asked for. */
+	if (!why) {
+		static int32_t seen[MODEL_LIKELY];
+		const struct model_req past = { .op = MODEL_TOP, .at = MODEL_TOKENS - 1,
+						.n = MODEL_LIKELY };
+		int32_t before = 0;
+		for (int i = 0; i < MODEL_LIKELY && !why; i++) {
+			if (!model_ask(fd, MODEL_TOP, MODEL_TOKENS - 1, i, NULL, &b))
+				why = "the most likely tokens are not answered";
+			else if (!i && b.best != a.best)
+				why = "the most likely token is not the one that comes next";
+			else if (i && model_score(&b) > before)
+				why = "the most likely tokens are not in the order of their scores";
+			for (int k = 0; k < i && !why; k++)
+				if (seen[k] == b.best) why = "a token is twice among the most likely";
+			seen[i] = b.best;
+			before  = model_score(&b);
+		}
+		if (why) { }
+		else if (model_send(fd, &past, sizeof(past))
+		      || model_next_message(fd, &b, sizeof(b), NULL) != (int)sizeof(b) || !b.error)
+			why = "the machine names more of the most likely tokens than it has";
+		else if (!model_ask(fd, MODEL_NEXT, MODEL_TOKENS - 1, 0, NULL, &b)
+		      || memcmp(&a, &b, sizeof(a)))
+			why = "after the most likely tokens another token comes next";
+	}
 
 	/* 2. Without the module the driver takes what comes.  Three requests at once are three
 	 *    answers in their order; a message of a wrong size is dropped, since nobody is

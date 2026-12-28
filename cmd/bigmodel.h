@@ -997,6 +997,38 @@ static int big_next(void)
 	return big_remote ? big_rate(big_n - 1, 0, &score, &other) : big_after(big_n - 1);
 }
 
+/* The `most` most likely tokens after token t of those that big_read() has just read, the
+ * most likely first, and the model's own score for each: not bent, and no logarithm.  Tokens
+ * with the same score come in the order of their numbers.  A question and a text of kappara
+ * are compared by these lists (ADR-0028), so a list has to be the same wherever it is made:
+ * on the PC that builds the index, in the machine of the iPhone app, and in kappara. */
+static void big_top(int t, int32_t *token, float *score, int most)
+{
+	if (big_remote) {
+		for (int i = 0; i < most; i++) {
+			struct model_req r = { .op = MODEL_TOP, .at = big_pos + t, .n = i };
+			struct model_ans a;
+			big_remote(&r, &a);
+			token[i] = a.best;
+			score[i] = a.score;
+		}
+		return;
+	}
+	int n = 0;
+	big_after(t);
+	for (int i = 0; i < (int)big->vocab; i++) {
+		float s = big_logits[i];
+		if (n == most && !(s > score[n - 1])) continue;
+		int at = n < most ? n++ : n - 1;
+		for (; at > 0 && score[at - 1] < s; at--) {
+			token[at] = token[at - 1];
+			score[at] = score[at - 1];
+		}
+		token[at] = i;
+		score[at] = s;
+	}
+}
+
 /* Does the model end its answer with this token? */
 static int big_ends(int token) { return token == TOK_END || token == 1; }
 

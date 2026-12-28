@@ -1,318 +1,115 @@
 /*
- * tools/index-manual.c -- pack what tellme and man know into one file
+ * tools/index-manual.c -- pack kappara's texts for man and tellme, and make the index of them
  *
- *   index-manual MODEL KNOWLEDGE OUT CACHE man/A.txt man/B.txt ... LIST...
+ *   index-manual MANUAL INDEX SUMS MODEL COMMANDS FILE...
  *
- * KNOWLEDGE comes from tools/collect-knowledge.py: the commands that exist, and
- * passages from the documents and the comments in the source.  A LIST is a
- * file of words that need no spelling repair, such as man/tech-words.
+ * Runs where kappara is built.  FILE... are the texts by the names that tellme shows:
+ * man/A.txt ..., README.md, docs/B.md ...  It writes two files (cmd/manual.h):
  *
- * Runs where kappara is built.  It works out the meaning of each passage with
- * the code that tellme uses for the question (cmd/meaning.h), so the phone only
- * has to do that for the question.  It uses all CPUs and keeps the results in
- * CACHE, so after a change only new texts take time.
+ *   MANUAL   the texts, and where each piece of them is.  Pages whose first name is a
+ *            command come first in the list that man prints; COMMANDS has the commands,
+ *            one in a line.  A command without a page ends the build.
+ *   INDEX    for each piece the tokens that the language model finds most likely to begin
+ *            the one word to search the piece by, with their scores (ADR-0028).
  *
- * It fails when a command has no manual page.  Pages of commands come first in
- * the list that man prints, apart from those that only explain a subject.
+ * The model reads a piece in about a second, and there are more than a thousand.  So an
+ * entry of the INDEX that is there already is taken over when it still fits: its key is a
+ * checksum of the piece, of the words in cmd/rules.h and of SUMS, the checksums of the
+ * model file (models/gemma4/sha256).  Only pieces without an entry are read, and only when
+ * MODEL is there (build/gemma4.model: make fetch-model); it has to be the file that SUMS
+ * names.  Without the model they stay without an entry, tellme does not find them, and
+ * INDEX.missing says how many they are; the build goes on, because man needs no index and
+ * `make test` no model.  `make fetch-index` takes the index that GitHub keeps, as
+ * INDEX.fetched, and its entries are taken over too.
+ *
+ * INDEX is written anew each time with the entries of the pieces of today and no others,
+ * in the order of the keys.  So it is the same file wherever it is made from the same
+ * texts: the model computes the same scores to the last bit on every machine
+ * (make model-check).
+ *
+ * This program cuts the texts and does arithmetic.  It never looks at what a line says:
+ * that is what the model is for.
  */
 #include <fcntl.h>
-#include <sys/wait.h>
+#include <pthread.h>
+#include <stddef.h>
+#include <sys/stat.h>
 
-#include "../cmd/meaning.h"
 #include "../cmd/manual.h"
 
-#define PASSAGES_MAX	20000
-#define WORDS_MAX	65535
-#define REFS_MAX	2000000
-#define PARTS_MAX	5000
+#define ROOM		MODEL_ROOM
+#define FILES_MAX	2000
+#define PIECES_MAX	100000
+#define COMMANDS_MAX	500
+#define PIECE_SIZE	800	/* characters of a piece, or a little more: up to the end of the line */
+#define PIECE_AGAIN	2	/* lines of a piece that the next one begins with */
+#define PIECE_MOST	2400	/* bytes of a piece: one endless line is cut here */
 
-static char all[1 << 24];
-static size_t used;
+static struct file {
+	const char *name;	/* as given */
+	char       *text;
+	int         at;		/* where the text is in the packed file */
+	int         name_at;
+} file[FILES_MAX];
+static int n_files;
 
-static int put(const char *s, int len)
+static struct manual_piece piece[PIECES_MAX];
+static char *piece_ask[PIECES_MAX];	/* what the model is asked about it */
+static struct index_entry *made[PIECES_MAX];
+static int n_pieces;
+
+/* The piece of a text that begins at `at`: whole lines until it has PIECE_SIZE characters,
+ * without the empty lines at its two ends.  A character counts as one, however many bytes it
+ * has, and the end of a line as one more.  Sets *text and *len; a piece of nothing but empty
+ * lines has the length 0.  Returns where the next piece begins: PIECE_AGAIN lines before the
+ * end of this one, but at least one line on.  0 after the last piece.
+ *
+ * A text that ends with the end of a line has one more line after it, an empty one.  So when
+ * the last full piece ends exactly there, its last lines come once more, as a small piece. */
+static const char *next_piece(const char *at, const char **text, int *len)
 {
-	if (used + (size_t)len + 1 > sizeof(all)) die("too much text");
-	memcpy(all + used, s, (size_t)len);
-	all[used + (size_t)len] = 0;
-	used += (size_t)len + 1;
-	return (int)(used - (size_t)len - 1);
+	const char *end = at, *again[PIECE_AGAIN] = { 0 };
+	int have = 0, lines = 0, last = 0;
+	while (!last && have < PIECE_SIZE) {
+		for (int i = PIECE_AGAIN - 1; i > 0; i--) again[i] = again[i - 1];
+		again[0] = end;
+		lines++;
+		while (*end && *end != '\n') have += (*end++ & 0xC0) != 0x80;
+		have++;
+		if (*end) end++;
+		else last = 1;
+	}
+	const char *from = at, *to = end;
+	while (from < to && *from == '\n') from++;
+	while (to > from && to[-1] == '\n') to--;
+	*text = from;
+	*len  = (int)(to - from);
+	if (last) return 0;
+	return lines > PIECE_AGAIN ? again[PIECE_AGAIN - 1] : lines > 1 ? again[lines - 2] : end;
 }
 
-static char *read_all(const char *path)
+/* What stands for the model: `sums` is the text of models/gemma4/sha256. */
+static uint64_t index_model(const char *sums) { return index_key_add(INDEX_KEY, sums); }
+
+static char *read_all(const char *path, int needed)
 {
 	FILE *f = fopen(path, "rb");
-	if (!f) { perror(path); exit(1); }
+	if (!f) {
+		if (!needed) return 0;
+		perror(path);
+		exit(1);
+	}
 	fseek(f, 0, SEEK_END);
 	long n = ftell(f);
 	rewind(f);
 	char *s = need((size_t)n + 1);
 	if (fread(s, 1, (size_t)n, f) != (size_t)n) die("cannot read");
 	fclose(f);
-	return s;
-}
-
-/* ---- Words -------------------------------------------------------- */
-
-static struct { char *s; int uses, seen, last, flags, id; } word[WORDS_MAX];
-static int n_words, table[1 << 18];
-
-static int word_at(const char *s, int len)
-{
-	uint32_t h = 2166136261u;
-	for (int i = 0; i < len; i++) h = (h ^ (unsigned char)s[i]) * 16777619u;
-	for (h %= 1 << 18; table[h]; h = (h + 1) % (1 << 18)) {
-		const char *w = word[table[h] - 1].s;
-		if (!strncmp(w, s, (size_t)len) && !w[len]) return table[h] - 1;
-	}
-	if (n_words == WORDS_MAX) die("too many words");
-	char *w = need((size_t)len + 1);
-	memcpy(w, s, (size_t)len);
-	word[n_words].s = w;
-	word[n_words].last = -1;
-	table[h] = ++n_words;
-	return n_words - 1;
-}
-
-static int by_text(const void *a, const void *b)
-{
-	return strcmp(word[*(const int *)a].s, word[*(const int *)b].s);
-}
-
-/* ---- Passages ----------------------------------------------------- */
-
-static struct entry entry[PASSAGES_MAX];
-static char *job[PASSAGES_MAX][3];	/* texts whose meaning goes into it */
-static int   n_entries;
-static int   refs[REFS_MAX], n_refs;
-
-static void add_entry(int place, int text, int len, int only, const char *subject)
-{
-	static char t[1 << 16];
-	const char *s, *w;
-	int n = n_entries, l;
-	if (n == PASSAGES_MAX || len > 65535) die("too much text");
-	entry[n] = (struct entry){ .place = place, .text = text, .only = only,
-	                           .len = (uint16_t)len, .refs = n_refs };
-	size_t size = strlen(subject) + (size_t)len + 2;
-	char *both = need(size);
-	snprintf(both, size, "%s %.*s", subject, len, all + text);
-	tidy(t, sizeof(t), both, (int)strlen(both));
-	for (s = t; (w = next_word(&s, &l)); ) word[word_at(w, l)].seen++;
-	for (s = t; (w = next_stem(&s, &l)); ) {
-		int i = word_at(w, l);
-		if (word[i].last == n) continue;
-		word[i].last = n;
-		word[i].uses++;
-		if (n_refs == REFS_MAX) die("too many words");
-		refs[n_refs++] = i;
-	}
-	entry[n].n_refs = (uint16_t)(n_refs - entry[n].refs);
-	free(both);
-	n_entries++;
-}
-
-/* A paragraph as one reads it: "$free_mb" as "free". */
-static char *plain(const char *before, const char *s, int len)
-{
-	char *out = need(strlen(before) + (size_t)len + 1);
-	size_t n = strlen(before);
-	memcpy(out, before, n);
-	for (int i = 0; i < len; i++) {
-		if (s[i] == '$') continue;
-		if (s[i] == '_') {
-			while (i + 1 < len && s[i + 1] >= 'a' && s[i + 1] <= 'z') i++;
-			continue;
-		}
-		out[n++] = s[i];
-	}
-	return out;
-}
-
-/* ---- Sentences ---------------------------------------------------- */
-
-/* The length of the first sentence, with the space after it. */
-static int sentence_len(const char *s, int len)
-{
-	for (int i = 1; i < len; i++) {
-		if (s[i] != ' ' && s[i] != '\n') continue;
-		char end = s[i - 1], before = i > 1 ? s[i - 2] : ' ';
-		/* Not the dots of "cd .. goes" or "ls . lists". */
-		if ((end == '.' || end == '!' || end == '?')
-		 && before != ' ' && before != '\n' && before != '.')
-			return i + 1;
-	}
-	return len;
-}
-
-/* Does the sentence speak of something in the one before it?  Then one of its
- * first words is a word like "it". */
-static int leans(const char *s, int len)
-{
-	static const char back[] = " it its that this these those they them their"
-		" then one ones he she each both also otherwise such so therefore ";
-	char t[100], w[24];
-	const char *p = t, *from;
-	tidy(t, sizeof(t), s, len);
-	for (int i = 0, l; i < 5 && (from = next_word(&p, &l)); i++) {
-		if (l > 20) continue;
-		w[0] = ' ';
-		memcpy(w + 1, from, (size_t)l);
-		w[l + 1] = ' ';
-		w[l + 2] = 0;
-		if (strstr(back, w)) return 1;
-	}
-	return 0;
-}
-
-/* The length of the first part. */
-static int part_len(const char *s, int len)
-{
-	int n = sentence_len(s, len);
-	while (n < len) {
-		int more = sentence_len(s + n, len - n);
-		if (!leans(s + n, more)) break;
-		n += more;
-	}
-	return n;
-}
-
-/* The parts of a page's paragraph.  The meaning of each is worked out like that
- * of a passage, as job n_entries + 1 + its number. */
-static struct part part[PARTS_MAX];
-static char *part_job[PARTS_MAX][3];
-static int   n_parts;
-
-/* A sentence with a number for each live value: "$threads threads are running"
- * must be close to "how many threads are running". */
-static char *numbered(const char *s, int len)
-{
-	char *out = need(2 * (size_t)len + 1);
-	size_t n = 0;
-	for (int i = 0; i < len; i++) {
-		if (s[i] != '$') {
-			out[n++] = s[i];
-			continue;
-		}
-		while (i + 1 < len && (s[i + 1] == '_' || (s[i + 1] >= 'a' && s[i + 1] <= 'z'))) i++;
-		out[n++] = '1';
-		out[n++] = '1';
-	}
-	return out;
-}
-
-static void add_parts(const char *s, int len)
-{
-	for (int n; len; s += n, len -= n) {
-		n = part_len(s, len);
-		if (n_parts == PARTS_MAX) die("too many sentences");
-		part_job[n_parts][2] = numbered(s, sentence_len(s, n));
-		part[n_parts++] = (struct part){ .text = (int32_t)(s - all), .len = n };
-	}
-}
-
-static void add_page(const char *path, const char *text)
-{
-	const char *name = strrchr(path, '/');
-	name = name ? name + 1 : path;
-	size_t len = strcspn(name, ".");
-	int title = line_len(text), place = put(text, (int)strlen(text));
-	const char *page = all + place, *s = page + title;
-	char *subject = need((size_t)title + 3);
-
-	memcpy(subject, page, (size_t)title);
-	if (strncmp(page, name, len) || !strchr(" ,", page[len]) || !strstr(subject, " - ")) {
-		fprintf(stderr, "%s: must start with \"%.*s - \"\n", path, (int)len, name);
+	if (strlen(s) != (size_t)n) {
+		fprintf(stderr, "%s: a 0 byte in a text\n", path);
 		exit(1);
 	}
-	size_t size = strlen(text) + 4;
-	char *low = need(size);
-	tidy(low, size, text, (int)strlen(text));
-	const char *t = low, *w;
-	for (int l; (w = next_word(&t, &l)); )
-		word[word_at(w, l)].flags |= WORD_PAGES;
-	free(low);
-	struct paragraph p;
-	if (next_paragraph(s, &p)) {
-		job[n_entries][2] = strdup(subject);
-		add_entry(place, (int)(p.text - all), p.len, ONLY_TITLE, subject);
-	}
-	int explains = 0;
-	while ((s = next_paragraph(s, &p))) {
-		int n = n_entries;
-		int heading = 0;
-		for (size_t i = 0; i < sizeof(explains_from) / sizeof(*explains_from); i++)
-			heading |= (size_t)p.len == strlen(explains_from[i])
-			        && !memcmp(p.text, explains_from[i], (size_t)p.len);
-		if (heading) {
-			explains = 1;
-			continue;
-		}
-		add_parts(p.text, p.len);
-		add_entry(place, (int)(p.text - all), p.len,
-		          p.only ? (int)(p.only - all) : explains ? EXPLAINS : -1, subject);
-		job[n][0] = plain("", p.text, p.len);
-		job[n][1] = strdup(subject);
-		strcat(subject, ". ");
-		job[n][2] = plain(subject, p.text, p.len);
-		subject[title] = 0;
-	}
-}
-
-/* ---- Meanings, on all CPUs ---------------------------------------- */
-
-struct kept { uint64_t key; int8_t list[MEANING_DIM]; };
-
-static uint64_t key_of(char *const text[3])
-{
-	uint64_t h = 14695981039346656037u;
-	for (int i = 0; i < 3; i++)
-		for (const char *s = text[i] ? text[i] : ""; ; s++) {
-			h = (h ^ (unsigned char)*s) * 1099511628211u;
-			if (!*s) break;
-		}
-	return h;
-}
-
-static int by_key(const void *a, const void *b)
-{
-	uint64_t x = ((const struct kept *)a)->key, y = ((const struct kept *)b)->key;
-	return x < y ? -1 : x > y;
-}
-
-static void work_out(int8_t *out, char *const text[3])
-{
-	/* How much the text, its subject, and both together count. */
-	static const float part[3] = { 0.4f, 0.2f, 0.4f };
-	float a[MEANING_DIM] __attribute__((aligned(16))), sum[MEANING_DIM] = { 0 };
-	for (int i = 0; i < 3; i++) {
-		if (!text[i]) continue;
-		meaning(a, text[i], (int)strlen(text[i]));
-		for (int j = 0; j < MEANING_DIM; j++)
-			sum[j] += a[j] * (text[0] ? part[i] : 1);
-	}
-	for (int j = 0; j < MEANING_DIM; j++)
-		out[j] = (int8_t)__builtin_rintf(127 * sum[j]);
-}
-
-/* From a question about using something to one about how it is made. */
-static void direction(int8_t *out)
-{
-	static const char *const made[] = {
-		"how is this implemented inside the kernel source code",
-		"which function, struct or file does this and why was it written this way",
-		"how does it work internally" };
-	static const char *const usage[] = {
-		"which command do i type to do this", "how do i use this",
-		"show me the current state of my machine" };
-	float a[MEANING_DIM] __attribute__((aligned(16))), d[MEANING_DIM] = { 0 }, ss = 0;
-	for (int i = 0; i < 6; i++) {
-		const char *s = i < 3 ? made[i] : usage[i - 3];
-		meaning(a, s, (int)strlen(s));
-		for (int j = 0; j < MEANING_DIM; j++) d[j] += i < 3 ? a[j] : -a[j];
-	}
-	for (int j = 0; j < MEANING_DIM; j++) ss += d[j] * d[j];
-	for (int j = 0; j < MEANING_DIM; j++)
-		out[j] = (int8_t)__builtin_rintf(127 * d[j] / __builtin_sqrtf(ss));
+	return s;
 }
 
 static void write_or_die(FILE *f, const void *p, size_t size, size_t n)
@@ -329,180 +126,240 @@ static int names(const char *page, const char *name)
 	return 0;
 }
 
+/* A page of the manual has to begin with the name of its file: "vi - ..." in man/vi.txt. */
+static void check_title(const struct file *f)
+{
+	const char *name = strrchr(f->name, '/');
+	name = name ? name + 1 : f->name;
+	size_t len = strcspn(name, ".");
+	int title = line_len(f->text);
+	if (!strncmp(f->text, name, len) && strchr(" ,", f->text[len])
+	 && memmem(f->text, (size_t)title, " - ", 3)) return;
+	fprintf(stderr, "%s: must start with \"%.*s - \"\n", f->name, (int)len, name);
+	exit(1);
+}
+
+static int is_page(const struct file *f) { return !strncmp(f->name, "man/", 4); }
+
+static int by_key(const void *a, const void *b)
+{
+	uint64_t x = ((const struct index_entry *)a)->key, y = ((const struct index_entry *)b)->key;
+	return x < y ? -1 : x > y;
+}
+
+static int by_made_key(const void *a, const void *b)
+{
+	return by_key(*(struct index_entry *const *)a, *(struct index_entry *const *)b);
+}
+
+static void *worker(void *arg) { big_worker(); return arg; }
+
+/* The entries of an index that is there already, of whatever pieces. */
+static struct index_entry *old;
+static size_t n_old;
+
+static void take_entries(const char *path)
+{
+	struct index_header ih;
+	FILE *f = fopen(path, "rb");
+	if (!f) return;
+	if (fread(&ih, sizeof(ih), 1, f) == 1 && !memcmp(ih.magic, "KAPINDEX", 8)
+	 && ih.version == INDEX_VERSION && ih.likely == MODEL_LIKELY && ih.entries < 10000000) {
+		old = realloc(old, (n_old + ih.entries + 1) * sizeof(*old));
+		if (!old) die("out of memory");
+		n_old += fread(old + n_old, sizeof(*old), ih.entries, f);
+	}
+	fclose(f);
+}
+
+/* Let the model read what is asked about a piece, and keep the most likely next tokens. */
+static void read_piece(int i, struct index_entry *e)
+{
+	static int token[4 * ROOM];
+	int n = index_tokens(piece_ask[i], token, 4 * ROOM);
+	if (n > ROOM) {
+		fprintf(stderr, "index-manual: %s, line %d: this piece has more tokens than the "
+		        "model can read at once\n", file[piece[i].file].name, piece[i].line);
+		exit(1);
+	}
+	for (int at = 0; at < n; ) {
+		int k = n - at >= BIG_BATCH ? BIG_BATCH : 1;
+		big_read(token + at, k, at);
+		at += k;
+	}
+	e->key = piece[i].key;
+	big_top(big_n - 1, e->token, e->score, MODEL_LIKELY);
+}
+
 int main(int argc, char **argv)
 {
-	static char *command[500], *page[1000];
-	static int8_t lists[PASSAGES_MAX + 1 + PARTS_MAX][MEANING_DIM];
-	static int order[WORDS_MAX];
-	int n_commands = 0, n_pages = 0;
-	struct manual_header h = { .dim = MEANING_DIM };
+	static char *command[COMMANDS_MAX];
+	static char ask[PIECE_MOST + 4096];
+	int n_commands = 0;
+	struct manual_header h = { .magic = "KKH4" };
 
 	prog = "index-manual";
-	if (argc < 6) die("usage: index-manual MODEL KNOWLEDGE OUT CACHE PAGE... LIST...");
-	meaning_load(argv[1]);
-
-	char *line = strtok(read_all(argv[2]), "\n");
-	for (; line && *line == '!'; line = strtok(0, "\n")) {
-		if (n_commands == 500) die("too many commands");
-		command[n_commands++] = line + 1;
+	if (argc < 7) die("usage: index-manual MANUAL INDEX SUMS MODEL COMMANDS FILE...");
+	const char *manual_path = argv[1], *index_path = argv[2], *model_path = argv[4];
+	h.model = index_model(read_all(argv[3], 1));
+	for (char *l = strtok(read_all(argv[5], 1), "\n"); l; l = strtok(0, "\n")) {
+		if (n_commands == COMMANDS_MAX) die("too many commands");
+		command[n_commands++] = l;
 	}
 
-	/* The pages: first those whose first name is a command. */
-	for (int i = 5; i < argc; i++)
-		if (strstr(argv[i], ".txt")) {
-			if (n_pages == 1000) die("too many pages");
-			page[n_pages++] = read_all(argv[i]);
+	/* The texts.  First the pages of the manual: those of commands, then the others. */
+	for (int kind = 0; kind < 3; kind++)
+		for (int i = 6; i < argc; i++) {
+			struct file f = { .name = argv[i] };
+			int is = 2;
+			if (is_page(&f)) {
+				const char *t = f.text = read_all(f.name, 1);
+				int l;
+				check_title(&f);
+				next_name(&t, &l);
+				is = 1;
+				for (int c = 0; c < n_commands; c++)
+					if ((size_t)l == strlen(command[c])
+					 && !strncmp(f.text, command[c], (size_t)l)) is = 0;
+			}
+			if (is != kind) continue;
+			if (!f.text) f.text = read_all(f.name, 1);
+			if (n_files == FILES_MAX) die("too many texts");
+			file[n_files++] = f;
+			h.pages    += kind < 2;
+			h.commands += kind < 1;
 		}
-	for (int subjects = 0; subjects < 2; subjects++)
-		for (int i = 0; i < n_pages; i++) {
-			const char *t = page[i];
-			int l, is = 0;
-			next_name(&t, &l);
-			for (int c = 0; c < n_commands; c++)
-				is |= (size_t)l == strlen(command[c])
-				      && !strncmp(page[i], command[c], (size_t)l);
-			if (is == subjects) continue;
-			add_page(argv[5 + i], page[i]);
-			h.pages++;
-			h.commands += is;
-		}
-	h.from_pages = n_entries;
 	for (int c = 0; c < n_commands; c++) {
 		int i = 0;
-		while (i < n_pages && !names(page[i], command[c])) i++;
-		if (i < n_pages) continue;
-		fprintf(stderr, "man/ has no page with the command \"%s\" in its title\n",
-		        command[c]);
+		while (i < h.pages && !names(file[i].text, command[c])) i++;
+		if (i < h.pages) continue;
+		fprintf(stderr, "man/ has no page with the command \"%s\" in its title\n", command[c]);
 		return 1;
 	}
-
-	/* What the documents and the source say. */
-	for (; line; line = strtok(0, "\n")) {
-		char *subject = strchr(line, '\t');
-		char *text = subject ? strchr(subject + 1, '\t') : 0;
-		if (!text) die("damaged list of knowledge");
-		*subject++ = 0;
-		*text++ = 0;
-		size_t size = strlen(subject) + strlen(text) + 3;
-		char *both = need(size);
-		snprintf(both, size, "%s. %s", subject, text);
-		job[n_entries][2] = both;
-		int place = put(line, (int)strlen(line)), len = (int)strlen(text);
-		add_entry(place, put(text, len), len, -1, subject);
+	for (int i = 0; i < n_files; i++) {
+		file[i].at = h.text_bytes;
+		h.text_bytes += (int)strlen(file[i].text) + 1;
+	}
+	for (int i = 0; i < n_files; i++) {
+		file[i].name_at = h.text_bytes;
+		h.text_bytes += (int)strlen(file[i].name) + 1;
 	}
 
-	/* The words of the lists, which are the arguments after the pages. */
-	for (int i = 5 + n_pages; i < argc; i++) {
-		static char t[1 << 16];
-		for (char *l = strtok(read_all(argv[i]), "\n"); l; l = strtok(0, "\n")) {
-			const char *s = t, *w;
-			if (*l == '#') continue;
-			tidy(t, sizeof(t), l, (int)strlen(l));
-			for (int k; (w = next_word(&s, &k)); )
-				word[word_at(w, k)].flags |= WORD_LISTED;
+	/* The pieces, and what the model is asked about each. */
+	for (int i = 0; i < n_files; i++) {
+		const char *at = file[i].text, *text;
+		int len, line = 1;
+		for (const char *seen = at; at; ) {
+			at = next_piece(at, &text, &len);
+			while (len > PIECE_MOST || (len && (text[len] & 0xC0) == 0x80)) len--;
+			int blank = 1;
+			for (int k = 0; k < len; k++) blank &= (unsigned char)text[k] <= ' ';
+			if (blank) continue;
+			for (; seen < text; seen++) line += *seen == '\n';
+			if (n_pieces == PIECES_MAX) die("too many pieces");
+			static char body[PIECE_MOST + 1];
+			memcpy(body, text, (size_t)len);
+			body[len] = 0;
+			snprintf(ask, sizeof(ask), passage_words, file[i].name, body);
+			piece_ask[n_pieces] = strdup(ask);
+			/* Here `file` is the number of the file.  It becomes an offset below. */
+			piece[n_pieces++] = (struct manual_piece){
+				.key = index_key(h.model, ask), .file = i,
+				.text = file[i].at + (int)(text - file[i].text), .len = len, .line = line,
+			};
 		}
 	}
+	h.pieces = n_pieces;
 
-	/* The parts come after the passages and the direction. */
-	int parts_at = n_entries + 1, n_jobs = parts_at + n_parts;
-	if (n_jobs > PASSAGES_MAX) die("too much text");
-	memcpy(job[parts_at], part_job, (size_t)n_parts * sizeof(*part_job));
+	/* The entries that are there already: those of the build before this one, and those
+	 * that `make fetch-index` took from GitHub. */
+	char path[4096];
+	FILE *f;
+	take_entries(index_path);
+	snprintf(path, sizeof(path), "%s.fetched", index_path);
+	take_entries(path);
+	if (n_old) qsort(old, n_old, sizeof(*old), by_key);
+	int missing = 0;
+	for (int i = 0; i < n_pieces; i++) {
+		struct index_entry want = { .key = piece[i].key };
+		made[i] = n_old ? bsearch(&want, old, n_old, sizeof(*old), by_key) : 0;
+		missing += !made[i];
+	}
 
-	/* Meanings: from the cache, and the others on all CPUs. */
-	FILE *f = fopen(argv[4], "rb");
-	struct kept *kept = 0, *hit;
-	size_t n_kept = 0;
-	if (f) {
-		fseek(f, 0, SEEK_END);
-		n_kept = (size_t)ftell(f) / sizeof(*kept);
-		rewind(f);
-		kept = need((n_kept + 1) * sizeof(*kept));
-		n_kept = fread(kept, sizeof(*kept), n_kept, f);
+	/* The others: the model reads them, when it is here. */
+	struct stat st;
+	int read_now = 0;
+	if (missing && stat(model_path, &st) == 0) {
+		long size, start = big_ms(), last = start;
+		pthread_t t;
+		/* The entries are kept under the checksums in SUMS, so it must be that file. */
+		snprintf(path, sizeof(path), "tools/model-parts.sh check '%s'", model_path);
+		if (system(path)) die("that is not the model to make the index with");
+		big_open(map_file(model_path, &size), ROOM);
+		if (!big_can_run()) die("this CPU cannot run the model");
+		if (pipe(big_pipe)) die("no pipe");
+		for (int i = 0; i < BIG_WORKERS; i++) pthread_create(&t, 0, worker, 0);
+		fprintf(stderr, "index-manual: the model reads %d of %d pieces; the others are in %s\n",
+		        missing, n_pieces, index_path);
+		for (int i = 0; i < n_pieces; i++) {
+			if (made[i]) continue;
+			/* The same piece may be there twice. */
+			for (int k = 0; k < i && !made[i]; k++)
+				if (piece[k].key == piece[i].key) made[i] = made[k];
+			if (!made[i]) {
+				made[i] = need(sizeof(*made[i]));
+				read_piece(i, made[i]);
+			}
+			read_now++;
+			if (big_ms() - last >= 60000) {
+				last = big_ms();
+				fprintf(stderr, "index-manual: %d of %d, %ld minutes\n",
+				        read_now, missing, (last - start) / 60000);
+			}
+		}
+		fprintf(stderr, "index-manual: read %d pieces in %ld seconds\n",
+		        read_now, (big_ms() - start) / 1000);
+		missing = 0;
+	}
+
+	/* The index: the entries of today's pieces, each once, in the order of the keys. */
+	static struct index_entry *out[PIECES_MAX];
+	int n_out = 0;
+	for (int i = 0; i < n_pieces; i++)
+		if (made[i]) out[n_out++] = made[i];
+	qsort(out, (size_t)n_out, sizeof(*out), by_made_key);
+	int unique = 0;
+	for (int i = 0; i < n_out; i++)
+		if (!unique || out[unique - 1]->key != out[i]->key) out[unique++] = out[i];
+	struct index_header ih = { .magic = "KAPINDEX", .version = INDEX_VERSION,
+	                           .likely = MODEL_LIKELY, .entries = (uint32_t)unique };
+	snprintf(path, sizeof(path), "%s.new", index_path);
+	if (!(f = fopen(path, "wb"))) { perror(path); return 1; }
+	write_or_die(f, &ih, sizeof(ih), 1);
+	for (int i = 0; i < unique; i++) write_or_die(f, out[i], sizeof(*out[i]), 1);
+	if (fclose(f) || rename(path, index_path)) die("cannot write the index");
+
+	/* How many pieces tellme will not find.  A file, so that a script can ask. */
+	snprintf(path, sizeof(path), "%s.missing", index_path);
+	remove(path);
+	if (missing) {
+		if (!(f = fopen(path, "w"))) { perror(path); return 1; }
+		fprintf(f, "%d\n", missing);
 		fclose(f);
+		fprintf(stderr, "index-manual: %d of %d pieces of kappara's texts have no entry in %s, "
+		        "and the model is not here to read them (%s).\n"
+		        "index-manual: tellme will not find them.  `make fetch-index` takes the index "
+		        "that GitHub keeps, `make fetch-model` the model.\n",
+		        missing, n_pieces, index_path, model_path);
 	}
-	/* Another model or another way to mix makes the old ones useless. */
-	struct kept now = { 0 };
-	work_out(now.list, (char *[3]){ "one", "two", "three" });
-	direction(lists[n_entries]);
-	if (n_kept && !memcmp(&kept[0], &now, sizeof(now))) kept++, n_kept--;
-	else n_kept = 0;
 
-	int cpus = (int)sysconf(_SC_NPROCESSORS_ONLN), todo = 0;
-	static int missing[PASSAGES_MAX];
-	for (int i = 0; i < n_jobs; i++) {
-		if (i == n_entries) continue;
-		struct kept key = { .key = key_of(job[i]) };
-		hit = n_kept ? bsearch(&key, kept, n_kept, sizeof(key), by_key) : 0;
-		if (hit) memcpy(lists[i], hit->list, MEANING_DIM);
-		else missing[todo++] = i;
-	}
-	if (cpus < 1) cpus = 1;
-	if (cpus > 16) cpus = 16;
-	if (todo < cpus) cpus = 1;
-	int8_t (*shared)[MEANING_DIM] = mmap(0, (size_t)(todo + 1) * MEANING_DIM,
-		PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-	if (shared == MAP_FAILED) die("out of memory");
-	for (int c = 0; c < cpus; c++) {
-		pid_t pid = cpus > 1 ? fork() : 0;
-		if (pid < 0) die("cannot fork");
-		if (pid) continue;
-		for (int i = c; i < todo; i += cpus) work_out(shared[i], job[missing[i]]);
-		if (cpus > 1) _exit(0);
-	}
-	for (int c = 0; cpus > 1 && c < cpus; c++) {
-		int status;
-		if (wait(&status) < 0 || status) die("a worker failed");
-	}
-	for (int i = 0; i < todo; i++) memcpy(lists[missing[i]], shared[i], MEANING_DIM);
-
-	/* Write the file. */
-	for (int i = 0; i < n_words; i++) order[i] = i;
-	qsort(order, (size_t)n_words, sizeof(*order), by_text);
-	struct word *out = need((size_t)n_words * sizeof(*out));
-	for (int i = 0; i < n_words; i++) {
-		int w = order[i];
-		word[w].id = i;
-		out[i].text  = put(word[w].s, (int)strlen(word[w].s));
-		out[i].uses  = (uint16_t)word[w].uses;
-		out[i].flags = (uint16_t)(word[w].flags | (word[w].seen >= 5 ? WORD_OFTEN
-		                          : word[w].seen ? WORD_RARE : 0));
-	}
-	uint16_t *ref = need((size_t)n_refs * sizeof(*ref));
-	for (int i = 0; i < n_refs; i++) ref[i] = (uint16_t)word[refs[i]].id;
-	memcpy(h.magic, "KKH3", 4);
-	h.passages = n_entries;
-	h.words = n_words;
-	h.refs = n_refs;
-	h.parts = n_parts;
-	h.text_bytes = (int32_t)used;
-	f = fopen(argv[3], "wb");
-	if (!f) die("cannot write");
+	/* The texts. */
+	if (!(f = fopen(manual_path, "wb"))) { perror(manual_path); return 1; }
+	for (int i = 0; i < n_pieces; i++) piece[i].file = file[piece[i].file].name_at;
 	write_or_die(f, &h, sizeof(h), 1);
-	write_or_die(f, entry, sizeof(*entry), (size_t)n_entries);
-	write_or_die(f, out, sizeof(*out), (size_t)n_words);
-	write_or_die(f, part, sizeof(*part), (size_t)n_parts);
-	write_or_die(f, lists, MEANING_DIM, (size_t)n_jobs);
-	write_or_die(f, ref, sizeof(*ref), (size_t)n_refs);
-	write_or_die(f, all, 1, used);
-	if (fclose(f)) die("cannot write");
-
-	/* Keep the meanings of today's texts. */
-	kept = need((size_t)n_jobs * sizeof(*kept));
-	n_kept = 0;
-	for (int i = 0; i < n_jobs; i++) {
-		if (i == n_entries) continue;	/* the direction */
-		kept[n_kept].key = key_of(job[i]);
-		memcpy(kept[n_kept++].list, lists[i], MEANING_DIM);
-	}
-	qsort(kept, n_kept, sizeof(*kept), by_key);
-	f = fopen(argv[4], "wb");
-	if (!f) die("cannot write");
-	write_or_die(f, &now, sizeof(now), 1);
-	write_or_die(f, kept, sizeof(*kept), n_kept);
-	if (fclose(f)) die("cannot write");
-
-	printf("manual: %d pages (%d of commands), %d passages from documents and "
-	       "source, %d words; %d texts were new\n", h.pages, h.commands,
-	       n_entries - h.from_pages, n_words, todo);
+	write_or_die(f, piece, sizeof(*piece), (size_t)n_pieces);
+	for (int i = 0; i < n_files; i++) write_or_die(f, file[i].text, strlen(file[i].text) + 1, 1);
+	for (int i = 0; i < n_files; i++) write_or_die(f, file[i].name, strlen(file[i].name) + 1, 1);
+	if (fclose(f)) die("cannot write the manual");
 	return 0;
 }

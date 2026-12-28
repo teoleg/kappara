@@ -123,14 +123,11 @@ unrecognised command.  Source lives in `cmd/`.
 shows one.  A page about a subject says under its title that there is no command of that name.
 `status` prints the state of the system now: how long it has run, the network, the memory, the
 busy cores, the disks, the programs in the background and the connections.  It is the page
-`man status`.  `tellme [-v | -n | -m] [question]` finds the answer to a question by its meaning, in
-the manual (`tellme how much memory is free`) and in the documents and source comments of
-kappara (`tellme how is the scheduler implemented`).  Asked how something works, such as
-`tellme how does the network work`, it shows the whole page about it.  Without a question it keeps asking,
-and `more` there shows the next best answer.  What these do not say, such as `tellme what
-is the mtu`, it looks up in `/proc`.  `tellme -m what is quicksort` asks the language model alone,
-without a text of kappara, where there is one.  `teach question = answer` adds an answer,
-`teach -l` lists them.  All four are `cmd/tellme.c`, in `/bin`.  See
+`man status`.  `tellme [-v | -n | -m] [question]` lets the language model answer a question, from
+the pieces of the manual and the documents that it finds for it
+(`tellme how much memory is free`).  Without a question it keeps asking, until an empty line.
+`teach question = answer` adds a text of your own, `teach -l` lists them.  All four are
+`cmd/tellme.c`, in `/bin`.  How an answer comes to be, and what the options show, is in
 [`TELLME.md`](TELLME.md).
 
 A command line can have 32 words, as many as `execve` takes.

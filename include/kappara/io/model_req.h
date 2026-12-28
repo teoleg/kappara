@@ -24,12 +24,20 @@
 
 #define MODEL_TOKENS	4	/* in one request */
 #define MODEL_ROOM	2048	/* tokens of a text */
+#define MODEL_LIKELY	128	/* of the most likely tokens can be asked for (ADR-0028) */
 
 enum {
 	MODEL_HELLO,	/* is anybody there? */
 	MODEL_READ,	/* token[0..n) come at position `at`, and nothing after them */
 	MODEL_NEXT,	/* what follows the token at position `at`?  And how likely is n? */
 	MODEL_CLOSE,	/* from the driver: forget this text.  No program reads the answer */
+	MODEL_TOP,	/* which token is the n-th most likely after the token at position `at`,
+			 * n counted from 0 and below MODEL_LIKELY?  The answer has it in
+			 * `best` and the model's own score for it in `score`, no logarithm.
+			 * Tokens with the same score come in the order of their numbers.
+			 * tellme asks MODEL_LIKELY times: these tokens are what a question
+			 * and a text of kappara are compared by (ADR-0028).  After
+			 * MODEL_CLOSE, so that the older kinds keep their numbers */
 };
 
 struct model_req {
@@ -43,6 +51,7 @@ struct model_ans {
 	int32_t error;		/* 0: it worked.  Else why not, a number of errno.h */
 	int32_t best;		/* the most likely token */
 	float   score, wanted;	/* how likely this and token n are, as logarithms */
+				/* (MODEL_NEXT; see MODEL_TOP for what it puts here) */
 };
 
 /* The machine says why with the numbers of its own errno.h.  The kernel has these two,

@@ -231,6 +231,27 @@ Done means, measured with the repository's build and written into `docs/BENCHMAR
   and no limit of closeness.
 - The index is the same file from a PC and from GitHub, and `make test` passes.
 
+*Step 1, the manual and the documents, was built on 2026-12-28.  Step 2, the source, is not built.
+Measured with the build of that day (`docs/BENCHMARK.md`): a page with the answer is among the six
+for 15 of the owner's 16 and 45 of the 50, and of 61 questions with such a page the model named a
+piece for 59.  **Not met:** of the 5 questions that kappara's texts say nothing about, the model
+said 0 for 2, where at least 4 were wanted.  Four of the five answers are right all the same.
+Not yet compared: the index from GitHub with the one from a PC.  Not yet judged: the phone.*
+
+*Found when it was built:*
+
+- *Point 11: the device tells one of the 128 tokens with each request, in the answer of 16 bytes
+  that it has.  A list is 128 small requests.*
+- *The trial had no ADR texts.  The build has them, as point 2 says: 1121 pieces where the trial
+  had 824.  A decision that is not built yet, the alternatives of each, and what a document
+  marks as history are pieces like the others.  So the model can read of what kappara does not
+  do.*
+- *A piece is cut by length from the top of its file.  A line added near the top moves every cut
+  after it, and the model reads the rest of that file again.*
+- *The checks in `tools/check-pages.py` that served the old search are gone with it.*
+- *`docs/TELLME.md` lost its table of how well the old search worked.  `docs/BENCHMARK.md` keeps
+  the old measurements in short.*
+
 ## Consequences
 
 - A word that no list has is read like any other: the model reads it.  "gear", "tools" and

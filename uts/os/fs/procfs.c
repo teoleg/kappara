@@ -1350,9 +1350,8 @@ static struct streamtab ftrace_streamtab = {
  *
  * Plain counters: only the first CPU runs kernel code (uts/os/proc/sched.c).
  */
-enum { TOLD_MODEL, TOLD_LEARNED, TOLD_TAUGHT, TOLD_LIVE, TOLD_WITHOUT, TOLD_ALONE, TOLD_KINDS };
-static const char *const told_word[TOLD_KINDS] = { "model", "learned", "taught", "live",
-	"without", "alone" };
+enum { TOLD_MODEL, TOLD_LEARNED, TOLD_WITHOUT, TOLD_ALONE, TOLD_KINDS };
+static const char *const told_word[TOLD_KINDS] = { "model", "learned", "without", "alone" };
 static unsigned long told[TOLD_KINDS];
 
 static struct procbuf tellme_pb;
@@ -1370,22 +1369,17 @@ static int proc_tellme_qopen(queue_t *q)
 	pb_about(&tellme_pb,
 	    "tellme -- what became of the questions that tellme was asked\n"
 	    "since kappara started.  The language model answers every\n"
-	    "question (ADR-0027).  'by the model, with texts' means that it\n"
-	    "had what tellme's search found in the manual and the source.\n"
-	    "'by the model, learned' means that the search found nothing\n"
-	    "near the question, and the model answered from what it learned\n"
-	    "when it was trained.  'without a model' means that no model\n"
-	    "answered: tellme showed the text it found, or said that it does\n"
-	    "not know.  That is so where kappara has no language model.\n"
-	    "'model alone' counts tellme -m, which is not among the\n"
-	    "questions above it.");
+	    "question (ADR-0028).  'by the model, with texts' means that it\n"
+	    "found pieces of kappara's texts that help, and answered from\n"
+	    "them.  'by the model, learned' means that it said that none of\n"
+	    "the pieces helps, and answered from what it learned when it\n"
+	    "was trained.  'without a model' means that this kappara has\n"
+	    "no language model, and tellme said so.  'model alone' counts\n"
+	    "tellme -m, which is not among the questions above it.");
 
-	told_row("questions:", told[TOLD_MODEL] + told[TOLD_LEARNED] + told[TOLD_TAUGHT]
-	                       + told[TOLD_LIVE] + told[TOLD_WITHOUT]);
+	told_row("questions:", told[TOLD_MODEL] + told[TOLD_LEARNED] + told[TOLD_WITHOUT]);
 	told_row("by the model, with texts:", told[TOLD_MODEL]);
 	told_row("by the model, learned:", told[TOLD_LEARNED]);
-	told_row("taught:", told[TOLD_TAUGHT]);
-	told_row("from /proc:", told[TOLD_LIVE]);
 	told_row("without a model:", told[TOLD_WITHOUT]);
 	pb_putc(&tellme_pb, '\n');
 	told_row("model alone:", told[TOLD_ALONE]);

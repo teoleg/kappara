@@ -45,7 +45,7 @@
 	_writes     = label(26, UIFontWeightSemibold, text_colour());
 	_speeds     = hideable(tiles(@[tile(@"Reads, tokens a second", _reads),
 	                               tile(@"Writes, tokens a second", _writes)]));
-	_modelText  = note(@"Without it tellme only finds texts and does not answer in its own words.");
+	_modelText  = note(@"Without it tellme cannot answer.  The manual is there all the same: man.");
 	UIView *model = [self leads:card(@[line_to(title(@"Language model"), _modelState), _speeds, _modelText])
 	                         to:PAGE_MODEL view:0];
 

@@ -1,23 +1,36 @@
 #!/usr/bin/env python3
-"""Check that the pages in man/ fit tellme and the source.
+"""Check the pages in man/ against the source, and the list of decisions.
 
-  check-pages.py
+  check-pages.py              the checks; an error here ends the build
+  check-pages.py --commands   print everything one can type, one name in a line
 
-tellme shows one paragraph of a page, never the page.  So each has to make sense
-alone, and be short enough to be read whole by the search.  And a page that says
-where something is in the source must not be wrong after a file or a function
-moved.  An error here ends the build.
+A page has its headings in one order.  And a page that says where something is
+in the source must not be wrong after a file or a function moved.
+
+The list of commands is for tools/index-manual.c: man shows the pages of
+commands first, and a command without a page ends the build.
+
+Nothing here is for tellme.  It reads the pages as they are (ADR-0028).
 """
 import glob, os, re, sys
 
 HEADINGS = ('How it works', 'Why it is made this way', 'In the source')
-LONGEST = 560       # characters; the search reads the first 128 tokens
-# A paragraph that begins so is about something in the one before it.
-LEANS = re.compile(r'(It|Its|This|That|These|Those|They|Then|So|But|Also|Therefore|Both|'
-                   r'Such|Here|There it|After that|Otherwise|Instead)\b')
 PATH = re.compile(r'(?<![\w/.])((?:uts|include|cmd|user|lib|docs|ios|tools)/[\w./-]*\w)')
 NAME = re.compile(r'\b([a-z]+(?:_[a-z0-9]+)+)\b(?!\.\w)')
 TOP = ('uts', 'include', 'user', 'cmd', 'lib')
+
+
+def commands():
+    """Everything one can type: the shell's own commands and the programs."""
+    shell = open('user/init.c').read()
+    found = set(re.findall(r'!ustrcmp\(argv\[0\], "(\w+)"\)', shell))
+    found |= {os.path.basename(f)[:-2] for f in glob.glob('cmd/*.c')}
+    return sorted(found | set(re.findall(r'\(bin, "(\w+)"', open('uts/os/user/user.c').read())))
+
+
+if sys.argv[1:] == ['--commands']:
+    print('\n'.join(commands()))
+    sys.exit(0)
 
 wrong = []
 source = ''.join(open(f, errors='replace').read() for top in TOP
@@ -39,12 +52,6 @@ for page in sorted(glob.glob('man/*.txt')):
     for p in parts:
         if p in HEADINGS:
             continue
-        p = re.sub(r'\n\? .*', '', p)
-        first = ' '.join(p.split()[:6])
-        if LEANS.match(p):
-            say(f'"{first} ..." does not make sense alone')
-        if len(p) > LONGEST:
-            say(f'"{first} ..." has {len(p)} characters, more than {LONGEST}')
         for path in PATH.findall(p):
             if not (glob.glob(path) or glob.glob(path + '*')):
                 say(f'there is no {path}')

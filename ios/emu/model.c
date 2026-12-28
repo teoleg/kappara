@@ -53,6 +53,15 @@ static uint64_t     records_at;		/* and from which byte on */
 static uint8_t     *record;		/* the one that was read last */
 static int          unread;		/* storage did not give one */
 
+/* The most likely tokens after one position of one text, while a program asks for them one
+ * by one (MODEL_TOP).  Any other request forgets them. */
+static struct {
+	const struct text *of;		/* NULL: none */
+	int     at;
+	int32_t token[MODEL_LIKELY];
+	float   score[MODEL_LIKELY];
+} top;
+
 static const uint8_t *record_from_storage(int token)
 {
 	const size_t n = big->record;
@@ -93,6 +102,7 @@ static struct text *text_of(uint32_t id)
 	t->id = id;
 	t->n  = 0;
 	if (now == t) now = NULL;
+	if (top.of == t) top.of = NULL;
 	return t;
 }
 
@@ -102,6 +112,7 @@ static int answer_one(const struct model_req *r, struct model_ans *a)
 {
 	struct text *t = text_of(r->text);
 	memset(a, 0, sizeof *a);
+	if (r->op != MODEL_TOP) top.of = NULL;
 	if (!t) return EINVAL;
 	switch (r->op) {
 	case MODEL_HELLO:
@@ -127,6 +138,18 @@ static int answer_one(const struct model_req *r, struct model_ans *a)
 		if (now == t) now = NULL;
 		t->id = 0;
 		return 0;
+	case MODEL_TOP:
+		if (!number_in(r->at, t->n) || !number_in(r->n, MODEL_LIKELY)) return EINVAL;
+		if (top.of != t || top.at != r->at) {		/* the first of them computes */
+			read_up_to(t, r->at + 1);
+			if (!number_in(r->at - last, n_last)) read_some(r->at, 1);
+			big_top(r->at - last, top.token, top.score, MODEL_LIKELY);
+			top.of = t;
+			top.at = r->at;
+		}
+		a->best  = top.token[r->n];
+		a->score = top.score[r->n];
+		return 0;
 	}
 	return EINVAL;
 }
@@ -138,6 +161,7 @@ static int answer(const struct model_req *r, struct model_ans *a)
 	if (!unread) return error;
 	unread = 0;
 	now    = NULL;
+	top.of = NULL;
 	return EIO;
 }
 
@@ -183,7 +207,8 @@ struct model_history model_history(void)
 }
 
 /* Whoever writes asks for the next token and gives it back to be read; everything else is
- * reading.  Few tokens say little about the speed. */
+ * reading.  Few tokens say little about the speed.  MODEL_TOP is in neither: it reads no
+ * token and writes none. */
 int model_answer(const struct model_req *r, struct model_ans *a)
 {
 	const struct text *before = now;

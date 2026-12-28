@@ -36,8 +36,8 @@ can stop the whole system.
 
 What other operating systems usually do not have: a language model as a part of the
 system. Programs reach it through the devices /dev/weights and /dev/model when the model
-is there, and tellme answers questions from the manual, the source and the live state,
-without the internet.
+is there, and tellme answers questions from the manual, the documents and the live
+state, without the internet.
 
 How it works
 

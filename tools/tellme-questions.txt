@@ -1,50 +1,87 @@
-how can i send a file from my laptop to this system
-does the schedular have priorities or plain round robin
-save and quit in vi, which keys
-how long since it was last booted
-how is the address space split between kernel and programs
-how do i install it on my iphone
-what is the vfs layer and why is it there
-which keys work in the file manager
-how busy is the cpu right now
-is the emulator in the iphone app an interpreter or a jit
-find a word inside a file, which command
-what is dlpi and why does the network driver use it
-how do i add a line to the end of a file
-how many programs are running at the moment
-is there udp or only tcp?
-how do i stop a program that is stuck in another terminal
-can a program block a signal for a while
-whats the right way to turn it off
-how much free space is left on the disk
-does it boot through uefi or is the kernel loaded directly
-can i make a message show up on a different terminal
-what is the diference between a driver and a module
-how do i tell it how many rows and colums my screen has
-which ports is it listening on
-how can the tracer work before memory is set up
-how to test if a port on another machine is open
-how does the kernel turn an address into a function name
-how can i give it a fixed ip adress
-which kernel objects use the most memroy
-are library functions bound at start or on first call
-which command shows the libaries a program needs
-how does the filesystem know which blocks are free
-what is the ked command to delete a line
-can i still run it on aws graviton
-how does the iphone app give the kernel a network
-how do i get my files out of the iphone app
-why does the model show up as a device and not a program
-how do i get out of qemu
-can it tell me what time it is
-why was musl picked and not glibc
-can my laptop ask the langauge model over the network
-does one crashing program take the whole system down
-can i run a program without waiting for it to finish
-can i make a second user acount
-where can i read why things were designed this way
-i just started it, what should i try first
-which commands are built into the shell and which are seperate programs
-where can i see the kernel mesages from boot again
-can it show pictures or only text?
-is it a microkernel or one big kernel
+# Questions for measuring tellme (tools/ask-questions.py, docs/BENCHMARK.md, ADR-0028).
+#
+# A line is a question as a person types it, a TAB, and the pages that hold its answer, as a
+# reader judged it: by page, not by sentence.  "-" stands where kappara's texts say nothing
+# about the question, so that the model should say that none of its pieces helps, and answer
+# from what it learned.  A page after "-" is the nearest that kappara has: it is about the
+# thing and does not answer the question.  A line that begins with "## " names a group.
+#
+# These are for measuring.  Nothing in kappara reads them, and tellme knows no question.
+
+## The 50
+how can i send a file from my laptop to this system	man/ftp.txt docs/FTPD.md
+does the schedular have priorities or plain round robin	man/scheduler.txt
+save and quit in vi, which keys	man/vi.txt docs/VI.md
+how long since it was last booted	man/uptime.txt
+how is the address space split between kernel and programs	man/memory.txt docs/ARCHITECTURE.md
+how do i install it on my iphone	man/phone.txt docs/PHONE.md docs/APP.md
+what is the vfs layer and why is it there	man/filesystem.txt docs/ARCHITECTURE.md
+which keys work in the file manager	man/kc.txt
+how busy is the cpu right now	man/cpu.txt man/status.txt
+is the emulator in the iphone app an interpreter or a jit	man/phone.txt docs/APP.md
+find a word inside a file, which command	man/grep.txt
+what is dlpi and why does the network driver use it	man/network.txt docs/DLPI.md man/drivers.txt man/streams.txt
+how do i add a line to the end of a file	man/shell.txt man/cat.txt man/ked.txt docs/SHELL.md
+how many programs are running at the moment	man/ps.txt man/processes.txt man/status.txt
+is there udp or only tcp?	man/network.txt man/tcp.txt
+how do i stop a program that is stuck in another terminal	man/kill.txt man/signals.txt man/vc.txt
+can a program block a signal for a while	man/signals.txt
+whats the right way to turn it off	man/halt.txt
+how much free space is left on the disk	man/mount.txt man/home.txt man/status.txt man/filesystem.txt
+does it boot through uefi or is the kernel loaded directly	man/boot.txt docs/AWS.md
+can i make a message show up on a different terminal	man/vc.txt man/terminal.txt
+what is the diference between a driver and a module	man/streams.txt man/drivers.txt
+how do i tell it how many rows and colums my screen has	man/stty.txt man/screen.txt
+which ports is it listening on	man/netstat.txt
+how can the tracer work before memory is set up	man/ftrace.txt docs/FTRACE.md
+how to test if a port on another machine is open	man/tcpconnect.txt man/telnet.txt
+how does the kernel turn an address into a function name	man/crash.txt man/ftrace.txt
+how can i give it a fixed ip adress	man/ifconfig.txt
+which kernel objects use the most memroy	man/memory.txt man/procfs.txt man/cache.txt docs/PROCFS.md
+are library functions bound at start or on first call	man/library.txt docs/DYNAMIC.md
+which command shows the libaries a program needs	man/objdump.txt man/library.txt
+how does the filesystem know which blocks are free	man/filesystem.txt man/mkfs.txt
+what is the ked command to delete a line	man/ked.txt docs/KED.md
+can i still run it on aws graviton	man/plans.txt man/compare.txt man/kappara.txt docs/AWS.md
+how does the iphone app give the kernel a network	man/phone.txt man/network.txt docs/APP.md
+how do i get my files out of the iphone app	man/phone.txt man/home.txt man/ftp.txt docs/APP.md
+why does the model show up as a device and not a program	man/model.txt man/adr.txt docs/ARCHITECTURE.md
+how do i get out of qemu	man/halt.txt man/start.txt docs/BUILDING.md
+can it tell me what time it is	man/date.txt
+why was musl picked and not glibc	man/library.txt man/develop.txt man/compare.txt docs/DYNAMIC.md
+can my laptop ask the langauge model over the network	man/modeld.txt
+does one crashing program take the whole system down	man/crash.txt man/signals.txt man/processes.txt
+can i run a program without waiting for it to finish	man/shell.txt man/exec.txt man/processes.txt docs/SHELL.md
+can i make a second user acount	man/users.txt
+where can i read why things were designed this way	man/adr.txt man/compare.txt docs/ADR.md
+i just started it, what should i try first	man/start.txt man/help.txt
+which commands are built into the shell and which are seperate programs	man/shell.txt man/help.txt docs/SHELL.md
+where can i see the kernel mesages from boot again	man/klog.txt
+can it show pictures or only text?	man/screen.txt man/terminal.txt
+is it a microkernel or one big kernel	man/compare.txt man/kappara.txt docs/ARCHITECTURE.md
+
+## The owner's, as they were typed on the phone
+is kappara has any test gear	man/test.txt man/load.txt
+is kappara has any test tools	man/test.txt man/load.txt
+about youself	man/tellme.txt man/model.txt man/kappara.txt docs/TELLME.md
+all about yourself	man/tellme.txt man/model.txt man/kappara.txt docs/TELLME.md
+if kappara kernel supports dloating point operations	man/vectors.txt man/develop.txt docs/DEVELOP.md
+how to see network status	man/netstat.txt man/ifconfig.txt man/network.txt man/status.txt
+about os	man/kappara.txt man/compare.txt README.md
+do u support mknod	man/mknod.txt
+how to develop app for kapara	man/develop.txt docs/DEVELOP.md
+what schules this os uses	man/scheduler.txt
+how many drivers loaded	man/drivers.txt
+what is a mutex	- man/locks.txt
+how do i delete a folder	man/rm.txt man/mkdir.txt
+how to use this os	man/start.txt man/help.txt man/kappara.txt
+do u know what command to use to check network status	man/netstat.txt man/ifconfig.txt man/network.txt man/status.txt
+what are you capable of	man/tellme.txt man/kappara.txt man/model.txt docs/TELLME.md
+
+## Other things, and computing in general
+why is the sky blue	-
+what is a hash table	-
+who wrote the first unix	-
+what is the capital of france	-
+what is tcp slow start	man/tcp.txt
+how do i list files	man/ls.txt

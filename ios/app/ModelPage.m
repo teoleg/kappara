@@ -117,7 +117,7 @@
 	                     down(14, pieces), _lastText]);
 
 	/* What became of the questions to tellme: how often the model answered with kappara's
-	 * texts, and how often from what it learned (ADR-0027).  kappara counts that
+	 * texts, and how often from what it learned (ADR-0028).  kappara counts that
 	 * (/proc/tellme). */
 	_questions  = label(15, UIFontWeightRegular, quiet_colour());
 	_byModel    = label(26, UIFontWeightSemibold, text_colour());
@@ -171,7 +171,7 @@ static NSString *lasted(double seconds)
 	}
 	fill(_totals, @[]);		/* hidden now: no row in it may ask for room */
 	const long have = (long)(_model.have / 1000000), all = (long)(_model.size / 1000000);
-	_modelText.text = @"Without it tellme only finds texts and does not answer in its own words.";
+	_modelText.text = @"Without it tellme cannot answer.  The manual is there all the same: man.";
 	switch (_model.state) {
 	case ModelMissing:
 		name_button(_fetch, @"Get it: 3 GB, over Wi-Fi");
@@ -253,17 +253,15 @@ static NSString *percent(long n, long of)
 	};
 	row(@"Model, with kappara's texts", a.model);
 	row(@"Model, from what it learned", a.learned);
-	row(@"Taught answer", a.taught);
-	row(@"Value from /proc", a.live);
 	row(@"Without a model", a.without);
 	row(@"tellme -m, the model alone", a.alone);
 	fill(_answerRows, rows);
 	_answerRows.hidden = !rows.count;
 	_answerText.text = !a.questions && !a.alone
 		? @"No question since kappara started.  Ask tellme something."
-		: @"Since kappara started.  The model answers every question: with what tellme found in "
-		   "kappara's manual and source, or, when nothing there is near the question, from what "
-		   "it learned.";
+		: @"Since kappara started.  The model answers every question: from the pieces of "
+		   "kappara's manual and documents that it finds helpful, or, when it finds none, from "
+		   "what it learned.";
 }
 
 - (void)showNothing

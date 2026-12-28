@@ -18,9 +18,7 @@
 - `make` (GNU make 4.x; `make cross` and `make sdk` alone also work with 3.81, the `make`
   of a Mac) and a C compiler for the build machine itself (`cc`; another
   one with `make HOSTCC=...`).  It builds `tools/index-manual.c`, which packs the manual pages and the
-  documents and source comments that `tools/collect-knowledge.py` finds
-  ([`TELLME.md`](TELLME.md)).  The first build needs about half a minute of 4 CPUs for
-  that, or two minutes without AVX2; later ones only as long as the changed texts take.
+  documents and makes the index of them ("The index of the texts" below).
   The build fails when a command has no manual page, or when `tools/check-pages.py` finds that a page names
   a file or function that does not exist, or that [`ADR.md`](ADR.md) and the ADRs disagree.
 
@@ -35,6 +33,27 @@ make clean
 Single-arch since the raspi3b retirement -- Pi-specific drivers live
 in `attic/raspi3b/`.  The same image boots in QEMU `virt`, on an iPhone in
 UTM (`docs/PHONE.md`) and on AWS EC2 Graviton (`docs/AWS.md`).
+
+### The index of the texts
+
+`tellme` finds kappara's texts by an index that the language model makes of them
+([`TELLME.md`](TELLME.md)).  The build keeps it in `build/kappara.index` and packs it into the
+kernel file.  It is not in the repository.
+
+| What is there | What `make` does |
+|---|---|
+| Nothing more | It builds.  The pieces have no entries, and `build/kappara.index.missing` says how many.  `tellme` cannot answer without a model anyway, and `make test` needs neither |
+| GitHub's index, from `make fetch-index` | It takes every entry of `build/kappara.index.fetched` that fits today's texts.  About 1 MB |
+| The model, from `make fetch-model` | The model reads each piece that still has no entry: about 1.3 seconds a piece on 4 CPUs.  That is 25 minutes for all 1100 pieces, and seconds after a change of a page |
+
+An entry fits while the piece's text, the model file (`models/gemma4/sha256`) and the words that
+the model is asked with (`cmd/rules.h`) are the same.  The file has the entries of today's
+pieces and no others, in the order of their checksums, so it is the same file wherever it is
+made.
+
+GitHub keeps the index at the release `phone`, beside the model.  The job that builds the kernel
+for the iPhone app fetches it, lets the model read what is missing, and puts it back
+(`.github/workflows/iphone.yml`).
 
 ### `TRACE=1` — function tracing
 
@@ -85,7 +104,7 @@ A shallow clone cannot count commits and gives `0.0`; run
 | `make check-vt` | The terminal of the iPhone app (`ios/app/vt.c`), on a PC; part of `smoke-emu` |
 | `make check-memtest` | The app's test whether a bigger model fits into the phone's memory (`ios/app/memtest.c`), with small sizes on a PC; part of `smoke-emu` |
 | `make check-status` | Does the app's dashboard understand kappara's `/proc`?  Also switches kappara off and on; part of `smoke-emu` |
-| `make smoke-emu-model` | The big model as a device in that emulator (ADR-0007): a question, two more typed ahead, one that is stopped, and `test all` after it.  Then two programs at the same moment (ADR-0015): two questions from two terminals, which the model must both answer in about the time of the two in a row, and `test all` on the other terminal while the model computes.  Last, `/proc/streams` must show the two pieces of the model's stream while `tellme` asks (ADR-0019).  Needs the model, `build/gemma4.model` |
+| `make smoke-emu-model` | The language model as a device in that emulator (ADR-0007): a question, two more typed ahead, one that is stopped, and `test all` after it.  Then two programs at the same moment (ADR-0015): two questions from two terminals, which the model must both answer in about the time of the two in a row, and `test all` on the other terminal while the model computes.  Last, `/proc/streams` must show the two pieces of the model's stream while `tellme` asks (ADR-0019).  Needs the model, `build/gemma4.model` |
 | `make check-loops`, `make model-check` | Does this machine compute the model exactly like others, and how fast?  The second needs the model, and also checks that it is the published one (`models/gemma4/sha256`) |
 | `make emu-speed` | The same small programs in both, with times |
 | `make sdk`      | Headers, `libc.so` and the `kappara-cc` wrapper, for building programs outside this tree ([`DEVELOP.md`](DEVELOP.md)); `make sdk-tarball` packs them for another computer |
@@ -95,10 +114,11 @@ A shallow clone cannot count commits and gives `0.0`; run
 | `make smoke-ami` | Test that image: it is started twice under QEMU + AAVMF, as EC2 starts it.  The firmware has to load the kernel, `/home` on an NVMe disk has to keep a file from the first start to the second, and `test all` has to pass.  Not part of `make test`; the workflow "AWS image" runs it |
 | `make smoke-boot` | The shortest test: kappara starts in QEMU and passes `test all`.  It needs QEMU and a shell and nothing else.  Not part of `make test`, which starts kappara many times |
 | `make phone`    | Pack the kernel as a ready-made UTM virtual machine for iPhone, `build/kappara.utm.zip` (see `docs/PHONE.md`).  It has no language model (ADR-0014) |
-| `make model`    | Make the big model of `tellme`, `build/gemma4.model`, from Google's weights (`models/gemma4/README.md`).  Not part of `make`: it downloads 10 GB once, needs python3 with NumPy 2.5.5 and 16 GB of memory, and takes an hour and a half on 4 CPUs |
+| `make model`    | Make the language model of `tellme`, `build/gemma4.model`, from Google's weights (`models/gemma4/README.md`).  Not part of `make`: it downloads 10 GB once, needs python3 with NumPy 2.5.5 and 16 GB of memory, and takes an hour and a half on 4 CPUs |
+| `make fetch-index` | Take the index of kappara's texts that GitHub keeps, for the next `make` ("The index of the texts" above) |
 | `make fetch-model` | Take the published model instead: two files, 3 GB, checked against `models/gemma4/sha256`.  When they are not that model, it says which release is published and which one this source wants: after a change of the model CI publishes the new one at the end of its run |
 | `make phone-run`, `make run-big` | Boot that bundle with the arguments UTM would use; or boot the kernel with the model behind it, `build/kappara-big.elf`, with networking forwarded and 3584 MB of memory |
-| `make smoke-big` | Ask the big model something there, with `tellme` and over the network with `modeld`, and compare every score of one request with what this machine computes (`tools/test-big.py`, `tools/test-modeld.py`); QEMU computes the model slowly, so this is not part of `make test` |
+| `make smoke-big` | Ask the model something there, with `tellme` and over the network with `modeld`, and compare every score of one request with what this machine computes (`tools/test-big.py`, `tools/test-modeld.py`); QEMU computes the model slowly, so this is not part of `make test` |
 | `make build/serve-model` | The server of `modeld` for the PC, for benchmarks: `build/serve-model build/gemma4.model 8099` (`docs/BENCHMARK.md`) |
 | `make phonetest`, `make phonetest-run` | The same for the phone test, which measures speed and memory, `build/phonetest.utm.zip` |
 | `make stop`     | `pkill` any running QEMU                                      |
@@ -164,9 +184,9 @@ compiler that the Mac fetches, passes `make smoke-boot` there.
 
 **A push that changes only documents gets the short test.**  A document is a file under `docs/`
 or `.claude/`, a manual page (`man/*.txt`), and every file whose name ends in `.md`.  Manual
-pages and documents are in the kernel file, as the manual and as what `tellme` searches.  So
-the short test still builds, which checks the pages (`tools/check-pages.py`), and then runs
-`make smoke-tellme`: `tellme`, `man` and `teach` answer from them.  The other three workflows
+pages and documents are in the kernel file, as the manual and as what the model reads for
+`tellme`.  So the short test still builds, which checks the pages (`tools/check-pages.py`), and
+then runs `make smoke-tellme`: `man`, `status` and `teach` work with them.  The other three workflows
 run nothing: not the image for AWS, not the Mac, not the emulator and the app.  What that
 leaves out: the ARM server and the simulated iPhone ask the model questions too
 (`tools/test-emu-model.py`, `tools/test-app.sh`).  When a changed page changes one of those

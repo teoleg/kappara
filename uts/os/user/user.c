@@ -1186,13 +1186,14 @@ extern char libc_so_blob_end[];
 extern char libdltest_blob_start[];
 extern char libdltest_blob_end[];
 
-/* tellme, its model and what it knows: not in kfs, so there is no second copy. */
+/* tellme and other programs, the manual and the index of it: not in kfs, so there is no
+ * second copy. */
 extern char tellme_blob_start[],  tellme_blob_end[];
 extern char modeld_blob_start[],  modeld_blob_end[];
 extern char load_blob_start[],    load_blob_end[];
 extern char mknod_blob_start[],   mknod_blob_end[];
 extern char strsetup_blob_start[], strsetup_blob_end[];
-extern char minilm_start[],       minilm_end[];
+extern char manual_index_start[], manual_index_end[];
 extern char manual_start[],       manual_end[];
 
 static struct blob_priv hello_priv;
@@ -1349,16 +1350,16 @@ void exec_space_init(void)
 	struct dentry *usr    = vfs_mkdir(vfs_root(), "usr");
 	struct dentry *usrbin = vfs_mkdir(usr, "bin");
 	{
-		static struct blob_priv minilm_priv, manual_priv;
-		minilm_priv.data = (const unsigned char *)minilm_start;
-		minilm_priv.size = (size_t)(minilm_end - minilm_start);
+		/* What man and tellme read: kappara's texts, and the index of them that the
+		 * language model made when kappara was built (cmd/manual.h). */
+		static struct blob_priv manual_priv, index_priv;
 		manual_priv.data = (const unsigned char *)manual_start;
 		manual_priv.size = (size_t)(manual_end - manual_start);
-		struct dentry *usrshare = vfs_mkdir(usr, "share");
-		vfs_mknod_regfile(vfs_mkdir(usrshare, "minilm"), "model.q8",
-		                  &blob_fops, &minilm_priv);
-		vfs_mknod_regfile(vfs_mkdir(usrshare, "man"), "manual",
-		                  &blob_fops, &manual_priv);
+		index_priv.data  = (const unsigned char *)manual_index_start;
+		index_priv.size  = (size_t)(manual_index_end - manual_index_start);
+		struct dentry *man = vfs_mkdir(vfs_mkdir(usr, "share"), "man");
+		vfs_mknod_regfile(man, "manual", &blob_fops, &manual_priv);
+		vfs_mknod_regfile(man, "index", &blob_fops, &index_priv);
 	}
 	if (kfs_mount(ramdisk_get(), usrbin) < 0)
 		kprintf("exec: kfs_mount /usr/bin failed\n");

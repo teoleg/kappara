@@ -24,9 +24,8 @@ get narrower, long explanations are broken between words, and a row that still
 does not fit goes on in the next one, so no letter is lost.  The file itself is
 the same for every reader.
 
-`tellme` searches these files too ([`TELLME.md`](TELLME.md)), so a new `/proc` file
-should explain its terms in the preamble as `X = ...`, `X means ...` or `X is ...`.
-Other names people use for them go to `man/proc-words`.
+A new `/proc` file should explain its terms in the preamble, as `X = ...`, `X means ...` or
+`X is ...`: `cat` shows that text above the numbers.
 
 ## /dev — drivers
 
@@ -682,34 +681,29 @@ kappara:/# cat - /proc/tellme
 
 questions:                      12
 by the model, with texts:        9
-by the model, learned:           2
-taught:                          0
-from /proc:                      1
+by the model, learned:           3
 without a model:                 0
 
 model alone:                     0
 ```
 
-- `questions` is the sum of the five rows under it.
-- `by the model, with texts`: the language model answered, and it had what the search of
-  `tellme` found in the manual and the source ([`TELLME.md`](TELLME.md)).
-- `by the model, learned`: the search found nothing near the question, so the model answered from
-  what it learned when it was trained.
-- `taught` and `from /proc`: a taught answer or a value from `/proc` was shown as it is.  The
-  model is not asked for these.
-- `without a model`: no model answered, and `tellme` showed the text it found or said that it
-  does not know.  That is every question after a plain `make`, where kappara has no language
-  model.
+- `questions` is the sum of the three rows under it.
+- `by the model, with texts`: the language model said that pieces of kappara's manual or
+  documents help, and answered from them ([`TELLME.md`](TELLME.md)).
+- `by the model, learned`: the model said that none of the pieces helps, and answered from what
+  it learned when it was trained.
+- `without a model`: this kappara has no language model, and `tellme` said so.  That is every
+  question after a plain `make`.
 - `model alone` counts `tellme -m`, which is not among the questions.
 
-The model answers every question since ADR-0027.  Before it this file counted hits and misses:
-whether the model's answer was shown, or the text of the manual in its place.
+Until ADR-0028 two more rows counted a taught answer and a value from `/proc` that were shown
+as they are.  The model reads both now, like every other text.
 
 Only `tellme` knows what became of a question, so it tells the kernel: after each answer it
 opens this file and writes one word (`count_as` in `cmd/tellme.c`), as the shell writes `off`
-to `/proc/ftrace`.  The words are `model`, `learned`, `taught`, `live`, `without` and `alone`;
+to `/proc/ftrace`.  The words are `model`, `learned`, `without` and `alone`;
 anything else is dropped.  `tellme -n`, which only shows
-the notes, writes nothing.  The kernel only counts (`proc_tellme_wq_putp` in
+the pieces, writes nothing.  The kernel only counts (`proc_tellme_wq_putp` in
 `uts/os/fs/procfs.c`), in plain counters: only the first CPU runs kernel code.  Nothing is
 stored, so a restart begins at 0, like the network card's totals.
 
