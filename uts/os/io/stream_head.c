@@ -954,6 +954,16 @@ long stream_iunlink(struct stdata *upper, int muxid)
 	return 0;
 }
 
+/* The stream that `lower` is linked under, or NULL.  The table of links
+ * says it, however many modules the lower stream has (/proc/streams). */
+struct stdata *stream_linked_under(const struct stdata *lower)
+{
+	for (int i = 0; i < MUX_MAX; i++)
+		if (muxtab[i].muxid && muxtab[i].lower == lower)
+			return muxtab[i].upper;
+	return NULL;
+}
+
 /* User-side wrappers: resolve fds and call the stdata-level API. */
 static long do_ilink(struct stdata *upper, int lower_fd)
 {
