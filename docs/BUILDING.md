@@ -149,6 +149,9 @@ showed "failing" so, and "no status" with `?branch=main`.
 | Mac | `mac.yml` | On a Mac: the SDK is built and a program compiled; the kernel is built, and not started |
 | iPhone app | `iphone.yml` | The app's emulator on an ARM server, the app in the simulated iPhone, and TestFlight |
 
+A fifth one, `release.yml`, tests nothing.  It makes the page of a release
+([`APP.md`](APP.md), "A release").
+
 The first job of each, `changed`, says what the push changed (`tools/ci-changed.sh`), and the
 other jobs start by that:
 

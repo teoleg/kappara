@@ -410,3 +410,12 @@ dashboard.  It is for the owner's own team only, so Apple does not
 review it.  Four secrets of the repository are needed: `ASC_KEY`, `ASC_KEY_ID`, `ASC_ISSUER_ID` and
 `APPLE_TEAM_ID`.  Apple keeps the certificate.  Xcode only makes the app; no Mac or phone has to be
 registered.
+
+### A release
+
+A release has a number such as 1.0 and is made from a version that was in TestFlight: 1.0 is version 0.24.
+To make one, add `docs/releases/1.0.md`.  Its first line names the commit of that version, and the file is the
+text of the release page.  The push that brings it starts `.github/workflows/release.yml`.  That makes the tag
+`v1.0` on the commit and a page under [Releases](https://github.com/teoleg/kappara/releases), with the source and
+with the kernel file that was tested and sent.  Nothing is built again, and nothing is sent: on the phone the
+release keeps the number that it had in TestFlight.
