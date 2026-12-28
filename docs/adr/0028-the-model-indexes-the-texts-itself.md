@@ -236,7 +236,9 @@ Measured with the build of that day (`docs/BENCHMARK.md`): a page with the answe
 for 15 of the owner's 16 and 45 of the 50, and of 61 questions with such a page the model named a
 piece for 59.  **Not met:** of the 5 questions that kappara's texts say nothing about, the model
 said 0 for 2, where at least 4 were wanted.  Four of the five answers are right all the same.
-Not yet compared: the index from GitHub with the one from a PC.  Not yet judged: the phone.*
+**Not met either:** the index from GitHub's ARM server and the one from a PC have the same 1119
+entries, and 20 of them differ (`docs/BENCHMARK.md`, "The same numbers on every machine").
+`make test` passes.  Not yet judged: the phone.*
 
 *Found when it was built:*
 

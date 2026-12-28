@@ -122,6 +122,11 @@ AVX-512 and in plain C, and work with whole numbers.  `make check-loops` compare
 other.  Before that, a last digit that differed grew through the rounding to 8 bits: scores were
 0.2 apart in the middle and 1.0 at most, and 1 of 40 questions of a benchmark got another result.
 
+**It does not hold for every text.**  The index of kappara's texts was made on a PC and on
+GitHub's ARM server on December 28, 2026, from the same 1119 pieces of about 250 tokens each.
+1099 entries are the same byte for byte.  20 are not: their scores are up to 3.9 apart, and for 3
+of them another token is the most likely.  The cause is not found yet.
+
 ## The model before in public benchmarks
 <!-- tellme: history -->
 

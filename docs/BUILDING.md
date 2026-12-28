@@ -48,8 +48,8 @@ kernel file.  It is not in the repository.
 
 An entry fits while the piece's text, the model file (`models/gemma4/sha256`) and the words that
 the model is asked with (`cmd/rules.h`) are the same.  The file has the entries of today's
-pieces and no others, in the order of their checksums, so it is the same file wherever it is
-made.
+pieces and no others, in the order of their checksums.  Two machines do not make quite the
+same file ([`BENCHMARK.md`](BENCHMARK.md#the-same-numbers-on-every-machine)).
 
 GitHub keeps the index at the release `phone`, beside the model.  The job that builds the kernel
 for the iPhone app fetches it, lets the model read what is missing, and puts it back
