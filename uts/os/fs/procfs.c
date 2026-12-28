@@ -187,6 +187,13 @@ static void pb_flush_to_q(struct procbuf *b, queue_t *q)
 
 /* ---- /proc/ps -------------------------------------------------------- */
 
+/* The list has as many rows as there are threads, up to 256 (ADR-0020), and
+ * the text has PB_SIZE bytes.  So what is there goes up to the reader before
+ * a row that may not fit, as /proc/tcp and /proc/streams send it.  A row is
+ * shorter than PS_ROW_MAX bytes: its columns, and a name of at most 31.
+ * Until this was so, the list ended after about 90 threads. */
+#define PS_ROW_MAX	128
+
 static struct procbuf ps_pb;
 
 static int proc_ps_qopen(queue_t *q)
@@ -206,6 +213,8 @@ static int proc_ps_qopen(queue_t *q)
 	    "  TIME  = how many seconds a CPU has worked for it");
 	pb_str(&ps_pb, "  TID  STATE  PRI  CL       TIME  NAME\n");
 	for (struct kthread *t = kthread_next(-1); t; t = kthread_next((long)t->tid)) {
+		if (ps_pb.len + PS_ROW_MAX > PB_SIZE)
+			pb_send(&ps_pb, q);
 		pb_pad_dec(&ps_pb, t->tid, 5);
 		pb_str(&ps_pb, "  ");
 		pb_pad_str(&ps_pb, kthread_state_name(t->state), 6);

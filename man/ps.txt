@@ -7,8 +7,7 @@ and threads with their number, state, and the CPU time each has used.
 The number of a program or thread is between 1 and 29999. kappara counts up with every
 new one and begins again at 1 after 29999, and leaves out a number that is still in use.
 The list is in the order of the numbers. kappara has places for 256 programs and threads
-at one time; when all are taken, a new program does not start. ps shows about 90 of them,
-and what is more is cut off.
+at one time; when all are taken, a new program does not start. ps shows them all.
 
 pid shows the number of the shell itself.
 
