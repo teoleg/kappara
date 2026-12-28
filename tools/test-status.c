@@ -265,6 +265,30 @@ int main(int argc, char **argv)
 			CHECK(a.questions == 2 && a.without == 2);
 			CHECK(!a.model && !a.learned && !a.taught && !a.live && !a.alone);
 		}
+		/* Many streams at once: 15 connections of kappara to itself are 31 streams of TCP.
+		 * With them the list is longer than the 4096 bytes that the kernel has for a text,
+		 * and it comes whole, down to the oldest stream at its end.  Until the kernel sent it
+		 * in pieces, it ended after some 46 streams. */
+		if (time) {
+			static const char many[] = "load net -t 4 -j 15\r";
+			int most = 0, now = 0;
+			size_t longest = 0;
+			serial_input((const uint8_t *)many, sizeof many - 1);
+			for (int i = 0; i < 150 && !(most >= 42 && now < 30); i++) {
+				struct status m = { 0 };
+				char *text = monitor_ask("streams");
+				usleep(100000);
+				if (!text) continue;
+				CHECK(status_streams(&m, text) && !m.streams_cut);
+				CHECK(stream(&m, "ip_ctl")->count == 1 && stream(&m, "tty")->count == 8);
+				now = m.open_streams;
+				if (now > most) most = now;
+				if (strlen(text) > longest) longest = strlen(text);
+				free(text);
+			}
+			printf("check-status: %d streams open at once, a list of %zu bytes\n", most, longest);
+			CHECK(most >= 42 && now < 30 && longest > 4096);
+		}
 		/* What kappara sends to itself is counted on lo0, each packet once out and once in.
 		 * A sum of the network cards alone stood still while load ran. */
 		CHECK(ask_all(&s));

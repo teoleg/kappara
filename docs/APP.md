@@ -79,7 +79,8 @@ A comparison and the branch after it are one record.  `emu.h` and `cpu.c` explai
 - **Devices** at the addresses of QEMU's `virt`: interrupt controller, timer, serial port, disk,
   network card.
 - **A line to ask kappara how it is**, a virtio console: `monitor_ask()` gets a file of `/proc` over it
-  (`ARCHITECTURE.md`, "The monitor").  Ctrl-A s shows what comes.
+  (`ARCHITECTURE.md`, "The monitor").  An answer has no fixed length: the room for it grows while
+  it comes, up to 1 MB.  Ctrl-A s shows what comes.
 - **The size of the window** goes to kappara over the same device, as a virtio console does it: columns
   and rows in its configuration, and an interrupt when they change (`window_size()`).  On a PC the
   emulator asks its own terminal, also when that gets another size (`SIGWINCH`).

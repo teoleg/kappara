@@ -325,10 +325,27 @@ static int proc_slab_qopen(queue_t *q)
 
 static struct procbuf stream_pb;
 
+/* The lists of /proc/streams have no fixed length, the one of the open
+ * streams least of all, and a row of that one has none either: a stream
+ * can have any number of modules.  The text has PB_SIZE bytes.  So what
+ * is there goes up to the reader before a piece that may not fit, as
+ * /proc/tcp sends it before a row.  A piece is a name with what stands
+ * around it, at most STREAM_PIECE_MAX bytes.  Until this was so, the
+ * text ended after some 46 open streams, and the oldest were left out. */
+#define STREAM_PIECE_MAX	128
+static queue_t *stream_rows_q;
+
+static void stream_room(void)
+{
+	if (stream_pb.len + STREAM_PIECE_MAX > PB_SIZE)
+		pb_send(&stream_pb, stream_rows_q);
+}
+
 static void stream_one_registered(const char *name, struct streamtab *st,
 				   void *arg)
 {
 	(void)arg; (void)st;
+	stream_room();
 	pb_str(&stream_pb, "  ");
 	pb_str(&stream_pb, name);
 	pb_putc(&stream_pb, '\n');
@@ -348,8 +365,12 @@ static void stream_numbers_end(void)
 
 static void stream_one_number(unsigned major, const char *name)
 {
-	if (!stream_col) pb_str(&stream_pb, "  ");
-	else while (stream_pad-- > 0) pb_putc(&stream_pb, ' ');
+	if (!stream_col) {
+		stream_room();
+		pb_str(&stream_pb, "  ");
+	} else {
+		while (stream_pad-- > 0) pb_putc(&stream_pb, ' ');
+	}
 	pb_pad_dec(&stream_pb, major, 2);
 	pb_putc(&stream_pb, ' ');
 	pb_str(&stream_pb, name);
@@ -389,6 +410,7 @@ static void stream_one_open(struct stdata *sd, void *arg)
 {
 	(void)arg;
 	const char *name = sd->sd_name ? sd->sd_name : "?";
+	stream_room();
 	pb_str(&stream_pb, "  ");
 	pb_pad_str(&stream_pb, name, 10);
 	pb_str(&stream_pb, " refs=");
@@ -407,11 +429,13 @@ static void stream_one_open(struct stdata *sd, void *arg)
 	     q = (sd->sd_drv_wq && q == sd->sd_drv_wq) ? NULL : q->q_next) {
 		const char *mn = (q->q_qinfo && q->q_qinfo->qi_minfo)
 				 ? q->q_qinfo->qi_minfo->mi_idname : "?";
+		stream_room();
 		pb_str(&stream_pb, " ");
 		pb_str(&stream_pb, mn);
 		if (q->q_next && (!sd->sd_drv_wq || q != sd->sd_drv_wq))
 			pb_str(&stream_pb, " ->");
 	}
+	stream_room();
 	if (sd->sd_flags & SD_EOF) pb_str(&stream_pb, "  [EOF]");
 	if (sd->sd_peer)           pb_str(&stream_pb, "  [pipe]");
 	/* I_LINKed lower: the read chain from the driver rq no longer
@@ -452,6 +476,7 @@ static int proc_stream_qopen(queue_t *q)
 	    "list is every stream currently open, shown top (nearest the\n"
 	    "program) to bottom (nearest the device).");
 	_Static_assert(CDEV_MAJ_CLONE == 30, "the text above says 30");
+	stream_rows_q = q;
 	pb_str(&stream_pb, "registered modules/drivers:\n");
 	streams_for_each(stream_one_registered, NULL);
 	pb_str(&stream_pb, "\ndrivers by number:\n");
@@ -463,6 +488,7 @@ static int proc_stream_qopen(queue_t *q)
 	pb_str(&stream_pb, "\ndisk drivers by number:\n");
 	bdev_for_each(stream_one_disk, NULL);
 	stream_numbers_end();
+	stream_room();
 	pb_str(&stream_pb, "\nopen streams:\n");
 	streams_for_each_open(stream_one_open, NULL);
 	pb_flush_to_q(&stream_pb, q);

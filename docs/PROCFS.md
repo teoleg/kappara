@@ -258,7 +258,9 @@ Four sections.  First the static registry (anything `streams_register`'d
 at boot): the names that `push` knows.  Then the two tables by number,
 `cdevsw` and `bdevsw`, three drivers to a line.  Last the **live** stdata
 list, one row per open stream, showing refcount + the module name walk
-from the stream head down.
+from the stream head down.  The text goes to the reader in pieces, as
+that of `/proc/tcp` does, so no list has a limit: every open stream has
+its row, with all its modules.
 
 The tables by number say what the first number of a file in `/dev` or
 `/proc` means, which `ll` shows.  Number 30 is the clone driver: a clone

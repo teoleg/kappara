@@ -41,7 +41,10 @@ struct machine machine = {
 static pthread_cond_t model_work = PTHREAD_COND_INITIALIZER;
 static pthread_t model_runs, ticker_runs;
 static pthread_cond_t answered = PTHREAD_COND_INITIALIZER;	/* see monitor_ask */
-#define MONITOR_MOST	16384
+/* An answer of kappara has no fixed length: the list of open streams grows with every
+ * connection.  The room for it begins small and doubles, up to MONITOR_MOST. */
+#define MONITOR_FIRST	4096
+#define MONITOR_MOST	(1u << 20)
 
 static void lock(void)   { pthread_mutex_lock(&machine.lock); }
 static void unlock(void) { pthread_mutex_unlock(&machine.lock); }
@@ -780,10 +783,29 @@ void device_write(struct cpu *s, uint64_t pa, unsigned size, uint64_t v)
 static struct {
 	char    ask[32];		/* empty: nothing to ask, or kappara has it */
 	char   *text;			/* the answer so far */
-	size_t  n;
+	size_t  n, room;		/* its length, and the room that it has */
 	bool    complete;
 	unsigned late;			/* answers to come for which nobody waits any more */
 } monitor;
+
+/* One byte of an answer; a 0 ends it.  What does not fit is left out, but the end still ends
+ * the answer: else the next question would get the rest of this one, and so on for ever. */
+static void monitor_byte(uint8_t c)
+{
+	if (monitor.n + 1 >= monitor.room && monitor.room < MONITOR_MOST) {
+		char *more = realloc(monitor.text, monitor.room * 2);
+		if (more) {
+			monitor.text  = more;
+			monitor.room *= 2;
+		}
+	}
+	if (!c) {
+		monitor.text[monitor.n] = 0;
+		monitor.complete = true;
+	} else if (monitor.n + 1 < monitor.room) {
+		monitor.text[monitor.n++] = (char)c;
+	}
+}
 
 static void monitor_notify(struct virtio *d, unsigned which)
 {
@@ -805,9 +827,8 @@ static void monitor_notify(struct virtio *d, unsigned which)
 		for (uint32_t i = 0; i < e.len; i++) {
 			if (monitor.late) {
 				monitor.late -= !p[i];
-			} else if (monitor.text && !monitor.complete && monitor.n < MONITOR_MOST) {
-				monitor.text[monitor.n++] = (char)p[i];
-				monitor.complete = !p[i];
+			} else if (monitor.text && !monitor.complete) {
+				monitor_byte(p[i]);
 			}
 		}
 		if (monitor.complete) pthread_cond_broadcast(&answered);
@@ -820,7 +841,12 @@ static uint16_t window[2];		/* columns and rows; 0: not known */
 
 static void monitor_start(void)
 {
+	/* Somebody may still wait for an answer of the machine before: the room is theirs to free. */
+	char *text = monitor.text;
+	const size_t room = monitor.room;
 	memset(&monitor, 0, sizeof monitor);
+	monitor.text = text;
+	monitor.room = room;
 	struct virtio *d = &slots[29];
 	d->id       = 3;
 	d->features = 1UL << 32 | 1UL << 0;	/* VERSION_1, SIZE */
@@ -853,16 +879,17 @@ char *monitor_ask(const char *what)
 	pthread_mutex_lock(&turn);
 	lock();
 	if (machine.ncpus && !machine.stop && d->status & 4		/* the driver is there */
-	 && (text = malloc(MONITOR_MOST))) {
+	 && (monitor.text = malloc(MONITOR_FIRST))) {
 		clock_gettime(CLOCK_REALTIME, &until);
 		until.tv_sec += 2;
 		snprintf(monitor.ask, sizeof monitor.ask, "%s\n", what);
-		monitor.text     = text;
 		monitor.n        = 0;
+		monitor.room     = MONITOR_FIRST;
 		monitor.complete = false;
 		monitor_notify(d, 0);
 		while (!monitor.complete && !machine.stop
 		    && !pthread_cond_timedwait(&answered, &machine.lock, &until)) { }
+		text = monitor.text;		/* it may have moved as it grew */
 		if (!monitor.complete) {
 			if (!monitor.ask[0]) monitor.late++;
 			monitor.ask[0] = 0;
