@@ -5,7 +5,7 @@ PE SizeOfImage field baked into our boot.S header.
 
 AWS.md stage B: objcopy -O binary drops trailing BSS (since the .bss
 program header has filesz=0), so the binary file is a bit shorter
-than __kernel_end - __kernel_start.  The PE section we declared
+than __kernel_end - __kernel_start.  The PE section .data that we declared
 covers the full virtual size though -- EDK II's PE loader sees
 SizeOfRawData reaching past the file end and refuses to load us
 ("Script Error Status: Unsupported").  Pad the file with zeros so

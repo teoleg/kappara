@@ -45,6 +45,14 @@ if [[ ! -f $KERNEL ]]; then
     exit 1
 fi
 
+# On EC2 the kernel and /home share one disk.  /home starts at 32 MiB of it
+# (NVME_HOME_FIRST_LBA in uts/virt/nvme.c), in the free space of the EFI partition, and must
+# not reach the kernel.  Before the kernel there are 3 MiB: 1 up to the partition, 2 of FAT.
+if (( $(stat -c %s "$KERNEL") > 28 * 1024 * 1024 )); then
+    echo "make-ami: $KERNEL has more than 28 MiB: /home on the same disk would overwrite its end" >&2
+    exit 1
+fi
+
 # Locate tools that may live in /sbin -- coreutils PATH on some
 # distros doesn't include them.
 PATH=$PATH:/sbin:/usr/sbin

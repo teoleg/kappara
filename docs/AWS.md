@@ -1,15 +1,15 @@
 # Porting kappara to AWS Graviton
 <!-- tellme: history -->
 
-> **Parked, and do not deploy the current kernel this way.**  kappara is
-> used on an iPhone now (`PHONE.md`).  Since the language models were added,
-> `kernel.img` is 45.5 MB, and on the disk made by `make ami` it ends at
-> 48.5 MB.  `/home` still starts at 32 MB of the same disk
-> (`NVME_HOME_FIRST_LBA` in `uts/virt/nvme.c`), so using `/home` overwrites
-> the end of the kernel, and the next boot loads the damaged copy.  Before
-> deploying again, `/home` must start after the whole boot partition.
-> `.github/workflows/deploy.yml` deploys on every push to `main` if the
-> repository variable `HAS_AWS_DEPLOY` is `true`.
+> kappara is used on an iPhone now (`PHONE.md`, `APP.md`), and the last
+> image was sent to Amazon on 11 July 2026.  It is still built, and started
+> in QEMU, at every push with code (stage G).
+>
+> On EC2 the kernel and `/home` share one disk.  `/home` starts at 32 MB of
+> it (`NVME_HOME_FIRST_LBA` in `uts/virt/nvme.c`).  The kernel has 16 MB
+> now and ends at 19 MB.  While the language models were inside it, it had
+> 45.5 MB and reached into `/home`.  So `tools/make-ami.sh` makes no image
+> of a kernel with more than 28 MB.
 
 All stages are done, and kappara has run on real Graviton instances.  The
 text of each stage was written when it landed.
@@ -264,6 +264,7 @@ they had to ship together to actually exercise the UEFI path:
 - PE section characteristics changed from RX (`0x60000020`) to
   RWX (`0xE0000020`).  BSS lives in this single section and
   efi_main's first stack push faulted inside EFI's mapping.
+  *Since 2026-12-28 there are two sections (stage G).*
 - Boot path after a successful `efi_main` now jumps to a new
   `.Lpost_bss` label, skipping the BSS-clear loop that was
   wiping `efi_acpi_rsdp` / `efi_memmap_*` between efi_main
@@ -519,8 +520,7 @@ kept a file to the second, and that `test all` passes.  GitHub
 runs it at every push with code (`.github/workflows/aws.yml`, the
 badge "AWS image" on `README.md`).  It cannot show what only EC2
 has: QEMU has no ENA card and no Graviton chip, and here the
-kernel and `/home` are on two disks, so the note at the top of
-this document stands.
+kernel and `/home` are on two disks.
 
 This test found that, started by UEFI, kappara used only its
 first CPU: the self-test `cpus` said "two threads do not run
@@ -538,6 +538,16 @@ seen to reset the machine.  Whether EC2's firmware prepares the
 other CPUs is not known: when it does, nothing is written for
 them either, as before.  Started with `-kernel`, kappara sets the
 registers of every CPU, as it always did.
+
+It also found that the firmware of Ubuntu 26.04 (EDK II of
+November 2025) did not start the kernel.  The header of
+`kernel.img` named one section for everything, to be run and to
+be written, and that firmware stopped with a synchronous
+exception at the first write to kappara's own stack.  Now the
+header names two (`section_table` in `uts/virt/boot.S`): `.text`,
+the code and the constants, is run and not written, and `.data`
+is written and not run.  The firmware of Ubuntu 24.04 starts it
+as well.  On EC2 it has not been tried yet.
 
 The tool that builds the image is `tools/make-ami.sh`; it uses
 `parted` + `dosfstools` + `mtools`.  None of these run during a

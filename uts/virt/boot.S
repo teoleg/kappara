@@ -27,7 +27,9 @@
  *                          Sized to fit in the first 4 KB so
  *                          SizeOfHeaders=0x1000 is valid.
  *   0x1000 .text           Real code (where `-kernel` jumps into
- *                          .text.boot first).
+ *                          .text.boot first), and .rodata.
+ *   __data_start .data     Everything that is written: .data, .bss
+ *                          with the boot stack, .kallsyms.
  *
  * The hairy part: aarch64 UEFI on AAVMF / AWS Nitro hands us off
  * with MMU enabled in identity mode.  Our `.Lreal_start` does
@@ -85,7 +87,7 @@ optional_header:
 	.byte	0x02				/* MajorLinkerVersion */
 	.byte	0x14				/* MinorLinkerVersion */
 	.long	_text_section_size_lo32		/* SizeOfCode (= .text size) */
-	.long	0				/* SizeOfInitializedData */
+	.long	_data_section_size_lo32		/* SizeOfInitializedData (= .data size) */
 	.long	0				/* SizeOfUninitializedData */
 	.long	efi_pe_entry - _start		/* AddressOfEntryPoint (RVA) */
 	.long	_text_rva			/* BaseOfCode (RVA of .text) */
@@ -113,7 +115,8 @@ extra_header_fields:
 	.long	_pe_size_of_headers		/* SizeOfHeaders */
 	.long	0				/* CheckSum */
 	.short	0x0A				/* Subsystem: EFI_APPLICATION */
-	.short	0				/* DllCharacteristics */
+	.short	0x0100				/* DllCharacteristics: NX_COMPAT, nothing
+						 * runs from memory that is data */
 	.quad	0x10000				/* SizeOfStackReserve */
 	.quad	0x10000				/* SizeOfStackCommit */
 	.quad	0x10000				/* SizeOfHeapReserve */
@@ -143,18 +146,15 @@ extra_header_fields:
 	.quad	0	/* Reserved */
 
 section_table:
-	/* .text -- covers everything past the PE headers (file offset
-	 * 0x1000 onward).  Pre-0x1000 bytes are the headers themselves,
-	 * which UEFI maps separately via SizeOfHeaders.  Declared RWX,
-	 * not RX: BSS (including stack_top) lives in this single
-	 * section, and efi_pe_entry's `stp x29,x30,[sp,#-..]!` writes
-	 * to stack before mmu_init has rebuilt the page tables.  A
-	 * read-only PE section made that store fault inside EFI's
-	 * mapping (synchronous exception at efi_main+4).  Linux's
-	 * arm64 kernel splits the image into multiple PE sections
-	 * with their own protections; we keep one section for
-	 * simplicity and rely on mmu_init to set the right kernel-
-	 * mode protections in our own tables once we own the MMU. */
+	/* Two sections, each from a page of its own: .text is run and not
+	 * written, .data is written and not run.  The firmware maps the
+	 * image by them, and we live under its map until mmu_init has
+	 * page tables of our own: efi_main writes to the boot stack, which
+	 * is in .bss, and so in .data here.  One section with all three
+	 * rights did on EC2 in July 2026 and with EDK II of 2024.  EDK II
+	 * of November 2025 stops at the first write to such a section.
+	 * The bytes before 0x1000 are the headers, which UEFI maps
+	 * separately via SizeOfHeaders. */
 	.ascii	".text\0\0\0"			/* Name (8 bytes) */
 	.long	_text_section_size_lo32		/* VirtualSize */
 	.long	_text_rva			/* VirtualAddress (= 0x1000) */
@@ -164,16 +164,29 @@ section_table:
 	.long	0				/* PointerToLinenumbers */
 	.short	0				/* NumberOfRelocations */
 	.short	0				/* NumberOfLineNumbers */
-	.long	0xE0000020			/* Characteristics:
+	.long	0x60000020			/* Characteristics:
 						 *   IMAGE_SCN_CNT_CODE (0x00000020)
 						 * + IMAGE_SCN_MEM_EXECUTE (0x20000000)
+						 * + IMAGE_SCN_MEM_READ (0x40000000) */
+
+	.ascii	".data\0\0\0"			/* Name (8 bytes) */
+	.long	_data_section_size_lo32		/* VirtualSize */
+	.long	_data_rva			/* VirtualAddress */
+	.long	_data_section_size_lo32		/* SizeOfRawData: pad_pe.py makes the
+						 * file as long as that */
+	.long	_data_rva			/* PointerToRawData */
+	.long	0				/* PointerToRelocations */
+	.long	0				/* PointerToLinenumbers */
+	.short	0				/* NumberOfRelocations */
+	.short	0				/* NumberOfLineNumbers */
+	.long	0xC0000040			/* Characteristics:
+						 *   IMAGE_SCN_CNT_INITIALIZED_DATA (0x00000040)
 						 * + IMAGE_SCN_MEM_READ (0x40000000)
-						 * + IMAGE_SCN_MEM_WRITE (0x80000000)
-						 * -- BSS lives here, EFI must map RW. */
+						 * + IMAGE_SCN_MEM_WRITE (0x80000000) */
 section_table_end:
 
 	/* The PE header must occupy at most SizeOfHeaders bytes, and the
-	 * single .text section starts at PointerToRawData = SizeOfHeaders.
+	 * .text section starts at PointerToRawData = SizeOfHeaders.
 	 * UEFI requires section.VirtualAddress >= SizeOfHeaders so the
 	 * loader doesn't smear the section over the header region; pad
 	 * to a 4 KB boundary so the section lands at the SectionAlignment
@@ -217,7 +230,7 @@ efi_pe_entry:
 	 * BSS is already zero on entry under EFI because objcopy -O
 	 * binary zero-fills NOBITS and tools/pad_pe.py extends the
 	 * file to SizeOfImage, so EDK II loads zero bytes into the
-	 * BSS portion of our single PE section.  We also know
+	 * BSS part of our PE section .data.  We also know
 	 * UEFI/AArch64 always hands off at EL1, so the EL3/EL2
 	 * lowering dance in .Lreal_start is unnecessary -- the
 	 * sctlr/cnthctl/hcr setup happens later in mmu_init. */

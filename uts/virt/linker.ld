@@ -31,7 +31,10 @@ SECTIONS
 		*(.rodata*)
 	}
 
-	.data : ALIGN(8) {
+	/* From a page of its own: the PE header in boot.S gives what is
+	 * written, from here to the end, a section of its own. */
+	.data : ALIGN(4096) {
+		__data_start = .;
 		*(.data*)
 	}
 
@@ -70,14 +73,17 @@ _kernel_image_size_hi32 = ABSOLUTE(((__kernel_end - __kernel_start) >> 32) & 0xf
  *                        VirtualAddress >= SizeOfHeaders and aligned
  *                        to SectionAlignment, so we pad boot.S out
  *                        to 0x1000 and the section begins there.
- *   _text_section_size_lo32 size of the .text section (= image_size
- *                        minus the 0x1000 of headers).  Single
- *                        section that covers all real code + data
- *                        + bss.
+ *   _text_section_size_lo32 size of the .text section: the code and
+ *                        .rodata, up to __data_start.
+ *   _data_rva, _data_section_size_lo32
+ *                        the .data section: .data, .bss and .kallsyms,
+ *                        up to the end of the image.
  *   _pe_size_of_headers  SizeOfHeaders field, page-aligned per PE
  *                        spec.  4 KB matches the .balign 0x1000 in
  *                        boot.S that splits header bytes from
  *                        section bytes. */
 _text_rva               = ABSOLUTE(0x1000);
 _pe_size_of_headers     = ABSOLUTE(0x1000);
-_text_section_size_lo32 = ABSOLUTE((__kernel_end - __kernel_start - 0x1000) & 0xffffffff);
+_text_section_size_lo32 = ABSOLUTE((__data_start - __kernel_start - 0x1000) & 0xffffffff);
+_data_rva               = ABSOLUTE((__data_start - __kernel_start) & 0xffffffff);
+_data_section_size_lo32 = ABSOLUTE((__kernel_end - __data_start) & 0xffffffff);
