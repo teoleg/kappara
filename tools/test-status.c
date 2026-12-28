@@ -135,8 +135,10 @@ int main(int argc, char **argv)
 		}
 		CHECK(s.cores == 4);
 		CHECK(shells == 8 && monitors == 1);
-		/* The thread that answers here is what the first core runs at that moment. */
-		CHECK(!strcmp(s.runs[0], "monitor") && s.runs[1][0] && s.runs[2][0] && s.runs[3][0]);
+		/* The thread that answers here runs on the first core at that moment, and
+		 * the row of that core leaves it out. */
+		CHECK(s.runs[0][0] && strcmp(s.runs[0], "monitor"));
+		CHECK(s.runs[1][0] && s.runs[2][0] && s.runs[3][0]);
 		CHECK(s.switches > 10 && s.calls > 10 && s.interrupts > 10);
 		CHECK(s.loadavg[0] >= 0 && s.loadavg[0] < 64 && s.loadavg[2] <= s.loadavg[0] + 0.01);
 		CHECK(s.ram_kb == 256 * 1024 && s.ram_free_kb > 0 && s.ram_free_kb < s.ram_kb);

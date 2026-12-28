@@ -376,7 +376,7 @@ cores online: 4
 vector width: 2048 bits
 
 CPU  STATE  DISPQ     TIME  CURRENT
-  0  BUSY       0     0.31  cat
+  0  IDLE       0     0.31  main
   1  IDLE       0     0.12  idle
   2  BUSY       0     1.04  spawn
   3  BUSY       0     0.98  spawn
@@ -403,7 +403,10 @@ The first three count since kappara started and never go back, so two readings g
 there were between them.  The load average is rounded to hundredths.  How the kernel counts,
 and which Unix had each count before, is in ARCHITECTURE.md, "What the kernel counts".
 
-The first is always `BUSY` here, because it is running the `cat`.
+The first CPU runs the kernel, so whatever reads this file runs there while it reads.  The row
+of that CPU leaves the reader out: `CURRENT` is the thread that gets the CPU next, the first in
+its queue, which is then not counted in `DISPQ`, and the CPU is `IDLE` with its idle thread,
+`main`, when no thread waits.
 
 `vector width` is what one instruction can calculate with: 128 bits with NEON alone, more
 with SVE.  The iPhone bundle's CPU has 2048; `cortex-a72` in `make run` has 128.

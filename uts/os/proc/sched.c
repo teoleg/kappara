@@ -310,8 +310,8 @@ void sched_get_cpu_info(unsigned i, struct sched_cpu_info *out)
 	}
 	/* All single-word reads; the snapshot may be stale by the time
 	 * the caller formats it, which is fine for a diagnostic dump.
-	 * No lock is taken so /proc/cpuload doesn't contend with the
-	 * scheduler hot path. */
+	 * No lock is taken for them, so /proc/cpuload doesn't contend
+	 * with the scheduler hot path. */
 	struct cpu *c = &cpus[i];
 	out->cpu_id    = c->cpu_id;
 	out->dispq_len = c->cpu_nrunnable;
@@ -319,6 +319,29 @@ void sched_get_cpu_info(unsigned i, struct sched_cpu_info *out)
 	out->cur_name  = (c->cpu_thread && c->cpu_thread->name)
 			 ? c->cpu_thread->name
 			 : "?";
+	/*
+	 * The thread that asks runs on this CPU for as long as it asks.  Named
+	 * here, it would say at every look that the CPU is busy with the
+	 * looking, and that CPU is always the first one: it runs all of the
+	 * kernel (ADR-0006).  So this CPU is shown as it is without the
+	 * thread that asks: with the one that gets it next, the first of the
+	 * highest priority in its queue, which then does not count as
+	 * waiting, or idle when the queue is empty.
+	 */
+	if (c == curcpu()) {
+		unsigned long f = spin_lock_irq_save(&c->cpu_disp_lock);
+		struct kthread *next = c->cpu_qactmap
+			? c->cpu_dispq_head[63 - (unsigned)__builtin_clzll(c->cpu_qactmap)]
+			: NULL;
+		if (next) {
+			out->cur_name  = next->name ? next->name : "?";
+			out->dispq_len = c->cpu_nrunnable - 1;
+		} else if (c->cpu_idle && c->cpu_idle->name) {
+			out->cur_name  = c->cpu_idle->name;
+		}
+		out->idle = !next;
+		spin_unlock_irq_restore(&c->cpu_disp_lock, f);
+	}
 	/* What is not the idle thread's time is work. */
 	unsigned long idle = c->cpu_idle ? kthread_cpu_ms(c->cpu_idle) : 0;
 	uint64_t hz;

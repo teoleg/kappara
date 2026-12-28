@@ -485,6 +485,7 @@ static int proc_stream_qopen(queue_t *q)
  * the name of the thread that CPU is currently running.  Useful for
  * seeing what each CPU does (`sched_get_cpu_info` in
  * uts/os/proc/sched.c) and noticing if one CPU is doing all the work.
+ * The reader itself is not in the rows: sched_get_cpu_info says why.
  *
  * Snapshots are unlocked single-word reads -- a sample may be stale
  * by one instruction, which is fine for a diagnostic dump.
@@ -505,12 +506,14 @@ static int proc_cpu_qopen(queue_t *q)
 	    "run one thread at a time.  IDLE means a core has no work and\n"
 	    "is resting; BUSY means it is running the thread named under\n"
 	    "CURRENT.  The first core runs the kernel; the others only run\n"
-	    "programs that calculate.  DISPQ is how many ready threads wait:\n"
-	    "all wait in the queue of the first core, and a core that has\n"
-	    "nothing to do takes one from there.  TIME is how many seconds\n"
-	    "the core has worked so far.  The vector width is how\n"
-	    "much one instruction can calculate with; wide vectors make the\n"
-	    "AI model faster.\n"
+	    "programs that calculate.  Reading this file is work for the\n"
+	    "first core as well: its row leaves the reader out and names\n"
+	    "the thread that is next there.  DISPQ is how many ready\n"
+	    "threads wait: all wait in the queue of the first core, and a\n"
+	    "core that has nothing to do takes one from there.  TIME is how\n"
+	    "many seconds the core has worked so far.  The vector width is\n"
+	    "how much one instruction can calculate with; wide vectors make\n"
+	    "the AI model faster.\n"
 	    "Under the table are counts since kappara started: how often a\n"
 	    "core went from one thread to another, how many system calls\n"
 	    "programs made, and how many interrupts came.  The load average\n"

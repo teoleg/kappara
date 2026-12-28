@@ -424,7 +424,8 @@ struct sched_cpu_info {
 	unsigned     cpu_id;
 	unsigned     dispq_len;
 	int          idle;		/* 1 if this CPU is in its idle thread */
-	const char  *cur_name;		/* curthread->name on this CPU         */
+	const char  *cur_name;		/* the thread it runs; on the CPU that
+					 * asks, the one that is next there    */
 	unsigned long busy_ms;		/* how long it was not idle            */
 };
 
