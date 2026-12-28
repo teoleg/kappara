@@ -1331,10 +1331,11 @@ build/usrsrc.S: build/usrsrc.list tools/make-src.py build/manual $(USR_SRC)
 $(BUILD)/usrsrc.o: build/usrsrc.S
 	$(CC) $(ASFLAGS) -c $< -o $@
 
+# It asks for half a minute: GitHub removes the old file some seconds before the new one is there.
 .PHONY: fetch-index
 fetch-index:
 	@mkdir -p $(BUILD)
-	@curl -fL --retry 5 --no-progress-meter -o $(INDEX).fetched.new $(INDEX_AT) \
+	@curl -fL --retry 6 --retry-delay 5 --retry-all-errors --no-progress-meter -o $(INDEX).fetched.new $(INDEX_AT) \
 	    && mv $(INDEX).fetched.new $(INDEX).fetched \
 	    || { rm -f $(INDEX).fetched.new; echo "fetch-index: GitHub has no index at $(INDEX_AT)"; exit 1; }
 	@echo "==> $(INDEX).fetched is here; the next make takes every entry of it that fits"
