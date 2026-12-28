@@ -56,6 +56,14 @@
   idea comes from, name the Unix system that had it first.  Linux is
   one of the systems to compare with, never the source.
 
+- **Say each thing once in the docs** (the owner, 2026-12-27: "dont
+  repeat same info in docs i see it all the time").  Each fact stands
+  in one document: the one that the table below names for it.  Where
+  another document needs it, that one gets a line and a link to the
+  place, not the text again.  Before a fact is written down, look
+  whether it stands somewhere already, and if it does, change it
+  there.
+
 - **Always update the docs when changing code.**  Specifically:
 
   | When you change…                       | Update…                                  |
