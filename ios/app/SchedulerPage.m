@@ -35,7 +35,7 @@
 @implementation SchedulerPage {
 	UISegmentedControl *_which;		/* System V or EEVDF */
 	SchedulerView *_drawing;
-	UILabel       *_rules[2];		/* how each of them chooses, in two sentences; */
+	UILabel       *_rules[2];		/* how each of them chooses; */
 	UIStackView   *_shares;			/* with a snapshot, in their place, what everybody got */
 	ColumnsView   *_columns;
 	UIView        *_card, *_bar;		/* the bar at its bottom: how far a recording or a replay is */
@@ -120,8 +120,10 @@ static UIImage *symbol(NSString *name, CGFloat points)
 		means(second_colour(), NO, @"Kernel"), idle, [UIView new],
 	]);
 	[colours setCustomSpacing:0 afterView:idle];
-	UIStackView *all = down(14, @[_drawing, colours, self.rules]);
+	_rules[0] = words(14.5, text_colour());
+	UIStackView *all = down(14, @[_drawing, colours, _rules[0]]);
 	[all setCustomSpacing:8 afterView:colours];
+	[self rulesIn:all];
 
 	_round = [UIButton buttonWithType:UIButtonTypeSystem];
 	_round.backgroundColor    = [UIColor colorWithRed:0.188 green:0.188 blue:0.2 alpha:1];
@@ -162,14 +164,19 @@ static UIImage *symbol(NSString *name, CGFloat points)
 	return @[card(@[all]), _card];
 }
 
-/* What is under the drawing: always as high as the longer of the two rules, so that nothing moves when it
- * shows something else. */
-- (UIView *)rules
+/* Under the drawing there is one of three things, all in the same place, so that nothing moves when another
+ * one comes.  The rule of System V is the longest, so it makes the room, and is there even when it is not
+ * seen.  (In a view of their own that was as high as it had to be, both rules got too little room: two
+ * lines, which would do on a wider display, and a "…" for the third.) */
+- (void)rulesIn:(UIStackView *)all
 {
-	static NSString *const says[] = {
-		@"After 50 ms of work a program comes back one queue lower. Busy ones go back to 25 each second.",
-		@"Each thread gets the same core time. One that had more climbs back while the others run.",
-	};
+	_rules[1] = words(14.5, text_colour());
+	_rules[0].text = @"After 50 ms of work a program comes back one queue lower. "
+	                 @"Busy ones go back to 25 each second.";
+	_rules[1].text = @"Each thread gets the same core time. "
+	                 @"One that had more climbs back while the others run.";
+	[_rules[1] setContentCompressionResistancePriority:UILayoutPriorityFittingSizeLevel
+	                                           forAxis:UILayoutConstraintAxisVertical];
 	UILabel *what = label(12.5, UIFontWeightRegular, quiet_colour());
 	what.text = @"Core time\neach got";
 	what.numberOfLines = 2;
@@ -180,37 +187,25 @@ static UIImage *symbol(NSString *name, CGFloat points)
 	_columns = [ColumnsView new];
 	_columns.isAccessibilityElement = YES;
 	_shares = across(@[what, _columns]);
-	UIView *box = [UIView new];
-	for (int i = 0; i < 3; i++) {
-		UIView *part = _shares;
-		if (i < 2) {
-			_rules[i] = words(14.5, text_colour());
-			_rules[i].text = says[i];
-			part = _rules[i];
-		}
+	for (UIView *part in @[_rules[1], _shares]) {
 		part.translatesAutoresizingMaskIntoConstraints = NO;
-		[box addSubview:part];
+		[all addSubview:part];
 		[NSLayoutConstraint activateConstraints:@[
-			[part.topAnchor constraintEqualToAnchor:box.topAnchor],
-			[part.leadingAnchor constraintEqualToAnchor:box.leadingAnchor],
-			[part.trailingAnchor constraintEqualToAnchor:box.trailingAnchor],
-			i < 2 ? [part.bottomAnchor constraintLessThanOrEqualToAnchor:box.bottomAnchor]
-			      : [part.bottomAnchor constraintEqualToAnchor:box.bottomAnchor],
+			[part.topAnchor constraintEqualToAnchor:_rules[0].topAnchor],
+			[part.bottomAnchor constraintEqualToAnchor:_rules[0].bottomAnchor],
+			[part.leadingAnchor constraintEqualToAnchor:_rules[0].leadingAnchor],
+			[part.trailingAnchor constraintEqualToAnchor:_rules[0].trailingAnchor],
 		]];
 	}
-	/* No higher than it must be. */
-	NSLayoutConstraint *low = [box.heightAnchor constraintEqualToConstant:0];
-	low.priority = UILayoutPriorityDefaultLow;
-	low.active   = YES;
-	return box;
 }
 
 - (void)showRules
 {
 	const SchedulerSnapshot *s = _snapshots[_eevdf];
 	const BOOL shares = s && s->_got.count;
-	for (int i = 0; i < 2; i++) _rules[i].hidden = shares || i != _eevdf;
-	_shares.hidden = !shares;
+	_rules[0].alpha  = shares || _eevdf ? 0 : 1;	/* not hidden, which would take its room away */
+	_rules[1].hidden = shares || !_eevdf;
+	_shares.hidden   = !shares;
 	if (!shares) return;
 	[_columns show:s->_got names:s->_gotBy full:s->_record.lasts / 2];
 	NSMutableString *all = [NSMutableString stringWithString:@"Core time each thread got"];
@@ -364,9 +359,10 @@ static NSString *about(double times)
 		s->_gotBy = by;
 		_snapshots[r->eevdf] = s;
 		_eevdf = r->eevdf;
-		/* for tools/test-app.sh */
-		fprintf(stderr, "\nscheduler: %d steps in %.3f s with %s\n", r->steps, r->lasts / 1000,
-		        r->eevdf ? "EEVDF" : "System V");
+		/* for tools/test-app.sh, and for tools/check-screens.py */
+		const char *with = r->eevdf ? "EEVDF" : "System V";
+		fprintf(stderr, "\nscheduler: %d steps in %.3f s with %s\n", r->steps, r->lasts / 1000, with);
+		write_text("\nscheduler: %d steps in %.3f s with %s\n", r->steps, r->lasts / 1000, with);
 	}
 	[_bar.layer removeAllAnimations];
 	[self showBar:0 colour:red()];

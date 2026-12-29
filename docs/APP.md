@@ -427,11 +427,11 @@ the Scheduler it takes some more: with nothing to do, a snapshot of `load sched`
 and of `load fs`, held in the middle.  In one more start it takes a snapshot, uses the switch, takes
 one of EEVDF and plays that (`@eevdf`; `@ts` goes back).  The app keeps a view until the test has its
 picture, which takes 15 seconds on GitHub's Mac, and more than a minute while kappara keeps four cores
-busy.  Meanwhile it writes down what kappara answered, every text on the screen, and how long the app was
-busy with it (`-texts YES`).  `tools/check-screens.py` prints the longest of these times for each view,
-and works out from the answers, with code of its own, what has to stand there.
-A wrong number or name ends the test, and so does a text that the script does not know: who adds
-one to the dashboard adds it there too.  The version and the numbers of the model and of the phone
+busy.  Meanwhile it writes into the file `texts` in its folder what kappara answered, every text on the
+screen, and how long the app was busy with it (`-texts YES`).  `tools/check-screens.py` prints the longest
+of these times for each view, and works out from the answers, with code of its own, what has to stand there.
+A wrong number or name ends the test, and so does a sentence that is cut off, or a text that the script does
+not know: who adds one to the dashboard adds it there too.  The version and the numbers of the model and of the phone
 are not compared, because kappara does not say them.
 It looks with `strsetup -c` whether kappara got the model from the app, and asks the model nothing.
 With `ask` it does only that: it presses the key `tellme`, types a question, and waits until the

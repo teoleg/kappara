@@ -115,9 +115,9 @@ start() {
 		grep -aq "$3" "$out/$1.txt" && break
 		sleep 1
 	done
-	# Not there in time: is the app stuck, and where?
+	# Not there in time: is the app stuck, and where?  What its queues do, the main thread's first.
 	grep -aq "$3" "$out/$1.txt" || sample kappara 2 2>/dev/null |
-	    grep -A60 'com.apple.main-thread' | cut -c1-200 | head -60 || true
+	    grep -A40 'DispatchQueue_' | cut -c1-200 | head -160 || true
 	sleep 2
 	picture "$1"
 	grep -aq "$3" "$out/$1.txt" ||
@@ -130,7 +130,6 @@ start() {
 # each, NAME-5.  A picture takes 15 seconds on GitHub's Mac, so the app keeps the screen until
 # the file pictured-5 is in its folder (ios/app/main.m, tourWaits).  When the screens changed
 # by the clock, every 7 seconds, the pictures showed a later screen than their names said.
-# With -texts YES the app also writes down what kappara answered and every text on the screen.
 tour() {
 	rm -f "$files"/pictured-*
 	xcrun simctl launch --console --terminate-running-process "$phone" $id \
@@ -152,6 +151,15 @@ tour() {
 	[ "$(grep -ac '^screen: ' "$out/$1.txt")" = "$4" ] && grep -aq '^toured' "$out/$1.txt" ||
 	    { echo "test-app: $1: the tour of the dashboard did not end"; tail -30 "$out/$1.txt"; exit 1; }
 	! grep -a '^app: ' "$out/$1.txt" || { echo "test-app: $1: see above"; exit 1; }
+}
+
+# shows NAME [SCREEN...], after a start with -texts YES: do the screens show what kappara said?  With that
+# the app writes what kappara answered, and every text on the screen, into the file texts in its folder.
+# If they do not, all of it goes into this log.
+shows() {
+	cp "$files/texts" "$out/$1.texts"
+	python3 tools/check-screens.py "$out/$1.texts" "${@:2}" ||
+	    { echo "texts $1 $(gzip -9c "$out/$1.texts" | base64 | tr -d '\n')"; exit 1; }
 }
 
 save="cp /etc/motd /home/kept"
@@ -192,9 +200,7 @@ echo "letters in a row: $usual, bigger $big, after a new start $kept, smaller ag
 tour dashboard 430 "@restart;load -q -t 400 -j 15 net &;load -q -t 400 -j 10 net &;@tour" 12
 grep -aq '^dashboard: 4 cores' "$out/dashboard.txt" && [ "$(grep -ac 'pages free' "$out/dashboard.txt")" = 2 ] ||
     { echo "test-app: no restart, or no answer of kappara"; tail -30 "$out/dashboard.txt"; exit 1; }
-# Do the screens show what kappara said?  If not, the whole log of the tour goes into this one.
-python3 tools/check-screens.py "$out/dashboard.txt" ||
-    { echo "texts dashboard $(gzip -9c "$out/dashboard.txt" | base64 | tr -d '\n')"; exit 1; }
+shows dashboard
 # The scheduler.  First who runs and who waits now, with nothing to do.  Then `load sched`: eight threads
 # that compute on four cores, and one that naps.  A snapshot of one second with what each of them got,
 # and its replay in slow motion, with threads in the queues, on the cores and on their way.  The same once
@@ -207,10 +213,9 @@ start scheduler 60 '^scheduler: [0-9]* steps' "load sched -t 120;@dashboard 3;@s
 start replay 60 '^scheduler: plays' "load sched -t 120;@dashboard 3;@snapshot;@play;@play"
 start eevdf 90 '^scheduler: plays' "load sched -t 120;@dashboard 3;@snapshot;@eevdf;@snapshot;@play;@play" \
     -texts YES
+shows eevdf Scheduler "Scheduler, EEVDF"
 start files 60 '^scheduler: plays' "load fs -j 4 -t 60;@dashboard 3;@snapshot;@play;@play"
 grep -ah '^scheduler: ' "$out"/{calm,scheduler,replay,eevdf,files}.txt | tr -d '\r'
-python3 tools/check-screens.py "$out/eevdf.txt" Scheduler "Scheduler, EEVDF" ||
-    { echo "texts eevdf $(gzip -9c "$out/eevdf.txt" | base64 | tr -d '\n')"; exit 1; }
 # Opening the dashboard again and again: its layout depends on the numbers, and once it never ended.
 looks=$(printf '@look;%.0s' $(seq 12))
 start looks 120 '^last' "@restart;${looks}uptime;touch /home/last;ls /home"

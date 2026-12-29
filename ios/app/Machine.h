@@ -78,3 +78,8 @@ struct model_work {
 /* The terminal has so many columns and rows. */
 - (void)windowIs:(int)cols by:(int)rows;
 @end
+
+/* With -texts YES, for tools/check-screens.py: what kappara answers, and what the display shows, go into the
+ * file `texts` in the app's folder.  Not to stderr: the simulated iPhone passes that on so slowly that four
+ * looks at a second of the scheduler, 100 to 150 KB each, were not through after a minute and a half. */
+void write_text(const char *format, ...) __attribute__((format(printf, 1, 2)));

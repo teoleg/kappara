@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""tools/check-screens.py LOG [SCREEN...] -- does the dashboard show what kappara said? (docs/APP.md)
+"""tools/check-screens.py TEXTS [SCREEN...] -- does the dashboard show what kappara said? (docs/APP.md)
 
-With -texts YES the app writes into its log what kappara answered, file by file, and every text
-that is on the screen after that.  This works out from the answers what has to stand there, with
+With -texts YES the app writes into the file `texts` what kappara answered, file by file, and every
+text that is on the screen after that.  This works out from the answers what has to stand there, with
 code of its own, and compares.  A text that no check has looked at is a fault too, unless it is one
-of the fixed words below: so nothing stays untested without anybody knowing.
+of the fixed words below: so nothing stays untested without anybody knowing.  A sentence with too little
+room ends with "…" in that file, as on the screen, so it is not the text that has to stand there.
 
 Left out is what does not come from kappara: the version, the numbers of the model and of the
 phone.  The Scheduler is compared as it stands between two looks, with every thread at its place.
-The replay of a snapshot is not in this log: `make check-status` looks at each of its pictures.
+The replay of a snapshot is not in this file: `make check-status` looks at each of its pictures.
 
 It prints one line for each screen, and each fault with what was expected.  Every screen has to be in
-the log, or only those that are named.  With the other scheduler the screen Scheduler is a screen of
+the file, or only those that are named.  With the other scheduler the screen Scheduler is a screen of
 its own here, "Scheduler, EEVDF", and is asked for by that name.
 """
 import os.path
@@ -61,6 +62,8 @@ def looks(log):
             at = m.end()
             continue
         size = int(m[2] or m[7])
+        if m.end() + size > len(log):	# the app still writes
+            return
         body = log[m.end():m.end() + size].decode("utf-8", "replace")
         at = m.end() + size
         if m[1]:

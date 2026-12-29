@@ -4,7 +4,8 @@
  * For tests there are arguments:
  *
  *   -log YES         what kappara writes goes to stderr too
- *   -texts YES       there the dashboard writes what kappara answers, and every text that it shows
+ *   -texts YES       what kappara answers the dashboard, and every text that it shows, go into the
+ *                    file `texts` in the app's folder (tools/check-screens.py)
  *   -fetch YES       fetch the model without waiting for a finger
  *   -type COMMANDS   type these, `;` between them, each when kappara has been silent for a while.
  *                    @restart and @dashboard are not typed but do what the buttons do;

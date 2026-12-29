@@ -9,6 +9,7 @@
 #include <net/if.h>
 #include <netinet/in.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <unistd.h>
 
 #include "../emu/emu.h"
@@ -22,7 +23,6 @@ static pthread_mutex_t wrote_lock = PTHREAD_MUTEX_INITIALIZER;
 static NSMutableData *wrote;
 static BOOL told;			/* the main thread knows that there is something */
 static BOOL copy_to_log;
-static BOOL answers_to_log;	/* what kappara tells the dashboard, for tools/check-screens.py */
 static __weak Machine *the_machine;
 
 @interface Machine ()
@@ -95,9 +95,8 @@ static NSString *in_folder(NSString *name)
 
 	the_machine   = self;
 	if (!wrote) wrote = [NSMutableData data];
-	copy_to_log    = [NSUserDefaults.standardUserDefaults boolForKey:@"log"];
-	answers_to_log = [NSUserDefaults.standardUserDefaults boolForKey:@"texts"];
-	serial_output  = output;
+	copy_to_log   = [NSUserDefaults.standardUserDefaults boolForKey:@"log"];
+	serial_output = output;
 	const struct machine_parts parts = {
 		.cpus = 4, .megabytes = 256, .net = 1,
 		.kernel = kernel.fileSystemRepresentation,
@@ -179,11 +178,27 @@ static uint32_t own_address(void)
 	else [self stopped:YES];
 }
 
+void write_text(const char *format, ...)
+{
+	static FILE *file;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		if ([NSUserDefaults.standardUserDefaults boolForKey:@"texts"])
+			file = fopen(in_folder(@"texts").fileSystemRepresentation, "w");
+	});
+	if (!file) return;
+	va_list values;
+	va_start(values, format);
+	vfprintf(file, format, values);
+	va_end(values);
+	fflush(file);
+}
+
 /* A file of /proc, or NULL.  free() it. */
 static char *answer(const char *file)
 {
 	char *text = monitor_ask(file);
-	if (text && answers_to_log) fprintf(stderr, "\nanswer: %s %zu\n%s", file, strlen(text), text);
+	if (text) write_text("\nanswer: %s %zu\n%s", file, strlen(text), text);
 	return text;
 }
 

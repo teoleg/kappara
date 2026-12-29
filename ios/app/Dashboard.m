@@ -368,8 +368,16 @@ static const CGFloat UNDER = 92;
 	[_machine status:^(BOOL ok, struct status s) { [me got:&s ok:ok]; }];
 }
 
-/* For tools/check-screens.py: every text on the display with its place, in one piece, because kappara
- * writes there too. */
+/* A sentence with too little room ends with "…" on the display. */
+static BOOL is_cut(UIView *v)
+{
+	if (![v isMemberOfClass:UILabel.class] || ((UILabel *)v).numberOfLines == 1) return NO;
+	const CGSize room = v.bounds.size;
+	return [v sizeThatFits:CGSizeMake(room.width, CGFLOAT_MAX)].height > room.height + 1;
+}
+
+/* For tools/check-screens.py: every text on the display with its place, in one piece, because kappara's
+ * answers come there from another thread. */
 static void add_texts(NSMutableString *to, UIView *of, UIView *in)
 {
 	if (of.hidden || of.alpha < 0.01) return;
@@ -377,8 +385,9 @@ static void add_texts(NSMutableString *to, UIView *of, UIView *in)
 	               : of.isAccessibilityElement ? of.accessibilityLabel : nil;
 	const CGRect at = [of convertRect:of.bounds toView:in];
 	if (text.length)
-		[to appendFormat:@"%.0f %.0f %@\n", CGRectGetMidY(at), CGRectGetMinX(at),
-		                 [text stringByReplacingOccurrencesOfString:@"\n" withString:@" "]];
+		[to appendFormat:@"%.0f %.0f %@%@\n", CGRectGetMidY(at), CGRectGetMinX(at),
+		                 [text stringByReplacingOccurrencesOfString:@"\n" withString:@" "],
+		                 is_cut(of) ? @"…" : @""];
 	for (UIView *v in of.subviews) add_texts(to, v, in);
 }
 
@@ -390,8 +399,8 @@ static void add_texts(NSMutableString *to, UIView *of, UIView *in)
 	[self.view layoutIfNeeded];
 	const double ms = 1000 * (NSProcessInfo.processInfo.systemUptime - began);
 	add_texts(all, self.view, self.view);
-	fprintf(stderr, "\nshown: %d %d %.4f %.1f %zu\n%s", _page, _viewOf[_page], took, ms,
-	        strlen(all.UTF8String), all.UTF8String);
+	write_text("\nshown: %d %d %.4f %.1f %zu\n%s", _page, _viewOf[_page], took, ms,
+	           strlen(all.UTF8String), all.UTF8String);
 }
 
 - (void)got:(const struct status *)s ok:(BOOL)ok
