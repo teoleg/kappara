@@ -20,6 +20,7 @@
 - (NSString *)heading { return self.name; }
 - (NSArray<NSString *> *)views { return @[self.name]; }
 - (NSArray<UIView *> *)cards:(NSUInteger)view { return @[]; }
+- (BOOL)fits          { return NO; }
 
 - (void)keep:(const struct status *)s changed:(const struct status_change *)c {}
 - (void)show:(const struct status *)s changed:(const struct status_change *)c {}

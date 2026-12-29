@@ -198,12 +198,12 @@ python3 tools/check-screens.py "$out/dashboard.txt" ||
 # The scheduler.  First who runs and who waits now, with nothing to do.  Then eight threads that
 # compute on four cores: a snapshot of one second, and its replay in slow motion, with threads in the
 # queues, on the cores and on their way.  Then four that write and read files, which is mostly
-# system calls.
+# system calls.  The replay is held in the middle (the second @play): with four busy cores GitHub's Mac
+# needed more than a minute for a picture, and a replay is over after 26 seconds.
 start calm 60 '^scheduler: now' "uptime;@dashboard 3"
 start scheduler 60 '^scheduler: [0-9]* steps' "load cpu -j 8 -t 120;@dashboard 3;@snapshot"
-start replay 60 '^scheduler: plays' "load cpu -j 8 -t 120;@dashboard 3;@snapshot;@play"
-for n in 1 2; do sleep 5; picture replay-$n; done
-start files 60 '^scheduler: plays' "load fs -j 4 -t 60;@dashboard 3;@snapshot;@play"
+start replay 60 '^scheduler: plays' "load cpu -j 8 -t 120;@dashboard 3;@snapshot;@play;@play"
+start files 60 '^scheduler: plays' "load fs -j 4 -t 60;@dashboard 3;@snapshot;@play;@play"
 grep -ah '^scheduler: ' "$out"/{calm,scheduler,replay,files}.txt | tr -d '\r'
 # Opening the dashboard again and again: its layout depends on the numbers, and once it never ended.
 looks=$(printf '@look;%.0s' $(seq 12))

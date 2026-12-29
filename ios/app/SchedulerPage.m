@@ -34,6 +34,7 @@
 }
 
 - (NSString *)name { return @"Scheduler"; }
+- (BOOL)fits       { return YES; }	/* its two keys are under the drawing, and nobody shall look for them */
 
 /* Two arrows go round a thread.  They are drawn on 24 by 24 points. */
 - (UIImage *)picture
@@ -340,7 +341,7 @@ static NSString *about(double times)
 	[self tell];
 	if (r->moment == 2)			/* for tools/test-app.sh */
 		fprintf(stderr, "\nscheduler: plays %d moments in %.0f s, %.0f times slower, %.2f ms for a picture\n",
-		        r->moments, (r->ends - r->began) / 1000, r->times, _drawing.cost);
+		        r->moments, r->times * _record.lasts / 1000, r->times, _drawing.cost);
 }
 
 - (void)drew

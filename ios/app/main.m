@@ -9,7 +9,8 @@
  *   -type COMMANDS   type these, `;` between them, each when kappara has been silent for a while.
  *                    @restart and @dashboard are not typed but do what the buttons do;
  *                    @dashboard 4 opens it at its screen 4 (Dashboard.h has the numbers);
- *                    @snapshot and @play are the keys of its screen Scheduler;
+ *                    @snapshot and @play are the keys of its screen Scheduler, and a second
+ *                    @play holds the replay 8 seconds after it began;
  *                    @tour shows each of its screens, with a line "screen: 5 Memory, Kernel"
  *                    when one is ready for a picture, and keeps it until the test has left a
  *                    file pictured-5 in the app's folder (tools/test-app.sh);
@@ -301,7 +302,10 @@
 		[[self openDashboard] snapshotPressed];
 		return [self typeNextIn:4];		/* it takes a second, and two looks at kappara */
 	}
-	if ([next isEqualToString:@"@play"]) return [[self openDashboard] playPressed];
+	if ([next isEqualToString:@"@play"]) {
+		[[self openDashboard] playPressed];
+		return [self typeNextIn:8];
+	}
 	if ([next isEqualToString:@"@tour"]) {
 		_tour = 0;
 		return [self tourNext];

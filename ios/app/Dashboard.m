@@ -84,7 +84,7 @@ static const CGFloat UNDER = 92;
 }
 
 /* One view of a screen: its cards under each other, which can be pushed up and down. */
-- (UIScrollView *)scrollWith:(NSArray<UIView *> *)cards under:(UIView *)top
+- (UIScrollView *)scrollWith:(NSArray<UIView *> *)cards under:(UIView *)top fits:(BOOL)fits
 {
 	UIStackView *all = down(12, cards);
 	UIScrollView *scroll = [UIScrollView new];
@@ -110,6 +110,11 @@ static const CGFloat UNDER = 92;
 		[all.widthAnchor constraintLessThanOrEqualToConstant:WIDEST],
 		wide,
 	]];
+	/* All of it above the keys, if something in it gives way.  A text does not: it asks with 750. */
+	NSLayoutConstraint *whole = [inside.heightAnchor
+		constraintLessThanOrEqualToAnchor:scroll.frameLayoutGuide.heightAnchor];
+	whole.priority = 740;
+	whole.active   = fits;
 	return scroll;
 }
 
@@ -201,7 +206,7 @@ static const CGFloat UNDER = 92;
 		for (NSUInteger view = 0; view < _pages[i].views.count; view++) {
 			NSArray<UIView *> *cards = [_pages[i] cards:view];
 			if (i == PAGE_OVERVIEW) cards = [cards arrayByAddingObject:tiles(@[_restart, _power])];
-			[of addObject:[self scrollWith:cards under:top]];
+			[of addObject:[self scrollWith:cards under:top fits:_pages[i].fits]];
 		}
 		[scrolls addObject:of];
 	}

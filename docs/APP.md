@@ -304,6 +304,8 @@ before.
     kappara's record has room for 2,048 steps.  Eight threads that compute make about 1,250 in a
     second, but `load fs` or `load net` can fill it in 0.03 s, so the card under the drawing says how
     long the snapshot is.
+    Its two keys must not be under the menu.  So on a short display the drawing gets smaller, down to
+    three quarters of its size.  Only on an iPhone SE that is not enough, and one scrolls.
     `runq.c` works out the replay, which takes 26 seconds at most: a whole second is shown about 26
     times slower.  That is not enough for every step.  The moments that last longest come first, and
     of those that last about the same, some from every part of the snapshot.  Every thread that ran
@@ -410,8 +412,9 @@ commands, and leaves pictures in `OUT`.  It asks kappara with `stty` how many le
 in a row: 46, fewer after `A+`, the same after a new start of the app, and 46 again after `A-`.
 While `load net` keeps 25 connections busy, it shows each of the twelve views of the dashboard and
 takes a picture of each (`@tour`; `@dashboard 4` opens one view, `Dashboard.h` has the numbers).  Of
-the Scheduler it takes some more: with nothing to do, a snapshot of `load cpu -j 8` and its replay, and
-a replay of `load fs`.  The app keeps a view until the test has its picture, which takes 15 seconds on GitHub's Mac.
+the Scheduler it takes some more: with nothing to do, a snapshot of `load cpu -j 8`, and a replay of it
+and of `load fs`, held in the middle.  The app keeps a view until the test has its picture, which takes
+15 seconds on GitHub's Mac, and more than a minute while kappara keeps four cores busy.
 Meanwhile it writes down what kappara answered, every text on the screen, and how long the app was
 busy with it (`-texts YES`).  `tools/check-screens.py` prints the longest of these times for each view,
 and works out from the answers, with code of its own, what has to stand there.

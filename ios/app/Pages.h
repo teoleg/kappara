@@ -21,6 +21,7 @@
 @property (nonatomic)           UIColor  *leadColour;	/* in this colour */
 @property (nonatomic, readonly) NSArray<NSString *> *views;	/* two: there is a switch between them */
 - (NSArray<UIView *> *)cards:(NSUInteger)view;		/* asked once for each view */
+@property (nonatomic, readonly) BOOL fits;		/* all its cards shall be seen at once: one can give way */
 
 /* kappara answered.  `c` is what changed since its answer before, NULL when there was none.
  * keep: comes every second, for what has a memory, like a graph of the last minute.  show:

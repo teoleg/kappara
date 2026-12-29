@@ -105,12 +105,14 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 	_balls  = [NSMutableArray array];
 	self.isAccessibilityElement = YES;
 	self.accessibilityLabel = @"The cores, and the threads in the run queues";
-	/* As high as it is wide on a phone, but no bigger than it was drawn. */
+	/* As high as it is wide on a phone, but no bigger than it was drawn.  On a short display it gives
+	 * way to what is under it (the 740 in Dashboard.m), until its letters would be too small. */
 	NSLayoutConstraint *high = [self.heightAnchor constraintEqualToAnchor:self.widthAnchor
 	                                                           multiplier:RUNQ_HIGH / RUNQ_WIDE];
-	high.priority = UILayoutPriorityRequired - 1;
+	high.priority = 730;
 	[NSLayoutConstraint activateConstraints:@[
 		high, [self.heightAnchor constraintLessThanOrEqualToConstant:RUNQ_HIGH],
+		[self.heightAnchor constraintGreaterThanOrEqualToConstant:RUNQ_HIGH * 0.74],
 	]];
 	[self build];
 	return self;

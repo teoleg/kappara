@@ -38,8 +38,8 @@ def told(answers):
 
 def looks(log):
     """Each look of the dashboard: (page, view, seconds since the one before, ms that it kept the app
-    busy, texts, what kappara said, what it said before).  The last one is None when there was no look
-    before, and the one before it when this look cannot be compared."""
+    busy, texts, where the menu begins, what kappara said, what it said before).  The last one is None
+    when there was no look before, and the one before it when this look cannot be compared."""
     log = log.replace(b"\r", b"")
     answers, before, at, drawn = {}, None, 0, None
     head = re.compile(rb"\n(?:answer: (\w+) (\d+)|shown: (\d+) (\d+) ([\d.]+) ([\d.]+) (\d+))\n")
@@ -61,8 +61,9 @@ def looks(log):
         texts = [(int(y), int(x), t) for y, x, t in re.findall(r"^(-?\d+) (-?\d+) (.*)$", body, re.M)]
         # The keys at the bottom come last, each as a key and as its name.  They lie over the cards, so
         # they would seem to stand beside what is behind them.
+        menu = 0
         while texts and texts[-1][2] in KEYS:
-            texts.pop()
+            menu = texts.pop()[0] - 31		# the first key, which goes last: the menu is 62 high
         took, now = float(m[5]), told(answers)
         if now:
             now.drawn = drawn
@@ -71,7 +72,7 @@ def looks(log):
             follows = head.search(log, at)
             now.rests = "runq" in answers or bool(follows) and follows[1] == b"runq"
         was = before if took else None
-        yield int(m[3]), int(m[4]), took, float(m[6]), texts, now if was or not took else None, was
+        yield int(m[3]), int(m[4]), took, float(m[6]), texts, menu, now if was or not took else None, was
         before = now
 
 
@@ -175,8 +176,9 @@ UNIT = {"B": 1, "KB": 1024, "MB": 1024 ** 2, "GB": 1024 ** 3}
 
 
 class Screen:
-    def __init__(self, page, view, texts):
+    def __init__(self, page, view, texts, menu):
         self.name, self.texts, self.seen, self.faults, self.checks = NAMES[page, view], texts, set(), [], 0
+        self.menu = menu			# its upper edge: it lies over the cards
         self.moving = False			# the drawing of the Scheduler has not come to rest
 
     def find(self, text):
@@ -459,6 +461,11 @@ def scheduler(s, now, sec):
     if not now.drawn:
         s.fault("kappara was not asked who runs and who waits")
         return
+    # The card with the two keys ends 25 points under its last line, and no part of it is under the menu.
+    low = max(y for y, _, _ in s.texts)
+    s.checks += 1
+    if low + 24 > s.menu:
+        s.fault("the last line is at %d, and the menu begins at %d: it covers the keys" % (low, s.menu))
     ps, runq = now.drawn
     rows = threads(ps)
     steps = re.findall(r"^ +0  (run|queue) +(\d+) +(\d+) +(-|\d+) +\d+  \w+$", runq, re.M)
@@ -767,11 +774,11 @@ def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     done, bad, many, left_out, moving = {}, 0, 0, 0, 0
-    for page, view, took, ms, texts, now, was in looks(open(sys.argv[1], "rb").read()):
+    for page, view, took, ms, texts, menu, now, was in looks(open(sys.argv[1], "rb").read()):
         if not now:
             left_out += 1
             continue
-        s, sec = Screen(page, view, texts), None
+        s, sec = Screen(page, view, texts, menu), None
         if was:
             sec = Second(was, now, took)
             sec.was = was
