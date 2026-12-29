@@ -407,6 +407,11 @@ While `load net` runs, it shows each of the twelve views of the dashboard and ta
 each (`@tour`; `@dashboard 4` opens one view, `Dashboard.h` has the numbers).  Of the Scheduler it
 takes some more: with nothing to do, while `load cpu -j 8` runs, and while `load fs` runs.  The app
 keeps a view until the test has its picture, which takes 15 seconds on GitHub's Mac.
+Meanwhile it writes down what kappara answered and every text on the screen (`-texts YES`).
+`tools/check-screens.py` works out from the answers, with code of its own, what has to stand there.
+A wrong number or name ends the test, and so does a text that the script does not know: who adds
+one to the dashboard adds it there too.  The version and the numbers of the model and of the phone
+are not compared, because kappara does not say them.
 It looks with `strsetup -c` whether kappara got the model from the app, and asks the model nothing.
 With `ask` it does only that: it presses the key `tellme`, types a question, and waits until the
 dashboard has counted it ([`BUILDING.md`](BUILDING.md), "What a push starts at GitHub").

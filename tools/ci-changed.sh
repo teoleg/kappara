@@ -50,7 +50,7 @@
 
 DOCUMENT='^docs/|^\.claude/|^man/[^/]*\.txt$|\.md$'
 APP='^ios/|^cmd/bigmodel\.h$|^cmd/maths\.h$|^include/kappara/io/model_req\.h$'
-APP="$APP"'|^tools/(test-app|send-app|model-parts)\.sh$|^tools/(echo-server|store-build)\.py$'
+APP="$APP"'|^tools/(test-app|send-app|model-parts)\.sh$|^tools/(check-screens|echo-server|store-build)\.py$'
 APP="$APP"'|^models/gemma4/sha256$|^\.github/workflows/iphone\.yml$'
 FETCH='^ios/app/ModelDownload\.[mh]$|^ios/kappara\.xcodeproj/|^models/gemma4/sha256$'
 STORE='^ios/store$|^tools/(test-app\.sh|store-build\.py)$'

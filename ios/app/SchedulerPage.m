@@ -65,11 +65,13 @@ static UILabel *means(UIColor *colour, BOOL hollow, NSString *name)
 	_drawing = [[SchedulerView alloc] initWithFrame:CGRectZero];
 	__weak SchedulerPage *me = self;
 	_drawing.moved = ^{ [me moved]; };
-	/* The colours of the screen CPU. */
+	/* The colours of the screen CPU.  On a small iPhone the four need the whole line. */
+	UILabel *idle = means(quiet_colour(), YES, @"Idle");
 	UIStackView *colours = stack(UILayoutConstraintAxisHorizontal, 18, @[
 		means(accent_colour(), NO, @"Program"), means(third_colour(), NO, @"System call"),
-		means(second_colour(), NO, @"Kernel"), means(quiet_colour(), YES, @"Idle"), [UIView new],
+		means(second_colour(), NO, @"Kernel"), idle, [UIView new],
 	]);
+	[colours setCustomSpacing:0 afterView:idle];
 	UILabel *rule = words(15, text_colour());
 	rule.text = @"The highest queue goes first. After 50 ms of work a thread goes back, one queue lower.";
 	UIStackView *all = down(14, @[_drawing, colours, rule]);

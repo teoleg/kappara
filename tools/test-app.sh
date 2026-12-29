@@ -191,7 +191,9 @@ echo "letters in a row: $usual, bigger $big, after a new start $kept, smaller ag
 tour dashboard 430 "@restart;load net -t 300;@tour" 12
 grep -aq '^dashboard: 4 cores' "$out/dashboard.txt" && [ "$(grep -ac 'pages free' "$out/dashboard.txt")" = 2 ] ||
     { echo "test-app: no restart, or no answer of kappara"; tail -30 "$out/dashboard.txt"; exit 1; }
-echo "texts dashboard $(gzip -9c "$out/dashboard.txt" | base64 | tr -d '\n')"
+# Do the screens show what kappara said?  If not, the whole log of the tour goes into this one.
+python3 tools/check-screens.py "$out/dashboard.txt" ||
+    { echo "texts dashboard $(gzip -9c "$out/dashboard.txt" | base64 | tr -d '\n')"; exit 1; }
 # The scheduler.  First nothing to do.  Then eight threads that compute on four cores: the screen
 # plays what it did in slow motion, so some seconds later the pictures show threads in the queues, on
 # the cores and on their way.  Then four that write and read files, which is mostly system calls.

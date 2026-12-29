@@ -245,7 +245,7 @@ The app is the code under `ios/` and the three files from
 outside that it is compiled with: `cmd/bigmodel.h`, `cmd/maths.h` and
 `include/kappara/io/model_req.h`.  The job also runs when one of its own files changed:
 `tools/test-app.sh`, `tools/send-app.sh`, `tools/store-build.py`, `tools/model-parts.sh`,
-`tools/echo-server.py`, `models/gemma4/sha256`, and its workflow, `iphone.yml`.  The numbers in
+`tools/check-screens.py`, `tools/echo-server.py`, `models/gemma4/sha256`, and its workflow, `iphone.yml`.  The numbers in
 `ios/release` and `ios/store` are under `ios/`, so the job always runs before a version goes to
 Apple, and `testflight` starts only when it passed.  What that leaves out: the kernel file is in the app, and a push that
 changes only the kernel is tested in the app's emulator on the ARM server, not in the app.  When
