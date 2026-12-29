@@ -497,12 +497,14 @@ struct disp_step {
 	uint32_t ds_cpu  : 3;	/* 0 for DISP_QUEUE */
 	uint32_t ds_used : 3;	/* ticks of its turn that a program's thread has used */
 };
-#define DISP_STEPS	512	/* 4 KB */
+#define DISP_STEPS	2048	/* 16 KB: more than a second of threads that compute */
 
-/* Both give the first step and say how many there are.  disp_begin's are who runs and who waits now. */
+/* All three give the first step and say how many there are.  Those of disp_begin and disp_now are who
+ * runs and who waits at this moment.  disp_now, for /proc/runq, writes nothing down for later. */
 unsigned disp_end(const struct disp_step **first, uint32_t *us,	/* us: how long ago it began, */
 		  unsigned *threads);		/* and how many threads there were then */
 unsigned disp_begin(const struct disp_step **first);
+unsigned disp_now(const struct disp_step **first);
 
 /* What all CPUs together have counted since the start, and the load average.
  * Also for /proc/cpuload, and read in the same way. */

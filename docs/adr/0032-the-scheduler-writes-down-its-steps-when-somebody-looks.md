@@ -67,6 +67,16 @@ it was just made.  On the first core a thread goes into the kernel and comes bac
 clock looks there, 100 times a second, and when that has changed it writes one more `run`.  The first
 line also says how many threads there were when the record began.  A step still takes 8 bytes.*
 
+*The owner decided on 2026-12-29 that the screen shows where the threads are now, and records only
+after a tap on Snapshot ("user can click snashot button and it records fixed interval for now and
+then user may click play").  This replaces point 5, and the replay that went on by itself.  There is a
+second file, `/proc/runq`, which says who runs and who waits now and begins no record.  The app looks
+there once a second while the screen is open, and at `/proc/dispq` only for a snapshot: twice, a second
+apart.  A record has room for 2,048 steps now, 16 KB, because 8 busy threads make about 1,250 in a
+second.  Under network and disk load it is full after 0.03 to 0.05 s, and the screen says how long its
+snapshot is.  The second look begins one more record, which nobody takes.  It ends by itself after
+2,048 steps, 0.2 ms of work in all.*
+
 Unix before: Solaris has these steps as probes of DTrace's provider `sched` (`enqueue`, `on-cpu`,
 `off-cpu`), and they too cost nothing until somebody asks.  `sar -q` of System V shows only the average
 length of the queue.

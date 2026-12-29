@@ -4120,7 +4120,7 @@ static int test_slabs(void)
  */
 #define DISPQ_THREADS	6
 #define DISPQ_MS	300
-#define DISPQ_STEPS	512	/* a record has no more */
+#define DISPQ_SEEN	512	/* threads in one record */
 #define DISPQ_CPUS	8
 
 static volatile int dispq_stop;
@@ -4130,7 +4130,7 @@ static struct dispq_thread {
 	enum { DISPQ_AWAY, DISPQ_WAITS, DISPQ_RUNS, DISPQ_LEAVES } is;
 	int cpu, pri, since;	/* since: the step that put it into its queue */
 	char mode;
-} dispq_thread[DISPQ_STEPS], *dispq_on[DISPQ_CPUS];
+} dispq_thread[DISPQ_SEEN], *dispq_on[DISPQ_CPUS];
 static int dispq_queued;
 
 struct dispq_step { long us; char what, mode; int tid, pri, cpu; };
@@ -4144,7 +4144,7 @@ static void dispq_worker(long me)
 /* A look at the file.  It ends the record and begins the next. */
 static char *dispq_look(void)
 {
-	static char text[32 * 1024];
+	static char text[128 * 1024];		/* 2048 steps of 48 characters, and who waits now */
 	int fd = open("/proc/dispq", 0), n = 0, got;
 	if (fd < 0) return NULL;
 	while (n < (int)sizeof(text) - 1
@@ -4152,6 +4152,14 @@ static char *dispq_look(void)
 	close(fd);
 	text[n] = 0;
 	return text;
+}
+
+/* The record in it, behind the line with the names of the columns, or NULL. */
+static char *dispq_record(char *text)
+{
+	char *at = text ? strstr(text, "\nrecord, begun ") : NULL;
+	for (int i = 0; at && i < 2; i++) at = strchr(at + 1, '\n');
+	return at;
 }
 
 /* The next line of the record.  0: that was the last one, an empty line follows. */
@@ -4179,7 +4187,7 @@ static int dispq_next(char **at, struct dispq_step *s)
 static struct dispq_thread *dispq_of(int tid)
 {
 	struct dispq_thread *t = dispq_thread;
-	while (t->tid && t->tid != tid && t < &dispq_thread[DISPQ_STEPS - 1]) t++;
+	while (t->tid && t->tid != tid && t < &dispq_thread[DISPQ_SEEN - 1]) t++;
 	t->tid = tid;
 	return t;
 }
@@ -4209,7 +4217,7 @@ static const char *dispq_play(const struct dispq_step *s, int number)
 		/* The first lines say who runs already. */
 		if (t->is != DISPQ_WAITS && (t->is != DISPQ_AWAY || dispq_queued || dispq_on[s->cpu]))
 			return "had not waited";
-		for (int i = 0; s->cpu == 0 && t->is == DISPQ_WAITS && i < DISPQ_STEPS; i++) {
+		for (int i = 0; s->cpu == 0 && t->is == DISPQ_WAITS && i < DISPQ_SEEN; i++) {
 			const struct dispq_thread *o = &dispq_thread[i];
 			if (o->is == DISPQ_WAITS
 			 && (o->pri > t->pri || (o->pri == t->pri && o->since < t->since)))
@@ -4248,8 +4256,7 @@ static int test_dispq(void)
 	if (!text) { puts("dispq: FAIL no /proc/dispq"); return 1; }
 	if (started < DISPQ_THREADS) { puts("dispq: FAIL spawn"); return 1; }
 
-	char *at = strstr(text, "\nrecord, begun ");
-	for (int i = 0; at && i < 2; i++) at = strchr(at + 1, '\n');	/* behind the names of the columns */
+	char *at = dispq_record(text);
 	while (at && !wrong && dispq_next(&at, &s)) {
 		steps++;
 		wrong = s.tid <= 0 ? "is no thread" : s.us < last ? "comes before the step above it"

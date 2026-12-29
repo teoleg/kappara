@@ -37,9 +37,10 @@ same time, and it needs few locks.
 A thread that is in the kernel is not interrupted by another thread. The switch happens
 when it returns to its program or when it has to wait.
 
-cat /proc/dispq shows the scheduler at work: which thread went into which queue and which
-core took it, for up to 512 steps since the last look, and who runs and who waits now. The
-screen Scheduler on the dashboard of the phone app plays these steps in slow motion.
+cat /proc/runq shows who runs and who waits now. cat /proc/dispq shows the scheduler at
+work: which thread went into which queue and which core took it, for up to 2048 steps
+since the last look. The screen Scheduler on the dashboard of the phone app shows both:
+now, and after a tap on Snapshot one second in slow motion.
 
 Why it is made this way
 

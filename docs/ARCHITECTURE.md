@@ -2244,10 +2244,11 @@ otherwise the idle thread runs.
 `disp_note` writes a step down where it is made: in `dispq_push_locked` when a
 thread enters a queue, and in `switch_to_next` when one leaves its CPU and when
 one gets it.  Both hold the master's `cpu_disp_lock` there, so the record has no
-lock of its own.  A step is 8 bytes (`struct disp_step`), and the 512 of a record
+lock of its own.  A step is 8 bytes (`struct disp_step`), and the 2,048 of a record
 are the array in `disp_record`.  Its `on` is 0 until somebody looks, and again
 when the array is full; a step then costs a look at that one word.  `disp_end` and
-`disp_begin` are the two halves of a look.  Each step says where the thread is
+`disp_begin` are the two halves of a look.  `disp_now` is the look for `/proc/runq`:
+who runs and who waits, without a record.  Each step says where the thread is
 (`enum disp_mode`): its class and `t_in_user` tell.  On the master that changes
 without a step, so `sched_tick` compares it with what the record said last
 (`disp_tick`).

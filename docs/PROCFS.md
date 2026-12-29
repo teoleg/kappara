@@ -317,7 +317,7 @@ drivers by number:
   17 proc-netif   18 udp          19 tcp
    ...
   29 dl           30 clone        32 proc-tellme
-  34 proc-dispq
+  34 proc-dispq    35 proc-runq
 
 disk drivers by number:
    1 ram           3 ramdisk
@@ -445,10 +445,33 @@ core, so the others show 0.  Single-word reads,
 no locks — the sample may be stale by one instruction, which is
 fine for a diagnostic.
 
+### /proc/runq
+
+Who runs and who waits for a core at this moment.  The screen Scheduler of the app's dashboard
+looks here once a second.
+
+```
+kappara:/# load -q -t 5 -j 8 cpu &
+kappara:/# cat - /proc/runq
+
+       US  STEP     TID  PRI  CPU  USED  MODE
+        0  run       33   30    0     0  call
+        0  run       28   15    1    40  user
+        0  run       32   15    2    30  user
+        0  run       27   15    3    20  user
+        0  queue     25   15    -     0  user
+        0  queue     26   15    -     0  user
+...
+```
+
+`run`: the thread has that core.  `queue`: it waits, and in each queue the first line is the thread
+that is next.  Who is not here sleeps.  The columns are those of `/proc/dispq`, but a look at this
+file begins no record.
+
 ### /proc/dispq
 
-What the scheduler did since the last look, and who runs and who waits now (ADR-0032).  The
-screen Scheduler of the app's dashboard is drawn from it.
+What the scheduler did since the last look, and who runs and who waits now (ADR-0032).  A snapshot on
+the screen Scheduler of the app's dashboard is drawn from it.
 
 ```
 kappara:/# load -q -t 5 -j 8 cpu &
@@ -470,11 +493,11 @@ record, begun 1104 ms ago, with 18 threads
 ...
 now
        US  STEP     TID  PRI  CPU  USED  MODE
-        5  run       33   30    0     0  call
-        5  run       25    0    1    20  user
-        6  run       32    0    2    20  user
-        6  run       30    0    3    10  user
-       17  queue     28    0    -     0  user
+        0  run       33   30    0     0  call
+        0  run       25    0    1    20  user
+        0  run       32    0    2    20  user
+        0  run       30    0    3    10  user
+        0  queue     28    0    -     0  user
 ...
 ```
 
@@ -488,7 +511,7 @@ now
 | `MODE` | where it was: `user`, in its program; `call`, a program's thread in the kernel, mostly for a system call; `kernel`, a thread of the kernel.  `new`: it was just made, and has not run yet |
 
 A look at this file begins a record.  First it says who runs and who waits at that moment, as
-under `now`, and then every step.  It ends after 512 steps, or with the next look.  So the first
+under `now`, and then every step.  It ends after 2,048 steps, or with the next look.  So the first
 look after the start shows only `now`, and when two look at the same time, each gets the steps
 since the look of the other.
 

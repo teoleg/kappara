@@ -541,15 +541,15 @@ static uint32_t disp_us(void)
 	return (uint32_t)(((cntpct() - disp_record.since) * disp_record.us) >> 32);
 }
 
-static __attribute__((noinline)) void disp_write(enum disp_what what, const struct kthread *t, int pri, unsigned cpu)
+/* What a step says, all but the time. */
+static struct disp_step disp_says(enum disp_what what, const struct kthread *t, int pri, unsigned cpu)
 {
 	/* A CPU that is not the first one has only threads in user mode (ADR-0006).  A thread that has
 	 * never run is a new one; what it will be, a program's or the kernel's, its class says later. */
 	const unsigned mode = what == DISP_QUEUE && !t->t_time ? DISP_NEW
 			    : t->t_cid == SCLASS_SYS ? DISP_KERNEL
 			    : t->t_in_user || (what == DISP_RUN && cpu) ? DISP_USER : DISP_CALL;
-	disp_record.step[disp_record.n++] = (struct disp_step){
-		.ds_when = disp_us(),
+	return (struct disp_step){
 		.ds_tid  = (unsigned)t->tid & 0x7fff,
 		.ds_pri  = (unsigned)pri & 63,
 		.ds_what = (unsigned)what & 3,
@@ -557,7 +557,14 @@ static __attribute__((noinline)) void disp_write(enum disp_what what, const stru
 		.ds_cpu  = cpu & 7,
 		.ds_used = (unsigned)(t->t_cid == SCLASS_TS ? TS_QUANTUM_TICKS - t->t_quantum_left : 0) & 7,
 	};
-	if (what == DISP_RUN && !cpu) disp_record.mode = mode;
+}
+
+static __attribute__((noinline)) void disp_write(enum disp_what what, const struct kthread *t, int pri, unsigned cpu)
+{
+	struct disp_step *s = &disp_record.step[disp_record.n++];
+	*s = disp_says(what, t, pri, cpu);
+	s->ds_when = disp_us();
+	if (what == DISP_RUN && !cpu) disp_record.mode = s->ds_mode;
 	disp_record.on = disp_record.n < DISP_STEPS;
 }
 
@@ -587,6 +594,31 @@ unsigned disp_end(const struct disp_step **first, uint32_t *us, unsigned *thread
 	return disp_record.n;
 }
 
+/* Who runs, and then who waits, the next one first.  The caller holds cpu_disp_lock. */
+static unsigned disp_who(struct disp_step *to, unsigned room)
+{
+	unsigned n = 0;
+	for (unsigned i = 0; i < KSCHED_NCPU; i++) {
+		const struct kthread *t = cpus[i].cpu_thread;
+		if (t && t != cpus[i].cpu_idle && n < room)
+			to[n++] = disp_says(DISP_RUN, t, t->t_pri, i);
+	}
+	for (int pri = KSCHED_NPRI - 1; pri >= 0; pri--)
+		for (const struct kthread *t = MASTER->cpu_dispq_head[pri]; t && n < room; t = t->next)
+			to[n++] = disp_says(DISP_QUEUE, t, pri, 0);
+	return n;
+}
+
+unsigned disp_now(const struct disp_step **first)
+{
+	static struct disp_step now[KSCHED_NCPU + KSCHED_NTHREAD];
+	unsigned long f = spin_lock_irq_save(&MASTER->cpu_disp_lock);
+	const unsigned n = disp_who(now, sizeof(now) / sizeof(now[0]));
+	spin_unlock_irq_restore(&MASTER->cpu_disp_lock, f);
+	*first = now;
+	return n;
+}
+
 unsigned disp_begin(const struct disp_step **first)
 {
 	unsigned long f = spin_lock_irq_save(&MASTER->cpu_disp_lock);
@@ -594,20 +626,15 @@ unsigned disp_begin(const struct disp_step **first)
 	__asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(hz));
 	disp_record.us    = (1000000ULL << 32) / hz;
 	disp_record.since = cntpct();
-	disp_record.n     = 0;
+	disp_record.n     = disp_who(disp_record.step, DISP_STEPS);
 	disp_record.on    = 1;
+	disp_record.mode  = disp_record.step[0].ds_mode;	/* who looks is on the first CPU */
 	disp_record.threads = 0;	/* a new one is counted when it comes, by DISP_NEW */
 	for (unsigned i = 0; i < KSCHED_NTHREAD; i++) {
 		const struct kthread *t = tid_table[i];
 		disp_record.threads += t && t->t_pri != KSCHED_PRI_IDLE && t->state != KT_DEAD
 				       && (t->t_time || t->state == KT_RUNNING);
 	}
-	for (unsigned i = 0; i < KSCHED_NCPU; i++)
-		if (cpus[i].cpu_thread && cpus[i].cpu_thread != cpus[i].cpu_idle)
-			disp_note(DISP_RUN, cpus[i].cpu_thread, cpus[i].cpu_thread->t_pri, i);
-	for (int pri = 63; pri >= 0; pri--)
-		for (const struct kthread *t = MASTER->cpu_dispq_head[pri]; t; t = t->next)
-			disp_note(DISP_QUEUE, t, pri, 0);
 	unsigned n = disp_record.n;
 	spin_unlock_irq_restore(&MASTER->cpu_disp_lock, f);
 	*first = disp_record.step;
