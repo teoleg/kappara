@@ -47,6 +47,7 @@ jobs:
       code: ${{ steps.what.outputs.code }}
       app: ${{ steps.what.outputs.app }}
       fetch: ${{ steps.what.outputs.fetch }}
+      store: ${{ steps.what.outputs.store }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -74,6 +75,8 @@ jobs:
       actions: read
     outputs:
       send: ${{ steps.send.outputs.wanted }}
+      test: ${{ steps.send.outputs.test }}
+      store: ${{ steps.send.outputs.store }}
       number: ${{ steps.send.outputs.number }}
       index: ${{ steps.index.outputs.new }}
     steps:
@@ -150,9 +153,10 @@ jobs:
           grep -m1 'CPU part' /proc/cpuinfo; nproc
           make -o build/gemma4.model model-check smoke-emu-model
 
-      # A new number in ios/release sends the app to TestFlight.  New means other
-      # than in the last run of this workflow that succeeded: one that failed has sent nothing.
-      - name: Is this one for TestFlight?
+      # A new number in ios/release sends a test version to TestFlight, and a new one in
+      # ios/store a build that can go to the App Store.  New means other than in the last run of
+      # this workflow that succeeded: one that failed has sent nothing.
+      - name: Is this one for Apple?
         id: send
         env:
           BEFORE: ${{ github.event.before }}
@@ -162,8 +166,13 @@ jobs:
                     --jq '.workflow_runs[0].head_sha' || true)
           if git cat-file -e "$good^{commit}" 2> /dev/null; then BEFORE=$good; fi
           echo "number=$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
-          old=$(git show "$BEFORE:ios/release" 2> /dev/null || echo 0)
-          if [ "$(cat ios/release)" != "$old" ]; then echo "wanted=yes" >> "$GITHUB_OUTPUT"; fi
+          for what in test:ios/release store:ios/store; do
+            file=${what#*:}
+            old=$(git show "$BEFORE:$file" 2> /dev/null || true)
+            if [ -f "$file" ] && [ "$(cat "$file")" != "$old" ]; then
+              printf '%s=yes\nwanted=yes\n' "${what%:*}" >> "$GITHUB_OUTPUT"
+            fi
+          done
 
   # Put the index back at the release `phone`, for the next build here and for `make
   # fetch-index` anywhere.  A job of its own, so that the token that can write to the
@@ -210,6 +219,8 @@ jobs:
   # other test: it starts with `emulator-on-arm`, which once had to pass first, 7 minutes.  A Mac
   # is often not free at once, and the model's parts take 2 minutes to come back, so the kernel
   # is there before this job asks for it.
+  # Before a version goes to the App Store the job also starts that build, on a simulated iPad
+  # (`changed`, store).
   app-on-mac:
     needs: changed
     if: ${{ !cancelled() && needs.changed.outputs.app != 'no' }}
@@ -276,6 +287,7 @@ jobs:
       - name: The app
         env:
           FETCH: ${{ needs.changed.outputs.fetch }}
+          STORE: ${{ needs.changed.outputs.store }}
         run: |
           ls -d /Applications/Xcode*.app
           sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
@@ -283,7 +295,7 @@ jobs:
           mkdir -p build/model-parts
           ls -l build/model-parts
           if [ "$FETCH" = no ]; then model=build/model-parts; else model=app; fi
-          tools/test-app.sh build/pictures "$model"
+          tools/test-app.sh build/pictures "$model" $([ "$STORE" = no ] || echo store)
 
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
@@ -329,7 +341,7 @@ jobs:
           exit 1
 
   # Only this job sees the secrets for Apple, and only after the tests.  It needs the Mac job:
-  # a new number in ios/release is a change of the app, so that job has run.
+  # a new number in ios/release or ios/store is a change of the app, so that job has run.
   testflight:
     needs: [kernel-tests, emulator-on-arm, app-on-mac]
     if: >-
@@ -356,6 +368,9 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           NUMBER: ${{ needs.emulator-on-arm.outputs.number }}
+          TEST: ${{ needs.emulator-on-arm.outputs.test }}
+          STORE: ${{ needs.emulator-on-arm.outputs.store }}
         run: |
           sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
-          tools/send-app.sh "$NUMBER"
+          if [ "$TEST" = yes ]; then tools/send-app.sh "$NUMBER"; fi
+          if [ "$STORE" = yes ]; then tools/send-app.sh "$NUMBER" store; fi

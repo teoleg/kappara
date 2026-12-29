@@ -95,8 +95,20 @@
 	                            to:PAGE_PROCESSOR view:1];
 	UIView *services = [self leads:small_card(@[line_to(title(@"Services"), _services), _serviceText])
 	                            to:PAGE_NETWORK view:1];
+	UIView *privacy = card(@[title(@"Your privacy"),
+	                         note(@"kappara collects nothing about you.  What you type, your files and the "
+	                               "answers of the model stay on this iPhone, unless you send them away "
+	                               "yourself."),
+	                         button(@"Open the privacy page", self, @selector(privacyPressed))]);
 	[self showNothing];
-	return @[model, processor, memory, network, tiles(@[threads, services])];
+	return @[model, processor, memory, network, tiles(@[threads, services]), privacy];
+}
+
+/* Apple wants the link in the app too, not only in the App Store. */
+- (void)privacyPressed
+{
+	NSURL *page = [NSURL URLWithString:@"https://github.com/teoleg/kappara/blob/main/docs/PRIVACY.md"];
+	[UIApplication.sharedApplication openURL:page options:@{} completionHandler:nil];
 }
 
 - (void)keep:(const struct status *)s changed:(const struct status_change *)c

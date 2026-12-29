@@ -187,9 +187,9 @@ other jobs start by that:
 | Linux QEMU | `big`, `phone` | Make the model and publish it with the bundle | hours | when the number in `models/gemma4/release` is new |
 | AWS image | `image` | Builds on a PC, makes the image and runs `make smoke-ami` | | not for documents |
 | iPhone app | `emulator-on-arm` | The app's emulator and the model's numbers on an ARM server | 6 | not for documents |
-| iPhone app | `app-on-mac` | The app in the simulated iPhone, with pictures; waits for no other test | 23 | only when the app changed |
+| iPhone app | `app-on-mac` | The app in the simulated iPhone, with pictures; waits for no other test.  For the App Store also that build on a simulated iPad, some 8 minutes more | 23 | only when the app changed |
 | iPhone app | `kernel-tests` | Waits for Linux QEMU of the same commit | 3 | when there is something to send |
-| iPhone app | `testflight` | Sends the app to TestFlight; after the three before | 2 | when the number in `ios/release` is new (`docs/APP.md`) |
+| iPhone app | `testflight` | Sends the app to Apple; after the three before | 2 | when the number in `ios/release` is new (`docs/APP.md`), or the one in `ios/store` (`docs/APPSTORE.md`) |
 
 The minutes are those of the run for the commit `140c163`, version 0.21 of the app, in which
 `image` did not pass.  The result for the kernel is there after about 9 minutes.  No test waits
@@ -244,10 +244,10 @@ the app, GitHub does not show it.  The phone does.
 The app is the code under `ios/` and the three files from
 outside that it is compiled with: `cmd/bigmodel.h`, `cmd/maths.h` and
 `include/kappara/io/model_req.h`.  The job also runs when one of its own files changed:
-`tools/test-app.sh`, `tools/send-app.sh`, `tools/model-parts.sh`, `tools/echo-server.py`,
-`models/gemma4/sha256`, and its workflow, `iphone.yml`.  The number in `ios/release` is under
-`ios/`, so the job always runs before a version goes to TestFlight, and `testflight` starts only
-when it passed.  What that leaves out: the kernel file is in the app, and a push that
+`tools/test-app.sh`, `tools/send-app.sh`, `tools/store-build.py`, `tools/model-parts.sh`,
+`tools/echo-server.py`, `models/gemma4/sha256`, and its workflow, `iphone.yml`.  The numbers in
+`ios/release` and `ios/store` are under `ios/`, so the job always runs before a version goes to
+Apple, and `testflight` starts only when it passed.  What that leaves out: the kernel file is in the app, and a push that
 changes only the kernel is tested in the app's emulator on the ARM server, not in the app.  When
 such a change breaks what only the app shows, for example the dashboard, which reads files of
 `/proc`, that shows at the next push that changes the app, at the latest before TestFlight, and

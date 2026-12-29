@@ -228,11 +228,11 @@ an answer that read 36 tokens and wrote 13.  The app needed 1.7.
   on the dashboard can keep it running (`Background.m`).
 - **TestFlight versions end after 90 days** and need a new upload.
 - **The App Store has rules for emulators** and for downloaded data.  TestFlight for one's own team needs no
-  review.  Before a public release the rules have to be read again.
+  review.  What the rules ask of a version for everyone is in [`APPSTORE.md`](APPSTORE.md).
 
 ## Not in this plan
 
-A graphics screen, several windows, the iPad, Apple's neural chip, and the public App Store.
+A graphics screen, several windows, the iPad and Apple's neural chip.
 
 ## The app
 
@@ -275,7 +275,8 @@ before.
   file of its own (`Pages.h`), built from the parts in `Parts.m`; `Charts.m` draws.
   - **Overview** (`OverviewPage.m`) has a little of everything: the model, the load with a bar for
     each core, memory and `/home`, the traffic of all interfaces together, the threads and the
-    services.  A tap on a card leads to its screen.  Restart and Switch off are here.
+    services.  A tap on a card leads to its screen.  At the bottom is the link to
+    [`PRIVACY.md`](PRIVACY.md), which Apple wants in the app.  Restart and Switch off are here.
   - **CPU** (`ProcessorPage.m`).  *Load*: the last minute, who uses the cores now (programs, the
     kernel, idle), each core with what it runs, and what the kernel did in the last second: thread
     switches, system calls, interrupts, the threads that wait, the load average.  A system call
@@ -358,7 +359,7 @@ before.
   the person once, and shows its location mark meanwhile; the battery empties faster.  It is off at
   first, and the choice is kept.  `Info.plist` has `location` in `UIBackgroundModes` for it, and
   the sentence that iOS shows when it asks.  The simulated iPhone cannot try it, so the owner does,
-  on a phone.  Before a public release Apple's review will ask about it.
+  on a phone.  The build for the App Store does not have the switch ([`APPSTORE.md`](APPSTORE.md)).
 - **`PrivacyInfo.xcprivacy`** is for Apple: which functions of iOS the app uses that could tell one
   phone from another, and why.  There are four: the app's own settings, the time since the phone
   started, for the speeds, the dates of its own files, and the free space, which the screen Model
@@ -374,7 +375,7 @@ number in `models/gemma4/release` changes (jobs `big` and `phone`;
 [`models/gemma4`](../models/gemma4/README.md)).  The app has their SHA-256 in it, the same as in
 `models/gemma4/sha256`.
 
-`tools/test-app.sh OUT [MODEL [ask]]` builds the app on a Mac, starts it in the simulated iPhone, types
+`tools/test-app.sh OUT [MODEL [ask | store]]` builds the app on a Mac, starts it in the simulated iPhone, types
 commands, and leaves pictures in `OUT`.  It asks kappara with `stty` how many letters fit
 in a row: 46, fewer after `A+`, the same after a new start of the app, and 46 again after `A-`.
 While `load net` runs, it shows each of the eleven views of the dashboard and takes a picture of
@@ -383,7 +384,8 @@ view until the test has its picture, which takes 15 seconds on GitHub's Mac.
 It looks with `strsetup -c` whether kappara got the model from the app, and asks the model nothing.
 With `ask` it does only that: it presses the key `tellme`, types a question, and waits until the
 dashboard has counted it ([`BUILDING.md`](BUILDING.md), "What a push starts at GitHub").
-It also builds the app for a real iPhone, unsigned.
+It also builds the app for a real iPhone, unsigned, as the App Store gets it.  With `store` it also
+starts that build, on a simulated iPad ([`APPSTORE.md`](APPSTORE.md)).
 
 `MODEL` says where the model comes from.  With `release`, curl fetches the two published files into
 the app's folder and their sums are checked.  With `app`, or without `MODEL`, the app fetches them
@@ -409,7 +411,8 @@ tests are the two jobs of that workflow before it, and `make test` on a PC, whic
 for the same commit: the job `kernel-tests` waits for its result.  So a number whose tests failed is sent
 with the next push that passes.  6 there is version 0.6 on the phone, in TestFlight and on the
 dashboard.  It is for the owner's own team only, so Apple does not
-review it.  Four secrets of the repository are needed: `ASC_KEY`, `ASC_KEY_ID`, `ASC_ISSUER_ID` and
+review it.  `ios/store` does the same for a version that can go to everyone ([`APPSTORE.md`](APPSTORE.md)).
+Four secrets of the repository are needed: `ASC_KEY`, `ASC_KEY_ID`, `ASC_ISSUER_ID` and
 `APPLE_TEAM_ID`.  Apple keeps the certificate.  Xcode only makes the app; no Mac or phone has to be
 registered.
 

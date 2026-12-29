@@ -246,8 +246,8 @@ landed.
 ### Slab (kmem)
 
 A slab is one 4 KB page, divided into objects of one size.  A cache
-(`struct kmem_cache`) has the slabs for one kind of object.  What STREAMS
-and TCP need often comes from caches of their own (ADR-0024):
+(`struct kmem_cache`) has the slabs for one kind of object.  The things that
+STREAMS and TCP need all the time come from caches of their own (ADR-0024):
 
 | Cache | One object is | Taken in |
 |---|---|---|

@@ -1,7 +1,7 @@
 #!/bin/bash
 # tools/test-app.sh -- the iPhone app in the simulated iPhone, on a Mac (docs/APP.md)
 #
-#     tools/test-app.sh OUT [MODEL [ask]]
+#     tools/test-app.sh OUT [MODEL [ask | store]]
 #
 # Builds the app around build/kernel.img, starts it, types commands, and leaves pictures and
 # what kappara wrote in the folder OUT.  Starts it more than once: files in /home have to be there
@@ -20,6 +20,8 @@
 # `ask` is a test of its own: the key tellme, one question, and the model's answer, and nothing
 # else.  In the simulated iPhone on GitHub's Mac that takes about 10 minutes.  So the test that
 # a version has to pass before TestFlight asks nothing, and this one is started by hand.
+#
+# `store` adds the start of the App Store's own build, on a simulated iPad.
 set -eu
 out=$1 model=${2:-app} only=${3:-}
 id=org.kappara.app
@@ -30,20 +32,32 @@ for sum in $(cut -d' ' -f1 models/gemma4/sha256); do
 done
 
 xcodebuild -version
-# build SDK ARCH SIGNING: the simulated iPhone needs no certificate, but some signature for
+# build SDK ARCH SETTINGS: the simulated iPhone needs no certificate, but some signature for
 # downloads in the background
 build() {
 	xcodebuild -project ios/kappara.xcodeproj -scheme kappara -configuration Release \
-	    -sdk "$1" -derivedDataPath build/app ARCHS="$2" "$3" \
+	    -sdk "$1" -derivedDataPath build/app ARCHS="$2" "${@:3}" \
 	    -IDEBuildingContinueBuildingAfterErrors=YES \
 	    build > "$out/build-$1.log" 2>&1 && { echo "built for $1"; return; }
 	grep -E '(error|warning): ' "$out/build-$1.log" | sort -u | head -40
 	tail -5 "$out/build-$1.log"
 	exit 1
 }
-[ "$only" = ask ] || build iphoneos arm64 CODE_SIGNING_ALLOWED=NO
+# asks APP: can this app ask for the location?
+asks() { grep -aqE 'CoreLocation|NSLocation|UIBackgroundModes' "$1/kappara" "$1/Info.plist"; }
+
+# For a real iPhone it is built as for the App Store, for the simulated one as for TestFlight, so
+# both are compiled (docs/APPSTORE.md).  Only the test version may ask for the location.
+products=build/app/Build/Products
+if [ "$only" != ask ]; then
+	build iphoneos arm64 CODE_SIGNING_ALLOWED=NO $(tools/store-build.py "$out/Info.plist")
+	real=$products/Release-iphoneos/kappara.app
+	[ -s $real/kappara ] && [ -s $real/Info.plist ] && ! asks $real ||
+	    { echo "test-app: the build for the App Store can ask for the location"; exit 1; }
+fi
 build iphonesimulator "$(uname -m)" CODE_SIGN_IDENTITY=-
-app=build/app/Build/Products/Release-iphonesimulator/kappara.app
+app=$products/Release-iphonesimulator/kappara.app
+asks "$app" || { echo "test-app: the test version cannot ask for the location"; exit 1; }
 echo "the app: $(du -sh "$app" | cut -f1)"
 # What the app uses of iOS and why: Apple wants that in every app.  The app works without it.
 plutil -lint "$app/PrivacyInfo.xcprivacy" || echo "test-app: NOTE: the app has no PrivacyInfo.xcprivacy"
@@ -51,26 +65,32 @@ plutil -lint "$app/PrivacyInfo.xcprivacy" || echo "test-app: NOTE: the app has n
 # The simulated iPhone starts when the app is built, not beside the builds.  Its start takes 4
 # to 6 minutes on GitHub's Mac and all its processors: started first, it made the two builds
 # take 12 minutes, which take a minute and a half alone.
-phone=$(xcrun simctl list devices available -j | python3 -c '
+#
+# ready KIND: the simulated iPhone, or iPad, is on and has the app
+ready() {
+	phone=$(xcrun simctl list devices available -j | python3 -c '
 import json, re, sys
-# The newest iOS that has an iPhone.  A key ends in the version, "iOS-27-0"; Xcode 27 also has
+# The newest iOS that has one.  A key ends in the version, "iOS-27-0"; Xcode 27 also has
 # keys with a word after ".iOS-", so only the two numbers are taken, and other keys are left out.
 every = [(tuple(map(int, m.groups())), k, d) for k, l in json.load(sys.stdin)["devices"].items()
          for m in [re.search(r"\.iOS-(\d+)-(\d+)", k)] if m
-         for d in l if d["name"].startswith("iPhone")]
+         for d in l if d["name"].startswith(sys.argv[1])]
 new = max((v, k) for v, k, d in every)
 names = [d for v, k, d in every if (v, k) == new]
-print(next((d for d in names if d["name"].endswith(" Pro")), names[0])["udid"])')
-xcrun simctl boot "$phone" || true
-xcrun simctl bootstatus "$phone" > /dev/null
+print(next((d for d in names if d["name"].endswith(" Pro")), names[0])["udid"])' "$1")
+	xcrun simctl boot "$phone" || true
+	xcrun simctl bootstatus "$phone" > /dev/null
+	# The keyboard explains itself to new users, over the terminal.
+	xcrun simctl spawn "$phone" defaults write com.apple.keyboard.preferences \
+	    DidShowContinuousPathIntroduction -bool true
+	xcrun simctl install "$phone" "$app"
+	# The app's folder, as this Mac sees it: for the model's parts, and for the notes of `tour`.
+	files=$(xcrun simctl get_app_container "$phone" $id data)/Documents
+	mkdir -p "$files"
+}
+phone=
 trap 'xcrun simctl shutdown "$phone" || true' EXIT
-# The keyboard explains itself to new users, over the terminal.
-xcrun simctl spawn "$phone" defaults write com.apple.keyboard.preferences \
-    DidShowContinuousPathIntroduction -bool true
-xcrun simctl install "$phone" "$app"
-# The app's folder, as this Mac sees it: for the model's parts, and for the notes of `tour`.
-files=$(xcrun simctl get_app_container "$phone" $id data)/Documents
-mkdir -p "$files"
+ready iPhone
 if [ "$model" != app ]; then
 	if [ -d "$model" ] && [ -s "$model/gemma4.model" ] && [ -s "$model/gemma4.model.2" ]; then
 		mv "$model/gemma4.model" "$model/gemma4.model.2" "$files"/
@@ -199,4 +219,16 @@ grep -a '^memory: \|^room: ' "$out/room.txt"
 start vi 30 'motd *1:1' "cat /home/kept;cat /home/guest;vi /etc/motd"
 grep -aq '^from this Mac' "$out/vi.txt" || { echo "test-app: no /home/guest"; exit 1; }
 grep -aq '^no soup for you' "$out/vi.txt" || { echo "test-app: /home was lost"; tail -30 "$out/vi.txt"; exit 1; }
+# The build for the App Store, and an iPad: Apple's reviewers often try iPhone apps on one.  It
+# has no model there, as for everyone who starts the app for the first time.  Screen 10 is the
+# one without the switch.
+if [ "$only" = store ]; then
+	xcrun simctl shutdown "$phone"
+	build iphonesimulator "$(uname -m)" CODE_SIGN_IDENTITY=- $(tools/store-build.py "$out/Info.plist")
+	! asks "$app" || { echo "test-app: this is not the build for the App Store"; exit 1; }
+	ready iPad
+	start pad 300 '^up [0-9]' "uptime"
+	start pad-overview 60 '^dashboard: 4 cores' "@dashboard 0"
+	start pad-model 60 '^dashboard: 4 cores' "@dashboard 10"
+fi
 echo "test-app: PASS"

@@ -305,7 +305,9 @@ static NSString *percent(long n, long of)
 	[self showPhone];
 	[self showBackground];
 	[self showRoom];
-	return @[chipCard, phoneCard, backgroundCard, roomCard];
+	/* The build for the App Store has no such switch. */
+	return BackgroundSwitch.shared ? @[chipCard, phoneCard, backgroundCard, roomCard]
+	                               : @[chipCard, phoneCard, roomCard];
 }
 
 /* What iOS says about the chip; -1: it has no such name, as for a feature that no iPhone has. */

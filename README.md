@@ -419,6 +419,8 @@ The last four are populated only under the UEFI boot path; on
 | `docs/BENCHMARK.md`      | How good and how fast the language model is                  |
 | `docs/PHONE.md`          | Running on an iPhone in UTM SE (`make phone`)             |
 | `docs/APP.md`            | kappara as an iPhone app of its own: the plan, and the emulator |
+| `docs/APPSTORE.md`       | A version for the App Store: its build, the steps at Apple, the texts |
+| `docs/PRIVACY.md`        | What the app keeps, and what goes over the network        |
 | `docs/DEVELOP.md`        | Writing a program for kappara: the SDK, the C library, copying it in, running it |
 | `docs/FTPD.md`           | The FTP server: getting files onto a running kappara      |
 | `docs/DLPI.md`           | ARP, `/dev/eth0` and DHCP in user space                   |
