@@ -225,9 +225,10 @@ void user_spawn(void)
 		*dst++ = (char)('0' + i);
 		*dst   = '\0';
 
-		struct kthread *t = kthread_create(name, user_thread_main, a);
+		struct kthread *t = kthread_create_no_dispatch(name, user_thread_main, a);
 		if (!t) { kfree(a); continue; }
-		kthread_setclass(t, SCLASS_TS);
+		kthread_setclass(t, SCLASS_TS);		/* before it is queued (ADR-0033) */
+		kthread_dispatch(t);
 	}
 	init_vm_map.stack_used = (1u << NTTY) - 1;
 }
@@ -393,10 +394,8 @@ long sys_spawn_impl(uint64_t entry, uint64_t arg)
 	a->sp    = stack_top;
 	a->arg   = arg;
 
-	struct kthread *t = kthread_create(curthread->name, spawn_thread_main, a);
+	struct kthread *t = kthread_create_no_dispatch(curthread->name, spawn_thread_main, a);
 	if (!t) { kfree(a); stack_place_give(vm, (unsigned)slot); return -1; }
-	/* The new thread runs kernel code first, and that waits until this call
-	 * has left the kernel: it cannot end before its place is noted. */
 	t->t_ustack = (unsigned)slot;
 
 	/* Hand the child a copy of the parent's fd table so it inherits
@@ -406,8 +405,12 @@ long sys_spawn_impl(uint64_t entry, uint64_t arg)
 	kthread_inherit_fds(t, curthread);
 	/* sys_spawn lands an EL0 thread: TS class so its priority
 	 * ages under CPU consumption.  cl_fork stamps t_pri and
-	 * t_quantum_left to the TS defaults. */
+	 * t_quantum_left to the TS defaults.  Only then it is queued: with
+	 * the class of the kernel it would wait in the kernel's queue
+	 * (ADR-0033).  It runs kernel code first, and that waits until this
+	 * call has left the kernel, so it cannot end before the return. */
 	kthread_setclass(t, SCLASS_TS);
+	kthread_dispatch(t);
 	return (long)t->tid;
 }
 

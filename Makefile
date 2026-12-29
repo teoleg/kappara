@@ -734,7 +734,7 @@ smoke-boot: $(KERNEL)
 	 | $(QEMU) $(QEMU_ARGS) -kernel $(KERNEL) > $$D/out 2>&1; \
 	 grep -a '^test: ' $$D/out | tail -1; \
 	 grep -aq '^test: 33 passed, 0 failed' $$D/out \
-	     || { echo "smoke-boot: test all did not pass 33/33"; \
+	     || { echo "smoke-boot: test all did not pass 34/34"; \
 	          tr -d '\0\r' < $$D/out | grep -a 'FAIL' | cut -c1-300; tr -d '\0\r' < $$D/out | tail -5; exit 1; }; \
 	 echo "==> smoke-boot PASS"
 
@@ -774,7 +774,7 @@ smoke-ami: $(AMI_IMG)
 	     || { echo "smoke-ami: the file in /home did not survive"; tr -d '\0\r' < $$D/2 | tail -20; bad=1; }; \
 	 grep -a '^test: ' $$D/1 | tail -1; \
 	 grep -aq '^test: 33 passed, 0 failed' $$D/1 \
-	     || { echo "smoke-ami: test all did not pass 33/33"; tr -d '\0\r' < $$D/1 | grep -a 'FAIL' | cut -c1-300; bad=1; }; \
+	     || { echo "smoke-ami: test all did not pass 34/34"; tr -d '\0\r' < $$D/1 | grep -a 'FAIL' | cut -c1-300; bad=1; }; \
 	 [ $$bad = 0 ] || exit 1; \
 	 echo "==> smoke-ami PASS"
 
@@ -1008,7 +1008,7 @@ test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet sm
 	 for cpu in default max; do \
 	     grep -aE '^test:' $$TMPDIR/$$cpu | tail -1; \
 	     grep -aq 'test: 33 passed, 0 failed' $$TMPDIR/$$cpu \
-	         || { echo "test: cmd/test all did not pass 33/33 ($$cpu)"; \
+	         || { echo "test: cmd/test all did not pass 34/34 ($$cpu)"; \
 	              tail -20 $$TMPDIR/$$cpu; exit 1; }; \
 	 done; \
 	 echo "==> ALL TESTS PASS"

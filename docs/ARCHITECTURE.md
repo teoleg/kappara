@@ -2229,10 +2229,21 @@ classes ship today:
   the kernel as long as threads that sleep often kept the first CPU
   busy at 30; `test turn` measures that wait.
 
-`sys_execve` and `sys_fork` make the new thread `SCLASS_TS` before it is queued,
-`sys_spawn` right after,
-so user processes pick up the aging behaviour automatically.
-`kthread_setclass(t, cid)` is the public entry point.
+  **Busy threads walk down again each second (ADR-0033).**  The same look
+  gives every other TS thread below `TS_BUSY = 25` that priority and a new
+  quantum.  Its `t_dispwait` counts on.  A thread that has a CPU is not in
+  the queue: `ts_update` counts its runs in `ts_second`, and `ts_cl_tick`
+  compares that with the thread's own `t_second`.  So the thread is lifted
+  at its next tick, once for each second, and keeps the CPU.  25 is one
+  step below a thread that slept, which therefore still goes first.  In
+  the table of Solaris `ts_maxwait` is 0 for all rows but the last: there
+  every thread that waits goes up each second, as high as one that slept.
+  `test queues` follows the threads down and up.
+
+A program's new thread gets `SCLASS_TS` before it is queued, in `sys_execve`, `sys_fork`,
+`sys_spawn` and at the start of the login shells: `kthread_create_no_dispatch`, then
+`kthread_setclass`, then `kthread_dispatch`.  `kthread_create` queues it at once, as a
+thread of the kernel, at 60.
 
 `switch_to_next` holds `cpu_disp_lock` while it takes the next thread; IRQs
 stay masked throughout.  The outgoing thread goes into the queue only after

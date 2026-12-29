@@ -13,11 +13,15 @@ Threads of the kernel have priority 60. Programs start at 30. A program that com
 without a pause loses 5 for every 50 milliseconds of it. One that had to wait, for a key
 or for the network, goes back to 30. So typing stays quick while something else is busy.
 
-A program that is ready and does not get the CPU goes back to 30 as well. Once a second
-the kernel looks through the queues below 30. A program that it finds there for the
-second time gets 30 again and goes behind those that have it. So no program waits longer
-than about two seconds for its turn, however busy the others are. Unix System V Release 4
-has this as ts_maxwait and ts_lwait.
+Once a second the kernel looks through the queues of programs. Every program below 25 gets
+25, also one that has a CPU. So busy programs go down through the queues again each
+second, and one that slept, with 30, still goes before them.
+
+A program that is ready and does not get the CPU goes back to 30 as well: that is what it
+gets when the kernel finds it in the queues for the second time. So no program waits
+longer than about two seconds for its turn, however busy the others are. Unix System V
+Release 4 has both as ts_maxwait and ts_lwait. In Solaris every program that waits goes up
+once a second, as high as one that slept.
 
 A timer interrupts the CPU 100 times a second. On the first core the kernel then changes
 to a thread that is as important or more, if one is ready. On the other cores a program
@@ -58,5 +62,5 @@ In the source
 The scheduler is in uts/os/proc/sched.c. The switch from one thread to another is
 context_switch in uts/aarch64/switch.S. A thread is a struct kthread, in
 include/kappara/proc/sched.h. The decision about the cores is docs/adr/0006, the one about
-a program that waits for the CPU is docs/adr/0025, and the one about /proc/dispq is
-docs/adr/0032.
+a program that waits for the CPU is docs/adr/0025, the one about /proc/dispq is
+docs/adr/0032, and the one about busy programs that go back up is docs/adr/0033.

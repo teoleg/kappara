@@ -4289,6 +4289,71 @@ static int test_dispq(void)
 	return 0;
 }
 
+/* ---- queues: busy programs go down through the run queues, and up (ADR-0033)
+ *
+ * Threads compute, two more than there are CPUs, so there is always one that
+ * waits.  The scheduler's record says in which queue.  In a second it has to be
+ * each queue from 25 down to 0, and then a high one again.  A machine that does
+ * not keep up gets more seconds.  The last thread starts while the record runs,
+ * and its first queue has to be that of programs, 30, and not the kernel's.
+ */
+#define QUEUES_SECONDS	10
+#define QUEUES_THREADS	(DISPQ_CPUS + 2)
+
+static int test_queues(void)
+{
+	long tid[QUEUES_THREADS];
+	int before[QUEUES_THREADS];
+	const int all = (int)cpu_count() + 2;
+	int started = 0, seconds = 0, ups = 0, first = -1, in_kernels = 0;
+	unsigned seen = 0;			/* bit 0: queue 0, bit 1: queue 5, ... */
+	struct dispq_step s = { 0 };
+
+	if (all > QUEUES_THREADS) { puts("queues: FAIL more CPUs than the test knows"); return 1; }
+	dispq_stop = 0;
+	for (; started < all - 1; started++)
+		if ((tid[started] = sys_spawn(dispq_worker, started)) < 0) break;
+	char *text = dispq_look();
+	if (started == all - 1 && (tid[started] = sys_spawn(dispq_worker, started)) >= 0) started++;
+	while (text && started == all && ((seen & 0x3f) != 0x3f || !ups) && seconds < QUEUES_SECONDS) {
+		seconds++;
+		idle_nap(1000);
+		text = dispq_look();
+		char *at = dispq_record(text);
+		for (int i = 0; i < started; i++) before[i] = -1;
+		while (at && dispq_next(&at, &s)) {
+			if (s.what != 'q') continue;
+			in_kernels += (s.mode == 'u' || s.mode == 'c') && s.pri >= 50;
+			for (int i = 0; i < started; i++) {
+				if (s.tid != (int)tid[i]) continue;
+				if (s.mode == 'n') first = s.pri;
+				ups += before[i] >= 0 && before[i] <= 10 && s.pri >= 20;
+				before[i] = s.pri;
+				seen |= 1u << s.pri / 5;
+			}
+		}
+	}
+	dispq_stop = 1;
+	for (int i = 0; i < started; i++) sys_wait((int)tid[i]);
+	if (!text) { puts("queues: FAIL no /proc/dispq"); return 1; }
+	if (started < all) { puts("queues: FAIL spawn"); return 1; }
+	if (first != 30 || in_kernels) {
+		printf("queues: FAIL a new thread waits in queue %d, and programs %d times in one of the "
+		       "kernel\n", first, in_kernels);
+		return 1;
+	}
+	if ((seen & 0x3f) != 0x3f || !ups) {
+		printf("queues: FAIL in %d s the threads that compute have waited in", seconds);
+		for (int pri = 60; pri >= 0; pri -= 5)
+			if (seen >> pri / 5 & 1) printf(" %d", pri);
+		printf(", and went up %d times\n", ups);
+		return 1;
+	}
+	printf("queues: PASS (%d threads on %d CPUs: a new one waits in 30, busy ones in 25, 20, 15, 10, 5 "
+	       "and 0; up again %d times in %d s)\n", all, all - 2, ups, seconds);
+	return 0;
+}
+
 static const struct test_entry tests[] = {
 	{ "fork",     test_fork },
 	{ "wait",     test_wait },
@@ -4323,6 +4388,7 @@ static const struct test_entry tests[] = {
 	{ "jobs",     test_jobs },
 	{ "slabs",    test_slabs },
 	{ "dispq",    test_dispq },
+	{ "queues",   test_queues },
 };
 
 #define N_TESTS (sizeof(tests) / sizeof(tests[0]))
