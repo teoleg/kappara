@@ -15,11 +15,35 @@ extern FILE *stdin;
 extern FILE *stdout;
 extern FILE *stderr;
 
-/* printf family (unchanged -- write to fd 1 directly) */
-int printf (const char *fmt, ...) __attribute__((format(printf,1,2)));
-int fprintf (FILE *f, const char *fmt, ...) __attribute__((format(printf,2,3)));
-int sprintf (char *buf,           const char *fmt, ...) __attribute__((format(printf,2,3)));
-int snprintf(char *buf, size_t n, const char *fmt, ...) __attribute__((format(printf,3,4)));
+/* printf family (write to fd 1 directly).
+ *
+ * Those with "..." are in libc.so twice (ADR-0031): a printf that can take a
+ * double saves the floating-point registers at its beginning, and a program
+ * without floating point shall not pay for that.  A file that the compiler may
+ * use these registers for gets the one that saves them, by another name. */
+#ifdef __ARM_FP
+#define __PRINTF_NAME(name) __asm__("__" name "_fp")
+#else
+#define __PRINTF_NAME(name)
+#endif
+
+/* A function with "..." in a file without floating point does not save them.
+ * va_start leaves a mark for that, and vprintf writes %f as it stands then,
+ * not some other number. */
+#ifndef __ARM_FP
+#undef va_start
+#if __STDC_VERSION__ > 201710L
+#define va_start(ap, ...)	(__builtin_va_start(ap, 0), (void)((ap).__vr_offs = __VR_NOT_SAVED))
+#else
+#define va_start(ap, last)	(__builtin_va_start(ap, last), (void)((ap).__vr_offs = __VR_NOT_SAVED))
+#endif
+#endif
+#define __VR_NOT_SAVED	1		/* others are multiples of 16 */
+
+int printf (const char *fmt, ...) __PRINTF_NAME("printf") __attribute__((format(printf,1,2)));
+int fprintf (FILE *f, const char *fmt, ...) __PRINTF_NAME("fprintf") __attribute__((format(printf,2,3)));
+int sprintf (char *buf, const char *fmt, ...) __PRINTF_NAME("sprintf") __attribute__((format(printf,2,3)));
+int snprintf(char *buf, size_t n, const char *fmt, ...) __PRINTF_NAME("snprintf") __attribute__((format(printf,3,4)));
 int vprintf (const char *fmt, va_list ap);
 int vfprintf(FILE *f, const char *fmt, va_list ap);
 int vsnprintf(char *buf, size_t n, const char *fmt, va_list ap);

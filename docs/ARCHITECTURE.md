@@ -422,21 +422,24 @@ so it has no host-OS dependencies.
 | `aarch64/crt0.S`        | `_start`: loads argc/argv/envp from exec stack, calls `main`, then `sys_exit`. |
 | `aarch64/internal.h`    | `__syscall1/__syscall3`, syscall numbers, `ssize_t`.          |
 | `src/string.c`          | `strlen`, `strcmp`, `strncmp`, `strcpy`, `strncpy`, `strcat`, `strncat`, `strchr`, `strrchr`, `strstr`, `strdup`, `strtok`, `memcpy`, `memset`, `memmove`, `memcmp`, `memchr`. |
-| `src/printf.c`          | `printf`, `vprintf`, `sprintf`, `snprintf`, `vsnprintf`.      |
-| `src/stdlib.c`          | `exit`, `_exit`, `atoi`, `atol`, `strtol`, `abs`, `labs`, `qsort` (insertion sort), `bsearch`, `getenv` (stub).  No `atof` -- `-mgeneral-regs-only` forbids `double`. |
+| `src/printf.c`          | The formatting, `vprintf` and `vsnprintf`.  With whole numbers only: it takes a `double` as 64 bits out of the argument list. |
+| `src/varargs.c`         | `printf`, `fprintf`, `sprintf`, `snprintf`.  Compiled twice, for programs without and with floating point; `<stdio.h>` chooses (ADR-0031). |
+| `src/decimal.c`, `src/strtod.c` | All decimal digits of a `double`, exactly, for `printf` and `strtod`; `atof`. |
+| `src/stdlib.c`          | `exit`, `_exit`, `atoi`, `atol`, `strtol`, `abs`, `labs`, `qsort` (insertion sort), `bsearch`, `getenv` (stub). |
+| `../libm/`              | The functions of `<math.h>`: fdlibm, which Sun wrote in 1993, as FreeBSD has corrected it, and `tgamma` from 4.4BSD.  `one.c`, `float.c` and `c99.c` are kappara's own.  The only part with floating point, beside `strtod.c`. |
 | `src/ctype.c`           | `isdigit`/`isalpha`/`isalnum`/`isspace`/`isupper`/`islower`/`isxdigit`/`isprint`/`iscntrl`/`ispunct` + `toupper`/`tolower`. |
 | `src/errno.c`           | Global `int errno;` (TLS deferred; kernel doesn't populate it yet -- writes work, reads return the last write or zero). |
 | `src/time.c`            | `clock_gettime(CLOCK_MONOTONIC, ts)` + `time(NULL)` via `SYS_clock_gettime`. |
 | `src/malloc.c`          | `malloc`, `free`, `calloc`, `realloc` — free-list allocator backed by `SYS_brk`.  `heap_grow()` calls `brk(0)` + `brk(cur+n)` (rounded up to 4 KB) to extend the heap on demand. |
-| `src/file.c`            | `FILE*` layer: `fopen/fclose/fread/fwrite/fgets/fputs/fputc/fgetc`, `fprintf/vfprintf`, `puts/putchar/getchar`, `getline`, `perror`, `fflush` (no-op).  `stdin/stdout/stderr` backed by fd 0/1/2. |
+| `src/file.c`            | `FILE*` layer: `fopen/fclose/fread/fwrite/fgets/fputs/fputc/fgetc`, `vfprintf`, `puts/putchar/getchar`, `getline`, `perror`, `fflush` (no-op).  `stdin/stdout/stderr` backed by fd 0/1/2. |
 | `src/dlfcn.c`           | `dlopen`, `dlsym`, `dlclose`, `dlerror`.                      |
 | `src/signal.c`          | `sigaction`, `sigprocmask`, `sigsuspend`, `kill` wrappers.    |
 | `src/resolv.c`          | `dns_lookup`, `host_to_ip`: DNS over `/dev/udp`.              |
 | `src/io.c`              | `read`, `write`, `open`, `close`, `pipe`, `_exit`.            |
 | `src/proc.c`            | `proc_cat`: print a file of `/proc`, fitted to the window (`PROCFS.md`). |
-| `aarch64/setjmp.S`      | `setjmp`/`longjmp` — saves x19-x30, SP and d8-d15.  libc itself is integer-only, but the caller may not be (see "FP/SIMD state"). |
+| `aarch64/setjmp.S`      | `setjmp`/`longjmp` — saves x19-x30, SP and d8-d15 (see "FP/SIMD state"). |
 | `include/`              | `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<ctype.h>`, `<errno.h>`, `<setjmp.h>`, `<time.h>`, `<unistd.h>`, `<signal.h>`, `<stropts.h>`,
-`<netdb.h>`, `<dlfcn.h>`, `<termios.h>`, `<sys/types.h>`, `<sys/mman.h>`, `<sys/auxv.h>`;
+`<netdb.h>`, `<dlfcn.h>`, `<termios.h>`, `<math.h>`, `<sys/types.h>`, `<sys/mman.h>`, `<sys/auxv.h>`;
 `<stddef.h>` and `<stdarg.h>` come from the compiler. |
 
 The malloc heap lives in a 4 MB user-VA window at

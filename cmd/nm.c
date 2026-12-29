@@ -11,8 +11,9 @@
  * Doesn't cover .symtab (stripped libraries hide it); .dynsym is enough
  * for inspecting our /lib shared objects.
  *
- * Only the first 64 KB of the file are read, and nothing outside them is
- * looked at: a file from elsewhere must not make nm fault.
+ * Only the first 256 KB of the file are read, as much as a program may have,
+ * and nothing outside them is looked at: a file from elsewhere must not make
+ * nm fault.
  */
 
 #include <stdint.h>
@@ -23,7 +24,7 @@
 
 #include "kappara/abi/elf.h"
 
-static unsigned char buf[64 * 1024 + 1];	/* and a 0 after the last name */
+static unsigned char buf[256 * 1024 + 1];	/* and a 0 after the last name */
 
 static void dump(const char *path)
 {
@@ -54,7 +55,7 @@ static void dump(const char *path)
 
 	if (eh->e_phentsize < sizeof(Elf64_Phdr) ||
 	    eh->e_phoff + (uint64_t)eh->e_phnum * eh->e_phentsize > size) {
-		printf("nm: '%s': the program headers are not in the first 64 KB\n", path);
+		printf("nm: '%s': the program headers are not in the first 256 KB\n", path);
 		return;
 	}
 
@@ -74,7 +75,7 @@ static void dump(const char *path)
 		return;
 	}
 	if (dyn_off + dyn_size > size) {
-		printf("nm: '%s': the symbols are not in the first 64 KB\n", path);
+		printf("nm: '%s': the symbols are not in the first 256 KB\n", path);
 		return;
 	}
 
@@ -108,7 +109,7 @@ static void dump(const char *path)
 		return;
 	}
 	if (symtab_off >= size) {
-		printf("nm: '%s': the symbols are not in the first 64 KB\n", path);
+		printf("nm: '%s': the symbols are not in the first 256 KB\n", path);
 		return;
 	}
 

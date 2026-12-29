@@ -4,9 +4,8 @@
  * The AAPCS64 callee-saved set is x19..x29 + LR (x30) + SP +
  * d8..d15.  Everything else is caller-saved.
  *
- * d8..d15 are saved even though libc itself is integer-only: the
- * program calling us may not be.  In a thread that has never used FP
- * the first setjmp allocates its FP state (ADR-0002).
+ * In a thread that has never used FP the first setjmp allocates its
+ * FP state, because of d8..d15 (ADR-0002).
  *
  * Layout (matches setjmp.h's __jmp_buf):
  *   0..1   x19, x20

@@ -9,6 +9,9 @@ paths:
   - "lib/libc/include/stdlib.h"
   - "lib/libc/include/math.h"
   - "lib/libc/src/printf.c"
+  - "lib/libc/src/varargs.c"
+  - "lib/libc/src/strtod.c"
+  - "lib/libm/**"
 ---
 
 # ADR-0031: Floating point in every program, without a flag
@@ -51,6 +54,24 @@ uses them, and `modeld` calculates with them.  But who writes a program meets th
 - It is done when `printf` writes the same as the PC's for a million random numbers, when the functions
   of `<math.h>` differ from the PC's in the last digit at most, and when `make smoke-sdk` builds and runs
   such a program.
+- *Found when it was built, 2026-12-28:*
+  - *`printf` wrote the same as the PC's for all of 2.8 million random numbers.  `strtod` read them the
+    same, but for one hexadecimal number where the PC's library is wrong.  `make smoke-sdk` runs such a
+    program, and the app's emulator gives the same numbers.*
+  - *`<math.h>`, up to 12 million numbers for each function: most are the PC's or one unit in the last
+    place beside it.  `cosh`, `sinh`, `log10`, `pow`, `cbrt`, `tanh`, `erfc` and `tgamma` are 2 to 6 units
+    beside it, more than this decision asked for.  Against exact values kappara's are wrong by 3.3 units
+    at most, and the PC's by 5.9.*
+  - ***Not met:** `lgamma` below 0, near the places where it is 0.  There only about 10 of 16 digits are
+    right.  The PC's library repairs this with code under the LGPL, which cannot go into this one.*
+  - *`libc.so` has 79 KB.  Every program has its own copy in memory, so **a program without floating point
+    costs more than before after all**: 52 KB, beside the 2.1 MB that it takes anyway, and about 2% more
+    time to start.  Its registers cost nothing.*
+  - *The comparison found three faults in BSD's files, in `remainder`, `remquo` and `tgamma`.  They are
+    repaired, and "kappara:" marks them.*
+  - *One case still needs `--fp`.  [`DEVELOP.md`](../DEVELOP.md) says which.*
+  - *`nm`, `ldd`, `objdump` and `dlopen` read 64 KB of a file at most, and `libc.so` is bigger now.  They
+    read 256 KB now, and `dlopen` 128 KB.*
 
 ## Alternatives
 

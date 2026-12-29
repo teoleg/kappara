@@ -274,10 +274,10 @@ library, which is its way to the files, the devices, `/proc` and the network.  C
 `kappara-cc`, which `make sdk` gives.  Copy the file into `/home` over FTP and start it with
 `exec`.  [`docs/DEVELOP.md`](docs/DEVELOP.md) has every step, with examples that the tests run.
 
-**Floating point costs only those who use it.**  Programs can use floating point, NEON and SVE.
-A thread gets its floating point state at its first such instruction, so all the others switch
-as cheaply as before.  The kernel itself computes with whole numbers only
-([ADR-0002](docs/adr/0002-fp-state-allocated-on-first-use.md)).
+**Floating point costs only those who use it.**  Programs can use floating point, with Sun's
+`<math.h>`, and NEON and SVE.  A thread gets its floating point state at its first such
+instruction, so all the others switch as cheaply as before.  The kernel itself computes with
+whole numbers only ([ADR-0002](docs/adr/0002-fp-state-allocated-on-first-use.md)).
 
 **Up to four cores.**  The first runs the kernel, the others run programs that calculate
 ([`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), "SMP").
@@ -361,11 +361,12 @@ No soup for you.
 | `uts/os/io/modeldev.c`         | `/dev/weights`: the language model, mapped by programs; the module `model` |
 | `man/`                         | The manual pages, which `man` shows and the model reads (`docs/TELLME.md`) |
 | `lib/libc/`                    | Freestanding libc: crt0, printf, malloc, FILE*, string, io        |
+| `lib/libm/`                    | `<math.h>`: Sun's fdlibm, a part of `libc.so`                     |
 | `lib/ld-kappara/`              | User-space dynamic linker (relocates DT_NEEDED + DT_HASH)         |
 | `lib/libdltest/`               | Sample shared library exercised by `test dl`                      |
 | `attic/raspi3b/`               | Retired Raspberry Pi 3 sources (kept for history)                 |
 | `tools/gen_kallsyms.sh`        | nm + awk producing the symbol-table .S after pass-1 link          |
-| `tools/kappara-cc.in`          | SDK wrapper compiler used by `smoke-sdk`; `--fp` allows float/NEON |
+| `tools/kappara-cc.in`          | `kappara-cc`, the compiler command of the SDK                     |
 | `tools/index-manual.c`         | Packs `man/` and the documents, and lets the model make the index of them; the build runs it |
 | `tools/convert-model.py`, `join-model.py`, `ask-model.c` | Make the model's file, put it behind the kernel, try it on a PC |
 | `tools/get-model.sh`, `model-parts.sh` | Download Google's weights; the file as the two parts that are published |
@@ -428,4 +429,6 @@ The last four are populated only under the UEFI boot path; on
 
 ## License
 
-Public domain / unlicensed.  Hack it up however you like.
+Public domain / unlicensed.  Hack it up however you like.  Only the files of Sun, Berkeley and
+FreeBSD in `lib/libm/` keep notices of their own: free to use and to change, as long as the notice
+stays (`lib/libm/COPYRIGHT`).

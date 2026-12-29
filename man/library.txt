@@ -1,7 +1,8 @@
 library - the C library that programs share
 
-Programs share one C library, /lib/libc.so, with printf, malloc, files, strings and
-signals. It is kappara's own and small. ldd shows which libraries a program needs, and
+Programs share one C library, /lib/libc.so, with printf, malloc, files, strings, signals
+and mathematics. It is small and kappara's own, except for the functions of math.h: they
+come from fdlibm, which Sun wrote in 1993. ldd shows which libraries a program needs, and
 man develop tells how to write a program that uses the library.
 
 How it works
@@ -27,5 +28,5 @@ mistake in it then stops one program and not the system.
 
 In the source
 
-The C library is in lib/libc, the dynamic linker in lib/ld-kappara. The kernel loads
-programs and libraries in uts/os/user/user.c.
+The C library is in lib/libc and its mathematics in lib/libm, the dynamic linker in
+lib/ld-kappara. The kernel loads programs and libraries in uts/os/user/user.c.
