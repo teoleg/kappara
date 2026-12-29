@@ -1472,17 +1472,6 @@ static volatile unsigned cpu_turn;
 static volatile uint64_t cpu_sum[CPU_THREADS];
 static volatile uint64_t * volatile cpu_page;
 
-static unsigned cpu_count(void)
-{
-	static char text[2048];
-	int fd = open("/proc/cpuload", 0);
-	long n = fd < 0 ? 0 : read(fd, text, sizeof(text) - 1);
-	if (fd >= 0) close(fd);
-	text[n > 0 ? n : 0] = 0;
-	const char *p = strstr(text, "cores online: ");
-	return p ? (unsigned)atoi(p + 14) : 1;
-}
-
 /* What all CPUs have counted so far: the number after `line` in /proc/cpuload. */
 static long cpu_counted(const char *line)
 {
@@ -1495,6 +1484,12 @@ static long cpu_counted(const char *line)
 	text[n] = 0;
 	const char *p = strstr(text, line);
 	return p ? atol(p + strlen(line)) : -1;
+}
+
+static unsigned cpu_count(void)
+{
+	long n = cpu_counted("cores online: ");
+	return n > 0 ? (unsigned)n : 1;
 }
 
 static unsigned cpu_ms(void)
