@@ -140,10 +140,8 @@ static char kc_obuf[4096];
 static int  kc_olen;
 
 /*
- * The kernel's stream_putmsg allocb's an mblk of write_len bytes, and
- * kmalloc tops out at the size-2048 slab cache.  Anything bigger
- * fails with "kmalloc(N): too large" and the bytes are dropped.
- * Match the existing KLOG_CHUNK convention and flush in 1KB pieces.
+ * The kernel's stream_putmsg cuts a write into messages of 1 KB
+ * (STR_BLOCK), so pieces of that size are one message each.
  */
 #define KC_FLUSH_CHUNK	1024
 

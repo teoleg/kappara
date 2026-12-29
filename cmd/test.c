@@ -32,6 +32,7 @@
 #include <unistd.h>
 #include "../user/syscall.h"
 #include "kappara/io/model_req.h"
+#include "kappara/net/icmp.h"
 #include "kappara/net/pktfilter.h"
 #include "kappara/net/tcp.h"
 #include "kappara/net/udp.h"
@@ -2587,25 +2588,6 @@ static long push_name(const char *name)
 	return (long)(unsigned long)name;
 }
 
-/* Takes the memory that the kernel freed a moment ago: twelve times 128
- * letters A go into a pipe, and a queue is in the size class of 128 bytes.
- * Then the kernel runs its list of service routines (sys_yield does that, as
- * a clock tick does), and the letters are read back, so that the pipe is
- * empty for the next time. */
-static int push_fill(int p[2])
-{
-	char a[128], back[128];
-	long k;
-
-	memset(a, 'A', sizeof(a));
-	for (int i = 0; i < 12; i++)
-		if (write(p[1], a, sizeof(a)) != (long)sizeof(a)) return -1;
-	sys_yield();
-	for (long got = 0; got < 12 * (long)sizeof(a); got += k)
-		if ((k = read(p[0], back, sizeof(back))) <= 0) return -1;
-	return 0;
-}
-
 /* /dev/loop with the module delay on it and a byte that delay keeps for its
  * service routine: the queue is on the kernel's list. */
 static int push_waiting(void)
@@ -2617,6 +2599,30 @@ static int push_waiting(void)
 		return -1;
 	}
 	return fd;
+}
+
+/* A queue went while it waited for its service routine.  `behind` is a stream
+ * of push_waiting too, and its queue came on the list after that one.  Now two
+ * pipes take the memory of the queues that went, and the kernel clears it for
+ * them.  When one of those is still on the list, the list ends there, and the
+ * queue behind it never has its turn.  So the byte must come back that waits
+ * in it.  sys_yield runs the list, as a clock tick does. */
+static int push_behind(int behind)
+{
+	int a[2], b[2], ok = 0;
+	char back = 0;
+
+	if (pipe(a) == 0) {
+		if (pipe(b) == 0) {
+			sys_yield();
+			ioctl(behind, I_SRDTMO, 1000);
+			ok = read(behind, &back, 1) == 1 && back == 'x';
+			close(b[0]); close(b[1]);
+		}
+		close(a[0]); close(a[1]);
+	}
+	close(behind);
+	return ok;
 }
 
 /* The loop driver sends a byte back.  `first` is a byte that may come before
@@ -2636,21 +2642,24 @@ static int push_echo(int fd, char c, char first, int *n_first)
 
 static int test_push(void)
 {
-	int fill[2], p[2], fd = -1, wrong = 0, through = 0;
+	int p[2], fd = -1, behind, wrong = 0, through = 0;
 	long before, after, ld_before, ld_after;
-
-	if (pipe(fill) < 0) { puts("push: FAIL no pipe"); return 1; }
 
 	/* 1. A stream is closed while a queue of it waits for its service
 	 *    routine.  Before ADR-0023 the freed queue stayed on the kernel's
 	 *    list, and the kernel stopped when it ran the list. */
 	for (int i = 0; i < PUSH_ROUNDS && !wrong; i++) {
-		if ((fd = push_waiting()) < 0) {
+		fd = push_waiting();
+		behind = push_waiting();
+		if (fd < 0 || behind < 0) {
 			puts("push: FAIL cannot push delay on /dev/loop"); wrong = 1;
 			break;
 		}
 		close(fd);
-		if (push_fill(fill) < 0) { puts("push: FAIL the pipe for filling"); wrong = 1; }
+		if (!push_behind(behind)) {
+			puts("push: FAIL a stream was closed, and a queue that waited behind its queue "
+			     "had no turn"); wrong = 1;
+		}
 	}
 
 	/* 2. The same with I_POP in place of the close.  The stream has to
@@ -2665,12 +2674,17 @@ static int test_push(void)
 	 *    answer and failed about one run in 15.  Most rounds must have a
 	 *    queue that waits, or this point tests nothing. */
 	for (int i = 0; i < PUSH_ROUNDS && !wrong; i++) {
-		if ((fd = push_waiting()) < 0) {
+		fd = push_waiting();
+		behind = push_waiting();
+		if (fd < 0 || behind < 0) {
 			puts("push: FAIL cannot push delay on /dev/loop"); wrong = 1;
 			break;
 		}
 		if (ioctl(fd, I_POP, 0) < 0) { puts("push: FAIL I_POP of delay"); wrong = 1; }
-		if (!wrong && push_fill(fill) < 0) { puts("push: FAIL the pipe for filling"); wrong = 1; }
+		if (!push_behind(behind) && !wrong) {
+			puts("push: FAIL a module was popped, and a queue that waited behind its queue "
+			     "had no turn"); wrong = 1;
+		}
 		if (!wrong && !push_echo(fd, 'y', 'x', &through)) {
 			puts("push: FAIL the stream does not work after I_POP"); wrong = 1;
 		}
@@ -2681,7 +2695,7 @@ static int test_push(void)
 		       through, PUSH_ROUNDS);
 		wrong = 1;
 	}
-	if (wrong) { close(fill[0]); close(fill[1]); return 1; }
+	if (wrong) return 1;
 
 	/* 3. ldterm keeps memory for each stream that it is on.  After it
 	 *    went on and off 1000 times the kernel has as much in use as
@@ -2753,8 +2767,12 @@ static int test_push(void)
 		if (!wrong && write(p[1], "x", 1) != 1) {
 			puts("push: FAIL a write into a pipe with delay on its reading end"); wrong = 1;
 		}
+		behind = push_waiting();
 		close(p[0]);
-		if (!wrong && push_fill(fill) < 0) { puts("push: FAIL the pipe for filling"); wrong = 1; }
+		if (!push_behind(behind) && !wrong) {
+			puts("push: FAIL an end of a pipe was closed, and a queue that waited behind "
+			     "its queue had no turn"); wrong = 1;
+		}
 		if (!wrong && write(p[1], "x", 1) != -1) {
 			puts("push: FAIL a write after the end with the module closed does not answer -1");
 			wrong = 1;
@@ -2762,7 +2780,6 @@ static int test_push(void)
 		close(p[1]);
 	}
 
-	close(fill[0]); close(fill[1]);
 	if (wrong) return 1;
 	printf("push: PASS (%d closes and %d pops of a module that held a byte, in %d of the pops a "
 	       "clock tick had passed it on first; ldterm on and off %d times, %ld objects before "
@@ -3860,6 +3877,206 @@ static int test_jobs(void)
 	return 0;
 }
 
+/* ---- slabs: what a stream takes comes back (ADR-0024) ----------------------
+ *
+ * STREAMS and TCP have caches of their own, so /proc/slabinfo counts stream
+ * heads, pairs of queues, messages by size and connections.  Pipes, streams
+ * with a module and connections of kappara to itself are opened, used and
+ * closed, every second one with data in it that nobody has read.  Afterwards
+ * each of these caches has to have as many objects in use as before.
+ */
+#define SLABS_ROUNDS	200
+#define SLABS_PINGS	20
+#define SLABS_ROWS	24
+#define SLABS_WAIT_MS	10000	/* how long the last message may be on its way */
+#define SLABS_FULL	20	/* 4 KB each: 64 KB fill the receiver, the rest waits
+				 * at the sender */
+
+struct slabs_row {
+	char name[16];
+	long used;
+};
+
+/* The rows of /proc/slabinfo, without those of kmalloc's general sizes.  The
+ * number of rows, 0 when the file cannot be read. */
+static int slabs_read(struct slabs_row *row)
+{
+	static char text[4096];
+	int fd = open("/proc/slabinfo", 0), n = 0, got, rows = 0;
+	if (fd < 0) return 0;
+	while (n < (int)sizeof(text) - 1
+	    && (got = (int)read(fd, text + n, sizeof(text) - 1 - (size_t)n)) > 0) n += got;
+	close(fd);
+	text[n] = 0;
+	char *line = strstr(text, "\nNAME ");
+	while (line && (line = strchr(line + 1, '\n')) && rows < SLABS_ROWS) {
+		char *p = line + 1;
+		int len = 0;
+		while (p[len] && p[len] != ' ' && p[len] != '\n') len++;
+		if (!len || len >= (int)sizeof(row->name) || !strncmp(p, "size-", 5)) continue;
+		memcpy(row[rows].name, p, (size_t)len);
+		row[rows].name[len] = 0;
+		(void)strtol(p + len, &p, 10);		/* bytes of one object */
+		row[rows++].used = strtol(p, NULL, 10);
+	}
+	return rows;
+}
+
+/* What is in use when nothing happens: a message of another program, or one
+ * on its way to the terminal, may count for a moment.  So the fewest of ten
+ * looks. */
+static int slabs_rest(struct slabs_row *row)
+{
+	struct slabs_row now[SLABS_ROWS];
+	int rows = slabs_read(row);
+	for (int k = 0; rows && k < 9; k++) {
+		idle_nap(20);
+		if (slabs_read(now) != rows) return 0;
+		for (int i = 0; i < rows; i++)
+			if (now[i].used < row[i].used) row[i].used = now[i].used;
+	}
+	return rows;
+}
+
+/* Whether everything comes back.  0, or 1 after saying what does not. */
+static int slabs_back(const struct slabs_row *before, int rows, const char *what)
+{
+	struct slabs_row now[SLABS_ROWS];
+	for (unsigned end = turn_ms() + SLABS_WAIT_MS; ; idle_nap(20)) {
+		int more = 0;
+		if (slabs_read(now) != rows) {
+			puts("slabs: FAIL /proc/slabinfo has changed its rows");
+			return 1;
+		}
+		for (int i = 0; i < rows; i++) more += now[i].used > before[i].used;
+		if (!more) return 0;
+		if ((int)(turn_ms() - end) >= 0) break;
+	}
+	for (int i = 0; i < rows; i++)
+		if (now[i].used > before[i].used)
+			printf("slabs: FAIL after %s %s has %ld objects in use, and %ld before\n",
+			       what, now[i].name, now[i].used, before[i].used);
+	return 1;
+}
+
+/* Messages for all the caches that a write can use, up to 1024 bytes, and at
+ * the borders between them; more bytes than that go as two messages. */
+static int slabs_pipes(void)
+{
+	static const int size[] = { 1, 16, 17, 64, 65, 128, 129, 256, 257, 496, 497, 1024, 1025,
+	                            2000 };
+	static char out[2000], in[2000];
+	for (int i = 0; i < SLABS_ROUNDS; i++) {
+		int p[2], len = size[i / 2 % (int)(sizeof(size) / sizeof(size[0]))], got = 0, r = 1;
+		if (pipe(p) < 0) return 1;
+		memset(out, 'a' + i % 26, (size_t)len);
+		int wrong = write(p[1], out, (size_t)len) != len;
+		while (!wrong && i % 2 && got < len
+		    && (r = (int)read(p[0], in + got, (size_t)(len - got))) > 0) got += r;
+		if (i % 2 && (got != len || memcmp(in, out, (size_t)len))) wrong = 1;
+		close(p[i / 2 % 2]);		/* either end first */
+		close(p[1 - i / 2 % 2]);
+		if (wrong) return 1;
+	}
+	return 0;
+}
+
+/* delay keeps a message for its service routine, upper sends it on, and the
+ * driver sends it back.  Nothing goes through ldterm: its echo would come
+ * back from the driver, and be echoed again. */
+static int slabs_modules(void)
+{
+	static const char *const module[] = { "delay", "upper", "ldterm" };
+	for (int i = 0; i < SLABS_ROUNDS; i++) {
+		const char *name = module[i % 3];
+		int fd = open("/dev/loop", 2);
+		if (fd < 0) return 1;
+		int wrong = ioctl(fd, I_PUSH, push_name(name)) < 0;
+		if (!wrong && i % 3 != 2) wrong = write(fd, "HELLO", 5) != 5;
+		if (!wrong && i % 6 == 1) {
+			char back[5];
+			ioctl(fd, I_SRDTMO, 1000);
+			wrong = read(fd, back, 5) != 5 || memcmp(back, "HELLO", 5);
+		}
+		close(fd);
+		if (wrong) return 1;
+	}
+	return 0;
+}
+
+/* 4 KB go each way.  Then half of them get data that nobody reads, and each
+ * tenth so much that the last of it is not even taken in at the other end. */
+static int slabs_connections(void)
+{
+	static char left[FIND_PIECE];
+	struct t_tcp_data_req dreq = { .prim = T_TCP_DATA_REQ };
+	struct strbuf dctl = { .maxlen = 0, .len = sizeof(dreq), .buf = &dreq };
+	struct strbuf ddat = { .maxlen = 0, .len = sizeof(left), .buf = left };
+	uint16_t port = 0;
+	int L = find_listen(&port), wrong = L < 0;
+	for (int i = 0; i < SLABS_ROUNDS && !wrong; i++) {
+		int c = -1, r = -1;
+		wrong = find_pair(L, port, &c, &r, NULL)
+		     || find_carry(c, r, 1, 0, FIND_PIECE) || find_carry(r, c, 2, 0, FIND_PIECE);
+		for (int k = i % 10 == 1 ? SLABS_FULL : i % 2; k > 0 && !wrong; k--)
+			wrong = putmsg(c, &dctl, &ddat, 0) < 0;
+		find_close(i / 2 % 2 ? &c : &r);
+		find_close(&c);
+		find_close(&r);
+	}
+	find_close(&L);
+	return wrong;
+}
+
+/* Two streams of ICMP.  IP gives each of them what comes in: a second message
+ * for the same bytes, from the cache mblk. */
+static int slabs_pings(void)
+{
+	int a = open("/dev/icmp", 2), b = open("/dev/icmp", 2), wrong = a < 0 || b < 0;
+	if (!wrong) ioctl(a, I_SRDTMO, 3000);
+	for (int i = 0; i < SLABS_PINGS && !wrong; i++) {
+		struct icmp_ping_req req = { .dst_ip = 0x7f000001u, .seq = (uint16_t)(i + 1) };
+		struct icmp_ping_rep rep = { .seq = 0 };
+		wrong = write(a, &req, sizeof(req)) != (long)sizeof(req)
+		     || read(a, &rep, sizeof(rep)) != (long)sizeof(rep) || rep.seq != req.seq;
+	}
+	find_close(&a);
+	find_close(&b);
+	return wrong;
+}
+
+static int test_slabs(void)
+{
+	static const struct {
+		int (*run)(void);
+		const char *what;
+	} part[] = {
+		{ slabs_pipes,       "200 pipes" },
+		{ slabs_modules,     "200 streams with a module" },
+		{ slabs_connections, "200 TCP connections" },
+		{ slabs_pings,       "20 pings that two streams get" },
+	};
+	struct slabs_row before[SLABS_ROWS];
+	int rows = slabs_rest(before);
+	if (rows < 12) {
+		printf("slabs: FAIL /proc/slabinfo has %d caches of STREAMS and TCP\n", rows);
+		return 1;
+	}
+	for (int k = 0; k < (int)(sizeof(part) / sizeof(part[0])); k++) {
+		if (part[k].run()) {
+			printf("slabs: FAIL one of %s did not work\n", part[k].what);
+			return 1;
+		}
+		if (slabs_back(before, rows, part[k].what)) return 1;
+	}
+	printf("slabs: PASS (%s, %s, %s and %s: in use as before are", part[0].what, part[1].what,
+	       part[2].what, part[3].what);
+	for (int i = 0; i < rows; i++)
+		if (before[i].used) printf(" %ld %s", before[i].used, before[i].name);
+	puts(")");
+	return 0;
+}
+
 static const struct test_entry tests[] = {
 	{ "fork",     test_fork },
 	{ "wait",     test_wait },
@@ -3892,6 +4109,7 @@ static const struct test_entry tests[] = {
 	{ "turn",     test_turn },
 	{ "tcpidle",  test_tcpidle },
 	{ "jobs",     test_jobs },
+	{ "slabs",    test_slabs },
 };
 
 #define N_TESTS (sizeof(tests) / sizeof(tests[0]))

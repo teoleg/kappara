@@ -97,7 +97,7 @@ programs is a courtesy to programs that exist.  kappara's ideas do not come from
 | CPUs in the kernel | the first only (ADR-0006) | the first Unix systems with two CPUs | Linux, Solaris: all, with many locks |
 | Files | inodes that live like vnodes, and a cache of names | SVR4, BSD | Linux: inodes and dentries |
 | Disk | buffer cache, `bread`/`bwrite`, written at once | Unix, SVR4 | Linux, Solaris: page cache, written later |
-| Small pieces of memory | slab, eight sizes | Solaris | Linux: slab too |
+| Small pieces of memory | slabs: a cache for each kind of thing that STREAMS and TCP need, and eight general sizes (ADR-0024) | SunOS 5.4; the caches of STREAMS as in Solaris | Linux: slab too |
 | `fork`, memory | copies all; no swap | Unix before copy-on-write | nearly all: copy-on-write, swap |
 | Memory from `mmap` | the kernel picks the addresses in one window of 128 MB; any part can be given back and is taken again (ADR-0021) | SunOS 4, planned in 4.2BSD; SVR4 took it over | they keep a list of segments for each program, for shared memory and mapped files |
 | Signals | reliable, `sigaction` | BSD, POSIX | the same |
@@ -136,12 +136,12 @@ switched off until `kmain` asks for them; see [SMP](#smp).
    Both do nothing on `-kernel`, where there is no ACPI.
 4. `model_find(fdt_ram_end())`, then `pmm_init` — put the memory between `__kernel_end`
    and the end, or the model, on the page freelist.
-5. `kmem_init` — build the eight size-cache slabs.
+5. `kmem_init` — set up the slab allocator's eight general caches.
 6. `gic_dist_init` — before `user_init`, which remaps a 2 MB window that
    may hold the interrupt controller on Graviton.
 7. `buf_init`, `vfs_init` — buffer cache, root dentry/inode.
-8. `streams_head_init`, `proc_init` — register the STREAMS modules, create
-   `/dev` and `/proc/*`.
+8. `streams_head_init`, `proc_init` — set up the caches of STREAMS and
+   register its modules, create `/dev` and `/proc/*`.
 9. `user_init` — copy the shell (`user/init.c`) into its 2 MB EL0 region
    and map it.
 10. `ramdisk_init`, `ramdisk_home_init` — zero the kfs backing stores.
@@ -155,7 +155,7 @@ switched off until `kmain` asks for them; see [SMP](#smp).
     and mount `/home` from the NVMe disk, the virtio disk, or `ramdisk1`.
 13. `process_init`, `sched_init` (make `main` tid 0), `timer_init(100)`.
 14. Self-tests for the tty, buffer cache, multiplexor, UDP and TCP, with
-    `ip_init` in between, and the TCP retransmit thread.
+    `ip_init` in between, and the threads `tcp_rtx` and `kmem_reap`.
 15. `ena_init` or `virtio_net_init` — `eth0`; then `telnetd_init`.
 16. Spawn `uart_rx` and one `user-init-N` kthread per `/dev/ttyN` (8 shells).  Each
     enters EL0 with x0 = N so its `_start` can open
@@ -245,20 +245,42 @@ landed.
 
 ### Slab (kmem)
 
-Eight power-of-two `kmem_cache`s: 16, 32, 64, 128, 256, 512, 1024,
-2048 bytes.  Each cache holds a list of slabs (one slab = one 4 KB
-page divided into N objects).  `kmalloc(n)` picks the smallest cache
-that fits and pops an object; `kfree(p)` pushes it back.
+A slab is one 4 KB page, divided into objects of one size.  A cache
+(`struct kmem_cache`) has the slabs for one kind of object.  What STREAMS
+and TCP need often comes from caches of their own (ADR-0024):
+
+| Cache | One object is | Taken in |
+|---|---|---|
+| `dblk_16`, `dblk_64`, `dblk_128`, `dblk_256`, `dblk_496`, `dblk_1272`, `dblk_1944`, `dblk_2048` | a message of at most so many bytes, with its heads | `allocb` |
+| `mblk` | one more message block for bytes that another one has | `dupb` |
+| `queue` | the two queues of a stream head, a module or a driver | `allocq` |
+| `stream_head` | the head of a stream, `struct stdata` | `shalloc` |
+| `tcp_tcb` | what TCP knows of a connection, `struct tcp_tcb` | `tcp_qopen` |
+
+Everything else comes from eight general caches of 16, 32, 64, 128, 256,
+512, 1024 and 2048 bytes: `kmalloc(n)` takes an object of the smallest one
+that fits.  `kfree(p)` gives an object of any cache back.
 
 The slab header lives at the start of the page; a 32-bit magic number in it lets
 `kfree` validate the pointer.
+
+A cache keeps its slabs in order: the full ones first, then those with
+room, the wholly free ones last, and a pointer leads to the first with
+room.  So no allocation looks at a full slab, and the slabs at the end stay
+free when less is needed.  The thread `kmem_reap` looks every 15 seconds and
+gives pages back to `pmm`: from each cache as many slabs as were wholly free
+all the time since it looked last.  What a burst of traffic took comes back
+after 15 to 30 seconds, and a cache in use keeps what it needs.
+
+The slab allocator is from SunOS 5.4 (1994), with this order of the slabs.
+There `kmem_reap` runs when memory gets low, here by the clock.
 
 Unlike pages, slab objects are **not zeroed** on alloc.  Callers that need clean
 memory (struct kthread, sometimes new_inode) explicitly `kmemset`.
 This is the bug from earlier in the project's history — see commit
 `983e1c2` for why we now zero struct kthread.
 
-A single coarse `kmem_lock` guards every cache's freelist and the
+A single coarse `kmem_lock` guards every cache's lists and counts and the
 `grow_cache` slab-page install path.  Lock order is **kmem → pmm**:
 `grow_cache` calls `pmm_alloc` while still holding `kmem_lock`; no
 path acquires them in the reverse order, so deadlock is impossible.
@@ -704,20 +726,24 @@ SVR4 vocabulary, intentionally.
 ### Message structure
 
 ```
-   mblk_t (header)         dblk_t (data)
-   +-------------+         +-----------+         +---------------+
-   |  b_next     |         |  db_ref   |         |  buffer       |
-   |  b_cont -----+        |  db_type  |         |               |
-   |  b_rptr ------+-->----+           |         |               |
-   |  b_wptr ------+       |  db_base ----------->               |
-   |  b_datap ------------>+           |         |               |
-   +-------------+         +-----------+         +---------------+
+   one object of a cache dblk_N
+   +--------------+----------------+---------------------------+
+   |  dblk_t      |  mblk_t        |  N bytes                  |
+   |  db_ref      |  b_next        |                           |
+   |  db_type     |  b_cont        |                           |
+   |  db_base ---------------------->                          |
+   |  db_lim      |  b_rptr -----------> the first to read     |
+   |              |  b_wptr ----------------> the next to write|
+   |              |  b_datap = this dblk_t                     |
+   +--------------+----------------+---------------------------+
 ```
 
-`b_cont` chains continuation pieces of the **same message**.  `b_next`
-chains messages in a queue's deferred list.  `dupb` makes a new mblk
-that shares the dblk (db_ref counts the sharing); `freeb` frees one
-mblk, `freemsg` frees a whole chain.
+`allocb` takes the data block, its first mblk and the bytes in one piece,
+as Solaris does.  `b_cont` chains continuation pieces of the **same
+message**.  `b_next` chains messages in a queue's deferred list.  `dupb`
+makes a new mblk, from the cache `mblk`, that shares the dblk (db_ref counts
+the sharing).  `freeb` frees one mblk, and the last one gives the object
+back, whichever of them that is; `freemsg` frees a whole chain.
 
 ### Queues
 
@@ -740,9 +766,7 @@ queue behind it, as in System V.  `WR(q)`, `RD(q)` and `OTHERQ(q)` find the
 other queue by its place, so no pointer joins the two.  `QREADR` in
 `q_flag` marks the read queue; `RD` and `WR` take either queue of a pair,
 as in Solaris.  `allocq` takes a pair from the cache and `freeq` gives it
-back (`uts/os/io/streams.c`), so the row `queue` of `/proc/slabinfo`
-counts the pairs that there are: one for each head, module and driver on
-an open stream (ADR-0024, point 2).
+back (`uts/os/io/streams.c`).
 
 `SAMESTR(q)` says whether the queue after `q` still belongs to the same
 stream: it does not at the end of a stream, and not where the write side
@@ -915,8 +939,8 @@ sandwiched between STREAMS endpoints.
 
 ### Pipes
 
-`sys_pipe` builds two pipe_end stdata and cross-wires
-`a->sd_wq->q_next = b->sd_rq` (and vice versa).  Each end has
+`sys_pipe` takes two stream heads (`shalloc`, as an open does) and
+cross-wires `a->sd_wq->q_next = b->sd_rq` (and vice versa).  Each end has
 `sd_peer` pointing at the other.  Closing one end signals
 `SD_EOF` on the peer and wakes its readers.
 

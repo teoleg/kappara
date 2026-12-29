@@ -117,7 +117,7 @@ A shallow clone cannot count commits and gives `0.0`; run
 | Target          | Behavior                                                      |
 |-----------------|---------------------------------------------------------------|
 | `make run`      | Boots `build/kernel.img` in QEMU `virt`, networking forwarded (FTP 2121, telnet 2323, FTP-PASV 30000-30007).  4 CPUs; `SMP=1` gives it one, for the tests too |
-| `make test`     | Full health check: smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-telnet + smoke-loss + smoke-tellme + smoke-disk + smoke-files + smoke-load + smoke-model + smoke-jobs + smoke-emu + `cmd/test all 31/31` |
+| `make test`     | Full health check: smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-telnet + smoke-loss + smoke-tellme + smoke-disk + smoke-files + smoke-load + smoke-model + smoke-jobs + smoke-emu + `cmd/test all 32/32` |
 | `make smoke-ftp` | One smoke test alone; also `smoke-sdk`, `smoke-linux`, `smoke-linux-mmap`, `smoke-tcp`, `smoke-telnet`, `smoke-loss`, `smoke-tellme`, `smoke-disk`, `smoke-files`, `smoke-load`, `smoke-model`, `smoke-jobs`, `smoke-emu` |
 | `make smoke-load` | `load all` (`man load`) on a fresh disk: every scenario has to pass, and a scenario that cannot work has to say WRONG |
 | `make smoke-jobs` | `&`, Ctrl-Z, `jobs`, `fg` and `bg` (`tools/test-jobs.py`), at the same time in QEMU, over telnet and in the app's emulator |

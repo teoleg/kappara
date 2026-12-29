@@ -120,7 +120,7 @@ every QEMU that runs.
 To check that the tree is healthy:
 
 ```
-make test       # 14 smoke tests, then the 31 self-tests of cmd/test
+make test       # 14 smoke tests, then the 32 self-tests of cmd/test
 ```
 
 It ends with the line `==> ALL TESTS PASS`.
@@ -292,7 +292,7 @@ No soup for you.
 | `make run`        | Boot under default QEMU args (virt, gic v3, cortex-a72, headless)  |
 | `make run-telnet` | Boot with telnetd reachable on `localhost:2323`                    |
 | `make run-ftp`    | Boot, then open an `ftp` session to `/home`                        |
-| `make test`       | The whole test: 14 smoke tests, then `cmd/test` (31 cases)         |
+| `make test`       | The whole test: 14 smoke tests, then `cmd/test` (32 cases)         |
 | `make phone`      | Pack the kernel as an iPhone virtual machine (`docs/PHONE.md`)     |
 | `make phone-run`  | Boot that virtual machine here, with the phone's settings          |
 | `make sdk`        | Headers, libc and `kappara-cc` for building programs elsewhere     |
@@ -329,7 +329,7 @@ No soup for you.
 | `/home` on NVMe                | When a controller is present, `/home` is mounted off `nvme0n1p1` and persists across reboots (AWS.md stage F.1) |
 | `tools/pad_pe.py`              | Pad `kernel.img` to PE SizeOfImage so EDK II accepts the load     |
 | `uts/os/core/pmm.c`            | 4 KB-page freelist allocator (spinlocked for SMP)                 |
-| `uts/os/core/kmem.c`           | Slab allocator + `kmalloc` size caches (lock order: kmem → pmm)   |
+| `uts/os/core/kmem.c`           | Slab allocator, `kmalloc`, and `kmem_reap`, which gives pages back (lock order: kmem → pmm) |
 | `uts/os/proc/sched.c`          | Per-CPU dispatcher, wait queues, reap path                        |
 | `uts/os/proc/signal.c`         | DEC/BSD reliable signals (sigaction, sigsuspend, sigprocmask)     |
 | `uts/os/io/streams.c`          | mblk_t / dblk_t / queue_t / putq / getq / service procs           |
@@ -386,7 +386,7 @@ No soup for you.
 |-------------------|----------------------------------------------------------------|
 | `/proc/ps`        | Threads: tid, state, priority, sched class, name               |
 | `/proc/meminfo`   | pmm free pages + slab totals                                   |
-| `/proc/slabinfo`  | Per-size-cache: name, obj_size, free / total                   |
+| `/proc/slabinfo`  | The kernel's small objects by kind: messages, queues, streams, TCP connections, general sizes |
 | `/proc/streams`   | STREAMS modules by name, drivers by number, open streams       |
 | `/proc/ftrace`    | Ring dump (read); `on`/`off`/`reset` (write)                   |
 | `/proc/cpuload`   | Per CPU: busy or idle, queue length, current thread; thread switches, system calls, interrupts, load average |

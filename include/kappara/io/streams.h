@@ -51,22 +51,26 @@
  * -------------------------
  *
  *   mblk_t     header / linkage (cheap)
- *   dblk_t     "data block": the buffer pointer + length + refcount
+ *   dblk_t     "data block": where the bytes begin and end, their type,
+ *              and how many mblks point at them
  *
- *      +----------+        +-----------+        +---------------+
- *      |  mblk #1 | -----> | dblk      | -----> | buffer bytes  |
- *      |          |        |  db_ref=2 |        |               |
- *      +----------+        +-----------+        +---------------+
- *           ^                   ^
- *           | b_cont            |
- *           v                   |
- *      +----------+             |
- *      |  mblk #2 |-------------+   (dupb sharing the same dblk)
+ * allocb takes the three in one piece (ADR-0024), as Solaris does: the
+ * data block, its first mblk inside it, and the bytes behind it.
+ *
+ *      +--------------- one object of a cache dblk_N ---------------+
+ *      |  dblk_t               mblk #1             N bytes          |
+ *      |  db_base, db_lim      (db_mblk)                            |
+ *      |  db_ref = 2           b_datap -> dblk_t                    |
+ *      +------------------------------------------------------------+
+ *           ^
+ *           |  b_datap
+ *      +----------+
+ *      |  mblk #2 |   from the cache mblk (dupb: the same bytes)
  *      +----------+
  *
  * Two mblks can share one dblk -- that's how SVR4 does cheap
- * message duplication (dupb / dupmsg).  freeb on the last
- * referencing mblk frees the dblk and its buffer.
+ * message duplication (dupb / dupmsg).  freeb of the last mblk that
+ * points at it gives the object back, whichever of them that is.
  *
  * b_next chains messages in a queue's deferred-message list.
  * b_cont chains continuation pieces of the SAME message (a long
@@ -132,17 +136,6 @@ struct iocblk {
 	int  ic_tid;
 };
 
-/* ---- Data block --------------------------------------------------------- */
-
-struct dblk {
-	unsigned char	*db_base;	/* start of data buffer */
-	unsigned char	*db_lim;	/* one past end of buffer */
-	int		 db_ref;	/* how many mblks point at this dblk */
-	unsigned char	 db_type;	/* M_DATA, M_PROTO, ... */
-};
-
-typedef struct dblk dblk_t;
-
 /* ---- Message block ------------------------------------------------------ */
 
 struct msgb {
@@ -157,6 +150,19 @@ struct msgb {
 };
 
 typedef struct msgb mblk_t;
+
+/* ---- Data block --------------------------------------------------------- */
+
+struct dblk {
+	unsigned char	*db_base;	/* start of data buffer */
+	unsigned char	*db_lim;	/* one past end of buffer */
+	int		 db_ref;	/* how many mblks point at this dblk */
+	unsigned char	 db_type;	/* M_DATA, M_PROTO, ... */
+	mblk_t		 db_mblk;	/* the one that allocb gives; only
+					 * allocb and freeb look at it */
+};
+
+typedef struct dblk dblk_t;
 
 /* ---- Module info -------------------------------------------------------- */
 

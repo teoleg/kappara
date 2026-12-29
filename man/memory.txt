@@ -11,7 +11,14 @@ How it works
 At startup the kernel notes where free memory begins and ends. A program that needs
 memory gets pages that were given back before, or else new ones, filled with zeros. When
 it ends they go on a list of free pages. For its own small things the kernel cuts pages
-into pieces of 16 to 2048 bytes (the slab allocator).
+into pieces of one size (the slab allocator).
+
+Things of one kind lie together. Messages, pairs of queues, stream heads and TCP
+connections each have pages of their own, so cat /proc/slabinfo counts them: dblk,
+queue, stream_head and tcp_tcb. Everything else gets a piece of 16 to 2048 bytes, the
+smallest that fits. When much was needed for a short time, as in a load test, the pages
+that are empty again go back to the free ones after 15 to 30 seconds. The helper
+kmem_reap in the kernel does that.
 
 Each program sees memory as if it were alone (virtual memory). The CPU translates its
 addresses to real pages with a table that the kernel makes for each program. So a

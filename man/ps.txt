@@ -25,7 +25,8 @@ no dashboard and no monitor.
 
 The other helpers in the kernel: uart_rx takes the keys that you press. telnetd waits for
 another computer that wants a shell, and telnetd-4 to telnetd-7 each serve one. tcp_rtx
-sends lost TCP packets again. main and idle are what a CPU core runs when nothing else is
+sends lost TCP packets again. kmem_reap gives back memory that the kernel had for small
+things and no longer needs. main and idle are what a CPU core runs when nothing else is
 ready.
 
 In the source
@@ -33,4 +34,4 @@ In the source
 The list of ps is /proc/ps, made in uts/os/fs/procfs.c. The numbers are given by
 tid_assign in uts/os/proc/sched.c. The thread monitor is in
 uts/virt/virtio_console.c, uart_rx in uts/os/main.c, telnetd in uts/virt/telnetd.c, and
-tcp_rtx in uts/os/net/tcp.c.
+tcp_rtx in uts/os/net/tcp.c, and kmem_reap in uts/os/core/kmem.c.

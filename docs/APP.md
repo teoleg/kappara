@@ -53,7 +53,7 @@ Each ends with something that can be checked.  After steps 1 and 2 we decide whe
 
 | Step | What | Done when |
 |---|---|---|
-| 1 | The emulator, on a PC | kappara reaches its prompt, `test all` passes 31/31, and it is about as fast as in UTM or faster |
+| 1 | The emulator, on a PC | kappara reaches its prompt, `test all` passes 32/32, and it is about as fast as in UTM or faster |
 | 2 | The model on ARM chips and the AI device | the scores are the same to the last bit as in [`BENCHMARK.md`](BENCHMARK.md), and the speed is measured on a real ARM chip |
 | 3 | The app in the simulated iPhone | a picture of the prompt, made by GitHub |
 | 4 | TestFlight | kappara starts on the owner's iPhone |
@@ -295,8 +295,8 @@ before.
     drawing at every look.  A pipe is two heads; when one end is closed, the other is a head
     alone, a kind of its own that stands last, with kappara's remark `EOF` under its name.  Of a
     stream with more modules than fit, the head, the first modules, "N more" and the driver are
-    drawn.  The card "Queues and messages" is three rows of the slab
-    table, found by their names: `queue`, `mblk` and `dblk`.  *Modules and drivers*: the names
+    drawn.  The card "Queues and messages" counts the stream heads, the pairs of queues, the
+    messages and TCP's connections in `/proc/slabinfo`.  *Modules and drivers*: the names
     that `push` takes, filled when on an open stream now, and the drivers by number.
   - **Network** (`NetworkPage.m`).  *Traffic*: each interface, see below, and the router and the
     name server.  *Connections*: the services that wait for callers and who is connected, what
