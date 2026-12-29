@@ -70,8 +70,11 @@ compile() {
         "$HOST_CC" $COMMON_CFLAGS -fPIE "$@"
         ;;
     shared)
+        # A library reaches its own functions and variables by their place
+        # in it (-B symbolic, as in System V's ld).  Otherwise it would need
+        # them by name, and dlopen looks names up in libc.so only.
         "$HOST_CC" $COMMON_CFLAGS -fPIC \
-                   -Wl,-z,max-page-size=4096 \
+                   -Wl,-z,max-page-size=4096 -Wl,-Bsymbolic \
                    -Wl,--no-dynamic-linker $HASH \
                    "$@" \
                    -L"$SDK_ROOT/sysroot/lib"

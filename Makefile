@@ -536,7 +536,7 @@ smoke-sdk: $(KERNEL) sdk
 	 echo "$$OUT" | grep -q 'first arg: 42 (atoi: 42)' \
 	     || { echo "smoke-sdk: argv/atoi didn't work"; \
 	          echo "$$OUT"; exit 1; }; \
-	 echo "$$OUT" | grep -q 'twice 21 is 42' \
+	 echo "$$OUT" | grep -q 'twice 21 is 42' && echo "$$OUT" | grep -q 'four times 21 is 84' \
 	     || { echo "smoke-sdk: the program did not get its answer from its own shared library"; \
 	          echo "$$OUT"; exit 1; }; \
 	 echo "$$OUT" | grep -q ' T twice' && echo "$$OUT" | grep -q ' U dlopen' \

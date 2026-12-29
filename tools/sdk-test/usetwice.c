@@ -17,11 +17,13 @@ int main(void)
 	}
 
 	int (*twice)(int) = (int (*)(int))dlsym(lib, "twice");
-	if (!twice) {
+	int (*four_times)(int) = (int (*)(int))dlsym(lib, "four_times");
+	if (!twice || !four_times) {
 		printf("usetwice: %s\n", dlerror());
 		return 1;
 	}
 
 	printf("twice 21 is %d\n", twice(21));
+	printf("four times 21 is %d\n", four_times(21));
 	return dlclose(lib);
 }

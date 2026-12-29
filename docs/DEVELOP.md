@@ -365,13 +365,19 @@ from Homebrew, but not started.  Nothing checks that since then.  On macOS 12 no
 ## A shared library of your own
 
 A program can load a shared library while it runs.  `kappara-cc -shared` makes the library, and
-the program finds a function in it by name with `dlopen` and `dlsym`.  These are
-`tools/sdk-test/libtwice.c` and `tools/sdk-test/usetwice.c`:
+the program finds a function in it by name with `dlopen` and `dlsym`.  The functions of a library
+can call each other and the C library, but nothing of the program or of another library.  These
+are `tools/sdk-test/libtwice.c` and `tools/sdk-test/usetwice.c`:
 
 ```c
 int twice(int x)
 {
 	return 2 * x;
+}
+
+int four_times(int x)
+{
+	return twice(twice(x));
 }
 ```
 
@@ -388,12 +394,14 @@ int main(void)
 	}
 
 	int (*twice)(int) = (int (*)(int))dlsym(lib, "twice");
-	if (!twice) {
+	int (*four_times)(int) = (int (*)(int))dlsym(lib, "four_times");
+	if (!twice || !four_times) {
 		printf("usetwice: %s\n", dlerror());
 		return 1;
 	}
 
 	printf("twice 21 is %d\n", twice(21));
+	printf("four times 21 is %d\n", four_times(21));
 	return dlclose(lib);
 }
 ```
@@ -408,8 +416,10 @@ curl -T usetwice ftp://127.0.0.1:2121/
 ```
 kappara:/# exec /home/usetwice
 twice 21 is 42
+four times 21 is 84
 kappara:/# nm /home/libtwice.so
-0000000000000270 T twice
+00000000000002a0 T four_times
+0000000000000290 T twice
 ```
 
 ## Reaching what the system has
