@@ -180,6 +180,24 @@ UIView *swatch(UIColor *fill, NSString *name)
 	return s;
 }
 
+UISegmentedControl *switch_of(NSArray<NSString *> *names, id target, SEL does)
+{
+	UISegmentedControl *s = [[UISegmentedControl alloc] initWithItems:names];
+	s.selectedSegmentTintColor = [UIColor colorWithWhite:0.29 alpha:1];
+	s.backgroundColor = [UIColor colorWithWhite:0.137 alpha:1];
+	UIFont *letters = [UIFont systemFontOfSize:13 * MIN(text_scale(), 1.2) weight:UIFontWeightSemibold];
+	[s setTitleTextAttributes:@{ NSFontAttributeName: letters, NSForegroundColorAttributeName: quiet_colour() }
+	                 forState:UIControlStateNormal];
+	[s setTitleTextAttributes:@{ NSFontAttributeName: letters, NSForegroundColorAttributeName: text_colour() }
+	                 forState:UIControlStateSelected];
+	[s addTarget:target action:does forControlEvents:UIControlEventValueChanged];
+	/* A screen without it hides it, so its height gives way (Parts.h, hideable). */
+	NSLayoutConstraint *high = [s.heightAnchor constraintEqualToConstant:34];
+	high.priority = UILayoutPriorityRequired - 1;
+	high.active = YES;
+	return s;
+}
+
 UIButton *button(NSString *text, id target, SEL does)
 {
 	UIButtonConfiguration *look = UIButtonConfiguration.grayButtonConfiguration;

@@ -668,6 +668,7 @@ static void cmd_help(int argc, char *argv[])
 	"  vc           go to another terminal\r\n"
 	"  mknod        make a device file\r\n"
 	"  strsetup -c  show the STREAMS drivers\r\n"
+	"  dispadmin    choose the scheduler\r\n"
 	"  open, read, write, close, push, pop\r\n"
 	"               try a device by hand\r\n"
 	"  halt         switch the machine off\r\n"

@@ -25,4 +25,5 @@ void keep_awake(Machine *machine);
 - (void)roomPressed;
 - (void)snapshotPressed;
 - (void)playPressed;
+- (void)choose:(BOOL)eevdf;			/* the scheduler, as with the switch */
 @end

@@ -12,8 +12,8 @@ compare with.
 
 kappara is different from Linux in its design: it follows SVR4 and Solaris. The network
 and the terminals are STREAMS modules that pass messages, where Linux has direct
-function calls and sockets. The scheduler has fixed priority levels, where Linux divides
-the time fairly. And only one CPU at a time is in the kernel.
+function calls and sockets. The scheduler has priority levels, where Linux gives everyone
+the same time; kappara can do that too. And only one CPU at a time is in the kernel.
 
 kappara is different from SVR4 where that would be too much for a small system. Drivers
 do not choose their own number for a clone device, all file names are kept in memory, a
@@ -48,10 +48,14 @@ other. So a module such as a packet filter can be pushed in between while it run
 price is speed: each message goes through more steps.
 
 The scheduler is different from the one in Linux. Linux measures how much CPU time each
-program has had and runs the one that is most behind. kappara does it as SVR4: 64
+program has had and gives it to those that are behind. kappara does it as SVR4: 64
 priorities, the highest runs first, a program that computes sinks, and one that waited
 rises again. Solaris has 170 priorities and a queue for each CPU; kappara has one queue
 for all.
+
+kappara has a second scheduler, EEVDF, which gives every thread the same time, as Linux
+does since 2023 by the same idea from 1995. The code is kappara's own. A switch changes
+from one scheduler to the other while all programs run (man scheduler).
 
 Programs and threads get their numbers as in Unix. kappara counts up to 29999 and begins
 again at 1, and leaves out a number that is in use. Research Unix numbered its processes

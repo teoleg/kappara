@@ -130,6 +130,21 @@ static void pb_hundredths(struct procbuf *b, unsigned long v)
 	pb_putc(b, (char)('0' + v % 10));
 }
 
+/* -123 hundredths, right-justified: "   -1.23" */
+static void pb_ms(struct procbuf *b, long v, int width)
+{
+	char s[16];
+	int  i = sizeof(s), minus = v < 0;
+	unsigned long u = minus ? -(unsigned long)v : (unsigned long)v;
+	for (int digits = 0; digits < 3 || u; digits++, u /= 10) {
+		if (digits == 2) s[--i] = '.';
+		s[--i] = (char)('0' + u % 10);
+	}
+	if (minus) s[--i] = '-';
+	for (int n = (int)sizeof(s) - i; n < width; n++) pb_putc(b, ' ');
+	while (i < (int)sizeof(s)) pb_putc(b, s[i++]);
+}
+
 /* Lowercase hex, zero-padded to `width` digits (use 0 for compact).
  * `width` 0 means "as many digits as needed, minimum 1". */
 static void pb_hex(struct procbuf *b, unsigned long v, int width)
@@ -210,7 +225,8 @@ static int proc_ps_qopen(queue_t *q)
 	    "          SLEEP (until something that it needs happens),\n"
 	    "          STOP (stopped with Ctrl-Z; fg or bg lets it go on)\n"
 	    "  PRI   = priority: higher numbers get picked first\n"
-	    "  CL    = class: SYS = kernel's own threads, TS = your programs\n"
+	    "  CL    = class: SYS = kernel's own threads, TS or EEVDF =\n"
+	    "          your programs (dispadmin changes it)\n"
 	    "  TIME  = how many seconds a CPU has worked for it; for main\n"
 	    "          and idle, how long their CPU had nothing to do");
 	pb_str(&ps_pb, "  TID  STATE  PRI  CL       TIME  NAME\n");
@@ -230,8 +246,8 @@ static int proc_ps_qopen(queue_t *q)
 			pb_pad_dec(&ps_pb, (unsigned long)t->t_pri, 3);
 		}
 		pb_str(&ps_pb, "  ");
-		pb_pad_str(&ps_pb, sclass[t->t_cid]->name, 4);
-		pb_seconds(&ps_pb, kthread_cpu_ms(t), 7);
+		pb_pad_str(&ps_pb, sclass[t->t_cid]->name, 5);
+		pb_seconds(&ps_pb, kthread_cpu_ms(t), 8);
 		pb_str(&ps_pb, "  ");
 		pb_str(&ps_pb, t->name ? t->name : "?");
 		pb_putc(&ps_pb, '\n');
@@ -583,11 +599,13 @@ static int proc_cpu_qopen(queue_t *q)
  */
 static void pb_steps(struct procbuf *b, queue_t *q, const struct disp_step *s, unsigned n)
 {
+	const int eevdf = defaultcid == SCLASS_EEVDF;
 	static const char *const what[] = { "queue", "run", "sleep", "end" };
 	static const char *const mode[] = { "user", "call", "kernel", "new" };
-	pb_str(b, "       US  STEP     TID  PRI  CPU  USED  MODE\n");
+	pb_str(b, "       US  STEP     TID  PRI  CPU  USED  MODE");
+	pb_str(b, eevdf ? "      OWED     DUE      SHARE\n" : "\n");
 	for (; n--; s++) {
-		if (b->len > PB_SIZE - 64) pb_send(b, q);
+		if (b->len > PB_SIZE - 96) pb_send(b, q);
 		pb_pad_dec(b, s->ds_when, 9);
 		pb_str(b, "  ");
 		pb_pad_str(b, what[s->ds_what], 5);
@@ -597,7 +615,14 @@ static void pb_steps(struct procbuf *b, queue_t *q, const struct disp_step *s, u
 		else pb_pad_dec(b, s->ds_cpu, 5);
 		pb_pad_dec(b, s->ds_used * 10u, 6);
 		pb_str(b, "  ");
-		pb_str(b, mode[s->ds_mode]);
+		if (eevdf) {
+			pb_pad_str(b, mode[s->ds_mode], 6);
+			pb_ms(b, s->ds_owed, 8);
+			pb_ms(b, s->ds_due, 8);
+			pb_ms(b, s->ds_share, 11);
+		} else {
+			pb_str(b, mode[s->ds_mode]);
+		}
 		pb_putc(b, '\n');
 	}
 }
@@ -622,7 +647,12 @@ static int proc_dispq_qopen(queue_t *q)
 	    "counts microseconds.  MODE is where the thread is: in its\n"
 	    "program (user), in a system call, a thread of the kernel, or\n"
 	    "just made (new).  After 2048 steps the record is full, and\n"
-	    "nothing is written down until the next look.");
+	    "nothing is written down until the next look.\n"
+	    "With the scheduler EEVDF all programs wait in one queue, and\n"
+	    "who is next depends on three times in milliseconds.  OWED: what\n"
+	    "the thread should have got and did not, below 0 when it had\n"
+	    "more.  DUE: how far away its deadline is.  SHARE: what each\n"
+	    "should have got since the record began.  man scheduler.");
 	if (n) {
 		pb_str(b, "record, begun ");
 		pb_pad_dec(b, us / 1000, 0);

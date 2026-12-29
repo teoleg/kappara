@@ -7,11 +7,12 @@
  *     load net -t 60 -j 8                TCP: 8 connections of kappara to itself
  *     load net -h 192.168.1.5 -p 7777    TCP to another machine, which only takes the data
  *     load mix -t 120                    all scenarios at the same time
+ *     load sched                         who gets how much of the cores
  *
  * The scenarios: cpu, mem (pages mapped, written and given back), fs (files written, read
- * back and removed), net (TCP), proc (programs, pipes, signals), mix and all.  Every
- * scenario checks what it gets back.  A wrong byte or number is WRONG, and load then ends
- * with 1.
+ * back and removed), net (TCP), proc (programs, pipes, signals), mix and all, which are these
+ * five, and sched (threads that want more time than there is).  Every scenario checks what it
+ * gets back.  A wrong byte or number is WRONG, and load then ends with 1.
  *
  * Each scenario is a program of its own (fork), whose first thread starts the others,
  * watches them and stops them.  So a fault in one scenario ends only that one, and each
@@ -202,6 +203,7 @@ static int say(const char *name, const char *why, const char *text)
 #define BELOW	8
 static long below[BELOW];	/* the programs that this one has started and waits for */
 static volatile int ctrl_c, went_on;
+static volatile unsigned stops;		/* so often it went on after a Ctrl-Z */
 
 static void interrupted(int sig)
 {
@@ -215,6 +217,7 @@ static void continued(int sig)
 {
 	(void)sig;
 	went_on = 1;
+	stops++;
 }
 
 static void listen_to_signals(void)
@@ -355,6 +358,101 @@ static int load_cpu(unsigned seconds)
 	else snprintf(text, sizeof(text), "%u thread%s\n%s times one thread\n%lu million steps a second",
 	              n, s_of(n), tenths(times10), millions);
 	return say("cpu", verdict(took, n), text);
+}
+
+/* ---- sched: who gets how much of the cores (ADR-0034) --------------------- */
+
+#define SCHED_LOOKS	1000u	/* in one round */
+#define SCHED_WORKS_MS	40	/* the last thread computes for so long, naps and goes on */
+
+/* How long each thread had a core, and how long it waited for one at most, in ticks of the clock. */
+static struct { uint64_t had, waited; } sched_got[MAX_J];
+static long sched_naps;		/* the number of the thread that naps */
+
+static uint64_t ticks(void)
+{
+	uint64_t t;
+	__asm__ volatile ("isb; mrs %0, cntvct_el0" : "=r"(t));
+	return t;
+}
+
+static uint64_t ticks_a_second(void)
+{
+	uint64_t hz;
+	__asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(hz));
+	return hz;
+}
+
+/* It computes, and looks at the clock all the time.  A jump of a millisecond says that others had
+ * the core.  Asking the kernel for the time would be a system call each time. */
+static void sched_thread(long me)
+{
+	const uint64_t ms = ticks_a_second() / 1000u;
+	const int naps = me == sched_naps;
+	uint64_t had = 0, waited = 0, rests = SCHED_WORKS_MS * ms, last = ticks();
+	unsigned seen = stops;
+	int p[2] = { -1, -1 };
+
+	if (naps && (pipe(p) < 0 || ioctl(p[0], I_SRDTMO, 10L) < 0)) wrong(me, "no pipe to nap with");
+	while (more(me, 0)) {
+		uint64_t x = (uint64_t)me + 1;
+		unsigned i;
+		for (i = 0; i < SCHED_LOOKS && !stop; i++) {
+			x = cpu_steps(x, CPU_STEPS / SCHED_LOOKS);
+			const uint64_t now = ticks(), took = now - last;
+			last = now;
+			if (took < ms) had += took;
+			else if (took > waited && stops == seen) waited = took;
+			seen = stops;
+			if (naps && had >= rests) {
+				char c;
+				(void)read(p[0], &c, 1);
+				last  = ticks();
+				rests = had + SCHED_WORKS_MS * ms;
+			}
+		}
+		if (i == SCHED_LOOKS && x != cpu_want[me]) wrong(me, "thread %ld computed a wrong number", me);
+		w[me].rounds++;
+	}
+	sched_got[me].had    = had;
+	sched_got[me].waited = waited;
+	end(me);
+}
+
+/* "2.24", seconds from ticks. */
+static const char *seconds_of(uint64_t t)
+{
+	static char text[4][24];
+	static unsigned turn;
+	char *s = text[turn++ % 4];
+	const unsigned long x100 = (unsigned long)(t * 100u / ticks_a_second());
+	snprintf(s, sizeof(text[0]), "%lu.%02lu", x100 / 100, x100 % 100);
+	return s;
+}
+
+/* Twice as many threads as cores that only compute, and one that naps now and then. */
+static int load_sched(unsigned seconds)
+{
+	unsigned n = opt_j ? opt_j : 2 * cores;
+	char text[240], name[PC_CLNMSZ] = "?";
+	if (n > MAX_J - 1) n = MAX_J - 1;
+	sched_naps = (long)n;
+	for (unsigned i = 0; i <= n; i++) cpu_want[i] = cpu_steps((uint64_t)i + 1, CPU_STEPS);
+	(void)sys_priocntl(0, 0, PC_GETDFLCL, name);
+
+	uint64_t took = run(sched_thread, n + 1, seconds * 1000u);
+	uint64_t least = ~0ull, most = 0, waited = 0;
+	for (unsigned i = 0; i < n; i++) {
+		if (sched_got[i].had < least) least = sched_got[i].had;
+		if (sched_got[i].had > most)  most  = sched_got[i].had;
+		if (sched_got[i].waited > waited) waited = sched_got[i].waited;
+	}
+	snprintf(text, sizeof(text), "%s: %u busy thread%s\n"
+	         "%s to %s s of a core each\n"
+	         "one that naps: %s s\n"
+	         "longest wait: %lu ms", name, n, s_of(n), seconds_of(least), seconds_of(most),
+	         seconds_of(sched_got[n].had), (unsigned long)(waited * 1000u / ticks_a_second()));
+	return say("sched", verdict(took, n + 1), text);
 }
 
 /* ---- mem: pages mapped, written, checked and given back ------------------ */
@@ -981,8 +1079,10 @@ static const struct scenario {
 	int       (*fn)(unsigned seconds);
 } scenarios[] = {
 	{ "cpu", load_cpu }, { "mem", load_mem }, { "fs", load_fs }, { "net", load_net }, { "proc", load_proc },
+	{ "sched", load_sched },
 };
 #define N_SCENARIOS	(sizeof(scenarios) / sizeof(scenarios[0]))
+#define N_ALL		5	/* the first ones: mix and all run them */
 
 /* A scenario as a program of its own. */
 static void start(unsigned k, unsigned seconds)
@@ -1021,9 +1121,9 @@ static int usage(void)
 	     "            [-h address] [-p port]\n"
 	     "            [-d directory] [-q]\n"
 	     "            scenario ...\n"
-	     "scenarios: cpu mem fs net proc\n"
-	     "  mix  all five at the same time\n"
-	     "  all  one after the other\n"
+	     "scenarios: cpu mem fs net proc sched\n"
+	     "  mix  the first five, all at once\n"
+	     "  all  the first five, one by one\n"
 	     "man load tells more.");
 	return 1;
 }
@@ -1057,7 +1157,7 @@ int main(int argc, char **argv)
 		} else if (!strcmp(a, "mix")) {
 			mix = any = 1;
 		} else if (!strcmp(a, "all")) {
-			for (unsigned k = 0; k < N_SCENARIOS; k++) chosen[k] = 1;
+			for (unsigned k = 0; k < N_ALL; k++) chosen[k] = 1;
 			any = 1;
 			if (!opt_t) opt_t = 2;
 		} else {
@@ -1096,8 +1196,8 @@ int main(int argc, char **argv)
 	if (mix && !stop) {
 		if (!opt_q) puts("load: all at the same time");
 		in_mix = 1;
-		for (unsigned k = 0; k < N_SCENARIOS; k++) start(k, seconds);
-		for (unsigned k = 0; k < N_SCENARIOS; k++)
+		for (unsigned k = 0; k < N_ALL; k++) start(k, seconds);
+		for (unsigned k = 0; k < N_ALL; k++)
 			if (finish(k)) bad++;
 	}
 

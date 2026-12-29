@@ -64,6 +64,9 @@ struct model_work {
  * look, the text of /proc/dispq, and this look begins a new record of them. */
 - (void)now:(void (^)(NSString *text))then;
 - (void)steps:(void (^)(NSString *text))then;
+/* All programs go over to the scheduler EEVDF, or to that of System V, while they run (ADR-0034).  The
+ * answer is who has a core and who waits then, as from now:. */
+- (void)use:(BOOL)eevdf then:(void (^)(NSString *text))then;
 @property (nonatomic, readonly) struct model_now model;
 @property (nonatomic, readonly) struct model_work modelWork;
 

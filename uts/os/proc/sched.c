@@ -27,6 +27,10 @@
  * one that wakes up after waiting gets it back, so programs that wait for
  * keys or packets are served before those that only compute.
  *
+ * Or they get equal shares of the CPUs (SCLASS_EEVDF, eevdf.c).  Then all of
+ * them wait in the queue of one priority, and that file says who is next.
+ * sched_use changes from one to the other while they run (ADR-0034).
+ *
  * Several CPUs
  * ------------
  * The first CPU (the master) runs the kernel.  The others run only programs,
@@ -116,6 +120,7 @@
 #include "kappara/proc/signal.h"
 #include "kappara/io/streams.h"
 #include "kappara/arch/fpsimd.h"
+#include "kappara/proc/eevdf.h"
 #include "kappara/proc/sched.h"
 #include "kappara/core/string.h"
 #include "kappara/fs/vfs.h"
@@ -126,8 +131,7 @@ extern void context_switch(void **save_sp, void *new_sp);
  * One slot per CPU; cpu_id is the index.  Only the dispatch queue of the
  * first is used: see "Several CPUs" above.
  */
-static struct cpu cpus[KSCHED_NCPU];
-#define MASTER	(&cpus[0])
+struct cpu cpus[KSCHED_NCPU];
 
 #ifndef __aarch64__
 struct cpu *_only_cpu = &cpus[0];
@@ -152,7 +156,7 @@ spinlock_t t_transition_lock = SPINLOCK_INIT;
 
 /* ---- Scheduling classes (phase 4) ---------------------------------------
  *
- * Two classes, matching the SVR4 `sclass_ops` shape but trimmed to
+ * Three classes, matching the SVR4 `sclass_ops` shape but trimmed to
  * the hooks our scheduler currently calls:
  *
  *   sys_class -- fixed priority, no quantum, never preempted by
@@ -168,6 +172,8 @@ spinlock_t t_transition_lock = SPINLOCK_INIT;
  *                to `ts_slpret` (= KSCHED_PRI_TS_DEFAULT) so an
  *                I/O-bound thread always returns at default
  *                priority no matter how far it had drifted.
+ *
+ *   eevdf_class -- equal shares of the CPUs, in eevdf.c.
  *
  * The TS table is collapsed into the constants below.  The full
  * Solaris ts_dptbl has 60 rows of (quantum, tqexp, slpret, maxwait,
@@ -273,14 +279,17 @@ static const struct sclass_ops ts_class = {
 	.cl_fork   = ts_cl_fork,
 };
 
-const struct sclass_ops *sclass[2] = {
-	[SCLASS_SYS] = &sys_class,
-	[SCLASS_TS]  = &ts_class,
+const struct sclass_ops *sclass[3] = {
+	[SCLASS_SYS]   = &sys_class,
+	[SCLASS_TS]    = &ts_class,
+	[SCLASS_EEVDF] = &eevdf_class,
 };
+
+enum sclass_id defaultcid = SCLASS_TS;
 
 void kthread_setclass(struct kthread *t, enum sclass_id cid)
 {
-	if (cid != SCLASS_SYS && cid != SCLASS_TS) return;
+	if (cid != SCLASS_SYS && cid != defaultcid) return;
 	t->t_cid = cid;
 	sclass[cid]->cl_fork(t);
 }
@@ -293,13 +302,6 @@ struct wait_queue thread_exit_wq;
 
 /* See sched.h note: kernel pollers sleep on this instead of yielding. */
 struct wait_queue sched_tick_wq;
-
-static uint64_t cntpct(void)
-{
-	uint64_t t;
-	__asm__ volatile ("mrs %0, cntpct_el0" : "=r"(t));
-	return t;
-}
 
 /* CPUs that take part, not the size of the table. */
 unsigned sched_ncpu(void)
@@ -571,7 +573,7 @@ static struct disp_step disp_says(enum disp_what what, const struct kthread *t, 
 	const unsigned mode = what == DISP_QUEUE && !t->t_time ? DISP_NEW
 			    : t->t_cid == SCLASS_SYS ? DISP_KERNEL
 			    : t->t_in_user || (what == DISP_RUN && cpu) ? DISP_USER : DISP_CALL;
-	return (struct disp_step){
+	struct disp_step s = {
 		.ds_tid  = (unsigned)t->tid & 0x7fff,
 		.ds_pri  = (unsigned)pri & 63,
 		.ds_what = (unsigned)what & 3,
@@ -579,6 +581,8 @@ static struct disp_step disp_says(enum disp_what what, const struct kthread *t, 
 		.ds_cpu  = cpu & 7,
 		.ds_used = (unsigned)(t->t_cid == SCLASS_TS ? TS_QUANTUM_TICKS - t->t_quantum_left : 0) & 7,
 	};
+	if (t->t_cid == SCLASS_EEVDF) eevdf_says(&s, t);
+	return s;
 }
 
 static __attribute__((noinline)) void disp_write(enum disp_what what, const struct kthread *t, int pri, unsigned cpu)
@@ -635,19 +639,21 @@ unsigned disp_now(const struct disp_step **first)
 {
 	static struct disp_step now[KSCHED_NCPU + KSCHED_NTHREAD];
 	unsigned long f = spin_lock_irq_save(&MASTER->cpu_disp_lock);
+	if (eevdf_on()) eevdf_look();
 	const unsigned n = disp_who(now, sizeof(now) / sizeof(now[0]));
 	spin_unlock_irq_restore(&MASTER->cpu_disp_lock, f);
 	*first = now;
 	return n;
 }
 
-unsigned disp_begin(const struct disp_step **first)
+/* A record begins, with who runs and who waits.  The caller holds cpu_disp_lock. */
+static void disp_start(void)
 {
-	unsigned long f = spin_lock_irq_save(&MASTER->cpu_disp_lock);
 	uint64_t hz;
 	__asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(hz));
 	disp_record.us    = (1000000ULL << 32) / hz;
 	disp_record.since = cntpct();
+	if (eevdf_on()) eevdf_record();
 	disp_record.n     = disp_who(disp_record.step, DISP_STEPS);
 	disp_record.on    = 1;
 	disp_record.mode  = disp_record.step[0].ds_mode;	/* who looks is on the first CPU */
@@ -657,23 +663,36 @@ unsigned disp_begin(const struct disp_step **first)
 		disp_record.threads += t && t->t_pri != KSCHED_PRI_IDLE && t->state != KT_DEAD
 				       && (t->t_time || t->state == KT_RUNNING);
 	}
-	unsigned n = disp_record.n;
+}
+
+unsigned disp_begin(const struct disp_step **first)
+{
+	unsigned long f = spin_lock_irq_save(&MASTER->cpu_disp_lock);
+	disp_start();
+	const unsigned n = disp_record.n;
 	spin_unlock_irq_restore(&MASTER->cpu_disp_lock, f);
 	*first = disp_record.step;
 	return n;
 }
 
-/* Append t at its priority level.  Caller MUST hold c->cpu_disp_lock. */
+/* Append t at its priority level.  In the class EEVDF its deadline says where
+ * it stands there.  Caller MUST hold c->cpu_disp_lock. */
 static void dispq_push_locked(struct cpu *c, struct kthread *t)
 {
+	if (eevdf_on())
+		eevdf_enter(t);
 	int pri = dispq_clamp_pri(t->t_pri);
 	disp_note(DISP_QUEUE, t, pri, 0);
-	t->next = NULL;
-	if (c->cpu_dispq_tail[pri])
-		c->cpu_dispq_tail[pri]->next = t;
-	else
-		c->cpu_dispq_head[pri] = t;
-	c->cpu_dispq_tail[pri] = t;
+	if (t->t_cid == SCLASS_EEVDF) {
+		eevdf_insert(t);
+	} else {
+		t->next = NULL;
+		if (c->cpu_dispq_tail[pri])
+			c->cpu_dispq_tail[pri]->next = t;
+		else
+			c->cpu_dispq_head[pri] = t;
+		c->cpu_dispq_tail[pri] = t;
+	}
 	c->cpu_qactmap |= (uint64_t)1 << pri;
 	if (pri > c->cpu_maxrunpri)
 		c->cpu_maxrunpri = pri;
@@ -681,9 +700,11 @@ static void dispq_push_locked(struct cpu *c, struct kthread *t)
 	c->cpu_nmovable += (unsigned)t->t_in_user;
 }
 
-/* Take the first thread of the highest priority that CPU `for_cpu` may run.
- * Caller MUST hold c->cpu_disp_lock. */
-static struct kthread *dispq_pop_locked(struct cpu *c, const struct cpu *for_cpu)
+/* Take the first thread of the highest priority that CPU `for_cpu` may run,
+ * or the one that the class EEVDF chooses.  That may be `stays`: the thread that
+ * runs there and may go on, or NULL.  Caller MUST hold c->cpu_disp_lock. */
+static struct kthread *dispq_pop_locked(struct cpu *c, const struct cpu *for_cpu,
+					struct kthread *stays)
 {
 	int any = for_cpu == MASTER;
 	if (!any && !c->cpu_nmovable)
@@ -692,7 +713,10 @@ static struct kthread *dispq_pop_locked(struct cpu *c, const struct cpu *for_cpu
 		int pri = (int)(63 - (unsigned)__builtin_clzll(map));
 		map &= ~((uint64_t)1 << pri);
 		struct kthread *before = NULL, *t = c->cpu_dispq_head[pri];
-		while (t && !any && !t->t_in_user) {
+		if (t->t_cid == SCLASS_EEVDF) {
+			t = eevdf_first(for_cpu, stays, &before);
+			if (t && t == stays) return t;
+		} else while (t && !any && !t->t_in_user) {
 			before = t;
 			t = t->next;
 		}
@@ -861,6 +885,7 @@ void sched_init(void)
 	cpus[0].cpu_online = 1;
 
 	fpsimd_init_this_cpu();
+	eevdf_init();
 
 	tid_table[0] = &main_thread;	/* number 0 is never given again */
 	nthread = 1;
@@ -1005,10 +1030,12 @@ static void kstack_check(const struct kthread *t)
 	kpanic("kernel stack overflow");
 }
 
-/* Common scheduler step.  If requeue_current is set, the outgoing
- * thread goes back on the dispatch queue (cooperative yield);
- * if not, it has already been parked somewhere else (a wait queue,
- * exit limbo, ...) and we MUST NOT put it back.
+/* Common scheduler step.  With SLEEPS the outgoing thread has already
+ * been parked somewhere else (a wait queue, exit limbo, ...) and we
+ * MUST NOT put it back on the dispatch queue.  With the others it goes
+ * back there: GIVES_WAY when it wants to (cooperative yield), GOES_ON
+ * when it was interrupted or changes its CPU.  The class EEVDF may let
+ * that one go on; for the others the two are the same.
  *
  * extra_release (Phase 5): an optional second spinlock that the caller
  * is currently holding and wants released ONLY after context_switch's
@@ -1027,6 +1054,7 @@ static void kstack_check(const struct kthread *t)
  * outgoing thread goes on if it may, and otherwise the idle thread of
  * this CPU runs, which sleeps in WFI.
  */
+enum { SLEEPS, GOES_ON, GIVES_WAY };
 static void switch_to_next(int requeue_current, spinlock_t *extra_release)
 {
 	struct cpu *c = curcpu();
@@ -1076,7 +1104,16 @@ static void switch_to_next(int requeue_current, spinlock_t *extra_release)
 
 	struct kthread *prev = c->cpu_thread;
 	kstack_check(prev);
-	struct kthread *next = dispq_pop_locked(MASTER, c);
+	struct kthread *stays = NULL;
+	if (eevdf_on()) {
+		eevdf_look();
+		if (prev->t_here && requeue_current == GIVES_WAY)
+			eevdf_yield(prev);
+		if (prev->t_here && requeue_current == GOES_ON
+		    && (c == MASTER || prev->t_in_user))
+			stays = prev;
+	}
+	struct kthread *next = dispq_pop_locked(MASTER, c, stays);
 	if (!next)
 		next = requeue_current && (c == MASTER || prev->t_in_user)
 		       ? prev : c->cpu_idle;
@@ -1111,6 +1148,9 @@ static void switch_to_next(int requeue_current, spinlock_t *extra_release)
 	 * race -- wakers spinning on sq_lock can't proceed until then. */
 	c->cpu_pending_release_lock = extra_release;
 
+	c->cpu_runrun = 0;
+	const uint64_t now = eevdf_on() ? eevdf_switch(c, prev, next, !requeue_current) : cntpct();
+
 	/* For the record, if there is one (ADR-0032).  When prev goes back into
 	 * a queue, dispq_push_locked writes that down a little later. */
 	if (!requeue_current && prev != c->cpu_idle)
@@ -1125,12 +1165,10 @@ static void switch_to_next(int requeue_current, spinlock_t *extra_release)
 	next->state   = KT_RUNNING;
 	c->cpu_thread = next;
 	c->cpu_pswitch++;
-	uint64_t now = cntpct();
 	prev->t_time += now - c->cpu_since;
 	c->cpu_since  = now;
 
 	c->cpu_idling = next == c->cpu_idle;
-	c->cpu_runrun = 0;
 	/* Only the master needs a tick when there is nothing to run. */
 	if (c != MASTER && (prev == c->cpu_idle || next == c->cpu_idle))
 		timer_tick_enable(next != c->cpu_idle);
@@ -1228,7 +1266,73 @@ static void switch_to_next(int requeue_current, spinlock_t *extra_release)
 
 void kthread_yield(void)
 {
-	switch_to_next(1, NULL);
+	switch_to_next(GIVES_WAY, NULL);
+}
+
+/* The thread does not ask for it: somebody else may be more urgent, or it
+ * needs another CPU. */
+static void kthread_preempt(void)
+{
+	switch_to_next(GOES_ON, NULL);
+}
+
+/*
+ * The threads of all programs go over to another class, while they run.
+ *
+ * This is kernel code and so on the master, where nobody makes or ends a thread
+ * meanwhile.  The lock keeps the other CPUs from the queue.  A thread that such
+ * a CPU has just taken off and not yet put back (cpu_pending_requeue) has its
+ * new class when it comes into the queue.  A record of the steps that is on
+ * begins anew: it tells of one class only.
+ */
+int sched_use(const char *name)
+{
+	const enum sclass_id cid = !kstrcmp(name, eevdf_class.name) ? SCLASS_EEVDF : SCLASS_TS;
+	if (kstrcmp(name, sclass[cid]->name))
+		return -1;
+
+	struct cpu *m = MASTER;
+	struct kthread *all = NULL, **end = &all;
+	unsigned long f = spin_lock_irq_save(&m->cpu_disp_lock);
+	if (cid == defaultcid) {
+		spin_unlock_irq_restore(&m->cpu_disp_lock, f);
+		return 0;
+	}
+	/* Out of the queues, in the order in which they would run. */
+	for (int pri = KSCHED_PRI_TS_MAX; pri >= KSCHED_PRI_TS_MIN; pri--) {
+		struct kthread *t;
+		while ((t = m->cpu_dispq_head[pri])) {
+			m->cpu_dispq_head[pri] = t->next;
+			m->cpu_nrunnable--;
+			m->cpu_nmovable -= (unsigned)t->t_in_user;
+			t->next = NULL;
+			*end = t;
+			end = &t->next;
+		}
+		m->cpu_dispq_tail[pri] = NULL;
+		m->cpu_qactmap &= ~((uint64_t)1 << pri);
+	}
+	dispq_recompute_max(m);
+
+	defaultcid = cid;
+	for (unsigned i = 0; i < KSCHED_NTHREAD; i++) {
+		struct kthread *t = tid_table[i];
+		if (!t || t->t_cid == SCLASS_SYS) continue;
+		t->t_cid  = cid;
+		t->t_here = 0;
+		sclass[cid]->cl_fork(t);
+	}
+	if (eevdf_on())
+		eevdf_begin();
+	while (all) {
+		struct kthread *t = all;
+		all = t->next;
+		dispq_push_locked(m, t);
+	}
+	if (disp_record.on)
+		disp_start();
+	spin_unlock_irq_restore(&m->cpu_disp_lock, f);
+	return 0;
 }
 
 /* A thread comes from user mode into the kernel, by a system call or a fault,
@@ -1236,7 +1340,7 @@ void kthread_yield(void)
 void sched_enter_kernel(void)
 {
 	if (curcpu() != MASTER)
-		kthread_yield();
+		kthread_preempt();
 }
 
 /* The thread goes back to user mode, IRQs masked.  From here it may go on on
@@ -1248,7 +1352,7 @@ void sched_leave_kernel(void)
 		return;
 	curcpu()->cpu_runrun = 0;
 	cur->t_in_user = 1;
-	kthread_yield();
+	kthread_preempt();
 	cur->t_in_user = 0;
 }
 
@@ -1257,7 +1361,7 @@ static void sched_preempt(void)
 {
 	struct cpu *c = curcpu();
 	if (c->cpu_thread == c->cpu_idle || c->cpu_thread->t_in_user)
-		kthread_yield();
+		kthread_preempt();
 	else
 		c->cpu_runrun = 1;
 }
@@ -1275,7 +1379,7 @@ void sched_idle_loop(void)
 {
 	for (;;) {
 		__asm__ volatile ("msr daifset, #2; dmb ish" ::: "memory");
-		kthread_yield();
+		kthread_preempt();
 		__asm__ volatile ("dsb sy; wfi; msr daifclr, #2; isb" ::: "memory");
 	}
 }
@@ -1629,7 +1733,7 @@ void sched_tick(void)
 	if (curcpu() != MASTER) {
 		/* A program: give its place up when its time is used. */
 		if (sclass[curthread->t_cid]->cl_tick(curthread))
-			kthread_yield();
+			kthread_preempt();
 		return;
 	}
 	/* The load average, before anything below wakes a thread that only
@@ -1676,7 +1780,9 @@ void sched_tick(void)
 	int preempt = sclass[cur->t_cid]->cl_tick(cur);
 	if (!preempt)
 		disp_tick(cur);
-	if (preempt || curcpu()->cpu_maxrunpri >= cur->t_pri)
+	/* Peers of the class EEVDF do not take turns: cl_tick has compared them. */
+	const int pri = curcpu()->cpu_maxrunpri;
+	if (preempt || pri > cur->t_pri || (pri == cur->t_pri && cur->t_cid != SCLASS_EEVDF))
 		sched_preempt();
 }
 

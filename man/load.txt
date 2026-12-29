@@ -5,8 +5,8 @@ programs, one after the other, 2 seconds each. Every scenario checks what it get
 line says ok and how fast it was, or WRONG and what was wrong.
 
 load cpu, load mem, load fs, load net and load proc run one scenario, for 5 seconds when
-nothing else is said. Several can be named: load fs net. load mix runs all five at the
-same time, which is the hardest test.
+nothing else is said. Several can be named: load fs net. load mix runs these five at the
+same time, which is the hardest test. load sched shows how the scheduler shares the cores.
 
 The options of load: -t 30 runs each scenario for 30 seconds. -j 8 uses 8 threads and not
 one for each core. -s 1m makes the pieces 1 MB big, -s 64k makes them 64 KB. -n 100 runs
@@ -43,6 +43,12 @@ same number. With -h there is one connection when -j does not say more.
 load proc starts programs: a copy of itself with fork, then echo with what it writes
 coming back through a pipe, then a program that waits and is ended by a signal. Each has
 to end with the right number.
+
+load sched lets twice as many threads compute as there are cores, and one more that computes
+40 milliseconds, naps 10, and so on. The result says how long the busy ones had a core, how
+long the one that naps had one, and the longest time that a busy one waited. Run it once
+with each scheduler: man dispadmin. With load sched, -j is the number of busy threads, at
+most 30, and -n is not used.
 
 load ends with 0 when all was ok, and with 1 when something was WRONG. A scenario in which
 nothing moves for 30 seconds is WRONG too.
@@ -88,5 +94,5 @@ does not prove that no fault is left.
 In the source
 
 load is cmd/load.c. The function run starts the threads of a scenario and watches them;
-cpu_thread, mem_thread, fs_thread, net_writer, net_reader and proc_thread are what the
-threads do. The limit that load meets is SPAWN_MAX in uts/os/user/user.c.
+cpu_thread, mem_thread, fs_thread, net_writer, net_reader, proc_thread and sched_thread are
+what the threads do. The limit that load meets is SPAWN_MAX in uts/os/user/user.c.

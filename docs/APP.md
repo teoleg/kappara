@@ -53,7 +53,7 @@ Each ends with something that can be checked.  After steps 1 and 2 we decide whe
 
 | Step | What | Done when |
 |---|---|---|
-| 1 | The emulator, on a PC | kappara reaches its prompt, `test all` passes 34/34, and it is about as fast as in UTM or faster |
+| 1 | The emulator, on a PC | kappara reaches its prompt, `test all` passes 35/35, and it is about as fast as in UTM or faster |
 | 2 | The model on ARM chips and the AI device | the scores are the same to the last bit as in [`BENCHMARK.md`](BENCHMARK.md), and the speed is measured on a real ARM chip |
 | 3 | The app in the simulated iPhone | a picture of the prompt, made by GitHub |
 | 4 | TestFlight | kappara starts on the owner's iPhone |
@@ -267,7 +267,8 @@ before.
   0.15, 0.9 GB, is deleted.
 - **`Dashboard.m`** is the frame of the screens behind the key with the wheel, and behind the line on
   top: a head that stays, seven keys at the bottom that choose a screen, and in all screens but
-  Overview and Scheduler a switch between two views.  It asks kappara once a second for `cpuload`,
+  Overview a switch.  It chooses between two views, and on the screen Scheduler between two
+  schedulers.  It asks kappara once a second for `cpuload`,
   `ps`, `meminfo`, `mounts`, `netif`, `tcp`, `slabinfo`, `streams`, `arp` and `tellme`, and not at
   all while nobody looks.  `status.c` reads the answers, and says what happened between two of them
   (`status_changed`); `make check-status` tests it on a PC with a real kappara.  Every screen hears
@@ -298,9 +299,19 @@ before.
     core only, which is the one that runs the kernel.  A core with nothing to do shows its idle
     thread, a grey ring with that thread's number.  The bar in a core is how much of its 50 ms the
     thread has used.
+    The switch in the head, "System V" or "EEVDF", gives all programs the other scheduler while they
+    run (ADR-0034), and it always shows the one that kappara said it uses.  The app asks for that with
+    the words `ts` and `eevdf`, which the thread `monitor` answers with `/proc/runq` as it is then.
+    With EEVDF there is only one queue of programs, so the rows are something else: how many
+    milliseconds a thread is owed, from +10 to −20, in steps of 5.  The row on top is that of the
+    kernel's threads.  A thread that had more than its share is low, and climbs while the others run.
+    The bar in a core fills in 20 ms then.
     Between two looks the scheduler makes hundreds of steps.  A tap on Snapshot records them for a
     second, with two looks at [`/proc/dispq`](PROCFS.md) (ADR-0032), and Play shows them in slow
-    motion, as often as one likes.  The app keeps the last snapshot until kappara is switched off.
+    motion, as often as one likes.  The app keeps the last snapshot of each scheduler until kappara
+    is switched off, so one can go from one to the other and compare.  Under the drawing are bars
+    then: how long each program thread had a core in that second.  With more than about 14 threads
+    only some of the bars have a number.
     kappara's record has room for 2,048 steps.  Eight threads that compute make about 1,250 in a
     second, but `load fs` or `load net` can fill it in 0.03 s, so the card under the drawing says how
     long the snapshot is.
@@ -312,7 +323,7 @@ before.
     and every queue in which somebody waited is seen at least once.
     In a queue ten threads have room, and of more the first eight are drawn and the others are a
     number at its end.  30 threads have room to sleep, and there it is the same.
-    `make check-status` plays real pieces on a PC and looks at each picture of them: every ball
+    `make check-status` plays real pieces of both on a PC and looks at each picture of them: every ball
     is in the drawing, moves without a jump, and none lies on another; only on the first core is one
     in a system call; and at the end there are as many threads as `ps` shows.
   - **Memory** (`MemoryPage.m`).  *Memory*: what is in use, with the last minute; every file system
@@ -412,10 +423,11 @@ commands, and leaves pictures in `OUT`.  It asks kappara with `stty` how many le
 in a row: 46, fewer after `A+`, the same after a new start of the app, and 46 again after `A-`.
 While `load net` keeps 25 connections busy, it shows each of the twelve views of the dashboard and
 takes a picture of each (`@tour`; `@dashboard 4` opens one view, `Dashboard.h` has the numbers).  Of
-the Scheduler it takes some more: with nothing to do, a snapshot of `load cpu -j 8`, and a replay of it
-and of `load fs`, held in the middle.  The app keeps a view until the test has its picture, which takes
-15 seconds on GitHub's Mac, and more than a minute while kappara keeps four cores busy.
-Meanwhile it writes down what kappara answered, every text on the screen, and how long the app was
+the Scheduler it takes some more: with nothing to do, a snapshot of `load sched`, and a replay of it
+and of `load fs`, held in the middle.  In one more start it takes a snapshot, uses the switch, takes
+one of EEVDF and plays that (`@eevdf`; `@ts` goes back).  The app keeps a view until the test has its
+picture, which takes 15 seconds on GitHub's Mac, and more than a minute while kappara keeps four cores
+busy.  Meanwhile it writes down what kappara answered, every text on the screen, and how long the app was
 busy with it (`-texts YES`).  `tools/check-screens.py` prints the longest of these times for each view,
 and works out from the answers, with code of its own, what has to stand there.
 A wrong number or name ends the test, and so does a text that the script does not know: who adds

@@ -4116,6 +4116,7 @@ static int test_slabs(void)
  * run queues.  Then the record in /proc/dispq is played: each step has to fit
  * what was before it.  A thread runs only after it has waited, nobody is at
  * two places, and the first CPU takes the first thread of the highest queue.
+ * In the class EEVDF it may be another one of that queue: see the test eevdf.
  * Only the first CPU has threads that are in the kernel (ADR-0006).
  */
 #define DISPQ_THREADS	6
@@ -4131,9 +4132,9 @@ static struct dispq_thread {
 	int cpu, pri, since;	/* since: the step that put it into its queue */
 	char mode;
 } dispq_thread[DISPQ_SEEN], *dispq_on[DISPQ_CPUS];
-static int dispq_queued;
+static int dispq_queued, dispq_in_turn;	/* in_turn: each queue is first come, first served */
 
-struct dispq_step { long us; char what, mode; int tid, pri, cpu; };
+struct dispq_step { long us, owed; char what, mode; int tid, pri, cpu; };
 
 static void dispq_worker(long me)
 {
@@ -4141,11 +4142,20 @@ static void dispq_worker(long me)
 	sys_exit(0);
 }
 
-/* A look at the file.  It ends the record and begins the next. */
-static char *dispq_look(void)
+/* The class of all programs is this one from now on. */
+static int class_set(const char *name) { return (int)sys_priocntl(0, 0, PC_SETDFLCL, (void *)(uintptr_t)name); }
+
+static int class_is(const char *name)
 {
-	static char text[128 * 1024];		/* 2048 steps of 48 characters, and who waits now */
-	int fd = open("/proc/dispq", 0), n = 0, got;
+	char now[PC_CLNMSZ];
+	return sys_priocntl(0, 0, PC_GETDFLCL, now) == 0 && !strcmp(now, name);
+}
+
+/* A look at /proc/dispq ends the record and begins the next.  One at /proc/runq does not. */
+static char *dispq_look(const char *file)
+{
+	static char text[192 * 1024];		/* 2048 steps of 75 characters, and who waits now */
+	int fd = open(file, 0), n = 0, got;
 	if (fd < 0) return NULL;
 	while (n < (int)sizeof(text) - 1
 	    && (got = (int)read(fd, text + n, sizeof(text) - 1 - (size_t)n)) > 0) n += got;
@@ -4179,6 +4189,12 @@ static int dispq_next(char **at, struct dispq_step *s)
 	strtol(p, &p, 10);			/* how much of its turn it has used */
 	while (*p == ' ') p++;
 	s->mode = *p;				/* user, call, kernel, new */
+	while (*p > ' ') p++;
+	while (*p == ' ') p++;
+	const int minus = *p == '-';		/* in the class EEVDF: what it is owed, "-1.23" */
+	for (s->owed = 0, p += minus; *p == '.' || (*p >= '0' && *p <= '9'); p++)
+		if (*p != '.') s->owed = s->owed * 10 + *p - '0';
+	if (minus) s->owed = -s->owed;
 	while (*p && *p != '\n') p++;
 	*at = p;
 	return 1;
@@ -4220,7 +4236,7 @@ static const char *dispq_play(const struct dispq_step *s, int number)
 		for (int i = 0; s->cpu == 0 && t->is == DISPQ_WAITS && i < DISPQ_SEEN; i++) {
 			const struct dispq_thread *o = &dispq_thread[i];
 			if (o->is == DISPQ_WAITS
-			 && (o->pri > t->pri || (o->pri == t->pri && o->since < t->since)))
+			 && (o->pri > t->pri || (dispq_in_turn && o->pri == t->pri && o->since < t->since)))
 				return "was not the first";
 		}
 		if (dispq_on[s->cpu]) dispq_on[s->cpu]->is = DISPQ_LEAVES;
@@ -4243,14 +4259,15 @@ static int test_dispq(void)
 	struct dispq_step s = { 0 };
 
 	dispq_stop = dispq_queued = 0;
+	dispq_in_turn = !class_is("EEVDF");
 	memset(dispq_thread, 0, sizeof(dispq_thread));
 	memset(dispq_on, 0, sizeof(dispq_on));
 	for (; started < DISPQ_THREADS; started++)
 		if ((tid[started] = sys_spawn(dispq_worker, started)) < 0) break;
 	idle_nap(50);
-	char *text = dispq_look();
+	char *text = dispq_look("/proc/dispq");
 	idle_nap(DISPQ_MS);
-	if (text) text = dispq_look();
+	if (text) text = dispq_look("/proc/dispq");
 	dispq_stop = 1;
 	for (int i = 0; i < started; i++) sys_wait((int)tid[i]);
 	if (!text) { puts("dispq: FAIL no /proc/dispq"); return 1; }
@@ -4296,6 +4313,7 @@ static int test_dispq(void)
  * each queue from 25 down to 0, and then a high one again.  A machine that does
  * not keep up gets more seconds.  The last thread starts while the record runs,
  * and its first queue has to be that of programs, 30, and not the kernel's.
+ * All this is the class TS, so the programs are in that one while the test runs.
  */
 #define QUEUES_SECONDS	10
 #define QUEUES_THREADS	(DISPQ_CPUS + 2)
@@ -4304,21 +4322,22 @@ static int test_queues(void)
 {
 	long tid[QUEUES_THREADS];
 	int before[QUEUES_THREADS];
-	const int all = (int)cpu_count() + 2;
+	const int all = (int)cpu_count() + 2, equal = class_is("EEVDF");
 	int started = 0, seconds = 0, ups = 0, first = -1, in_kernels = 0;
 	unsigned seen = 0;			/* bit 0: queue 0, bit 1: queue 5, ... */
 	struct dispq_step s = { 0 };
 
 	if (all > QUEUES_THREADS) { puts("queues: FAIL more CPUs than the test knows"); return 1; }
 	dispq_stop = 0;
+	class_set("TS");
 	for (; started < all - 1; started++)
 		if ((tid[started] = sys_spawn(dispq_worker, started)) < 0) break;
-	char *text = dispq_look();
+	char *text = dispq_look("/proc/dispq");
 	if (started == all - 1 && (tid[started] = sys_spawn(dispq_worker, started)) >= 0) started++;
 	while (text && started == all && ((seen & 0x3f) != 0x3f || !ups) && seconds < QUEUES_SECONDS) {
 		seconds++;
 		idle_nap(1000);
-		text = dispq_look();
+		text = dispq_look("/proc/dispq");
 		char *at = dispq_record(text);
 		for (int i = 0; i < started; i++) before[i] = -1;
 		while (at && dispq_next(&at, &s)) {
@@ -4335,6 +4354,7 @@ static int test_queues(void)
 	}
 	dispq_stop = 1;
 	for (int i = 0; i < started; i++) sys_wait((int)tid[i]);
+	if (equal) class_set("EEVDF");
 	if (!text) { puts("queues: FAIL no /proc/dispq"); return 1; }
 	if (started < all) { puts("queues: FAIL spawn"); return 1; }
 	if (first != 30 || in_kernels) {
@@ -4352,6 +4372,165 @@ static int test_queues(void)
 	printf("queues: PASS (%d threads on %d CPUs: a new one waits in 30, busy ones in 25, 20, 15, 10, 5 "
 	       "and 0; up again %d times in %d s)\n", all, all - 2, ups, seconds);
 	return 0;
+}
+
+/* ---- eevdf: two schedulers, and the switch between them (ADR-0034) ---------
+ *
+ * Threads compute, twice as many as there are CPUs, and one more computes 40 ms
+ * and naps, again and again.  In the class TS this one gets more time than the
+ * others.  In the class EEVDF it does not, and the others all get the same.
+ *
+ * Between the two measurements the class changes 50 times while all of them run.
+ * A thread that got lost, or a wrong account, shows in the second one.  At the
+ * end the accounts have to add up: what some are owed, others got too much.
+ */
+#define EEVDF_MS	2000	/* so long each class is measured */
+#define EEVDF_THREADS	(2 * DISPQ_CPUS + 1)
+#define EEVDF_CHANGES	50
+#define EEVDF_TICK_MS	10
+
+static uint64_t eevdf_clock(void)
+{
+	uint64_t t;
+	__asm__ volatile ("isb; mrs %0, cntvct_el0" : "=r"(t));
+	return t;
+}
+
+/* 40 ms of its own time: a jump of the clock says that others had the CPU. */
+static void eevdf_naps(long me)
+{
+	uint64_t hz, had = 0, last;
+	int p[2];
+	char c;
+	__asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(hz));
+	if (pipe(p) < 0 || ioctl(p[0], I_SRDTMO, (long)EEVDF_TICK_MS) < 0) sys_exit(1);
+	for (last = eevdf_clock(); !dispq_stop; ) {
+		cpu_sum[me % CPU_THREADS] = cpu_work((uint64_t)me, 1000);
+		const uint64_t now = eevdf_clock();
+		if (now - last < hz / 1000) had += now - last;
+		last = now;
+		if (had < hz / 25) continue;
+		(void)read(p[0], &c, 1);
+		had  = 0;
+		last = eevdf_clock();
+	}
+	sys_exit(0);
+}
+
+/* The CPU time that the threads have used, in ms, from /proc/ps. */
+static int eevdf_times(const long *tid, int n, long *ms)
+{
+	static char text[32 * 1024];
+	int fd = open("/proc/ps", 0), len = 0, got, found = 0;
+	if (fd < 0) return 0;
+	while (len < (int)sizeof(text) - 1
+	    && (got = (int)read(fd, text + len, sizeof(text) - 1 - (size_t)len)) > 0) len += got;
+	close(fd);
+	text[len] = 0;
+	for (char *line = strchr(text, '\n'); line; line = strchr(line + 1, '\n')) {
+		char *p;
+		const long t = strtol(line + 1, &p, 10);
+		int i = 0;
+		while (i < n && tid[i] != t) i++;
+		if (t <= 0 || i == n) continue;
+		for (int word = 0; word < 3; word++) {	/* the state, the priority and the class */
+			while (*p == ' ') p++;
+			while (*p > ' ') p++;
+		}
+		ms[i] = strtol(p, &p, 10) * 1000;
+		if (*p == '.') ms[i] += strtol(p + 1, NULL, 10) * 10;
+		found++;
+	}
+	return found == n;
+}
+
+/* How much each thread gets in EEVDF_MS. */
+static int eevdf_measure(const long *tid, int n, long *ms)
+{
+	long before[EEVDF_THREADS];
+	if (!eevdf_times(tid, n, before)) return 0;
+	idle_nap(EEVDF_MS);
+	if (!eevdf_times(tid, n, ms)) return 0;
+	for (int i = 0; i < n; i++) ms[i] -= before[i];
+	return 1;
+}
+
+/* What all are owed together, in hundredths of a ms: 0, but for the rounding. */
+static long eevdf_owed(void)
+{
+	struct dispq_step s = { 0 };
+	long sum = 0;
+	char *text = dispq_look("/proc/runq"), *at = text ? strstr(text, "  US  STEP") : NULL;
+	at = at ? strchr(at, '\n') : NULL;
+	if (!at) return -1000000;
+	while (dispq_next(&at, &s)) sum += s.owed;
+	return sum;
+}
+
+static const char *eevdf_calls(void)
+{
+	char name[PC_CLNMSZ];
+	if (class_set("SYS") != -1 || class_set("FSS") != -1 || class_set("") != -1)
+		return "a class that is not for programs was taken";
+	if (sys_priocntl(0, 0, 0, name) != -1 || sys_priocntl(0, 0, PC_GETDFLCL, (void *)8) != -1)
+		return "priocntl took a wrong function or address";
+	return NULL;
+}
+
+static int test_eevdf(void)
+{
+	long tid[EEVDF_THREADS], ts[EEVDF_THREADS], eq[EEVDF_THREADS], owed = 0;
+	const int equal = class_is("EEVDF"), busy = 2 * (int)cpu_count(), all = busy + 1;
+	int started = 0, ok, set = 1;
+	const char *wrong = eevdf_calls();
+
+	if (all > EEVDF_THREADS) { puts("eevdf: FAIL more CPUs than the test knows"); return 1; }
+	dispq_stop = 0;
+	for (; started < all; started++)
+		if ((tid[started] = sys_spawn(started < busy ? dispq_worker : eevdf_naps, started)) < 0) break;
+	class_set("TS");
+	set &= class_is("TS");
+	idle_nap(100);
+	ok = started == all && eevdf_measure(tid, all, ts);
+	for (int i = 0; i < EEVDF_CHANGES; i++) {
+		class_set(i % 2 ? "TS" : "EEVDF");
+		idle_nap(EEVDF_TICK_MS);
+	}
+	class_set("EEVDF");
+	set &= class_is("EEVDF");
+	idle_nap(100);
+	ok = ok && eevdf_measure(tid, all, eq);
+	/* A thread on its way from a CPU into the queue is in no list for a moment. */
+	for (int i = 0; ok && i < 10; i++)
+		if ((owed = eevdf_owed()) > -100 && owed < 100) break;
+	dispq_stop = 1;
+	for (int i = 0; i < started; i++) sys_wait((int)tid[i]);
+	class_set(equal ? "EEVDF" : "TS");
+	if (wrong) { printf("eevdf: FAIL %s\n", wrong); return 1; }
+	if (!set) { puts("eevdf: FAIL the class did not change"); return 1; }
+	if (!ok) { puts("eevdf: FAIL spawn, or a thread is not in /proc/ps"); return 1; }
+
+	long sum[2] = { 0, 0 }, least = eq[0], most = eq[0];
+	for (int i = 0; i < busy; i++) {
+		sum[0] += ts[i];
+		sum[1] += eq[i];
+		if (eq[i] < least) least = eq[i];
+		if (eq[i] > most)  most  = eq[i];
+	}
+	const long in_ts = sum[0] / busy, in_eq = sum[1] / busy;
+	if (ts[busy] * 10 < in_ts * 12)
+		wrong = "in TS the one that naps got too little";
+	else if (most - least > in_eq / 10 + 2 * EEVDF_TICK_MS)
+		wrong = "in EEVDF they did not get the same";
+	else if (eq[busy] > in_eq + in_eq / 10 + EEVDF_TICK_MS)
+		wrong = "in EEVDF the one that naps got more";
+	else if (owed <= -100 || owed >= 100)
+		wrong = "the accounts do not add up";
+	printf("eevdf: %s%s (%d threads compute, one naps too, %d ms each; TS: %ld ms, the one that naps %ld; "
+	       "%d changes; EEVDF: %ld to %ld ms, the one that naps %ld; owed together %ld us)\n",
+	       wrong ? "FAIL " : "PASS", wrong ? wrong : "",
+	       busy, EEVDF_MS, in_ts, ts[busy], EEVDF_CHANGES + 1, least, most, eq[busy], owed * 10);
+	return wrong != NULL;
 }
 
 static const struct test_entry tests[] = {
@@ -4389,6 +4568,7 @@ static const struct test_entry tests[] = {
 	{ "slabs",    test_slabs },
 	{ "dispq",    test_dispq },
 	{ "queues",   test_queues },
+	{ "eevdf",    test_eevdf },
 };
 
 #define N_TESTS (sizeof(tests) / sizeof(tests[0]))

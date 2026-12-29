@@ -43,6 +43,9 @@ NSAttributedString *legend(UIColor *colour, BOOL hollow, NSString *name, NSStrin
 /* The same with a square of a colour that fills boxes in a drawing. */
 UIView *swatch(UIColor *fill, NSString *name);
 
+/* A switch between a few things, one of which is chosen. */
+UISegmentedControl *switch_of(NSArray<NSString *> *names, id target, SEL does);
+
 UIButton *button(NSString *text, id target, SEL does);
 void name_button(UIButton *b, NSString *text);
 

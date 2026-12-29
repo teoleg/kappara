@@ -227,7 +227,7 @@ void user_spawn(void)
 
 		struct kthread *t = kthread_create_no_dispatch(name, user_thread_main, a);
 		if (!t) { kfree(a); continue; }
-		kthread_setclass(t, SCLASS_TS);		/* before it is queued (ADR-0033) */
+		kthread_setclass(t, defaultcid);	/* before it is queued (ADR-0033) */
 		kthread_dispatch(t);
 	}
 	init_vm_map.stack_used = (1u << NTTY) - 1;
@@ -409,7 +409,7 @@ long sys_spawn_impl(uint64_t entry, uint64_t arg)
 	 * the class of the kernel it would wait in the kernel's queue
 	 * (ADR-0033).  It runs kernel code first, and that waits until this
 	 * call has left the kernel, so it cannot end before the return. */
-	kthread_setclass(t, SCLASS_TS);
+	kthread_setclass(t, defaultcid);
 	kthread_dispatch(t);
 	return (long)t->tid;
 }
@@ -1023,7 +1023,7 @@ long sys_fork_impl(struct trap_frame *parent_tf)
 
 	/* Inherit fds from the parent thread (same SVR4 fork shape). */
 	kthread_inherit_fds(ct, parent_t);
-	kthread_setclass(ct, SCLASS_TS);
+	kthread_setclass(ct, defaultcid);
 
 	/* Rebuild the saved kernel-stack frame so the first scheduled
 	 * run lands in fork_trampoline with a trap_frame copy laid out
@@ -1204,6 +1204,7 @@ extern char modeld_blob_start[],  modeld_blob_end[];
 extern char load_blob_start[],    load_blob_end[];
 extern char mknod_blob_start[],   mknod_blob_end[];
 extern char strsetup_blob_start[], strsetup_blob_end[];
+extern char dispadmin_blob_start[], dispadmin_blob_end[];
 extern char vi_blob_start[], vi_blob_end[];
 extern char ked_blob_start[], ked_blob_end[];
 extern char manual_index_start[], manual_index_end[];
@@ -1277,6 +1278,12 @@ void exec_space_init(void)
 	strsetup_priv.data = (const unsigned char *)strsetup_blob_start;
 	strsetup_priv.size = (size_t)(strsetup_blob_end - strsetup_blob_start);
 	vfs_mknod_regfile(bin, "strsetup", &blob_fops, &strsetup_priv);
+
+	/* Which scheduling class the programs have (man dispadmin). */
+	static struct blob_priv dispadmin_priv;
+	dispadmin_priv.data = (const unsigned char *)dispadmin_blob_start;
+	dispadmin_priv.size = (size_t)(dispadmin_blob_end - dispadmin_blob_start);
+	vfs_mknod_regfile(bin, "dispadmin", &blob_fops, &dispadmin_priv);
 
 	/* The editors.  Each one that runs has the text in memory of its own. */
 	static struct blob_priv vi_priv, ked_priv;
@@ -2125,7 +2132,7 @@ long sys_execve_impl(const char *path, int argc, const char *const argv[])
 	/* Inherit fd table so the exec'd program has /dev/console on fd 1. */
 	kthread_inherit_fds(t, curthread);
 	/* exec lands in EL0: TS class for priority aging. */
-	kthread_setclass(t, SCLASS_TS);
+	kthread_setclass(t, defaultcid);
 
 	kthread_dispatch(t);
 	return (long)t->tid;

@@ -195,16 +195,22 @@ grep -aq '^dashboard: 4 cores' "$out/dashboard.txt" && [ "$(grep -ac 'pages free
 # Do the screens show what kappara said?  If not, the whole log of the tour goes into this one.
 python3 tools/check-screens.py "$out/dashboard.txt" ||
     { echo "texts dashboard $(gzip -9c "$out/dashboard.txt" | base64 | tr -d '\n')"; exit 1; }
-# The scheduler.  First who runs and who waits now, with nothing to do.  Then eight threads that
-# compute on four cores: a snapshot of one second, and its replay in slow motion, with threads in the
-# queues, on the cores and on their way.  Then four that write and read files, which is mostly
-# system calls.  The replay is held in the middle (the second @play): with four busy cores GitHub's Mac
-# needed more than a minute for a picture, and a replay is over after 26 seconds.
+# The scheduler.  First who runs and who waits now, with nothing to do.  Then `load sched`: eight threads
+# that compute on four cores, and one that naps.  A snapshot of one second with what each of them got,
+# and its replay in slow motion, with threads in the queues, on the cores and on their way.  The same once
+# more, but there the switch gives all programs the scheduler EEVDF while they run, and every text is
+# compared under both schedulers.  Then four threads that write and read files, which is mostly system
+# calls.  The replay is held in the middle (the second @play): with four busy cores GitHub's Mac needed
+# more than a minute for a picture, and a replay is over after 26 seconds.
 start calm 60 '^scheduler: now' "uptime;@dashboard 3"
-start scheduler 60 '^scheduler: [0-9]* steps' "load cpu -j 8 -t 120;@dashboard 3;@snapshot"
-start replay 60 '^scheduler: plays' "load cpu -j 8 -t 120;@dashboard 3;@snapshot;@play;@play"
+start scheduler 60 '^scheduler: [0-9]* steps' "load sched -t 120;@dashboard 3;@snapshot"
+start replay 60 '^scheduler: plays' "load sched -t 120;@dashboard 3;@snapshot;@play;@play"
+start eevdf 90 '^scheduler: plays' "load sched -t 120;@dashboard 3;@snapshot;@eevdf;@snapshot;@play;@play" \
+    -texts YES
 start files 60 '^scheduler: plays' "load fs -j 4 -t 60;@dashboard 3;@snapshot;@play;@play"
-grep -ah '^scheduler: ' "$out"/{calm,scheduler,replay,files}.txt | tr -d '\r'
+grep -ah '^scheduler: ' "$out"/{calm,scheduler,replay,eevdf,files}.txt | tr -d '\r'
+python3 tools/check-screens.py "$out/eevdf.txt" Scheduler "Scheduler, EEVDF" ||
+    { echo "texts eevdf $(gzip -9c "$out/eevdf.txt" | base64 | tr -d '\n')"; exit 1; }
 # Opening the dashboard again and again: its layout depends on the numbers, and once it never ended.
 looks=$(printf '@look;%.0s' $(seq 12))
 start looks 120 '^last' "@restart;${looks}uptime;touch /home/last;ls /home"

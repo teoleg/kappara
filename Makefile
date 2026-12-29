@@ -67,6 +67,7 @@ KERNEL_OBJS := \
     $(BUILD)/uts/os/core/ftrace.o \
     $(BUILD)/uts/os/proc/process.o \
     $(BUILD)/uts/os/proc/sched.o \
+    $(BUILD)/uts/os/proc/eevdf.o \
     $(BUILD)/uts/os/proc/signal.o \
     $(BUILD)/uts/os/proc/syscall.o \
     $(BUILD)/uts/os/fs/vfs.o \
@@ -1295,7 +1296,7 @@ CMD_NAMES  := ps ping ifconfig netstat test tcpconnect ftpd \
               ls ll cat cp mv rm head tail wc grep echo uptime \
               nm ldd objdump host mount more dhcpagent mkfs
 # These go to /bin instead: the /usr/bin directory block is full.
-BIN_NAMES  := tellme modeld load mknod strsetup vi ked
+BIN_NAMES  := tellme modeld load mknod strsetup dispadmin vi ked
 CMD_ELFS   := $(addprefix $(CMD_BUILD)/, $(addsuffix .elf, $(CMD_NAMES) $(BIN_NAMES)))
 
 CMD_CFLAGS := -Wall -Wextra -Werror -std=gnu11 -mno-outline-atomics \

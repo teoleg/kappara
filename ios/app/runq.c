@@ -27,15 +27,18 @@ static int read_steps(struct runq_record *r, const char *at)
 {
 	static const char *const what[] = { "queue", "run", "sleep", "end" };
 	static const char *const mode[] = { "user", "call", "kernel" };
-	r->steps = 0;
+	r->steps = r->eevdf = 0;
 	if (!(at = strstr(at, "US  STEP "))) return 0;
+	const char *owed = strstr(at, " OWED");	/* a column that only EEVDF has */
 	at = strchr(at, '\n');
+	r->eevdf = owed && at && owed < at;
 	for (; at && at[1] && at[1] != '\n' && r->steps < RUNQ_STEPS; at = strchr(at + 1, '\n')) {
 		char name[8], core[8], where[8];
 		double us;
 		struct runq_step s = { 0 };
-		if (sscanf(at + 1, "%lf %7s %d %d %7s %d %7s", &us, name, &s.tid, &s.priority, core,
-		           &s.used, where) != 7) break;
+		if (sscanf(at + 1, "%lf %7s %d %d %7s %d %7s %lf %lf %lf", &us, name, &s.tid, &s.priority, core,
+		           &s.used, where, &s.owed, &s.due, &s.share) < (r->eevdf ? 10 : 7)) break;
+		if (!r->eevdf) s.owed = s.due = s.share = 0;	/* it has read on, in the next line */
 		for (int i = 0; i < 4; i++) {
 			if (!strcmp(name, what[i])) s.what = (enum runq_what)i;
 			if (i < 3 && !strcmp(where, mode[i])) s.kind = (enum runq_kind)i;
@@ -73,6 +76,35 @@ int runq_read_now(struct runq_record *r, const char *text)
 	return read_steps(r, text);
 }
 
+int runq_times(const struct runq_record *r, struct runq_time to[RUNQ_THREADS])
+{
+	struct { int tid; double since; } on[RUNQ_CORES] = { { 0 } };
+	int n = 0, kept = 0;
+	for (int i = 0; i <= r->steps; i++) {
+		const struct runq_step *s = i < r->steps ? &r->step[i] : NULL;	/* NULL: the end */
+		for (int c = 0; c < RUNQ_CORES; c++) {
+			const int here = s && s->what == RUNQ_RUN && s->core == c, same = s && s->tid == on[c].tid;
+			if (!on[c].tid || (s && here == same)) continue;
+			const int tid = on[c].tid;
+			int k = 0;
+			on[c].tid = 0;
+			while (k < n && to[k].tid < tid) k++;
+			if (k == n || to[k].tid != tid) {
+				if (n == RUNQ_THREADS) continue;
+				memmove(&to[k + 1], &to[k], (size_t)(n++ - k) * sizeof *to);
+				to[k] = (struct runq_time){ .tid = tid };
+			}
+			to[k].ms += (s ? s->ms : r->lasts) - on[c].since;
+		}
+		if (!s || s->what != RUNQ_RUN || s->kind == RUNQ_KERNEL || on[s->core].tid) continue;
+		on[s->core].tid   = s->tid;
+		on[s->core].since = s->ms;
+	}
+	for (int k = 0; k < n; k++)
+		if (to[k].ms >= r->lasts / 200) to[kept++] = to[k];
+	return kept;
+}
+
 /* ---- the drawing ----------------------------------------------------- */
 
 enum { UP = 44, DOWN = 350, OUT = 18, IN = 138, HOME = 328, ROW = 10 };	/* the tracks; the sleepers' box */
@@ -82,7 +114,27 @@ static const int priority_of[RUNQ_LANES] = { 60, 30, 25, 20, 15, 10, 5, 0 };
 
 float runq_core_x(int core) { return 84 + 76 * (float)core; }
 float runq_lane_y(int lane) { return 190 + 28.4f * (float)lane; }
-int   runq_lane_priority(int lane) { return priority_of[lane]; }
+
+/* EEVDF: lane 1 is for those that are owed so many ms or more, and each one below it for STEP ms less. */
+#define MOST_OWED	10.0
+#define STEP		5.0
+#define PIECE		20.0		/* the turn of a thread that computes; with System V it has 50 */
+
+const char *runq_lane_name(int eevdf, int lane)
+{
+	static const char *const name[2][RUNQ_LANES] = { { "60", "30", "25", "20", "15", "10", "5", "0" },
+	                                                 { "", "+10", "+5", "0", "−5", "−10", "−15", "−20" } };
+	return name[!!eevdf][lane];
+}
+
+const char *runq_lane_says(int eevdf, int lane)
+{
+	static const char *const says[2][RUNQ_LANES] = {
+		{ "kernel threads", "start, or after sleep", "busy, once a second", "", "", "", "", "" },
+		{ "kernel threads, always first", "is owed time", "", "its fair share", "", "", "", "had more than its share" },
+	};
+	return says[!!eevdf][lane];
+}
 
 /* kappara uses these eight priorities.  Another one would go into the nearest lane. */
 static int lane_of(int priority)
@@ -91,6 +143,39 @@ static int lane_of(int priority)
 	for (int i = 1; i < RUNQ_LANES; i++)
 		if (abs(priority_of[i] - priority) < abs(priority_of[best] - priority)) best = i;
 	return best;
+}
+
+/* With EEVDF the threads of programs have all the priority 30, and an account. */
+static int has_account(const struct runq *f, int priority) { return f->record.eevdf && priority <= 30; }
+
+/* The lane of one that waits. */
+static int lane_for(const struct runq *f, const struct runq_wait *w)
+{
+	if (!has_account(f, w->priority)) return lane_of(w->priority);
+	const double lane = 1 + (MOST_OWED - (f->share - w->got)) / STEP;
+	return lane < 1.5 ? 1 : lane > RUNQ_LANES - 1.5 ? RUNQ_LANES - 1 : (int)(lane + 0.5);
+}
+
+/* Does the turn of the thread on this core count now?  With EEVDF it does only while somebody waits who
+ * could have had the core: the first one runs everybody, the others only programs. */
+static int counts(const struct runq *f, int core)
+{
+	if (!f->record.eevdf) return 1;
+	for (int i = 0; i < f->waits; i++)
+		if (!core || f->wait[i].kind == RUNQ_PROGRAM) return 1;
+	return 0;
+}
+
+/* The record goes on to this step.  With EEVDF those that wait are owed more than before when others had
+ * a core meanwhile, and climb. */
+static void go_on(struct runq *f, const struct runq_step *s)
+{
+	for (int i = 0; i < RUNQ_CORES; i++)
+		if (counts(f, i)) f->on[i].used += s->ms - f->at;
+	f->at = s->ms;
+	if (!has_account(f, s->priority)) return;
+	f->share = s->share;
+	for (int i = 0; i < f->waits; i++) f->wait[i].lane = lane_for(f, &f->wait[i]);
 }
 
 /* Corners of a way, which become a track with round corners. */
@@ -202,8 +287,10 @@ static struct runq_place seat_of(struct runq *f, int tid)
 }
 
 /* From one place to the next: always on the tracks, never through the air.  `lane` is the queue that the
- * thread went into last, and `core` the core that it had been on before that; -1: none. */
-static void way(struct runq_path *p, const struct runq_ball *b, const struct runq_place *go, int core, int lane)
+ * thread went into last, and `core` the core that it had been on before that; -1: none.  `climbs`: it
+ * waited all the time and still does, and moves up. */
+static void way(struct runq_path *p, const struct runq_ball *b, const struct runq_place *go, int core, int lane,
+                int climbs)
 {
 	const struct runq_place *from = &b->place;
 	const int waited  = from->kind == RUNQ_WAITS || from->kind == RUNQ_CROWD, runs = go->kind == RUNQ_RUNS;
@@ -211,7 +298,9 @@ static void way(struct runq_path *p, const struct runq_ball *b, const struct run
 	const float in = runs ? runq_lane_y(through) : go->y;
 	struct corners c = { 0 };
 	to(&c, b->x, b->y);
-	if (from->kind == RUNQ_RUNS) {
+	if (climbs) {
+		/* Straight there: nothing is between. */
+	} else if (from->kind == RUNQ_RUNS) {
 		to(&c, runq_core_x(from->where), OUT);
 		to(&c, DOWN, OUT);
 		to(&c, DOWN, in);
@@ -269,27 +358,41 @@ static void leave(struct runq *f, int tid)
 		}
 }
 
-/* To the end of the queue of its priority. */
-static void enter(struct runq *f, int tid, int priority, enum runq_kind kind)
+/* To the end of the queue of its priority.  EEVDF has one queue, in the order of the deadlines. */
+static void enter(struct runq *f, const struct runq_step *s)
 {
 	int i = 0;
-	struct runq_visit *v = visit(f, tid, kind);
-	v->lane   = lane_of(priority);
-	v->before = v->core;
-	leave(f, tid);
+	struct runq_visit *v = visit(f, s->tid, s->kind);
+	struct runq_wait  w;
+	memset(&w, 0, sizeof w);		/* they are compared as bytes */
+	w.tid      = s->tid;
+	w.priority = s->priority;
+	w.kind     = s->kind;
+	w.got      = s->share - s->owed;
+	w.till     = s->share + s->due;
+	w.lane     = lane_for(f, &w);
+	v->lane    = w.lane;
+	v->before  = v->core;
+	leave(f, s->tid);
 	if (f->waits == RUNQ_THREADS) return;
-	while (i < f->waits && f->wait[i].priority >= priority) i++;
+	while (i < f->waits && (f->wait[i].priority > w.priority || (f->wait[i].priority == w.priority
+	       && (!f->record.eevdf || f->wait[i].till <= w.till + 0.006)))) i++;
 	memmove(&f->wait[i + 1], &f->wait[i], (size_t)(f->waits - i) * sizeof f->wait[0]);
-	f->wait[i].tid      = tid;
-	f->wait[i].priority = priority;
-	f->wait[i].kind     = kind;
+	f->wait[i] = w;
 	f->waits++;
+}
+
+/* So much of its turn it has used, in ms. */
+static double used_of(const struct runq *f, const struct runq_step *s)
+{
+	return has_account(f, s->priority) ? fmin(PIECE, fmax(0, PIECE - s->due - s->owed)) : s->used;
 }
 
 static void step(struct runq *f)
 {
 	struct runq_step *s = &f->record.step[f->next++];
 	if (!s->tid) return;			/* done already, see below */
+	go_on(f, s);
 	if (s->what == RUNQ_RUN) {
 		const int before = f->on[s->core].tid;
 		visit(f, s->tid, s->kind)->core = s->core;
@@ -297,13 +400,13 @@ static void step(struct runq *f)
 		if (before == s->tid) return;	/* it stays: a system call began, or ended */
 		leave(f, s->tid);
 		f->on[s->core].tid   = s->tid;
-		f->on[s->core].used  = s->used;
+		f->on[s->core].used  = used_of(f, s);
 		f->on[s->core].since = s->ms;
 		/* Who was there goes back into a queue a few steps later.  For the replay that is one step. */
 		for (int i = f->next; before && i < f->next + 12 && i < f->record.steps; i++) {
 			struct runq_step *q = &f->record.step[i];
 			if (q->what != RUNQ_QUEUE || q->tid != before) continue;
-			enter(f, before, q->priority, q->kind);
+			enter(f, q);
 			q->tid = 0;
 			break;
 		}
@@ -318,7 +421,7 @@ static void step(struct runq *f)
 		struct runq_thread *p = person(f, s->tid);
 		if (p) p->gone = 1;
 	}
-	if (s->what == RUNQ_QUEUE) enter(f, s->tid, s->priority, s->kind);
+	if (s->what == RUNQ_QUEUE) enter(f, s);
 }
 
 static int as_before(const struct runq *f)
@@ -394,9 +497,9 @@ static double send(struct runq *f, struct runq_ball *b, const struct runq_place 
                    int core, int lane)
 {
 	const int waited = b->place.kind == RUNQ_WAITS || b->place.kind == RUNQ_CROWD;
-	const int slide  = waited && core < 0 && b->place.where == go->where
+	const int slide  = waited && core < 0 && (b->place.where == go->where || f->record.eevdf)
 	                && (go->kind == RUNQ_WAITS || go->kind == RUNQ_CROWD);
-	way(&b->way, b, go, core, lane);
+	way(&b->way, b, go, core, lane, slide);
 	const float l = length(&b->way);
 	b->takes  = (slide ? 420 : fmin(1500, fmax(500, l * 1.75))) * pace_of(f)->moves;
 	b->start  = f->now + late;
@@ -408,6 +511,18 @@ static double send(struct runq *f, struct runq_ball *b, const struct runq_place 
 	b->trail  = 0;
 	b->bright = !slide && l > 60 ? 0.75f : 0;	/* a short way leaves no trail */
 	return late + b->takes;
+}
+
+/* When the thread that is on this core now leaves it, but no later than `until`. */
+static double leaves(const struct runq *f, int core, double until)
+{
+	const struct runq_record *r = &f->record;
+	for (int i = f->next; i < r->steps && r->step[i].ms < until; i++) {
+		const struct runq_step *s = &r->step[i];
+		const int here = s->what == RUNQ_RUN && s->core == core, same = s->tid == f->on[core].tid;
+		if (here != same) return s->ms;
+	}
+	return until;
 }
 
 struct thread { int tid, rank; enum runq_kind kind; struct runq_place go; };
@@ -427,9 +542,9 @@ static double show(struct runq *f, double from, double until)
 			all[n++] = (struct thread){ f->on[i].tid, 0, f->on[i].kind,
 			                            { RUNQ_RUNS, i, 0, runq_core_x(i), CORE_Y } };
 		}
-	for (int i = 0; i < f->waits; i++) of[lane_of(f->wait[i].priority)]++;
+	for (int i = 0; i < f->waits; i++) of[f->wait[i].lane]++;
 	for (int i = 0; i < f->waits; i++) {
-		const int lane = lane_of(f->wait[i].priority);
+		const int lane = f->wait[i].lane;
 		all[n++] = (struct thread){ f->wait[i].tid, 0, f->wait[i].kind, place_in(lane, nth[lane]++, of[lane]) };
 	}
 	const int wanted = n;			/* the others sleep */
@@ -480,7 +595,7 @@ static double show(struct runq *f, double from, double until)
 			                         .size = SMALL * 0.7f, .place = seat_of(f, all[i].tid) };
 			for (int k = 0; k < f->had; k++)
 				if (f->waited[k].tid == all[i].tid)
-					b->place = place_in(lane_of(f->waited[k].priority), RUNQ_THREADS, RUNQ_THREADS);
+					b->place = place_in(f->waited[k].lane, RUNQ_THREADS, RUNQ_THREADS);
 			b->x = b->place.x;
 			b->y = b->place.y;
 		}
@@ -505,8 +620,8 @@ static double show(struct runq *f, double from, double until)
 		f->box[i].leaves = old && before != tid && old->moves ? old->start : f->now;
 		f->box[i].comes  = b && before != tid && b->moves ? b->start + b->takes * 0.9 : f->now;
 		f->box[i].ends   = f->now + lasts;
-		f->box[i].from   = (float)(f->on[i].used + from - f->on[i].since);
-		f->box[i].to     = (float)(f->on[i].used + until - f->on[i].since);
+		f->box[i].from   = (float)f->on[i].used;
+		f->box[i].to     = (float)(f->on[i].used + (counts(f, i) ? leaves(f, i, until) - from : 0));
 	}
 	for (int i = 0; i < RUNQ_LANES; i++) {
 		f->lane[i].waits = of[i];
@@ -574,7 +689,8 @@ static void draw(struct runq *f, double ms)
 		f->core[i].tid  = there && f->box[i].tid ? f->box[i].tid : gone ? 0 : f->box[i].before;
 		const struct runq_ball *b = f->core[i].tid ? ball_of(f, f->core[i].tid) : NULL;
 		if (b) f->core[i].kind = b->kind;
-		f->core[i].used = there && f->box[i].tid ? (float)(fmod(used, 50.01) / 50) : gone ? 0 : f->box[i].last;
+		const double turn = f->record.eevdf ? PIECE : 50;
+		f->core[i].used = there && f->box[i].tid ? (float)(fmod(used, turn + 0.01) / turn) : gone ? 0 : f->box[i].last;
 		f->core[i].idle = !f->box[i].tid && gone ? fminf(1, f->core[i].idle + (float)ms / 300) : 0;
 	}
 	for (int i = 0; i < RUNQ_LANES; i++)
@@ -637,10 +753,17 @@ static void begin(struct runq *f, const struct runq_record *r)
 	settle(f);
 	f->record = *r;
 	f->next = f->waits = f->visits = f->moment = f->moments = 0;
+	f->at = f->share = 0;
 	f->first = 1;
 	f->times = 0;
 	memset(f->on, 0, sizeof f->on);
 	f->until = f->began = f->ends = f->now;
+}
+
+static int waited(struct runq *f, int tid)
+{
+	const struct runq_ball *b = ball_of(f, tid);
+	return b && (b->place.kind == RUNQ_WAITS || b->place.kind == RUNQ_CROWD);
 }
 
 void runq_now(struct runq *f, const struct runq_record *r, const struct runq_thread *all, int n)
@@ -651,12 +774,16 @@ void runq_now(struct runq *f, const struct runq_record *r, const struct runq_thr
 	f->threads = f->people;
 	for (int i = 0; i < r->steps; i++) {
 		const struct runq_step *s = &r->step[i];
-		if (s->what == RUNQ_QUEUE) enter(f, s->tid, s->priority, s->kind);
+		go_on(f, s);
+		if (s->what == RUNQ_QUEUE) enter(f, s);
 		if (s->what != RUNQ_RUN) continue;
-		visit(f, s->tid, s->kind)->lane = lane_of(s->priority);	/* that queue it came from */
+		/* That queue it came from.  With EEVDF one that waited comes from where it is. */
+		const struct runq_wait came = { .priority = s->priority, .got = s->share - s->owed };
+		struct runq_visit *v = visit(f, s->tid, s->kind);
+		if (!r->eevdf || !waited(f, s->tid)) v->lane = lane_for(f, &came);
 		f->on[s->core].tid  = s->tid;
 		f->on[s->core].kind = s->kind;
-		f->on[s->core].used = s->used;
+		f->on[s->core].used = used_of(f, s);
 		f->on[s->core].since = 0;
 	}
 	f->ends = f->until = f->now + hurry(f, show(f, 0, 0), A_LOOK * PACE);
@@ -710,7 +837,7 @@ static void find_best(struct runq *f, struct runq *g)
 		step(g);
 		const double lasts = stays(r, g->next - 1);
 		for (int i = 0; i < g->waits; i++) {
-			const int lane = lane_of(g->wait[i].priority);
+			const int lane = g->wait[i].lane;
 			if (lasts > longest[lane]) longest[lane] = lasts, f->fills[lane] = (short)(g->next - 1);
 		}
 	}
@@ -756,7 +883,7 @@ static void choose(struct runq *f, struct runq *g, int many)
 			const struct runq_thread *p = g->on[i].tid ? person(g, g->on[i].tid) : NULL;
 			if (p) ran[p - g->person] = 1;
 		}
-		for (int i = 0; i < g->waits; i++) filled[lane_of(g->wait[i].priority)] = 1;
+		for (int i = 0; i < g->waits; i++) filled[g->wait[i].lane] = 1;
 	}
 	for (int i = 0; i < f->people; i++)
 		if (!ran[i] && f->runs[i] >= 0) f->keep[f->runs[i]] = 1;

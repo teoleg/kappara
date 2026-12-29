@@ -142,7 +142,23 @@
 #define S_IFCHR		0020000		/* character device */
 #define S_IFBLK		0060000		/* block device */
 
-#define SYS_MAX		48
+#define SYS_priocntl	48	/* (idtype, id, cmd, arg) -> 0 / -1        *
+				 * The scheduling class of all programs     *
+				 * (ADR-0034).  The call is System V's, the *
+				 * two functions are Solaris's, with their  *
+				 * numbers.  As there, idtype and id say    *
+				 * nothing with them:                       *
+				 *   PC_SETDFLCL  all programs go over to   *
+				 *                the class that arg names  *
+				 *   PC_GETDFLCL  arg gets its name         *
+				 * -1: no such class, function or memory.   *
+				 * In Solaris the class is for the next     *
+				 * start; here it changes at once.          */
+#define PC_SETDFLCL	9
+#define PC_GETDFLCL	10
+#define PC_CLNMSZ	16	/* room for the name of a class */
+
+#define SYS_MAX		49
 
 long syscall_dispatch(long num, long a0, long a1, long a2,
 		      long a3, long a4, long a5);

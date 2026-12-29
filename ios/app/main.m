@@ -10,7 +10,8 @@
  *                    @restart and @dashboard are not typed but do what the buttons do;
  *                    @dashboard 4 opens it at its screen 4 (Dashboard.h has the numbers);
  *                    @snapshot and @play are the keys of its screen Scheduler, and a second
- *                    @play holds the replay 8 seconds after it began;
+ *                    @play holds the replay 8 seconds after it began; @eevdf and @ts are its
+ *                    switch;
  *                    @tour shows each of its screens, with a line "screen: 5 Memory, Kernel"
  *                    when one is ready for a picture, and keeps it until the test has left a
  *                    file pictured-5 in the app's folder (tools/test-app.sh);
@@ -305,6 +306,10 @@
 	if ([next isEqualToString:@"@play"]) {
 		[[self openDashboard] playPressed];
 		return [self typeNextIn:8];
+	}
+	if ([next isEqualToString:@"@eevdf"] || [next isEqualToString:@"@ts"]) {
+		[[self openDashboard] choose:[next isEqualToString:@"@eevdf"]];
+		return [self typeNextIn:3];
 	}
 	if ([next isEqualToString:@"@tour"]) {
 		_tour = 0;

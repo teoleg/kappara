@@ -1,0 +1,34 @@
+dispadmin - show or change the scheduler that the programs use
+
+dispadmin -d shows which of its two schedulers kappara uses for programs, TS or EEVDF. The
+answer is one line: TS (time sharing: who slept goes before who computes).
+
+dispadmin -d EEVDF gives every thread of a program the same time of the processor cores.
+dispadmin -d TS goes back to time sharing as in Unix System V, with which kappara starts.
+
+The change comes at once and for all programs. Nothing restarts, and the programs that
+run go on. After a restart of kappara it is TS again. The phone app has the same switch on
+the screen Scheduler of its dashboard.
+
+load sched shows the difference in 5 seconds: how much time each of its threads got. One
+of them naps now and then. With TS it gets more time than the busy ones, with EEVDF it
+does not.
+
+How it works
+
+dispadmin asks the kernel with the system call priocntl. The kernel takes all threads of
+programs out of the queues, gives them the new class, and puts them back. A thread that
+sleeps gets the class too. The threads of the kernel keep their class, SYS, and go first
+as before. How the two schedulers choose is told by man scheduler.
+
+Why it is made this way
+
+The command and its option -d are those of Solaris, and priocntl is a call of System V
+Release 4. In Solaris the class that dispadmin -d sets is the one for the next start.
+kappara changes it at once, so that both can be compared with the same programs.
+
+In the source
+
+The command is cmd/dispadmin.c. The call is sys_priocntl in uts/os/proc/syscall.c, and the
+change is made by sched_use in uts/os/proc/sched.c. The class EEVDF is uts/os/proc/eevdf.c.
+The decision is docs/adr/0034.

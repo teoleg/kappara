@@ -152,6 +152,7 @@ static int loads(void)
 
 static struct runq f;			/* the drawing: what is now goes on from where a replay ended */
 static struct runq_record r;
+static int eevdf;			/* the scheduler that the programs have */
 
 /* The threads of ps, as the screen hands them to runq.c. */
 static int threads_of(struct runq_thread *all)
@@ -172,12 +173,24 @@ static const struct runq_ball *ball(int tid)
 	return NULL;
 }
 
+/* The lanes of System V have the priorities as their names. */
 static int lane_with(int priority)
 {
 	for (int i = 0; i < RUNQ_LANES; i++)
-		if (runq_lane_priority(i) == priority) return i;
+		if (atoi(runq_lane_name(0, i)) == priority) return i;
 	printf("check-status: a thread has priority %d, and the drawing has no lane for that\n", priority);
 	exit(1);
+}
+
+/* Those of EEVDF, but for the first: the one whose number is nearest to what the thread is owed.  Where two
+ * are as near, it is the one that the drawing took. */
+static int lane_owed(double owed, const struct runq_ball *b)
+{
+	static const double owes[RUNQ_LANES] = { 1e9, 10, 5, 0, -5, -10, -15, -20 };
+	int best = 1;
+	for (int i = 2; i < RUNQ_LANES; i++)
+		if (fabs(owes[i] - owed) < fabs(owes[best] - owed)) best = i;
+	return b && fabs(fabs(owes[b->place.where] - owed) - fabs(owes[best] - owed)) < 0.03 ? b->place.where : best;
 }
 
 /* The most that a ball goes in a ms.  It starts slowly, is twice as fast in the middle, and ends slowly. */
@@ -231,15 +244,16 @@ static void now(void)
 	int nth[RUNQ_LANES] = { 0 }, runs = 0, waits = 0;
 	const int n = threads_of(all);
 	char *text = monitor_ask("runq");
-	CHECK(text && runq_read_now(&r, text));
+	CHECK(text && runq_read_now(&r, text) && r.eevdf == eevdf);
 	runq_now(&f, &r, all, n);
 	CHECK(runq_left(&f) < 0.9);
 	while (runq_left(&f) > 0) picture();
 	CHECK(picture());
-	for (const char *at = strstr(text, "MODE\n"); at && (at = strchr(at, '\n')) && at[1]; at++) {
+	for (const char *at = strstr(text, " MODE"); at && (at = strchr(at, '\n')) && at[1]; at++) {
 		char step[8], core[8];
+		double owed = 0;
 		int tid, priority;
-		CHECK(sscanf(at + 1, "%*d %7s %d %d %7s", step, &tid, &priority, core) == 4);
+		CHECK(sscanf(at + 1, "%*d %7s %d %d %7s %*d %*s %lf", step, &tid, &priority, core, &owed) >= 4 + eevdf);
 		const struct runq_ball *b = ball(tid);
 		if (!strcmp(step, "run")) {
 			CHECK(b && b->place.kind == RUNQ_RUNS && b->place.where == atoi(core));
@@ -247,7 +261,7 @@ static void now(void)
 			runs++;
 			continue;
 		}
-		const int lane = lane_with(priority);
+		const int lane = eevdf && priority == 30 ? lane_owed(owed, b) : lane_with(priority);
 		CHECK(!strcmp(step, "queue") && *core == '-');
 		if (b) CHECK(b->place.kind == RUNQ_WAITS && b->place.where == lane && b->place.nth == nth[lane]);
 		else   CHECK(nth[lane] >= 8);		/* the drawing shows eight, and how many more there are */
@@ -265,7 +279,36 @@ struct seen {
 	int    fewest, most;		/* threads that ran or waited in a moment; that ran */
 	double calls;			/* in what part of the pictures the first core was in a system call */
 	int    lanes;			/* bit i: somebody waited in that lane */
+	int    got;			/* of the threads that got a core: so many computed all the time, */
+	double least, mean, last;	/* had so many ms at least and on the average, and the one that naps so many */
 };
+
+/* The core time of each program in the record.  Together it is all that the cores had. */
+static void times(struct seen *see)
+{
+	struct runq_time t[RUNQ_THREADS];
+	const int n = runq_times(&r, t);
+	double all = 0, most = 0;
+	see->least = 1e9;
+	for (int i = 0; i < n; i++) {
+		int sleeps = 0;
+		CHECK(t[i].ms >= r.lasts / 200 && t[i].ms <= r.lasts * 1.001 && (!i || t[i].tid > t[i - 1].tid));
+		all += t[i].ms;
+		for (int k = 0; k < r.steps; k++) sleeps += r.step[k].tid == t[i].tid && r.step[k].what == RUNQ_SLEEP;
+		if (sleeps) {
+			see->last = t[i].ms;
+			continue;
+		}
+		see->got++;
+		see->mean += t[i].ms;
+		if (t[i].ms < see->least) see->least = t[i].ms;
+		if (t[i].ms > most) most = t[i].ms;
+	}
+	if (see->got) see->mean /= see->got;
+	printf("check-status: %s: %d threads computed, %.0f to %.0f ms of a core each, one that naps %.0f\n",
+	       eevdf ? "EEVDF" : "System V", see->got, see->got ? see->least : 0, most, see->last);
+	CHECK(all < 4 * r.lasts * 1.001);
+}
 
 /* A snapshot: the steps of one second, and their replay as the app shows it.  Whatever happened in
  * them, it takes half a minute at most.  At its end there are as many threads as ps shows. */
@@ -278,6 +321,8 @@ static struct seen snapshot(void)
 	sleep(1);
 	char *text = monitor_ask("dispq");	/* and this one gets it */
 	CHECK(text && runq_read(&r, text) && r.steps > 1 && r.age >= 990 && r.lasts > 0 && r.lasts < r.age + 1);
+	CHECK(r.eevdf == eevdf);
+	times(&see);
 	CHECK(r.steps == RUNQ_STEPS || r.lasts >= 990);
 	free(text);
 	const int n = threads_of(all);
@@ -330,7 +375,7 @@ static struct status_change second(void)
  * run or wait, at any moment, and on their way down they are seen in every queue from 25 to 0
  * (ADR-0033).  Then four that write and read files: most of that is the kernel's work, in their
  * system calls. */
-static void scheduler(void)
+static void two_loads(void)
 {
 	static const char *const load[] = { "load -q -t 5 -j 8 cpu &\r", "load -q -t 5 -j 4 fs &\r" };
 	now();
@@ -355,6 +400,41 @@ static void scheduler(void)
 		for (int i = 0; i < 150 && loads(); i++) usleep(100000);
 		CHECK(!loads());
 	}
+}
+
+/* The switch of the screen: all programs go over to the other scheduler while they run, and the answer is
+ * who runs and who waits then (ADR-0034). */
+static void use(int which)
+{
+	char *text = monitor_ask(which ? "eevdf" : "ts");
+	eevdf = which;
+	CHECK(text && runq_read_now(&r, text) && r.eevdf == eevdf && r.steps > 0);
+	free(text);
+}
+
+/* With each of the two: a program that naps, beside eight that compute.  With System V it gets more time
+ * than they do, for who slept goes first.  With EEVDF the eight get the same, and it gets no more.  What
+ * those that wait are owed is more than nothing for some and less for others. */
+static void scheduler(void)
+{
+	static const char load[] = "load -q -t 7 -j 8 sched &\r";
+	two_loads();
+	serial_input((const uint8_t *)load, sizeof load - 1);
+	for (int i = 0; i < 50 && loads() < 11; i++) usleep(100000);
+	now();
+	struct seen see = snapshot();
+	CHECK(see.got == 8 && see.last > 1.2 * see.mean);
+	use(1);
+	for (int i = 0; i < 3; i++) now();
+	see = snapshot();
+	CHECK(see.fewest >= 8 && see.most == 4 && see.got == 8 && see.least > 0.9 * see.mean - 10);
+	CHECK(see.last > 0 && see.last < 1.1 * see.mean + 10);
+	CHECK(see.lanes & 0x0e && see.lanes & 0xf0);
+	now();
+	use(0);
+	now();
+	for (int i = 0; i < 150 && loads(); i++) usleep(100000);
+	CHECK(!loads());
 	runq_clear(&f);
 }
 

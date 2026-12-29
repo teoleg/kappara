@@ -13,11 +13,7 @@
 #include <stdlib.h>
 
 static const CGFloat BALL = 34, GROOVE = 43;	/* the bar in the box of a core is so long when it is full */
-
-/* Who waits in this queue, in the order of the lanes.  The others are for those that work. */
-static NSString *const who[RUNQ_LANES] = {
-	@"kernel threads", @"start, or after sleep", @"busy, once a second",
-};
+static const CGFloat LANE_END = 320;		/* a text in a lane ends here */
 
 static UIColor *grey(CGFloat red, CGFloat green, CGFloat blue)
 {
@@ -81,6 +77,7 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 	UIView       *_scene;			/* 364 by 506 */
 	CALayer      *_trails;
 	UIView       *_lanes[RUNQ_LANES];
+	UILabel      *_order;			/* what the names of the lanes mean */
 	UILabel      *_priorities[RUNQ_LANES], *_who[RUNQ_LANES], *_more[RUNQ_LANES];
 	CGFloat       _light[RUNQ_LANES];
 	UIView       *_bars[RUNQ_CORES], *_idle[RUNQ_CORES];
@@ -172,8 +169,8 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 	const CGFloat left = RUNQ_LANE_LEFT, right = left + 270;
 	text_at(_scene, CGRectMake(left, 154, 46, 18), 14, UIFontWeightSemibold, text_colour(),
 	        NSTextAlignmentLeft).text = @"Ready";
-	text_at(_scene, CGRectMake(108, 154.5, right - 108, 18), 13, UIFontWeightRegular, quiet_colour(),
-	        NSTextAlignmentLeft).text = @"60 goes first, 0 goes last";
+	_order = text_at(_scene, CGRectMake(108, 154.5, right - 108, 18), 13, UIFontWeightRegular, quiet_colour(),
+	                 NSTextAlignmentLeft);
 	for (int i = 0; i < RUNQ_LANES; i++) {
 		const CGFloat y = runq_lane_y(i);
 		UIView *lane = [[UIView alloc] initWithFrame:CGRectMake(left, y - RUNQ_LANE_HIGH / 2, 270, RUNQ_LANE_HIGH)];
@@ -181,12 +178,10 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 		lane.layer.borderWidth  = 1;
 		[_scene addSubview:lane];
 		_lanes[i] = lane;
-		_priorities[i] = text_at(_scene, CGRectMake(0, y - 9, 26, 18), 13, UIFontWeightSemibold,
+		_priorities[i] = text_at(_scene, CGRectMake(-2, y - 9, 28, 18), 13, UIFontWeightSemibold,
 		                         text_colour(), NSTextAlignmentRight);
-		_priorities[i].text = [NSString stringWithFormat:@"%d", runq_lane_priority(i)];
-		_who[i] = text_at(_scene, CGRectMake(180, y - 9, 140, 18), 12, UIFontWeightRegular,
+		_who[i] = text_at(_scene, CGRectMake(120, y - 9, LANE_END - 120, 18), 12, UIFontWeightRegular,
 		                  grey(0x7e, 0x7e, 0x83), NSTextAlignmentRight);
-		_who[i].text = who[i];
 		_more[i] = text_at(_scene, CGRectMake(282, y - 9, 40, 18), 12, UIFontWeightRegular, quiet_colour(),
 		                   NSTextAlignmentRight);
 		_light[i] = -1;
@@ -236,7 +231,20 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 		_bars[i].layer.cornerRadius = 2;
 		[groove addSubview:_bars[i]];
 	}
+	_eevdf = -1;
+	self.eevdf = 0;
 	[self draw];
+}
+
+- (void)setEevdf:(int)eevdf
+{
+	if (eevdf == _eevdf) return;
+	_eevdf = eevdf;
+	_order.text = eevdf ? @"the time it is owed, in ms" : @"60 goes first, 0 goes last";
+	for (int i = 0; i < RUNQ_LANES; i++) {
+		_priorities[i].text = @(runq_lane_name(eevdf, i));
+		_who[i].text        = @(runq_lane_says(eevdf, i));
+	}
 }
 
 /* ---- what moves ------------------------------------------------------ */
@@ -368,7 +376,8 @@ static UIColor *dimmed(UIColor *colour, CGFloat light)
 	for (int i = 0; i < RUNQ_LANES; i++) {
 		const int waits = _is->lane[i].waits, more = _is->lane[i].more;
 		_more[i].text  = more ? [NSString stringWithFormat:@"+%d", more] : nil;
-		_who[i].hidden = more || waits > 4;	/* the threads need the place */
+		/* The threads need the place: they stand on the left, 32 points from one to the next. */
+		_who[i].hidden = more || 79 + 32 * (waits - 1) + 15 > LANE_END - _who[i].intrinsicContentSize.width;
 	}
 	_asleep.text = _is->people ? [NSString stringWithFormat:@"%d", _is->asleep] : nil;
 	_unseen.text = _is->unseen ? [NSString stringWithFormat:@"+%d", _is->unseen] : nil;
@@ -421,6 +430,7 @@ static UIColor *dimmed(UIColor *colour, CGFloat light)
 - (void)now:(const struct runq_record *)r threads:(const struct runq_thread *)all count:(int)n
 {
 	runq_now(_is, r, all, n);
+	self.eevdf = r->eevdf;
 	[self count];
 	[self draw];
 	[self run];
@@ -429,6 +439,7 @@ static UIColor *dimmed(UIColor *colour, CGFloat light)
 - (void)play:(const struct runq_record *)r threads:(const struct runq_thread *)all count:(int)n
 {
 	runq_play(_is, r, all, n);
+	self.eevdf = r->eevdf;
 	_moment   = _is->moment;
 	_worked   = 0;
 	_pictures = 0;

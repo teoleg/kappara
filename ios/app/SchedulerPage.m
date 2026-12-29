@@ -5,6 +5,10 @@
  * With each look of the dashboard this screen asks kappara who runs and who waits, and the threads in
  * the drawing go there.  A tap on Snapshot takes all steps that the scheduler makes in one second, and
  * a tap on Play shows them in slow motion.  Without a tap kappara writes nothing down.
+ *
+ * The switch at the top gives all programs another scheduler while they run (ADR-0034).  It shows what
+ * kappara says, whoever has changed it.  Each of the two schedulers has a snapshot of its own here, so
+ * that one can go from one to the other and compare.
  */
 #import "Pages.h"
 #import "Charts.h"
@@ -13,8 +17,27 @@
 
 #include <math.h>
 
+/* The steps of one second, and the threads that were there then. */
+@interface SchedulerSnapshot : NSObject {
+@public
+	struct runq_record _record;
+	struct runq_thread _there[RUNQ_THREADS];
+	int                _count;
+	NSDictionary<NSNumber *, NSString *> *_called;	/* their names */
+	NSString          *_taken;			/* when that was */
+	NSArray<NSNumber *> *_got;			/* the core time of each program's thread, in ms, */
+	NSArray<NSString *> *_gotBy;			/* and their numbers */
+}
+@end
+@implementation SchedulerSnapshot
+@end
+
 @implementation SchedulerPage {
+	UISegmentedControl *_which;		/* System V or EEVDF */
 	SchedulerView *_drawing;
+	UILabel       *_rules[2];		/* how each of them chooses, in two sentences; */
+	UIStackView   *_shares;			/* with a snapshot, in their place, what everybody got */
+	ColumnsView   *_columns;
 	UIView        *_card, *_bar;		/* the bar at its bottom: how far a recording or a replay is */
 	UIStackView   *_player;			/* the round key and two lines: together they are Play */
 	UIButton      *_round, *_snapshot;
@@ -23,17 +46,23 @@
 	struct runq_thread _thread[RUNQ_THREADS];	/* of the last look, without the idle threads, */
 	int            _threads;
 	NSDictionary<NSNumber *, NSString *> *_called;	/* and their names */
-	struct runq_record _record;		/* the snapshot, */
-	struct runq_thread _there[RUNQ_THREADS];	/* the threads that were there then, */
-	int            _count;
-	NSDictionary<NSNumber *, NSString *> *_calledThen;	/* their names, */
-	NSString      *_taken;			/* and when that was; nil: there is none */
+	SchedulerSnapshot *_snapshots[2];	/* of each scheduler, or nil */
+	int            _eevdf;			/* the programs have: 1 EEVDF, 0 System V */
+	BOOL           _chosen;			/* the switch was used, and no answer yet */
 	BOOL           _asked;			/* how it is now, and no answer yet */
 	BOOL           _records, _plays;
 	BOOL           _seen;			/* something, since this screen was opened */
 }
 
 - (NSString *)name { return @"Scheduler"; }
+- (UIView *)beside
+{
+	if (!_which) {
+		_which = switch_of(@[@"System V", @"EEVDF"], self, @selector(whichPressed));
+		_which.selectedSegmentIndex = _eevdf;
+	}
+	return _which;
+}
 - (BOOL)fits       { return YES; }	/* its two keys are under the drawing, and nobody shall look for them */
 
 /* Two arrows go round a thread.  They are drawn on 24 by 24 points. */
@@ -91,9 +120,7 @@ static UIImage *symbol(NSString *name, CGFloat points)
 		means(second_colour(), NO, @"Kernel"), idle, [UIView new],
 	]);
 	[colours setCustomSpacing:0 afterView:idle];
-	UILabel *rule = words(14.5, text_colour());
-	rule.text = @"After 50 ms of work a program comes back one queue lower. Busy ones go back to 25 each second.";
-	UIStackView *all = down(14, @[_drawing, colours, rule]);
+	UIStackView *all = down(14, @[_drawing, colours, self.rules]);
 	[all setCustomSpacing:8 afterView:colours];
 
 	_round = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -131,8 +158,104 @@ static UIImage *symbol(NSString *name, CGFloat points)
 	/* The keys are small for a finger, so the card around each belongs to it. */
 	[_card addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self
 	                                                                    action:@selector(cardPressed:)]];
-	[self showKeys];
+	[self has:_eevdf];
 	return @[card(@[all]), _card];
+}
+
+/* What is under the drawing: always as high as the longer of the two rules, so that nothing moves when it
+ * shows something else. */
+- (UIView *)rules
+{
+	static NSString *const says[] = {
+		@"After 50 ms of work a program comes back one queue lower. Busy ones go back to 25 each second.",
+		@"Each thread gets the same core time. One that had more climbs back while the others run.",
+	};
+	UILabel *what = label(12.5, UIFontWeightRegular, quiet_colour());
+	what.text = @"Core time\neach got";
+	what.numberOfLines = 2;
+	what.adjustsFontSizeToFitWidth = NO;
+	[what setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+	[what setContentCompressionResistancePriority:UILayoutPriorityRequired
+	                                      forAxis:UILayoutConstraintAxisHorizontal];
+	_columns = [ColumnsView new];
+	_columns.isAccessibilityElement = YES;
+	_shares = across(@[what, _columns]);
+	UIView *box = [UIView new];
+	for (int i = 0; i < 3; i++) {
+		UIView *part = _shares;
+		if (i < 2) {
+			_rules[i] = words(14.5, text_colour());
+			_rules[i].text = says[i];
+			part = _rules[i];
+		}
+		part.translatesAutoresizingMaskIntoConstraints = NO;
+		[box addSubview:part];
+		[NSLayoutConstraint activateConstraints:@[
+			[part.topAnchor constraintEqualToAnchor:box.topAnchor],
+			[part.leadingAnchor constraintEqualToAnchor:box.leadingAnchor],
+			[part.trailingAnchor constraintEqualToAnchor:box.trailingAnchor],
+			i < 2 ? [part.bottomAnchor constraintLessThanOrEqualToAnchor:box.bottomAnchor]
+			      : [part.bottomAnchor constraintEqualToAnchor:box.bottomAnchor],
+		]];
+	}
+	/* No higher than it must be. */
+	NSLayoutConstraint *low = [box.heightAnchor constraintEqualToConstant:0];
+	low.priority = UILayoutPriorityDefaultLow;
+	low.active   = YES;
+	return box;
+}
+
+- (void)showRules
+{
+	const SchedulerSnapshot *s = _snapshots[_eevdf];
+	const BOOL shares = s && s->_got.count;
+	for (int i = 0; i < 2; i++) _rules[i].hidden = shares || i != _eevdf;
+	_shares.hidden = !shares;
+	if (!shares) return;
+	[_columns show:s->_got names:s->_gotBy full:s->_record.lasts / 2];
+	NSMutableString *all = [NSMutableString stringWithString:@"Core time each thread got"];
+	for (NSUInteger i = 0; i < s->_got.count; i++)
+		[all appendFormat:@", %@: %.0f ms", s->_gotBy[i], s->_got[i].doubleValue];
+	_columns.accessibilityLabel = all;
+}
+
+/* ---- which scheduler ------------------------------------------------- */
+
+/* kappara says so. */
+- (void)has:(int)eevdf
+{
+	_eevdf = eevdf;
+	_which.selectedSegmentIndex = eevdf;
+	[self showRules];
+	[self showKeys];
+}
+
+/* All programs go over at once, while they run.  A replay ends.  The threads go to their new places when
+ * they have arrived where they go now. */
+- (void)whichPressed
+{
+	__weak SchedulerPage *me = self;
+	_chosen = YES;
+	if (_plays) [self backToNow];
+	[self.machine use:_which.selectedSegmentIndex == 1 then:^(NSString *text) { [me went:text]; }];
+}
+
+- (void)went:(NSString *)text
+{
+	static struct runq_record r;
+	_chosen = NO;
+	[self has:text && runq_read_now(&r, text.UTF8String) ? r.eevdf : _eevdf];
+	const struct runq *is = _drawing.shown;
+	const double wait = is->moments ? 0 : runq_left(is);
+	__weak SchedulerPage *me = self;
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(),
+	               ^{ [me look]; });
+}
+
+- (void)choose:(BOOL)eevdf
+{
+	_which.selectedSegmentIndex = eevdf;
+	[self whichPressed];
 }
 
 /* ---- the keys -------------------------------------------------------- */
@@ -153,7 +276,9 @@ static NSString *about(double times)
 
 - (void)showKeys
 {
-	const BOOL can = _plays || (_taken && !_records);
+	const SchedulerSnapshot *s = _snapshots[_eevdf];
+	const BOOL can = _plays || (s && !_records);
+	_which.enabled = self.machine.isOn && !_records;	/* a snapshot is of one scheduler */
 	[_round setImage:symbol(_plays && !_drawing.stands ? @"pause.fill" : @"play.fill", 14)
 	        forState:UIControlStateNormal];
 	_round.alpha = can ? 1 : 0.35;
@@ -164,11 +289,12 @@ static NSString *about(double times)
 		_how.text  = @"1 second of kappara";
 	} else if (_plays) {
 		_what.text = @"Slow motion";
-		_how.text  = [NSString stringWithFormat:@"%@, %@ times slower", seconds(_record.lasts),
-		                                        about(_drawing.shown->times)];
-	} else if (_taken) {
-		_what.text = [@"Snapshot of " stringByAppendingString:_taken];
-		_how.text  = [seconds(_record.lasts) stringByAppendingString:@", plays in slow motion"];
+		const struct runq *is = _drawing.shown;
+		_how.text  = [NSString stringWithFormat:@"%@, %@ times slower", seconds(is->record.lasts),
+		                                        about(is->times)];
+	} else if (s) {
+		_what.text = [@"Snapshot of " stringByAppendingString:s->_taken];
+		_how.text  = [seconds(s->_record.lasts) stringByAppendingString:@", plays in slow motion"];
 	} else {
 		_what.text = @"No snapshot yet";
 		_how.text  = @"Records 1 second";
@@ -197,7 +323,7 @@ static NSString *about(double times)
  * that happened since. */
 - (void)snapshotPressed
 {
-	if (_records || !self.onDisplay || !self.machine.isOn) return;
+	if (_records || _chosen || !self.onDisplay || !self.machine.isOn) return;
 	if (_plays) [self backToNow];
 	_records = YES;
 	NSDateFormatter *clock = [NSDateFormatter new];
@@ -218,28 +344,43 @@ static NSString *about(double times)
 
 - (void)took:(NSString *)text at:(NSString *)when
 {
-	static struct runq_record r;		/* it is big for a stack */
+	SchedulerSnapshot *s = [SchedulerSnapshot new];
+	const struct runq_record *r = &s->_record;
 	_records = NO;
-	if (text && runq_read(&r, text.UTF8String)) {
-		_record = r;
-		_taken  = when;
-		_count  = _threads;
-		_calledThen = _called;
-		memcpy(_there, _thread, sizeof _there);
-		fprintf(stderr, "\nscheduler: %d steps in %.3f s\n", r.steps, r.lasts / 1000);	/* for tools/test-app.sh */
+	if (text && runq_read(&s->_record, text.UTF8String)) {
+		s->_taken  = when;
+		s->_count  = _threads;
+		s->_called = _called;
+		memcpy(s->_there, _thread, sizeof s->_there);
+		struct runq_time each[RUNQ_THREADS];
+		const int n = runq_times(r, each);
+		NSMutableArray<NSNumber *> *got = [NSMutableArray array];
+		NSMutableArray<NSString *> *by  = [NSMutableArray array];
+		for (int i = 0; i < n; i++) {
+			[got addObject:@(each[i].ms)];
+			[by addObject:[NSString stringWithFormat:@"%d", each[i].tid]];
+		}
+		s->_got   = got;
+		s->_gotBy = by;
+		_snapshots[r->eevdf] = s;
+		_eevdf = r->eevdf;
+		/* for tools/test-app.sh */
+		fprintf(stderr, "\nscheduler: %d steps in %.3f s with %s\n", r->steps, r->lasts / 1000,
+		        r->eevdf ? "EEVDF" : "System V");
 	}
 	[_bar.layer removeAllAnimations];
 	[self showBar:0 colour:red()];
-	[self showKeys];
+	[self has:_eevdf];
 }
 
 - (void)playPressed
 {
+	const SchedulerSnapshot *s = _snapshots[_eevdf];
 	if (_plays) {
 		_drawing.stands = !_drawing.stands;
-	} else if (_taken && !_records && self.onDisplay) {
-		_drawing.called = _calledThen;
-		[_drawing play:&_record threads:_there count:_count];
+	} else if (s && !_records && !_chosen && self.onDisplay) {
+		_drawing.called = s->_called;
+		[_drawing play:&s->_record threads:s->_there count:s->_count];
 		_plays = _drawing.shown->moments > 0;
 	}
 	[self showKeys];
@@ -298,10 +439,11 @@ static NSString *about(double times)
 }
 
 /* Who runs and who waits now?  While balls still go to where they were a moment ago, that is asked
- * a second later. */
+ * a second later.  A replay that was ended before its time does not count. */
 - (void)look
 {
-	if (!self.onDisplay || _asked || _plays || runq_left(_drawing.shown) > 0) return;
+	const struct runq *is = _drawing.shown;
+	if (!self.onDisplay || _asked || _chosen || _plays || (!is->moments && runq_left(is) > 0)) return;
 	_asked = YES;
 	__weak SchedulerPage *me = self;
 	[self.machine now:^(NSString *text) { [me got:text]; }];
@@ -311,8 +453,9 @@ static NSString *about(double times)
 {
 	static struct runq_record r;
 	_asked = NO;
-	if (!self.onDisplay || _plays || !text || !runq_read_now(&r, text.UTF8String)) return;
+	if (!self.onDisplay || _chosen || _plays || !text || !runq_read_now(&r, text.UTF8String)) return;
 	[_drawing now:&r threads:_thread count:_threads];
+	if (r.eevdf != _eevdf) [self has:r.eevdf];	/* somebody used dispadmin, or kappara began anew */
 	[self tell];
 	if (!_seen)				/* for tools/test-app.sh */
 		fprintf(stderr, "\nscheduler: now %d run, %d wait, %d sleep\n", _drawing.shown->running,
@@ -341,7 +484,7 @@ static NSString *about(double times)
 	[self tell];
 	if (r->moment == 2)			/* for tools/test-app.sh */
 		fprintf(stderr, "\nscheduler: plays %d moments in %.0f s, %.0f times slower, %.2f ms for a picture\n",
-		        r->moments, r->times * _record.lasts / 1000, r->times, _drawing.cost);
+		        r->moments, r->times * r->record.lasts / 1000, r->times, _drawing.cost);
 }
 
 - (void)drew
@@ -354,10 +497,12 @@ static NSString *about(double times)
 
 - (void)showNothing
 {
-	_taken   = nil;
+	_snapshots[0] = _snapshots[1] = nil;
 	self.lead = nil;
 	self.sub  = @"kappara is off";
 	[self empty];
+	[self has:0];				/* it starts with System V */
+	_drawing.eevdf = 0;
 }
 
 @end

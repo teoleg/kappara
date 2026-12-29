@@ -30,6 +30,12 @@ CGFloat text_scale(void);		/* for text that is not in the terminal: it follows, 
 @property (nonatomic) double share;
 @end
 
+/* Amounts beside each other as columns, with a short name under each, or under some when there is no room for
+ * all.  A column with the amount `full` is as high as the picture, if none is higher. */
+@interface ColumnsView : UIView
+- (void)show:(NSArray<NSNumber *> *)amounts names:(NSArray<NSString *> *)names full:(double)full;
+@end
+
 /* Parts of one whole as a bar: each a share from 0 to 1, in its colour, in the order given. */
 @interface PartsView : UIView
 @property (nonatomic) BOOL bare;	/* nothing under the parts: the bar is as long as they are */

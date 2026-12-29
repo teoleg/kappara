@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tools/check-screens.py LOG -- does the dashboard show what kappara said? (docs/APP.md)
+"""tools/check-screens.py LOG [SCREEN...] -- does the dashboard show what kappara said? (docs/APP.md)
 
 With -texts YES the app writes into its log what kappara answered, file by file, and every text
 that is on the screen after that.  This works out from the answers what has to stand there, with
@@ -10,7 +10,9 @@ Left out is what does not come from kappara: the version, the numbers of the mod
 phone.  The Scheduler is compared as it stands between two looks, with every thread at its place.
 The replay of a snapshot is not in this log: `make check-status` looks at each of its pictures.
 
-It prints one line for each screen, and each fault with what was expected.
+It prints one line for each screen, and each fault with what was expected.  Every screen has to be in
+the log, or only those that are named.  With the other scheduler the screen Scheduler is a screen of
+its own here, "Scheduler, EEVDF", and is asked for by that name.
 """
 import os.path
 import re
@@ -36,17 +38,28 @@ def told(answers):
         return None
 
 
+def is_eevdf(runq):
+    """Which scheduler is it?  With EEVDF each step has three more numbers."""
+    return bool(re.search(r"^ +US  STEP .* OWED", runq, re.M))
+
+
 def looks(log):
     """Each look of the dashboard: (page, view, seconds since the one before, ms that it kept the app
     busy, texts, where the menu begins, what kappara said, what it said before).  The last one is None
     when there was no look before, and the one before it when this look cannot be compared."""
     log = log.replace(b"\r", b"")
-    answers, before, at, drawn = {}, None, 0, None
-    head = re.compile(rb"\n(?:answer: (\w+) (\d+)|shown: (\d+) (\d+) ([\d.]+) ([\d.]+) (\d+))\n")
+    answers, before, at, drawn, record, taken = {}, None, 0, None, None, {}
+    newest = has = None			# what kappara said last of its run queues, and before this look
+    head = re.compile(rb"\n(?:answer: (\w+) (\d+)|shown: (\d+) (\d+) ([\d.]+) ([\d.]+) (\d+)"
+                      rb"|scheduler: \d+ steps in \S+ s with (.+))\n")
     while True:
         m = head.search(log, at)
         if not m:
             return
+        if m[8]:			# the app has a snapshot now: kappara's last answer from dispq
+            taken[m[8] == b"EEVDF"] = record
+            at = m.end()
+            continue
         size = int(m[2] or m[7])
         body = log[m.end():m.end() + size].decode("utf-8", "replace")
         at = m.end() + size
@@ -55,8 +68,12 @@ def looks(log):
                 # The screen Scheduler asks for runq after a look, and draws it with that look's ps.
                 if "runq" in answers and "ps" in answers:
                     drawn = answers["ps"], answers["runq"]
-                answers = {}
+                answers, has = {}, newest
             answers[m[1].decode()] = body
+            if m[1] == b"dispq":
+                record = body
+            elif m[1] in (b"runq", b"eevdf", b"ts"):	# the last two are the switch at the top
+                newest = body
             continue
         texts = [(int(y), int(x), t) for y, x, t in re.findall(r"^(-?\d+) (-?\d+) (.*)$", body, re.M)]
         # The keys at the bottom come last, each as a key and as its name.  They lie over the cards, so
@@ -66,7 +83,8 @@ def looks(log):
             menu = texts.pop()[0] - 31		# the first key, which goes last: the menu is 62 high
         took, now = float(m[5]), told(answers)
         if now:
-            now.drawn = drawn
+            now.drawn, now.taken = drawn, dict(taken)
+            now.turned = bool(drawn) and is_eevdf(has) != is_eevdf(drawn[1])
             # When its drawing is at rest, the Scheduler asks for runq at every look.  Another thread
             # writes the answer down, before these texts or after them.
             follows = head.search(log, at)
@@ -432,9 +450,15 @@ def cpu_threads(s, now, sec):
             s.same("idle threads in the order of the cores", [int(r[0].split()[0]) for r in rows], [t["tid"] for t in threads])
 
 
-# The drawing of ios/app/runq.c, in its own points.
-LANES = [60, 30, 25, 20, 15, 10, 5, 0]
+# The drawing of ios/app/runq.c, in its own points.  For each scheduler: what the names of the lanes
+# mean, these names, what stands in some of the lanes, and the rule under the drawing.
 CORE_Y, SLEEP_Y, SMALL = 76, 462, 0.72
+SYSTEM_V = ("60 goes first, 0 goes last", ["60", "30", "25", "20", "15", "10", "5", "0"],
+            {0: "kernel threads", 1: "start, or after sleep", 2: "busy, once a second"},
+            "After 50 ms of work a program comes back one queue lower. Busy ones go back to 25 each second.")
+EEVDF = ("the time it is owed, in ms", ["", "+10", "+5", "0", "\u22125", "\u221210", "\u221215", "\u221220"],
+         {0: "kernel threads, always first", 1: "is owed time", 3: "its fair share", 7: "had more than its share"},
+         "Each thread gets the same core time. One that had more climbs back while the others run.")
 
 
 def core_x(core):
@@ -452,10 +476,44 @@ def seat_place(n):
     return 77.5 + 26.6 * (n % 10), SLEEP_Y + 27 * (n // 10 - 1)
 
 
+def core_times(dispq):
+    """Of a record: how many ms each thread of a program had a core.  Those that had less than half a
+    percent of the time are left out."""
+    part = re.search(r"^record, begun (\d+) ms ago.*\n.*\n((?:.+\n)*)", dispq, re.M)
+    steps = [(int(us), *rest) for us, *rest in re.findall(
+        r"^ *(\d+)  (run|queue|sleep|end) +(\d+) +\d+ +(-|\d+) +\d+  (\w+)", part[2], re.M)]
+    lasts = steps[-1][0] if len(steps) == 2048 else max(steps[-1][0], 1000 * int(part[1]))
+    got, on = Counter(), {}
+    for us, step, tid, core, mode in steps + [(lasts, "over", "", "", "")]:
+        for c, (who, since) in list(on.items()):
+            if step == "over" or who == tid or (step == "run" and c == core):
+                got[who] += us - since
+                del on[c]
+        if step == "run" and mode != "kernel":
+            on[core] = tid, us
+    return {tid: us / 1000 for tid, us in got.items() if us >= lasts / 200}
+
+
+def under_the_drawing(s, record, rule):
+    """The rule of the scheduler, or with a snapshot of it what each thread got."""
+    got = core_times(record) if record else {}
+    if not got:
+        s.text(rule)
+        return
+    s.text("Core time each got")
+    at = [i for i, (_, _, t) in enumerate(s.texts) if t.startswith("Core time each thread got, ")]
+    shown = re.findall(r", (\d+): (\d+) ms", s.take(at[0])) if at else []
+    s.same("the threads with a bar", [tid for tid, _ in shown], sorted(got, key=int))
+    for tid, ms in shown:
+        s.value("thread %s, core time" % tid, ms, got.get(tid, 0))
+
+
 def scheduler(s, now, sec):
     """What kappara said of its run queues after the look before: since then every thread has gone to
     its place.  A look at which one is still on its way is not compared, and s.moving says so."""
-    if not now.rests or s.find("One moment"):	# or the screen was just opened: no answer yet
+    # Or the screen was just opened and has no answer yet, or the switch was used: then the rule is that
+    # of the new scheduler already, and the threads still stand where the old one had them.
+    if not now.rests or now.turned or s.find("One moment"):
         s.moving = True
         return
     if not now.drawn:
@@ -468,16 +526,22 @@ def scheduler(s, now, sec):
         s.fault("the last line is at %d, and the menu begins at %d: it covers the keys" % (low, s.menu))
     ps, runq = now.drawn
     rows = threads(ps)
-    steps = re.findall(r"^ +0  (run|queue) +(\d+) +(\d+) +(-|\d+) +\d+  \w+$", runq, re.M)
-    runs = {int(core): int(tid) for step, tid, _, core in steps if step == "run"}
-    waits = [(LANES.index(int(pri)), int(tid)) for step, tid, pri, _ in steps if step == "queue"]
+    eevdf = is_eevdf(runq)
+    s.name += ", EEVDF" if eevdf else ""
+    order, names, says, rule = EEVDF if eevdf else SYSTEM_V
+    steps = re.findall(r"^ +0  (run|queue) +(\d+) +(\d+) +(-|\d+) +\d+  \w+(?: +(\S+) +\S+ +\S+)?$", runq, re.M)
+    runs = {int(core): int(tid) for step, tid, _, core, _ in steps if step == "run"}
+    waits = [(int(tid), pri, owed) for step, tid, pri, _, owed in steps if step == "queue"]
     idle = [t["tid"] for t in rows if t["idle"]]
-    people = sorted({t["tid"] for t in rows if not t["idle"]} | set(runs.values()) | {tid for _, tid in waits})
-    awake = set(runs.values()) | {tid for _, tid in waits}
+    awake = set(runs.values()) | {tid for tid, _, _ in waits}
+    people = sorted({t["tid"] for t in rows if not t["idle"]} | awake)
 
     s.text("Now  %d thread%s, %s" % (len(runs), " runs" if len(runs) == 1 else "s run",
                                      "%d ready" % len(waits) if waits else "none is ready"))
     s.same("threads that sleep", s.under("Sleep"), str(len(people) - len(awake)))
+    for wanted in ("System V", "EEVDF", order):
+        s.text(wanted)
+    under_the_drawing(s, now.taken.get(eevdf), rule)
     # From points of the screen to those of the drawing.  The left edge of the text "Core 0" is that of
     # its box, 32 points left of its middle.
     at = [s.find("Core %d" % core) for core in range(4)]
@@ -489,8 +553,20 @@ def scheduler(s, now, sec):
     scale = (x3 - x0) / (core_x(3) - core_x(0))
     left, top = x0 - scale * (core_x(0) - 32), y0 - scale * 51.5
     lanes = sorted((y, i) for i, (y, x, t) in enumerate(s.texts)
-                   if abs(x - left) <= 2 and re.fullmatch(r"\d+", t) and i not in s.seen)
-    s.same("the lanes", [s.take(i) for _, i in lanes], [str(p) for p in LANES])
+                   if abs(x - (left - 2 * scale)) <= 2 and t in names and i not in s.seen)
+    s.same("the lanes", [s.take(i) for _, i in lanes], [name for name in names if name])
+
+    def lane_of(tid, pri, owed):
+        """With EEVDF the one whose name is nearest to what the thread is owed.  Two may be as near:
+        then its number on the screen says which of them it is."""
+        if not eevdf or pri != "30":
+            return 0 if eevdf else names.index(pri)
+        far = [abs(10 - 5 * (lane - 1) - float(owed)) for lane in range(1, len(names))]
+        near = [lane for lane, d in enumerate(far, 1) if d < min(far) + 0.02]
+        at = [y for y, _, t in s.texts if t == str(tid)]
+        return min(near, key=lambda lane: min((abs(top + scale * (190 + 28.4 * lane) - y) for y in at), default=0))
+
+    waits = [(lane_of(*w), w[0]) for w in waits]
 
     want = {}				# where each number has to be: (x, y, how big the ball is)
     for core in range(4):
@@ -506,7 +582,13 @@ def scheduler(s, now, sec):
             want[tid] = *place, SMALL
     for lane in of:
         if of[lane] > 10:
-            s.near("more in the queue %d" % LANES[lane], "+%d" % (of[lane] - 8), top + scale * (190 + 28.4 * lane))
+            s.near("more in the lane %s" % names[lane], "+%d" % (of[lane] - 8), top + scale * (190 + 28.4 * lane))
+    for lane, words in says.items():
+        s.checks += 1
+        if s.find(words):
+            s.take(s.find(words)[0])
+        elif not of[lane]:			# only the threads in it may take its place
+            s.fault('the empty lane %s does not say "%s"' % (names[lane], words))
     seats = 30 if len(people) <= 30 else 29
     for n, tid in enumerate(people[:seats]):
         if tid not in awake:
@@ -761,9 +843,8 @@ FIXED = re.compile("|".join([
     r"Your privacy|kappara collects nothing about you\..*|Open the privacy page",
     r"The last minute|All cores|Who uses the cores now|Now|In use, the last minute|60 s ago|now|0%|50%|100%",
     r"The kernel, in the last second|Thread|Priority|Time|Kind|Each|In use|Disk of /home",
-    r"The cores, and the threads in the run queues|Ready|60 goes first, 0 goes last|kernel threads",
-    r"start, or after sleep|busy, once a second|After 50 ms of work a program comes back one queue lower\..*",
-    r"● Program|● System call|● Kernel|○ Idle|Play|Snapshot|No snapshot yet|Records 1 second",
+    r"The cores, and the threads in the run queues|Ready|● Program|● System call|● Kernel|○ Idle|Play|Snapshot",
+    r"No snapshot yet|Records 1 second|Recording|1 second of kappara|Snapshot of .*|[\d.]+ s, plays in slow motion",
     r"Stream head|Module|Driver|These are the names that push takes\..*|The number is what mknod takes.*",
     r"TCP and IP, since kappara started|Let other computers in|Off\.  When it is on, anyone.*",
     r"stty raw -echo; nc .*",
@@ -771,7 +852,8 @@ FIXED = re.compile("|".join([
 
 
 def main():
-    if len(sys.argv) != 2:
+    names = sys.argv[2:] or list(NAMES.values())
+    if len(sys.argv) < 2 or not set(names) <= {*NAMES.values(), "Scheduler, EEVDF"}:
         sys.exit(__doc__)
     done, bad, many, left_out, moving = {}, 0, 0, 0, 0
     for page, view, took, ms, texts, menu, now, was in looks(open(sys.argv[1], "rb").read()):
@@ -792,15 +874,15 @@ def main():
         for i, (_, _, t) in enumerate(texts):
             if sec and i not in s.seen and t not in VIEWS and not FIXED.fullmatch(t) and page != 6:
                 s.fault('nobody has checked "%s"' % t)
-        d = done.setdefault((page, view), [0, 0, [], 0])
+        d = done.setdefault(s.name, [0, 0, [], 0])
         d[0] += 1
         d[1] += s.checks
         d[3] = max(d[3], ms)
         for f in s.faults:
             if f not in d[2]:
                 d[2].append(f)
-    for key, name in NAMES.items():
-        looked, checks, faults, ms = done.get(key, (0, 0, [], 0))
+    for name in names + [name for name in done if name not in names]:
+        looked, checks, faults, ms = done.get(name, (0, 0, [], 0))
         many += checks
         bad += len(faults) + (not looked)
         print("%-30s %3d looks, %3.0f ms at most, %5d comparisons, %s" % (

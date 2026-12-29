@@ -26,10 +26,15 @@ too.
 
 The screen Scheduler of the dashboard shows where the threads are now, with a new look
 each second: on a core, in the run queue of their priority, or asleep. To see something,
-start work first: load cpu -j 8 -t 60, then the key with the wheel, then Scheduler. Tap
+start work first: load sched -t 60, then the key with the wheel, then Scheduler. Tap
 Snapshot, and the app records what the scheduler does for a second. Tap Play to see that
 in slow motion, as often as you like: threads go from a queue to a core, and back one
-queue lower when their 50 ms are over.
+queue lower when their 50 ms are over. Bars show how long each thread had a core.
+
+The switch at the top of that screen, System V or EEVDF, gives all programs the other
+scheduler at once, while they run (man scheduler). With EEVDF the rows show how much time
+each thread is owed. The app keeps one snapshot of each, so you can go from one to the
+other and compare.
 
 The screen Streams of the dashboard draws the open streams, one drawing for each kind:
 the stream head on top, the modules under it, the driver at the bottom. A module that

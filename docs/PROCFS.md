@@ -149,28 +149,29 @@ snapshot.  The examples leave out the `# ` preamble.
 ```
 kappara:/# cat - /proc/ps
   TID  STATE  PRI  CL       TIME  NAME
-    0  READY    -  SYS    1.40  main
-    1  SLEEP   60  SYS    0.00  tcp_rtx
-    2  SLEEP   60  SYS    0.00  kmem_reap
-    3  SLEEP   60  SYS    0.00  telnetd-4
-    4  SLEEP   60  SYS    0.00  telnetd-5
-    5  SLEEP   60  SYS    0.00  telnetd-6
-    6  SLEEP   60  SYS    0.00  telnetd-7
-    7  SLEEP   60  SYS    0.00  telnetd
-    8  SLEEP   60  SYS    0.00  uart_rx
-    9  SLEEP   30  TS     0.00  user-init-0
-   10  SLEEP   30  TS     0.00  user-init-1
-   11  SLEEP   30  TS     0.00  user-init-2
-   12  SLEEP   30  TS     0.00  user-init-3
-   13  SLEEP   30  TS     0.00  user-init-4
-   14  SLEEP   30  TS     0.00  user-init-5
-   15  SLEEP   30  TS     0.00  user-init-6
-   16  SLEEP   30  TS     0.00  user-init-7
-   17  RUN      -  SYS    1.42  idle
-   18  RUN      -  SYS    1.42  idle
-   19  RUN      -  SYS    1.42  idle
-   21  SLEEP   30  TS     0.00  ftpd
-   22  RUN     30  TS     0.00  cat
+    0  READY    -  SYS      1.97  main
+    1  SLEEP   60  SYS      0.00  tcp_rtx
+    2  SLEEP   60  SYS      0.00  kmem_reap
+    3  SLEEP   60  SYS      0.00  monitor
+    4  SLEEP   60  SYS      0.00  telnetd-4
+    5  SLEEP   60  SYS      0.00  telnetd-5
+    6  SLEEP   60  SYS      0.00  telnetd-6
+    7  SLEEP   60  SYS      0.00  telnetd-7
+    8  SLEEP   60  SYS      0.00  telnetd
+    9  SLEEP   60  SYS      0.00  uart_rx
+   10  SLEEP   30  TS       0.00  user-init-0
+   11  SLEEP   30  TS       0.00  user-init-1
+   12  SLEEP   30  TS       0.00  user-init-2
+   13  SLEEP   30  TS       0.00  user-init-3
+   14  SLEEP   30  TS       0.00  user-init-4
+   15  SLEEP   30  TS       0.00  user-init-5
+   16  SLEEP   30  TS       0.00  user-init-6
+   17  SLEEP   30  TS       0.00  user-init-7
+   18  RUN      -  SYS      1.98  idle
+   19  RUN      -  SYS      1.98  idle
+   20  RUN      -  SYS      1.98  idle
+   22  SLEEP   30  TS       0.00  ftpd
+   23  RUN     30  TS       0.00  cat
 ```
 
 Columns:
@@ -189,8 +190,10 @@ Columns:
   sit at `KSCHED_PRI_SYS_DEFAULT = 60`; TS threads start at
   `KSCHED_PRI_TS_DEFAULT = 30` and drift downward as `cl_tick`
   demotes them on quantum expiry (see ARCHITECTURE.md scheduling).
-- **CL** — scheduling class: `SYS` (kernel threads, fixed priority)
-  or `TS` (EL0 user threads, priority ages with CPU consumption).
+  EEVDF threads all have 30.
+- **CL** — scheduling class: `SYS` (kernel threads, fixed priority), and
+  for the threads of all programs `TS` (priority ages with CPU consumption)
+  or, after `dispadmin -d EEVDF`, `EEVDF` (equal shares).
 - **NAME** — thread name; for a program, its file name.  `main` is the
   thread that booted the kernel and is now the idle thread of the first CPU
 
@@ -468,6 +471,27 @@ kappara:/# cat - /proc/runq
 that is next.  Who is not here sleeps.  The columns are those of `/proc/dispq`, but a look at this
 file begins no record.
 
+While the programs are in the class EEVDF (`man scheduler`) there are three columns more:
+
+```
+kappara:/# dispadmin -d EEVDF
+kappara:/# load -q -t 6 sched &
+kappara:/# cat - /proc/runq
+
+       US  STEP     TID  PRI  CPU  USED  MODE      OWED     DUE      SHARE
+        0  run       36   30    0     0  call     -0.14   20.05     440.26
+        0  run       30   30    1     0  user      8.73   10.39     440.26
+        0  run       31   30    2     0  user      8.53   10.10     440.26
+        0  run       34   30    3     0  user     -1.43    9.86     440.26
+        0  queue     32   30    -     0  user      6.29   13.69     440.26
+        0  queue     33   30    -     0  user      5.95   14.03     440.26
+        0  queue     27   30    -     0  user     -6.18   26.18     440.26
+...
+```
+
+All programs wait in the queue 30, by their deadlines, and the first line is not always the next: a
+thread with `OWED` below 0 waits until it is owed time again.
+
 ### /proc/dispq
 
 What the scheduler did since the last look, and who runs and who waits now (ADR-0032).  A snapshot on
@@ -507,13 +531,19 @@ now
 | `STEP` | `queue`: the thread went to the end of the queue of its priority.  `run`: a CPU took it.  `sleep`: it left its CPU and waits for something, or was stopped.  `end`: it is over |
 | `TID`, `PRI` | the thread, and its priority at that step |
 | `CPU` | where it ran, `-` with `queue` |
-| `USED` | how many of the 50 ms of its turn a program's thread had used |
+| `USED` | how many of the 50 ms of its turn a program's thread had used.  0 in the class EEVDF |
 | `MODE` | where it was: `user`, in its program; `call`, a program's thread in the kernel, mostly for a system call; `kernel`, a thread of the kernel.  `new`: it was just made, and has not run yet |
+
+| `OWED` | only in the class EEVDF, as the next two, and in milliseconds with two decimals: what the thread should have got by then and did not.  Below 0 it had more than its share |
+| `DUE` | the deadline of its turn: how much more each thread should get until then.  Below 0 that moment is past |
+| `SHARE` | what each thread should have got since the record began.  `SHARE` less `OWED` grows by what the thread got, as long as it does not sleep |
+
+For the threads of the kernel, which are in no such account, the three are 0.
 
 A look at this file begins a record.  First it says who runs and who waits at that moment, as
 under `now`, and then every step.  It ends after 2,048 steps, or with the next look.  So the first
 look after the start shows only `now`, and when two look at the same time, each gets the steps
-since the look of the other.
+since the look of the other.  When the programs change their class, a record that is on begins anew.
 
 When a turn is over, the `run` of the next thread comes first, and the `queue` of the one that
 had the CPU a little later.  A thread that calls the kernel on another CPU than the first has a

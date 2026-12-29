@@ -3,6 +3,10 @@ scheduler - which program gets the CPU
 The scheduler is preemptive, with 64 priorities, like in Unix SVR4. A program loses
 priority while it uses the CPU and gets it back after waiting. Equal ones take turns.
 
+kappara has a second scheduler for programs, EEVDF, which gives each of their threads the
+same time. dispadmin -d EEVDF changes to it while everything runs, and dispadmin -d TS
+goes back (man dispadmin). The phone app has a switch for that.
+
 How it works
 
 Everything that runs is a thread: each program, and helpers in the kernel, such as the
@@ -41,6 +45,19 @@ same time, and it needs few locks.
 A thread that is in the kernel is not interrupted by another thread. The switch happens
 when it returns to its program or when it has to wait.
 
+EEVDF is short for "earliest eligible virtual deadline first". With it each thread of a
+program has an account of the CPU time that it got. The average of the accounts is what
+each should have got by now. Who got less is owed time and may run. Who got more waits
+until the others have caught up. Of those who may run, the one goes whose turn has to be
+over first. A turn is 20 milliseconds, or shorter for a thread that usually needs less
+before it sleeps. So one that needs little comes soon, but in the long run it gets no more
+than the others. One that slept is owed 20 milliseconds at most.
+
+With EEVDF all programs keep priority 30 and wait in one queue, in the order of their
+deadlines. The threads of the kernel still go first, and the first core still runs the
+kernel. There a thread that needs the kernel goes before one that only computes, as long
+as it had no more than the average.
+
 cat /proc/runq shows who runs and who waits now. cat /proc/dispq shows the scheduler at
 work: which thread went into which queue and which core took it, for up to 2048 steps
 since the last look. The screen Scheduler on the dashboard of the phone app shows both:
@@ -51,7 +68,18 @@ Why it is made this way
 Choosing by priority, as in SVR4, is simple: nobody has to work out how much time each
 program should get. And finding the next thread is one instruction: a 64-bit number has
 one bit for each queue that is not empty. The price is that nobody gets a guaranteed
-share of the CPU.
+share of the CPU: a program that computes, naps and computes again gets nearly twice as
+much as its busy neighbours.
+
+EEVDF gives equal shares, and has another price: the first core changes its thread more
+often, so work with files, memory or pipes is 5 to 7 percent slower. Calculations are as
+fast. Both schedulers are there, so that they can be compared with the same programs:
+load sched does it, and the screen Scheduler of the phone app shows it.
+
+The rule of EEVDF is from Ion Stoica and Hussein Abdel-Wahab, 1995. Unix had fair shares
+before, by other rules: AT&T in 1984, the University of Sydney in 1988, and Solaris has the
+class FSS. Linux has chosen by the idea of EEVDF since 2023. The code in kappara was written
+for kappara.
 
 Only the first core runs the kernel, because then most data of the kernel needs no lock,
 and mistakes with locks are the hardest to find. Calculating programs, such as the
@@ -59,8 +87,10 @@ language model, still use all cores.
 
 In the source
 
-The scheduler is in uts/os/proc/sched.c. The switch from one thread to another is
+The scheduler is in uts/os/proc/sched.c, and the rule of EEVDF, with an example, in
+uts/os/proc/eevdf.c. The switch from one thread to another is
 context_switch in uts/aarch64/switch.S. A thread is a struct kthread, in
 include/kappara/proc/sched.h. The decision about the cores is docs/adr/0006, the one about
 a program that waits for the CPU is docs/adr/0025, the one about /proc/dispq is
-docs/adr/0032, and the one about busy programs that go back up is docs/adr/0033.
+docs/adr/0032, the one about busy programs that go back up is docs/adr/0033, and the one
+about EEVDF is docs/adr/0034.

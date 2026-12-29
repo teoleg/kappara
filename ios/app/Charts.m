@@ -340,3 +340,52 @@ static CGPoint place(CGRect r, double ago, double share)
 }
 
 @end
+
+@implementation ColumnsView {
+	NSArray<NSNumber *> *_amounts;
+	NSArray<NSString *> *_names;
+	double               _full;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame
+{
+	self = [super initWithFrame:frame];
+	if (!self) return nil;
+	self.backgroundColor = UIColor.clearColor;
+	self.contentMode = UIViewContentModeRedraw;
+	return self;
+}
+
+- (void)show:(NSArray<NSNumber *> *)amounts names:(NSArray<NSString *> *)names full:(double)full
+{
+	_amounts = amounts;
+	_names   = names;
+	_full    = full;
+	for (NSNumber *n in amounts) _full = MAX(_full, n.doubleValue);
+	[self setNeedsDisplay];
+}
+
+- (void)drawRect:(CGRect)dirty
+{
+	const NSUInteger n = _amounts.count;
+	if (!n || _names.count != n || _full <= 0) return;
+	NSDictionary *small = small_words();
+	const CGSize room = self.bounds.size;
+	const CGFloat apart = MIN(6, room.width / n * 0.28), wide = (room.width + apart) / n - apart;
+	const CGFloat line = ceil([@"0" sizeWithAttributes:small].height), high = room.height - line - 1;
+	CGFloat widest = 0;
+	for (NSString *name in _names) widest = MAX(widest, [name sizeWithAttributes:small].width);
+	const NSUInteger every = MAX(1, (NSUInteger)ceil((widest + 3) / (wide + apart)));
+	[accent_colour() setFill];
+	for (NSUInteger i = 0; i < n; i++) {
+		const CGFloat x = i * (wide + apart), top = high * _amounts[i].doubleValue / _full;
+		[[UIBezierPath bezierPathWithRoundedRect:CGRectMake(x, high - top, wide, top)
+		                            cornerRadius:MIN(2.5, MIN(wide, top) / 2)] fill];
+		if (i % every) continue;
+		const CGFloat w = [_names[i] sizeWithAttributes:small].width;
+		[_names[i] drawAtPoint:CGPointMake(MIN(x + (wide - w) / 2, room.width - w), high + 1)
+		        withAttributes:small];
+	}
+}
+
+@end

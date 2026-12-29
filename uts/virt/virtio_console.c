@@ -7,6 +7,8 @@
  *     ps          the name of a file in /proc.  The answer is the file and a 0 byte;
  *                 only the 0 byte if there is no such file
  *     halt        switch off, as the command halt does
+ *     ts, eevdf   all programs go over to this scheduling class (ADR-0034), and the answer
+ *                 is /proc/runq as it is then
  *
  * The kernel thread `monitor` answers, one question after the other.  It sleeps until one
  * comes, so a dashboard that nobody looks at costs nothing.
@@ -130,7 +132,9 @@ static void monitor(void *unused)
 		}
 		name[n] = 0;
 		if (!kstrcmp(name, "halt")) machine_off();
-		send_file(name);
+		const char *cls = !kstrcmp(name, "ts") ? "TS" : !kstrcmp(name, "eevdf") ? "EEVDF" : NULL;
+		if (cls) sched_use(cls);
+		send_file(cls ? "runq" : name);
 	}
 }
 

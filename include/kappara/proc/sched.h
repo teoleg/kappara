@@ -62,8 +62,8 @@ enum kt_state {
 
 /*
  * SVR4 scheduling classes.  Each class has an sclass_ops vector
- * (cl_tick, cl_wakeup) hooked by sched_tick + the wake path.  Phase
- * 4 ships two classes:
+ * (cl_tick, cl_wakeup) hooked by sched_tick + the wake path.  There
+ * are three:
  *
  *   SCLASS_SYS -- kernel threads (uart_rx, klogd, idle, /proc/ps
  *                 readers spawned from kshell).  Fixed priority
@@ -83,13 +83,19 @@ enum kt_state {
  *                 below that priority gets it back as well
  *                 (`ts_maxwait`, `ts_lwait`; ADR-0025).
  *
- * sys_execve sets the new thread to SCLASS_TS so user programs
- * pick up the aging behaviour automatically; everything else
- * stays SCLASS_SYS.
+ *   SCLASS_EEVDF -- user-space threads as well.  Each has an account
+ *                 of the CPU time it got, and all get the same
+ *                 (ADR-0034): uts/os/proc/eevdf.c.
+ *
+ * The threads of all programs are in one class at a time, in TS or in
+ * EEVDF.  That is defaultcid, the name that Solaris has for it, and
+ * sched_use changes it while they run.  sys_execve gives it to the
+ * new thread; everything else stays SCLASS_SYS.
  */
 enum sclass_id {
-	SCLASS_SYS = 0,
-	SCLASS_TS  = 1,
+	SCLASS_SYS   = 0,
+	SCLASS_TS    = 1,
+	SCLASS_EEVDF = 2,
 };
 
 struct kthread;
@@ -110,12 +116,16 @@ struct sclass_ops {
 	void (*cl_fork)(struct kthread *t);
 };
 
-extern const struct sclass_ops *sclass[2];
+extern const struct sclass_ops *sclass[3];
+extern enum sclass_id defaultcid;
+
+/* All programs go over to the class of this name, "TS" or "EEVDF", at once.  -1: no such class. */
+int sched_use(const char *name);
 
 /* Switch a thread (typically curthread) into a new class.  Used by
- * sys_execve to transition kernel-created threads to TS just before
- * they enter EL0.  No lock; the thread either owns itself (caller is
- * curthread) or is brand-new (caller is the creator). */
+ * sys_execve to transition kernel-created threads to defaultcid just
+ * before they enter EL0.  No lock; the thread either owns itself (caller
+ * is curthread) or is brand-new (caller is the creator). */
 void kthread_setclass(struct kthread *t, enum sclass_id cid);
 
 struct file;		/* fwd; defined in vfs.h */
@@ -211,8 +221,7 @@ struct kthread {
 	int            t_pri;
 	/*
 	 * Scheduling class.  Defaults to SCLASS_SYS at kthread_create;
-	 * sys_execve flips user-thread creates to SCLASS_TS so their
-	 * priority ages with CPU consumption.
+	 * sys_execve flips user-thread creates to defaultcid.
 	 */
 	enum sclass_id t_cid;
 	/* 1 while a timer or another interrupt has stopped the thread in user
@@ -233,6 +242,14 @@ struct kthread {
 	unsigned       t_second;
 	/* CPU time before the current turn, in ticks of cntpct_el0; see kthread_cpu_ms. */
 	uint64_t       t_time;
+	/* The class EEVDF (uts/os/proc/eevdf.c), also in ticks of cntpct_el0 and under
+	 * cpu_disp_lock.  t_got, t_from and t_till are on one scale for all threads. */
+	int            t_here;		/* it runs or waits for a CPU, so its account counts */
+	int64_t        t_got;		/* the account: how much time it got */
+	int64_t        t_from, t_till;	/* its request: from when on, and the deadline */
+	int64_t        t_owed;		/* what it was owed when it went to sleep */
+	int64_t        t_need;		/* how long it goes on before it sleeps */
+	int64_t        t_ran;		/* how long it has since it woke up */
 	struct kthread *next;
 	/* Pending-signal bitmap.  sys_kill sets bits, check_signals
 	 * (from trap_dispatch's SVC return) consumes them.  See
@@ -375,6 +392,7 @@ struct cpu {
 	volatile int     cpu_idling;	/* runs its idle thread */
 	uint64_t         cpu_start;	/* cntpct_el0 when it came into use */
 	volatile uint64_t cpu_since;	/* cntpct_el0 when cpu_thread got its turn */
+	int64_t          cpu_took;	/* what the clock of the class EEVDF said then */
 	volatile int     cpu_runrun;	/* switch before going to user mode */
 	volatile int     cpu_online;	/* takes part in scheduling */
 	/* Counted since the start, for /proc/cpuload.  BSD counts the same
@@ -401,6 +419,11 @@ struct cpu {
 	struct queue    *cpu_srvq_tail;
 	spinlock_t       cpu_srvq_lock;
 };
+
+/* By number.  The first one, the master, runs the kernel, and all threads that are ready wait in its
+ * queues: "Several CPUs" at the top of uts/os/proc/sched.c. */
+extern struct cpu cpus[KSCHED_NCPU];
+#define MASTER	(&cpus[0])
 
 #ifdef __aarch64__
 static inline struct cpu *curcpu(void)
@@ -432,21 +455,25 @@ void            sched_enter_kernel(void);
 void            sched_leave_kernel(void);
 
 #ifdef __aarch64__
+/* The clock that all CPUs share. */
+static inline uint64_t cntpct(void)
+{
+	uint64_t t;
+	__asm__ volatile ("mrs %0, cntpct_el0" : "=r"(t));
+	return t;
+}
+
 /* This CPU leaves user mode, and goes there.  IRQs are masked, up to the eret.  A child of fork
  * comes there by fork_trampoline (switch.S), where nobody says so: it was there all of its turn. */
 static inline void sched_user_ends(void)
 {
 	struct cpu *c = curcpu();
-	uint64_t now;
-	__asm__ volatile ("mrs %0, cntpct_el0" : "=r"(now));
-	c->cpu_user      += now - (c->cpu_user_since ? c->cpu_user_since : c->cpu_since);
+	c->cpu_user      += cntpct() - (c->cpu_user_since ? c->cpu_user_since : c->cpu_since);
 	c->cpu_user_since = 0;
 }
 static inline void sched_user_begins(void)
 {
-	uint64_t now;
-	__asm__ volatile ("mrs %0, cntpct_el0" : "=r"(now));
-	curcpu()->cpu_user_since = now;
+	curcpu()->cpu_user_since = cntpct();
 }
 #endif
 
@@ -497,9 +524,13 @@ struct disp_step {
 	uint32_t ds_what : 2;	/* enum disp_what */
 	uint32_t ds_mode : 2;	/* enum disp_mode */
 	uint32_t ds_cpu  : 3;	/* 0 for DISP_QUEUE */
-	uint32_t ds_used : 3;	/* ticks of its turn that a program's thread has used */
+	uint32_t ds_used : 3;	/* ticks of its turn that a thread of the class TS has used */
+	/* The class EEVDF, in units of 10 us: what the thread is owed, how far away its deadline is,
+	 * and what the average got since the record began. */
+	int16_t  ds_owed, ds_due;
+	int32_t  ds_share;
 };
-#define DISP_STEPS	2048	/* 16 KB: more than a second of threads that compute */
+#define DISP_STEPS	2048	/* 32 KB: more than a second of threads that compute */
 
 /* All three give the first step and say how many there are.  Those of disp_begin and disp_now are who
  * runs and who waits at this moment.  disp_now, for /proc/runq, writes nothing down for later. */

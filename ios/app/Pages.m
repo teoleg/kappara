@@ -18,6 +18,7 @@
 - (NSString *)symbol  { return @""; }
 - (UIImage *)picture  { return [UIImage systemImageNamed:self.symbol]; }
 - (NSString *)heading { return self.name; }
+- (UIView *)beside    { return nil; }
 - (NSArray<NSString *> *)views { return @[self.name]; }
 - (NSArray<UIView *> *)cards:(NSUInteger)view { return @[]; }
 - (BOOL)fits          { return NO; }

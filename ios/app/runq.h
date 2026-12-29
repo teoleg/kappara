@@ -32,11 +32,14 @@ struct runq_step {
 	int    used;			/* ms of its turn */
 	enum runq_kind kind;
 	int    fresh;			/* it was made just now */
+	double owed, due, share;	/* with EEVDF, in ms: what it is owed, how far away its deadline is, and
+					 * what each should have got since the record began */
 };
 struct runq_record {
 	double age;			/* it began so many ms ago, */
 	double lasts;			/* and had no room after so many, or that look ended it */
 	int    threads;			/* so many there were at its beginning, without the idle threads */
+	int    eevdf;			/* the scheduler that the programs have: this one, or 0: System V */
 	int    steps;
 	struct runq_step step[RUNQ_STEPS];
 };
@@ -45,6 +48,11 @@ struct runq_record {
 int runq_read(struct runq_record *r, const char *text);
 /* From the text of /proc/runq: only steps, of one moment.  0: that is not what it is. */
 int runq_read_now(struct runq_record *r, const char *text);
+
+/* How long each thread of a program had a core while the record went on.  They are in the order of their
+ * numbers; those that had less than half a percent of that time are left out. */
+struct runq_time { int tid; double ms; };
+int runq_times(const struct runq_record *r, struct runq_time to[RUNQ_THREADS]);
 
 /* ---- the drawing ----------------------------------------------------- */
 
@@ -59,7 +67,10 @@ int runq_read_now(struct runq_record *r, const char *text);
 #define RUNQ_ASLEEP_HIGH 86.0f
 float runq_core_x(int core);		/* the middle of its box */
 float runq_lane_y(int lane);		/* the middle of a lane, */
-int   runq_lane_priority(int lane);	/* and what stands before it */
+/* System V has a lane for each priority that kappara uses.  EEVDF has one queue: there the first lane is
+ * for the kernel's threads, and the others say how much time a thread is owed. */
+const char *runq_lane_name(int eevdf, int lane);	/* what stands before it, */
+const char *runq_lane_says(int eevdf, int lane);	/* and what stands in it */
 
 struct runq_path {
 	int   points;
@@ -124,8 +135,13 @@ struct runq {
 		int seat, gone;		/* for runq.c */
 	} person[RUNQ_THREADS];
 	struct runq_record record;
-	struct { int tid, used; double since; enum runq_kind kind; } on[RUNQ_CORES], was_on[RUNQ_CORES];
-	struct { int tid, priority; enum runq_kind kind; } wait[RUNQ_THREADS], waited[RUNQ_THREADS];
+	double at, share;		/* so far has the record been read, and what each should have got then */
+	struct { int tid; double used, since; enum runq_kind kind; } on[RUNQ_CORES], was_on[RUNQ_CORES];
+	struct runq_wait {
+		int tid, priority, lane;
+		enum runq_kind kind;
+		double got, till;	/* with EEVDF: its account and its deadline, on the scale of `share` */
+	} wait[RUNQ_THREADS], waited[RUNQ_THREADS];
 	int    had;
 	struct runq_visit { int tid, core, lane, before; enum runq_kind kind; } visit[RUNQ_STEPS];
 	struct { int tid, before; double leaves, comes, ends; float from, to, last; } box[RUNQ_CORES];

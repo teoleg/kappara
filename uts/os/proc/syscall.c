@@ -182,6 +182,24 @@ static long sys_mknod(long a0, long a1, long a2, long a3, long a4, long a5)
 				    (uint32_t)a2);
 }
 
+static long sys_priocntl(long a0, long a1, long a2, long a3, long a4, long a5)
+{
+	(void)a0; (void)a1; (void)a4; (void)a5;
+	char name[PC_CLNMSZ] = "";
+	char *arg = (char *)(uintptr_t)a3;
+	switch (a2) {
+	case PC_SETDFLCL:
+		if (!syscall_from_user) return sched_use(arg);
+		return strncpy_from_user(name, arg, sizeof(name)) < 0 ? -1 : sched_use(name);
+	case PC_GETDFLCL:
+		kmemcpy(name, sclass[defaultcid]->name, kstrlen(sclass[defaultcid]->name));
+		if (syscall_from_user) return copy_to_user(arg, name, sizeof(name));
+		kmemcpy(arg, name, sizeof(name));
+		return 0;
+	}
+	return -1;
+}
+
 static long sys_unlink(long a0, long a1, long a2, long a3, long a4, long a5)
 {
 	(void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
@@ -689,6 +707,7 @@ static const syscall_fn syscall_table[SYS_MAX] = {
 	[SYS_munmap]      = sys_munmap,
 	[SYS_mknod]       = sys_mknod,
 	[SYS_waitpid]     = sys_waitpid,
+	[SYS_priocntl]    = sys_priocntl,
 };
 
 /* INDIE.md Path B: Linux syscall translation.

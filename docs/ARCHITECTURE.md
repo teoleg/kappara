@@ -92,7 +92,7 @@ programs is a courtesy to programs that exist.  kappara's ideas do not come from
 | Network, terminals | STREAMS modules that pass messages; TPI and DLPI | SVR4 | Linux, BSD: sockets and direct calls.  Solaris 10 joined TCP and IP |
 | Setting up the network | `dhcpagent` over the raw card, then plumbing | Solaris | Linux: a program too, with packet sockets |
 | Devices | `cdevsw[major]`, clone devices; `mknod` and `strsetup` for the files in `/dev` (ADR-0018) | the first Unix for the switch and `mknod`; SVR4 for STREAMS drivers in it, clone devices and the arguments of the `mknod` call; Digital UNIX for `strsetup` | Linux: `file_operations` for each device, and `/dev` filled by the kernel (devtmpfs) and `udev` |
-| Scheduler | 64 priorities, two classes, one queue | SVR4 | Solaris: a queue per CPU.  Linux: a fair share of the time |
+| Scheduler | 64 priorities, one queue for all CPUs, three classes.  Programs are in TS or in EEVDF, and all of them change over at once with `dispadmin` (ADR-0034) | SVR4 for the classes, TS and `priocntl`; Solaris for `dispadmin`; EEVDF is a rule of Stoica and Abdel-Wahab, 1995 | Solaris: a queue per CPU, and a class FSS that gives shares to groups of programs.  Linux: since 2023 a class of its own by the idea of EEVDF |
 | Numbers of threads | count up to 29999 and begin again, one in use is skipped; what a thread ended with is kept until `wait` asks (ADR-0020) | Research Unix (`newproc`); the 30000 is of its Seventh Edition, and SVR4 kept it | SVR4: finds a number through a chain, kappara through one place.  Linux: counts up and begins again too |
 | CPUs in the kernel | the first only (ADR-0006) | the first Unix systems with two CPUs | Linux, Solaris: all, with many locks |
 | Files | inodes that live like vnodes, and a cache of names | SVR4, BSD | Linux: inodes and dentries |
@@ -397,7 +397,7 @@ Where the programs come from:
 | Path | Backing | Contents |
 |------|---------|----------|
 | `/usr/bin` | kfs on `ramdisk0`, filled at boot from `uts/aarch64/usrblobs.S` | the `cmd/*` programs |
-| `/bin` | blobs in the kernel image | `hello`, `modeld`, `load`, `mknod`, `strsetup`, `vi`, `ked`, and `tellme`, `teach` and `man` (one program with three names) |
+| `/bin` | blobs in the kernel image | `hello`, `modeld`, `load`, `mknod`, `strsetup`, `dispadmin`, `vi`, `ked`, and `tellme`, `teach` and `man` (one program with three names) |
 | `/usr/share/man` | blobs | `manual`: the manual pages, the documents and the source code, packed.  `index`: the model's index of their pieces, 4 MB (`docs/TELLME.md`) |
 | `/usr/src` | blobs | the source code and the documents that this kernel was made from, each file in its place (`docs/BUILDING.md`, "The source in the image") |
 | `/lib`, `/etc` | blobs | shared libraries; `motd` and `readme` |
@@ -552,7 +552,7 @@ row come from `pmm_alloc_run`, which takes them from memory never used before; a
 stack goes to a list for the next thread, not back to pmm.
 
 The highest priority runs first, first in first out within a priority; the
-queues and the two scheduling classes are described under
+queues and the scheduling classes, one of which has another order, are described under
 [SMP](#the-queue-and-the-classes).  `kthread_yield()`
 puts the running thread back on its queue and `switch_to_next` picks the
 next one, switching page tables too when the process differs.
@@ -2187,8 +2187,9 @@ single `uint64_t`, so the highest priority is one `__builtin_clzll`.
 `cpu_nmovable` those that any CPU may take.  The master takes the first
 thread; another CPU takes the first with `t_in_user`.
 
-Priorities are driven by a scheduling-class layer (phase 4).  Two
-classes ship today:
+Priorities are driven by a scheduling-class layer (phase 4).  Three
+classes ship today.  The kernel's threads are in the first, and all programs in one
+of the other two:
 
 * **`SCLASS_SYS`** -- every kernel-only kthread (`uart_rx`, idle, ...).
   Fixed at `KSCHED_PRI_SYS_DEFAULT = 60`,
@@ -2205,7 +2206,7 @@ classes ship today:
   `sched_tick` (100 Hz).  They run at most once per tick when
   there's work to do, leaving the rest of the tick for TS threads.
 
-* **`SCLASS_TS`** -- every user-space (EL0) thread.  Driven by an
+* **`SCLASS_TS`** -- the user-space (EL0) threads, and what kappara starts with.  Driven by an
   inlined `ts_dptbl` row: each thread carries a `t_quantum_left`
   countdown reloaded to `TS_QUANTUM_TICKS = 5` (~50ms at HZ=100).
   `cl_tick` decrements it; on hit-zero the thread's priority is
@@ -2241,25 +2242,50 @@ classes ship today:
   every thread that waits goes up each second, as high as one that slept.
   `test queues` follows the threads down and up.
 
-A program's new thread gets `SCLASS_TS` before it is queued, in `sys_execve`, `sys_fork`,
-`sys_spawn` and at the start of the login shells: `kthread_create_no_dispatch`, then
-`kthread_setclass`, then `kthread_dispatch`.  `kthread_create` queues it at once, as a
-thread of the kernel, at 60.
+* **`SCLASS_EEVDF`** -- the same threads by another rule: each gets the same CPU time
+  (ADR-0034).  The rule, with an example, and what kappara needs besides are told at the
+  top of `uts/os/proc/eevdf.c`, and in other words by `man scheduler`.
+
+  All its threads have priority 30 and stand in that one row in the order of their
+  deadlines (`eevdf_insert`).  `dispq_pop_locked` does not take the first of this row, it
+  asks `eevdf_first`, which can also answer that the thread on the CPU goes on.
+  `t_quantum_left` and `ts_update` have no part in it.
+
+  A thread has an account (`t_got`), a request (`t_from`, `t_till`) and the time that it
+  mostly needs before it sleeps (`t_need`), all in ticks of `cntpct_el0`.  Nobody adds the
+  time to the accounts of the threads that run.  There are two clocks, one for the first
+  CPU and one for the others, which `eevdf_look` moves on before a CPU changes its thread,
+  and `cpu_took` is what the clock said when the thread got the CPU.  So the average of
+  all accounts is one sum and one division however many threads there are.
+
+**The programs change their class at once.**  `defaultcid` is the class that a program's
+new thread gets before it is queued, in `sys_execve`, `sys_fork`, `sys_spawn` and at the
+start of the login shells: `kthread_create_no_dispatch`, then `kthread_setclass`, then
+`kthread_dispatch`.  (`kthread_create` queues it at once, as a thread of the kernel, at 60.)
+`sched_use` changes it.  Under `cpu_disp_lock` it takes all threads of programs out of the
+rows, gives them and those that run or sleep the other class, begins the accounts when that is
+EEVDF, and puts them back in the order in which they stood.  It is kernel code, so no thread is
+made or ends meanwhile.  It is called by the system call `priocntl` (48) with Solaris's function
+`PC_SETDFLCL`, which `dispadmin` uses, and by the thread `monitor` for the switch in the app.
 
 `switch_to_next` holds `cpu_disp_lock` while it takes the next thread; IRQs
 stay masked throughout.  The outgoing thread goes into the queue only after
 `context_switch` has saved it, because another CPU may take it at once.  When
 the queue has nothing for this CPU, the current thread goes on if it may, and
-otherwise the idle thread runs.
+otherwise the idle thread runs.  Its first argument says why the thread leaves: `SLEEPS`,
+`GIVES_WAY` (`kthread_yield`), or `GOES_ON`, when it was interrupted or needs another CPU.
+Only EEVDF treats the last two in different ways: who gives way goes behind the last
+deadline, and who was interrupted may stay.
 
 **The record of the steps (ADR-0032).**  `/proc/dispq` shows what the scheduler did.
 `disp_note` writes a step down where it is made: in `dispq_push_locked` when a
 thread enters a queue, and in `switch_to_next` when one leaves its CPU and when
 one gets it.  Both hold the master's `cpu_disp_lock` there, so the record has no
-lock of its own.  A step is 8 bytes (`struct disp_step`), and the 2,048 of a record
+lock of its own.  A step is 16 bytes (`struct disp_step`), half of them for EEVDF, and the 2,048 of a record
 are the array in `disp_record`.  Its `on` is 0 until somebody looks, and again
 when the array is full; a step then costs a look at that one word.  `disp_end` and
-`disp_begin` are the two halves of a look.  `disp_now` is the look for `/proc/runq`:
+`disp_begin` are the two halves of a look.  When the programs change their class, a record
+that is on begins anew, for it tells of one class only.  `disp_now` is the look for `/proc/runq`:
 who runs and who waits, without a record.  Each step says where the thread is
 (`enum disp_mode`): its class and `t_in_user` tell.  On the master that changes
 without a step, so `sched_tick` compares it with what the record said last

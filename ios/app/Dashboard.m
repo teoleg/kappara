@@ -78,9 +78,16 @@ static const CGFloat UNDER = 92;
 	[done setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
 	[done setContentCompressionResistancePriority:UILayoutPriorityRequired
 	                                      forAxis:UILayoutConstraintAxisHorizontal];
-	UIStackView *s = across(@[down(2, @[_heading, _sub]), done]);
-	s.alignment = UIStackViewAlignmentCenter;
-	return s;
+	/* A screen may have a switch beside its name.  When there is little room, the name gets smaller. */
+	[_heading setContentHuggingPriority:1 forAxis:UILayoutConstraintAxisHorizontal];
+	[_heading setContentCompressionResistancePriority:UILayoutPriorityDefaultLow
+	                                          forAxis:UILayoutConstraintAxisHorizontal];
+	UIStackView *first = across(@[_heading]);
+	first.alignment = UIStackViewAlignmentCenter;
+	for (DashboardPage *page in _pages)
+		if (page.beside) [first addArrangedSubview:page.beside];
+	[first addArrangedSubview:done];
+	return down(2, @[first, _sub]);
 }
 
 /* One view of a screen: its cards under each other, which can be pushed up and down. */
@@ -181,19 +188,7 @@ static const CGFloat UNDER = 92;
 	self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
 
 	/* The head and the switch stay where they are; the cards move under them. */
-	_views = [[UISegmentedControl alloc] initWithItems:nil];
-	_views.selectedSegmentTintColor = [UIColor colorWithWhite:0.29 alpha:1];
-	_views.backgroundColor = [UIColor colorWithWhite:0.137 alpha:1];
-	UIFont *letters = [UIFont systemFontOfSize:13 * MIN(text_scale(), 1.2) weight:UIFontWeightSemibold];
-	[_views setTitleTextAttributes:@{ NSFontAttributeName: letters, NSForegroundColorAttributeName: quiet_colour() }
-	                      forState:UIControlStateNormal];
-	[_views setTitleTextAttributes:@{ NSFontAttributeName: letters, NSForegroundColorAttributeName: text_colour() }
-	                      forState:UIControlStateSelected];
-	[_views addTarget:self action:@selector(viewChosen) forControlEvents:UIControlEventValueChanged];
-	/* A screen with one view hides this switch, so its height gives way (Parts.h, hideable). */
-	NSLayoutConstraint *high = [_views.heightAnchor constraintEqualToConstant:34];
-	high.priority = UILayoutPriorityRequired - 1;
-	high.active = YES;
+	_views = switch_of(@[], self, @selector(viewChosen));
 	UIStackView *top = down(12, @[self.head, _views]);
 	top.translatesAutoresizingMaskIntoConstraints = NO;
 	[self.view addSubview:top];
@@ -276,6 +271,7 @@ static const CGFloat UNDER = 92;
 		[_views insertSegmentWithTitle:page.views[view] atIndex:view animated:NO];
 	_views.selectedSegmentIndex = _viewOf[_page];
 	_views.hidden = page.views.count < 2;
+	for (DashboardPage *p in _pages) p.beside.hidden = p != page;
 	[self showOn:_timer != nil];
 	[page tick];
 	if (!_machine.isOn) [page showNothing];
@@ -332,6 +328,7 @@ static const CGFloat UNDER = 92;
 - (void)roomPressed     { [(ModelPage *)_pages[PAGE_MODEL] roomPressed]; }
 - (void)snapshotPressed { [(SchedulerPage *)_pages[PAGE_SCHEDULER] snapshotPressed]; }
 - (void)playPressed     { [(SchedulerPage *)_pages[PAGE_SCHEDULER] playPressed]; }
+- (void)choose:(BOOL)eevdf { [(SchedulerPage *)_pages[PAGE_SCHEDULER] choose:eevdf]; }
 
 /* ---- once a second -------------------------------------------------- */
 

@@ -331,6 +331,7 @@ No soup for you.
 | `uts/os/core/pmm.c`            | 4 KB-page freelist allocator (spinlocked for SMP)                 |
 | `uts/os/core/kmem.c`           | Slab allocator, `kmalloc`, and `kmem_reap`, which gives pages back (lock order: kmem → pmm) |
 | `uts/os/proc/sched.c`          | Per-CPU dispatcher, wait queues, reap path                        |
+| `uts/os/proc/eevdf.c`          | The scheduling class EEVDF: the same CPU time for each thread (ADR-0034) |
 | `uts/os/proc/signal.c`         | DEC/BSD reliable signals (sigaction, sigsuspend, sigprocmask)     |
 | `uts/os/io/streams.c`          | mblk_t / dblk_t / queue_t / putq / getq / service procs           |
 | `uts/os/io/stream_head.c`      | Stream head, drivers (loop/null/console/klog), pipes              |
@@ -357,6 +358,7 @@ No soup for you.
 | `cmd/modeld.c`, `cmd/completions.h` | The language model for other machines, over HTTP (`docs/BENCHMARK.md`) |
 | `cmd/tpi.h`                    | TCP for programs, shared by `ftpd` and `modeld`                  |
 | `cmd/load.c`                   | `load`: puts the cores, memory, files, TCP and programs under load, and checks every answer (`man load`) |
+| `cmd/dispadmin.c`              | `dispadmin`: which scheduler the programs use (ADR-0034)          |
 | `cmd/mknod.c`, `cmd/strsetup.c` | `mknod` makes a device file in `/dev`; `strsetup` shows the drivers and makes or removes their device files (ADR-0018) |
 | `uts/os/io/modeldev.c`         | `/dev/weights`: the language model, mapped by programs; the module `model` |
 | `man/`                         | The manual pages, which `man` shows and the model reads (`docs/TELLME.md`) |

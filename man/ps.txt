@@ -13,6 +13,9 @@ The state says what a thread does now. RUN: a CPU core runs it. READY: it waits 
 core. SLEEP: it waits for something else, for example a key, a packet or a time. STOP:
 Ctrl-Z has stopped it, and fg or bg lets it go on.
 
+CL is the class, which says how the thread gets a core: SYS for the kernel's own threads, TS
+or EEVDF for all programs (man scheduler). PRI is the priority, and the highest goes first.
+
 pid shows the number of the shell itself.
 
 How it works

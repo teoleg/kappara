@@ -299,6 +299,15 @@ strsetup_blob_start:
 	.incbin "build/cmd/strsetup.elf"
 strsetup_blob_end:
 
+/* /bin/dispadmin: the scheduling class of the programs (ADR-0034). */
+	.section ".rodata.dispadmin_blob","a",%progbits
+	.balign 16
+	.global dispadmin_blob_start
+	.global dispadmin_blob_end
+dispadmin_blob_start:
+	.incbin "build/cmd/dispadmin.elf"
+dispadmin_blob_end:
+
 /* /bin/vi and /bin/ked: the editors. */
 	.section ".rodata.vi_blob","a",%progbits
 	.balign 16

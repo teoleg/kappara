@@ -78,6 +78,9 @@ snapshot is.  The second look begins one more record, which nobody takes.  It en
 2,048 steps, 0.2 ms of work in all.  A replay takes 26 s at most, and what it leaves out stands in
 [`APP.md`](../APP.md).*
 
+*Changed by [ADR-0034](0034-a-second-scheduler-eevdf-and-a-switch.md) on 2026-12-29: with the scheduler
+EEVDF a step also says how much time the thread is owed.  A step takes 16 bytes now, a record 32 KB.*
+
 Unix before: Solaris has these steps as probes of DTrace's provider `sched` (`enqueue`, `on-cpu`,
 `off-cpu`), and they too cost nothing until somebody asks.  `sar -q` of System V shows only the average
 length of the queue.

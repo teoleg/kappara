@@ -72,6 +72,29 @@ Done means, measured:
 - Switched again and again under load, no thread is lost and every account is right.
 - The whole `make test` passes, with a new self-test, `test eevdf`.
 
+*Built on 2026-12-29 and measured again, in the app's emulator on the same PC, two to five runs each:*
+
+| | System V | EEVDF |
+|---|---|---|
+| `load sched`, 5 s: each of 8 busy threads | 1.60 to 2.22 s | 2.21 to 2.26 s |
+| the one beside them that naps | 3.9 s | 2.0 s |
+| 28 busy threads: longest wait for a core | 0.31 s | 0.16 s |
+| a busy program needs the kernel, others keep it busy: longest wait | 2.0 s | 0.03 s |
+| bytes passed through pipes, passes in 8 s | 2.27 million | 2.10 million |
+| `load cpu`, million steps a second | 990 | 990 |
+| `load mem`, MB/s | 554 | 523 |
+| `load net`, MB/s | 10.5 | 11.6 |
+| `load fs`, files a second | 2230 | 2072 |
+| `load proc`, programs a second | 237 | 235 |
+
+*So pipes, memory and files are 5 to 7% slower, not 14 and 10% as in the trial.  The first condition
+is met in 18 of 20 single seconds, alone and beside other loads.  In the other two the busy threads were
+up to 8% apart from their average.  12 threads ran then, so each gets 0.33 s in a second, and one turn
+of 20 ms more or less is 6% of that.  It does not add up: after 5 s it is 2%.  With System V the worst of
+20 seconds was 39%.  At every clock interrupt all accounts were added up again, while the class changed
+under every kind of load: more than 6000 times, without a fault.  The kernel has 610 lines more, 410 of
+them code: 6 KB of code and 19 KB of memory.*
+
 ## Consequences
 
 - With EEVDF, threads that only pass bytes to each other are 14% slower, and files 10%.
