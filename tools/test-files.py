@@ -149,10 +149,14 @@ for folder, names in folders.items():
 theirs = re.compile(r"claude|(^|/)\.git|adr-gate|/ci-|/adr/00(01|17)-|/releases/", re.I)
 if wrong := [p for p in made_from if theirs.search(p)]:
     done(f"these belong to Claude or to git: {wrong}")
-in_git = subprocess.run(["git", "ls-files", *{p.split("/")[0] for p in made_from}],
+# Also the files that are new and not committed yet: without them this passes here and fails on GitHub.
+in_git = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard",
+                         *{p.split("/")[0] for p in made_from}],
                         capture_output=True, text=True).stdout.split()
+# No source: pictures, and what the converter of the model reads and writes.
+not_source = re.compile(r"\.png$|^models/gemma4/(calibration|release|sha256)$")
 if missing := [p for p in in_git if os.path.exists(p) and p not in made_from
-               and not p.endswith(".png") and not theirs.search(p)]:
+               and not not_source.search(p) and not theirs.search(p)]:
     done(f"these are not in /usr/src: {missing} (SRC_KINDS in the Makefile)")
 print(f"test-files: /usr/src has the {len(made_from)} files that kappara was made from, and no others")
 long = max(folders["/usr/src/docs/adr"], key=len)

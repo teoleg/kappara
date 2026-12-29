@@ -293,6 +293,9 @@ void tcp_tick(void)
 static struct tcp_tcb *tcp_tcbs;
 static spinlock_t      tcp_list_lock = SPINLOCK_INIT;
 
+/* The entries come from here.  /proc/slabinfo counts them by it (ADR-0024). */
+static struct kmem_cache tcp_tcb_cache;
+
 /* See tcp.h.  A segment is also taken in, and answered, in an interrupt, and
  * that one must not come between the reading and the writing of a count. */
 struct tcp_segs tcp_seg_counts;
@@ -1751,7 +1754,7 @@ static void tcp_on_user_drain(struct stdata *sd, void *arg)
 
 static int tcp_qopen(queue_t *rq)
 {
-	struct tcp_tcb *s = kmalloc(sizeof(*s));
+	struct tcp_tcb *s = kmem_cache_alloc(&tcp_tcb_cache);
 	if (!s) return -1;
 	kmemset(s, 0, sizeof(*s));
 	s->state    = TCPS_CLOSED;
@@ -1809,7 +1812,7 @@ static int tcp_qclose(queue_t *rq)
 	/* The port is free when the stream is out of the list, below.  The
 	 * connections that a listener has accepted are in the list on their
 	 * own and go on (ADR-0022). */
-	/* Clear the drain hook before we kfree the tcb so the head
+	/* Clear the drain hook before we free the tcb so the head
 	 * can't dereference us via sd_on_drain_arg after close. */
 	if (rq->q_next) {
 		struct stdata *sd = (struct stdata *)rq->q_next->q_ptr;
@@ -1822,7 +1825,7 @@ static int tcp_qclose(queue_t *rq)
 	tcp_tcb_unregister(s);
 	rq->q_ptr     = NULL;
 	WR(rq)->q_ptr = NULL;
-	kfree(s);
+	kmem_cache_free(&tcp_tcb_cache, s);
 	return 0;
 }
 
@@ -2296,6 +2299,7 @@ static void tcp_retransmit_main(void *arg)
 
 void tcp_module_init(void)
 {
+	kmem_cache_init(&tcp_tcb_cache, "tcp_tcb", sizeof(struct tcp_tcb));
 	streams_register("tcp", &tcp_streamtab);
 	cdev_register(CDEV_MAJ_TCP, "tcp", &ip_streamtab, CDEV_CLONE);
 }

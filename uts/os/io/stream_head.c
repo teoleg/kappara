@@ -86,10 +86,13 @@ struct stmod_entry {
 
 static struct stmod_entry *registry;
 
-/* Head of the singly linked list of every live stdata.  stream_build
- * and pipe_end push here; stream_destroy removes.  /proc/streams walks
- * it to show what's currently open. */
+/* Head of the singly linked list of every live stdata.  shalloc pushes
+ * here; stream_destroy removes.  /proc/streams walks it to show what's
+ * currently open. */
 static struct stdata *all_open_streams;
+
+/* Stream heads.  /proc/slabinfo counts them by it (ADR-0024). */
+static struct kmem_cache stream_head_cache;
 
 void streams_register(const char *name, struct streamtab *st)
 {
@@ -789,7 +792,7 @@ static void stream_destroy(struct stdata *sd)
 	/* The head has no open or close routine.  For a pipe this is where
 	 * the other end stops pointing at us: its next write answers -1. */
 	qdetach(sd->sd_rq, 0);
-	kfree(sd);
+	kmem_cache_free(&stream_head_cache, sd);
 }
 
 /* ---- I_LINK / I_UNLINK -- STREAMS multiplexor linking ------------------ */
@@ -989,59 +992,54 @@ static long do_iunlink(struct stdata *upper, int muxid)
 struct stdata *stream_build_kernel(struct streamtab *drv_st,
                                     const char *name, unsigned minor);
 
+/*
+ * A new stream head with its pair of queues: a stream without a driver, one
+ * reference to it, on the list of open streams.  Solaris has the name.  The
+ * cache hands out memory that was used before, so what is not set here is
+ * cleared.  NULL when memory is missing, and then nothing is kept.
+ */
+static struct stdata *shalloc(const char *name, unsigned minor)
+{
+	struct stdata *sd = kmem_cache_alloc(&stream_head_cache);
+	queue_t *rq = allocq(&sh_rinit, &sh_winit);
+	if (!sd || !rq) {
+		if (sd) kmem_cache_free(&stream_head_cache, sd);
+		if (rq) qdetach(rq, 0);
+		return NULL;
+	}
+
+	kmemset(sd, 0, sizeof(*sd));
+	sd->sd_rq    = rq;
+	sd->sd_wq    = WR(rq);
+	sd->sd_refs  = 1;
+	sd->sd_name  = name;
+	sd->sd_minor = minor;
+	sd->sd_readwait = (struct wait_queue)WAIT_QUEUE_INIT;
+	sd->sd_ioc_wq   = (struct wait_queue)WAIT_QUEUE_INIT;
+
+	/* Backref so sh_rq_putp can wake readers without a global
+	 * queue->stdata lookup. */
+	sd->sd_rq->q_ptr = sd;
+	sd->sd_wq->q_ptr = sd;
+
+	sd->sd_all_next = all_open_streams;
+	all_open_streams = sd;
+	return sd;
+}
+
 static struct stdata *stream_build(struct streamtab *drv_st, const char *name,
 				   unsigned minor)
 {
-	/* The stream and the head's pair of queues.  The driver's pair comes
-	 * below with qattach, as in System V's stropen.  Nothing of a
-	 * stream that cannot be made is kept. */
-	struct stdata *sd = kmalloc(sizeof(*sd));
-	queue_t *head_rq = allocq(&sh_rinit, &sh_winit);
-	if (!sd || !head_rq) {
-		if (sd) kfree(sd);
-		if (head_rq) qdetach(head_rq, 0);
+	/* The driver's pair comes below with qattach, as in System V's
+	 * stropen.  stream_open stamps the resolved major. */
+	struct stdata *sd = shalloc(name, minor);
+	if (!sd)
 		return NULL;
-	}
-	queue_t *head_wq = WR(head_rq);
-
-	sd->sd_rq     = head_rq;
-	sd->sd_wq     = head_wq;
-	sd->sd_drv_rq = NULL;	/* qattach fills the two in */
-	sd->sd_drv_wq = NULL;
-	sd->sd_refs   = 1;
-	sd->sd_name   = name;
-	sd->sd_flags  = 0;
-	sd->sd_rd_tmo_ms = 0;
-	sd->sd_peer   = NULL;
-	sd->sd_minor  = minor;
-	sd->sd_major  = 0;	/* stream_open stamps the resolved major */
-	sd->sd_cloned = 0;
-	sd->sd_readwait = (struct wait_queue)WAIT_QUEUE_INIT;
-	sd->sd_ioc_wq   = (struct wait_queue)WAIT_QUEUE_INIT;
-	sd->sd_ioc_response = NULL;
-	/* Slab returns recycled memory; zero the drain hook explicitly
-	 * so stream_read / stream_getmsg's optional callback isn't
-	 * called through a stale function pointer.  Modules whose
-	 * qopen needs the hook (today: tcp) set it themselves. */
-	sd->sd_on_drain     = NULL;
-	sd->sd_on_drain_arg = NULL;
-
-	/* Backref so sh_rq_putp can wake readers without a global
-	 * queue->stdata lookup.  The driver-side queues are not seen
-	 * by readers, so only the head queues need the wiring. */
-	head_rq->q_ptr = sd;
-	head_wq->q_ptr = sd;
 
 	/* First open of /dev/console captures the RX feed.  Subsequent
 	 * opens become write-only (uart_rx_main only feeds one stream). */
 	if (drv_st == &console_streamtab && !console_active)
 		console_active = sd;
-
-	/* Link onto the global open-streams list so /proc/streams can
-	 * see this instance.  Singly linked, head-insert; removal is
-	 * O(N) but the list is short (handful at most). */
-	sd->sd_all_next = all_open_streams;
-	all_open_streams = sd;
 
 	/* The driver goes on: writes go down from the head to it, reads
 	 * come up from it to the head.  qattach hands the stream to the
@@ -1061,7 +1059,7 @@ static struct stdata *stream_build(struct streamtab *drv_st, const char *name,
 	 * driver then took for its own state: a write and a close on
 	 * /dev/tty9 stopped the kernel.  The driver's close routine is not
 	 * called, since its open did not happen. */
-	if (qattach(head_rq, drv_st, sd) < 0) {
+	if (qattach(sd->sd_rq, drv_st, sd) < 0) {
 		stream_destroy(sd);
 		return NULL;
 	}
@@ -1617,7 +1615,7 @@ static long stream_ioctl(struct file *f, int cmd, long arg)
 
 /* Longer data goes in blocks of this size: one chain below its M_PROTO, or a
  * message each when there is none, as SVR4's write does it.  Half of what
- * kmalloc has at most, because ldterm makes two characters of a newline. */
+ * allocb has at most, because ldterm makes two characters of a newline. */
 #define STR_BLOCK	1024
 
 /*
@@ -1878,44 +1876,10 @@ struct file_ops stream_fops = {
  *     +-----+      head_wq.q_next      +-----+
  *           (each direction is a head-to-peer-head edge)
  */
-static struct stdata *pipe_end(const char *name)
-{
-	struct stdata *sd = kmalloc(sizeof(*sd));
-	queue_t *rq = allocq(&sh_rinit, &sh_winit);
-	if (!sd || !rq) {
-		if (sd) kfree(sd);
-		if (rq) qdetach(rq, 0);
-		return NULL;
-	}
-	queue_t *wq = WR(rq);
-	sd->sd_rq     = rq;
-	sd->sd_wq     = wq;
-	sd->sd_drv_rq = NULL;	/* no driver for pipes */
-	sd->sd_drv_wq = NULL;
-	sd->sd_refs   = 1;
-	sd->sd_name   = name;
-	sd->sd_flags  = 0;
-	sd->sd_rd_tmo_ms = 0;
-	sd->sd_peer   = NULL;
-	sd->sd_minor  = 0;	/* pipes have no minor */
-	sd->sd_major  = 0;
-	sd->sd_cloned = 0;
-	sd->sd_readwait = (struct wait_queue)WAIT_QUEUE_INIT;
-	sd->sd_ioc_wq   = (struct wait_queue)WAIT_QUEUE_INIT;
-	sd->sd_ioc_response = NULL;
-	sd->sd_on_drain     = NULL;
-	sd->sd_on_drain_arg = NULL;
-	rq->q_ptr = sd;	/* so sh_rq_putp can wake readers */
-	wq->q_ptr = sd;
-	sd->sd_all_next = all_open_streams;
-	all_open_streams = sd;
-	return sd;
-}
-
 long sys_pipe_impl(int fds[2])
 {
-	struct stdata *a = pipe_end("pipe-a");
-	struct stdata *b = pipe_end("pipe-b");
+	struct stdata *a = shalloc("pipe-a", 0);
+	struct stdata *b = shalloc("pipe-b", 0);
 	if (!a || !b) {
 		if (a) stream_destroy(a);
 		if (b) stream_destroy(b);
@@ -2363,9 +2327,11 @@ out:
 
 void streams_head_init(void)
 {
-	/* Bring up the mblk/dblk/queue slab caches.  Must run before
-	 * any allocb() call, which means before any stream is opened. */
+	/* Bring up the slab caches for messages, queues and stream heads.
+	 * Must run before any allocb() call, which means before any stream
+	 * is opened. */
 	streams_init();
+	kmem_cache_init(&stream_head_cache, "stream_head", sizeof(struct stdata));
 
 	/* The by-name registry stays -- it backs I_PUSH module lookup,
 	 * which is name-keyed in SVR4.  Modules with no chrdev (upper,

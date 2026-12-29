@@ -72,10 +72,6 @@ long atol(const char *s)
     return strtol(s, (char **)0, 10);
 }
 
-/* atof is intentionally absent: kappara userland builds with
- * -mgeneral-regs-only, which forbids `double` return types.  Code
- * that needs string->number should use strtol/atoi instead. */
-
 int  abs (int n)  { return n < 0 ? -n : n; }
 long labs(long n) { return n < 0 ? -n : n; }
 

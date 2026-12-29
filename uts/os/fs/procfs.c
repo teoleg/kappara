@@ -270,10 +270,10 @@ static int proc_mem_qopen(queue_t *q)
 	pb_str(&mem_pb, "model_KiB:       ");
 	pb_pad_dec(&mem_pb, model_bytes() / 1024, 8); pb_putc(&mem_pb, '\n');
 
-	unsigned nc = kmem_num_size_caches();
+	unsigned nc = kmem_num_caches();
 	unsigned long total_free = 0, total_used = 0, total_bytes = 0;
 	for (unsigned i = 0; i < nc; i++) {
-		const struct kmem_cache *c = kmem_get_size_cache(i);
+		const struct kmem_cache *c = kmem_get_cache(i);
 		total_free  += (unsigned long)c->free_objs;
 		total_used  += (unsigned long)(c->total_objs - c->free_objs);
 		total_bytes += (unsigned long)c->total_objs * c->obj_size;
@@ -310,8 +310,8 @@ static int proc_slab_qopen(queue_t *q)
 		const struct kmem_cache *c = kmem_get_cache(i);
 		if (!c) break;
 		unsigned long used   = c->total_objs - c->free_objs;
-		unsigned      nslabs = kmem_cache_nslabs(c);
-		unsigned long kib    = (unsigned long)nslabs * 4;	/* PAGE_SIZE/1024 */
+		unsigned long nslabs = c->nslabs;
+		unsigned long kib    = nslabs * 4;	/* PAGE_SIZE/1024 */
 		total_slabs += nslabs;
 
 		pb_pad_str(&slab_pb, c->name, 12);

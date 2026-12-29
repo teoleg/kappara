@@ -6,6 +6,8 @@ void _exit (int status) __attribute__((noreturn));
 int   atoi (const char *s);
 long  atol (const char *s);
 long  strtol(const char *s, char **endp, int base);
+double atof (const char *s);
+double strtod(const char *s, char **endp);
 int   abs   (int n);
 long  labs  (long n);
 char *getenv(const char *name);  /* stub: always NULL */

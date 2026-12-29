@@ -10,3 +10,8 @@ int twice(int x)
 {
 	return 2 * x;
 }
+
+int four_times(int x)
+{
+	return twice(twice(x));
+}

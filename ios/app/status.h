@@ -6,7 +6,7 @@
 #ifndef KAPPARA_STATUS_H
 #define KAPPARA_STATUS_H
 
-enum { STATUS_CORES = 4, STATUS_THREADS = 64, STATUS_PORTS = 16, STATUS_PEERS = 16, STATUS_SLABS = 16,
+enum { STATUS_CORES = 4, STATUS_THREADS = 64, STATUS_PORTS = 16, STATUS_PEERS = 16, STATUS_SLABS = 32,
        STATUS_NETS = 4, STATUS_DISKS = 4, STATUS_STREAMS = 32, STATUS_NEIGHBOURS = 8,
        STATUS_MODULES = 64, STATUS_DRIVERS = 64, STATUS_DISK_DRIVERS = 16, STATUS_PIECES = 12 };
 
@@ -128,6 +128,11 @@ int status_slabinfo(struct status *s, const char *text);
 int status_streams(struct status *s, const char *text);
 int status_arp(struct status *s, const char *text);
 int status_tellme(struct status *s, const char *text);
+
+/* The kernel's objects of all kinds whose names begin with `name`, added up: how many are in
+ * use, how many there is room for, and their memory.  A message is of the kind for its size,
+ * "dblk_16" to "dblk_2048", so "dblk_" counts the messages. */
+struct status_slab status_objects(const struct status *s, const char *name);
 
 /* The driver that the kinds with this number meet at, a multiplexor, and how many streams are
  * linked under it.  NULL: no stream that ends in it is open, so nothing names it. */

@@ -2,207 +2,377 @@
 #include <string.h>
 #include <stdarg.h>
 #include "../aarch64/internal.h"
+#include "decimal.h"
 
 /*
- * vsnprintf -- core formatting engine.
+ * printf.c -- the formatting behind printf and its family
  *
- * Writes at most n-1 characters to buf and always null-terminates.
- * Returns the number of characters that would have been written had
- * the buffer been large enough (C99 semantics).
+ * Conversions:  %d %i %u %x %X %c %s %p %%  and for double  %f %e %g %F %E %G
+ * Between them: the flags - 0 + # and blank, a width, .precision (each of the
+ * two also as *), and l for long.  Not there: long double.
  *
- * Supported conversions:
- *   %s  %d  %i  %u  %x  %X  %c  %p  %%
- * Modifiers: l (long), width, zero-pad (0), left-align (-)
+ * The functions with "..." are in varargs.c.
  */
-int vsnprintf(char *buf, size_t n, const char *fmt, va_list ap)
+
+/* Where the text goes.  total counts also what has no room, as C wants it. */
+struct out {
+	char  *buf;
+	size_t room, total;
+};
+
+static void put(struct out *o, const char *s, size_t n)
 {
-    size_t pos   = 0;   /* chars written so far (excluding NUL) */
-    size_t total = 0;   /* chars that would have been written     */
+	for (; n > 0; n--, s++, o->total++)
+		if (o->total < o->room)
+			o->buf[o->total] = *s;
+}
 
-#define EMIT(ch) do {                          \
-        if (pos + 1 < n) buf[pos++] = (ch);   \
-        total++;                               \
-    } while (0)
+static void fill(struct out *o, char c, int n)
+{
+	for (; n > 0; n--)
+		put(o, &c, 1);
+}
 
-    while (*fmt) {
-        if (*fmt != '%') {
-            EMIT(*fmt++);
-            continue;
-        }
-        fmt++; /* skip '%' */
+/* What stands between the % and its letter. */
+struct spec {
+	int left, zero, plus, blank, alt;	/* the flags - 0 + blank # */
+	int width, prec;			/* prec is -1 when there is none */
+};
 
-        /* Flags */
-        int left_align = 0;
-        int zero_pad   = 0;
-        while (*fmt == '-' || *fmt == '0') {
-            if (*fmt == '-') left_align = 1;
-            if (*fmt == '0') zero_pad   = 1;
-            fmt++;
-        }
-        if (left_align) zero_pad = 0; /* left-align overrides zero-pad */
+static const char *sign_of(const struct spec *f, int negative)
+{
+	return negative ? "-" : f->plus ? "+" : f->blank ? " " : "";
+}
 
-        /* Width */
-        int width = 0;
-        while (*fmt >= '0' && *fmt <= '9')
-            width = width * 10 + (*fmt++ - '0');
+/* A sign or 0x, zeros, then the text, in a field of the width. */
+static void field(struct out *o, const struct spec *f, const char *sign,
+                  int zeros, const char *s, int n)
+{
+	int pad = f->width - (int)strlen(sign) - zeros - n;
 
-        /* Length modifier */
-        int is_long = 0;
-        if (*fmt == 'l') { is_long = 1; fmt++; }
+	if (!f->left)
+		fill(o, ' ', pad);
+	put(o, sign, strlen(sign));
+	fill(o, '0', zeros);
+	put(o, s, (size_t)n);
+	if (f->left)
+		fill(o, ' ', pad);
+}
 
-        char   tmp[32];
-        char  *str   = (char *)0;
-        size_t slen  = 0;
-        char   padc  = zero_pad ? '0' : ' ';
+static void whole(struct out *o, const struct spec *f, const char *sign,
+                  unsigned long v, unsigned base, const char *digits)
+{
+	char text[24];				/* 2^64 has 20 digits */
+	int  at = sizeof(text), n, zeros;
 
-        switch (*fmt++) {
-        case 's': {
-            str = va_arg(ap, char *);
-            if (!str) str = (char *)"(null)";
-            slen = strlen(str);
-            /* string: left-pad with spaces only, never with zeros */
-            padc = ' ';
-            break;
-        }
-        case 'd':
-        case 'i': {
-            long val = is_long ? va_arg(ap, long) : (long)va_arg(ap, int);
-            int  neg = (val < 0);
-            unsigned long uval = neg ? (unsigned long)(-val) : (unsigned long)val;
-            int i = 0;
-            if (uval == 0) { tmp[i++] = '0'; }
-            else { while (uval) { tmp[i++] = (char)('0' + uval % 10); uval /= 10; } }
-            if (neg) tmp[i++] = '-';
-            /* reverse */
-            for (int a = 0, b = i - 1; a < b; a++, b--) {
-                char t = tmp[a]; tmp[a] = tmp[b]; tmp[b] = t;
-            }
-            tmp[i] = '\0';
-            str  = tmp;
-            slen = (size_t)i;
-            break;
-        }
-        case 'u': {
-            unsigned long val = is_long ? va_arg(ap, unsigned long)
-                                        : (unsigned long)va_arg(ap, unsigned int);
-            int i = 0;
-            if (val == 0) { tmp[i++] = '0'; }
-            else { while (val) { tmp[i++] = (char)('0' + val % 10); val /= 10; } }
-            for (int a = 0, b = i - 1; a < b; a++, b--) {
-                char t = tmp[a]; tmp[a] = tmp[b]; tmp[b] = t;
-            }
-            tmp[i] = '\0';
-            str  = tmp;
-            slen = (size_t)i;
-            break;
-        }
-        case 'x':
-        case 'X': {
-            unsigned long val = is_long ? va_arg(ap, unsigned long)
-                                        : (unsigned long)va_arg(ap, unsigned int);
-            const char *digits = (fmt[-1] == 'X') ? "0123456789ABCDEF"
-                                                   : "0123456789abcdef";
-            int i = 0;
-            if (val == 0) { tmp[i++] = '0'; }
-            else { while (val) { tmp[i++] = digits[val & 0xf]; val >>= 4; } }
-            for (int a = 0, b = i - 1; a < b; a++, b--) {
-                char t = tmp[a]; tmp[a] = tmp[b]; tmp[b] = t;
-            }
-            tmp[i] = '\0';
-            str  = tmp;
-            slen = (size_t)i;
-            break;
-        }
-        case 'c': {
-            tmp[0] = (char)va_arg(ap, int);
-            tmp[1] = '\0';
-            str  = tmp;
-            slen = 1;
-            break;
-        }
-        case 'p': {
-            /* pointer: "0x" + 16 lowercase hex digits */
-            unsigned long val = (unsigned long)(unsigned long)va_arg(ap, void *);
-            tmp[0] = '0'; tmp[1] = 'x';
-            for (int i = 0; i < 16; i++)
-                tmp[2 + i] = "0123456789abcdef"[(val >> (60 - i * 4)) & 0xf];
-            tmp[18] = '\0';
-            str  = tmp;
-            slen = 18;
-            /* pointers are never zero-padded beyond the fixed hex */
-            width = 0;
-            break;
-        }
-        case '%': {
-            EMIT('%');
-            continue;
-        }
-        default:
-            /* Unknown specifier — emit as-is */
-            EMIT('%');
-            EMIT(fmt[-1]);
-            continue;
-        }
+	if (v == 0 && f->prec != 0)		/* %.0d writes nothing for 0 */
+		text[--at] = '0';
+	for (; v; v /= base)
+		text[--at] = digits[v % base];
+	n     = (int)sizeof(text) - at;
+	zeros = f->prec - n;
+	if (f->zero && !f->left && f->prec < 0)
+		zeros = f->width - (int)strlen(sign) - n;
+	field(o, f, sign, zeros > 0 ? zeros : 0, text + at, n);
+}
 
-        /* Pad and emit */
-        if (str) {
-            int pad = (width > 0 && (size_t)width > slen)
-                      ? (int)((size_t)width - slen) : 0;
+/* ---- double, as its 64 bits ---------------------------------------- */
 
-            if (!left_align)
-                for (int i = 0; i < pad; i++) EMIT(padc);
+#define INFINITE	(0x7ffull << 52)
+#define DIGITS		800		/* no double has more than 767 */
 
-            for (size_t i = 0; i < slen; i++) EMIT(str[i]);
+/* All digits of a double: it is 0.DIGITS times 10^*point.  Without zeros at
+ * the end, so 0 has none. */
+static int exact(uint64_t bits, char *digits, int *point)
+{
+	struct decimal d;
+	uint64_t m = bits & ((1ull << 52) - 1);
+	int e = (int)(bits >> 52), n = 0;
 
-            if (left_align)
-                for (int i = 0; i < pad; i++) EMIT(' ');
-        }
-    }
+	*point = 1;
+	if (e > 0)
+		m |= 1ull << 52;
+	else
+		e = 1;				/* the smallest ones lack that bit */
+	if (m == 0)
+		return 0;
+	while (!(m & 1)) {
+		m >>= 1;
+		e++;
+	}
+	e -= 1075;				/* the double is m times 2^e */
 
-    if (n > 0)
-        buf[pos] = '\0';
+	d.first = m < DEC_BASE ? DEC_POINT - 1 : DEC_POINT - 2;
+	d.end   = DEC_POINT;
+	d.word[DEC_POINT - 2] = (uint32_t)(m / DEC_BASE);
+	d.word[DEC_POINT - 1] = (uint32_t)(m % DEC_BASE);
+	__dec_mul(&d, e);
+	__dec_div(&d, -e);
 
-    return (int)total;
-#undef EMIT
+	*point = (DEC_POINT - d.first) * 9;
+	for (int i = d.first; i < d.end; i++) {
+		for (uint32_t ten = DEC_BASE / 10; ten; ten /= 10) {
+			char c = (char)('0' + d.word[i] / ten % 10);
+
+			if (n > 0 || c != '0')
+				digits[n++] = c;
+			else
+				--*point;
+		}
+	}
+	while (digits[n - 1] == '0')
+		n--;
+	return n;
+}
+
+/* Rounds to so many digits, a half to the even one, as the PC does.  Returns
+ * how many are left without zeros at the end. */
+static int round_to(char *digits, int n, int keep, int *point)
+{
+	if (keep < 0) {				/* less than a tenth of the last place */
+		n = 0;
+	} else if (keep < n) {
+		int more = digits[keep] > '5' || (digits[keep] == '5'
+		           && (keep + 1 < n || (keep > 0 && (digits[keep - 1] & 1))));
+
+		n = keep;
+		while (more && n > 0 && digits[n - 1] == '9')
+			n--;
+		if (more && n > 0) {
+			digits[n - 1]++;
+		} else if (more) {		/* 9.99 becomes 10 */
+			digits[n++] = '1';
+			++*point;
+		}
+	}
+	while (n > 0 && digits[n - 1] == '0')
+		n--;
+	return n;
+}
+
+static void real(struct out *o, const struct spec *f, char letter, uint64_t bits)
+{
+	char digits[DIGITS], power[8];
+	const char *sign = sign_of(f, (int)(bits >> 63));
+	char kind = (char)(letter | 0x20);	/* small: f, e or g */
+	int  big  = kind != letter;
+	int  prec = f->prec < 0 ? 6 : f->prec;
+	int  n, point, len, pad, x, k, np = 0;
+
+	bits &= ~(1ull << 63);
+	if (bits >= INFINITE) {
+		field(o, f, sign, 0, bits > INFINITE ? big ? "NAN" : "nan"
+		                                     : big ? "INF" : "inf", 3);
+		return;
+	}
+
+	n = exact(bits, digits, &point);
+	if (kind == 'g' && prec == 0)
+		prec = 1;
+	n = round_to(digits, n, kind == 'g' ? prec : kind == 'e' ? prec + 1 : point + prec, &point);
+
+	/* %g is %e or %f, whichever is shorter, without zeros at the end. */
+	x = point - 1;				/* the power that %e writes */
+	if (kind == 'g') {
+		kind = x < -4 || x >= prec ? 'e' : 'f';
+		prec = kind == 'e' ? prec - 1 : prec - 1 - x;
+		k    = kind == 'e' ? n - 1 : n - point;
+		if (!f->alt && prec > k)
+			prec = k > 0 ? k : 0;
+	}
+	if (kind == 'e') {
+		int up = x < 0 ? -x : x;
+
+		power[np++] = big ? 'E' : 'e';
+		power[np++] = x < 0 ? '-' : '+';
+		if (up >= 100)
+			power[np++] = (char)('0' + up / 100);
+		power[np++] = (char)('0' + up / 10 % 10);
+		power[np++] = (char)('0' + up % 10);
+		point = 1;
+	}
+
+	len = (point > 0 ? point : 1) + (prec > 0 || f->alt) + prec + np;
+	pad = f->width - (int)strlen(sign) - len;
+	if (!f->left && !f->zero)
+		fill(o, ' ', pad);
+	put(o, sign, strlen(sign));
+	if (!f->left && f->zero)
+		fill(o, '0', pad);
+
+	/* Before the point */
+	k = point < n ? point : n;
+	if (k > 0)
+		put(o, digits, (size_t)k);
+	else
+		k = 0;
+	fill(o, '0', (point > 0 ? point : 1) - k);
+	if (prec > 0 || f->alt)
+		put(o, ".", 1);
+
+	/* Behind it: zeros down to the first digit, digits, zeros */
+	x = point < 0 ? -point : 0;
+	if (x > prec)
+		x = prec;
+	fill(o, '0', x);
+	put(o, digits + k, (size_t)(n - k));
+	fill(o, '0', prec - x - (n - k));
+	put(o, power, (size_t)np);
+	if (f->left)
+		fill(o, ' ', pad);
+}
+
+/*
+ * The next argument, a double, as its bits.  This file is for programs without
+ * floating point too, so it may not touch those registers (ADR-0031) and reads
+ * the double where printf's caller or its beginning has put it.  ARM's calling
+ * standard says how: eight in the registers, 16 bytes apart, the others on the
+ * stack.
+ */
+static uint64_t next_double(va_list *ap)
+{
+	uint64_t *at;
+
+	if (ap->__vr_offs < 0) {
+		at = (uint64_t *)((char *)ap->__vr_top + ap->__vr_offs);
+		ap->__vr_offs += 16;
+	} else {
+		at = (uint64_t *)ap->__stack;
+		ap->__stack = at + 1;
+	}
+	return *at;
+}
+
+/*
+ * vsnprintf -- writes at most size - 1 characters and a 0 behind them.
+ * Returns how many there would have been with enough room.
+ */
+int vsnprintf(char *buf, size_t size, const char *fmt, va_list args)
+{
+	struct out o = { buf, size ? size - 1 : 0, 0 };
+	va_list ap;
+
+	va_copy(ap, args);
+	while (*fmt) {
+		struct spec f = { .prec = -1 };
+		const char *s;
+		int is_long = 0, n;
+
+		if (*fmt != '%') {
+			put(&o, fmt++, 1);
+			continue;
+		}
+		for (fmt++; *fmt; fmt++) {
+			if      (*fmt == '-') f.left  = 1;
+			else if (*fmt == '0') f.zero  = 1;
+			else if (*fmt == '+') f.plus  = 1;
+			else if (*fmt == ' ') f.blank = 1;
+			else if (*fmt == '#') f.alt   = 1;
+			else break;
+		}
+		if (*fmt == '*') {
+			fmt++;
+			f.width = va_arg(ap, int);
+			if (f.width < 0) {
+				f.left  = 1;
+				f.width = -f.width;
+			}
+		}
+		while (*fmt >= '0' && *fmt <= '9')
+			f.width = f.width * 10 + (*fmt++ - '0');
+		if (*fmt == '.') {
+			fmt++;
+			f.prec = 0;
+			if (*fmt == '*') {
+				fmt++;
+				f.prec = va_arg(ap, int);
+				if (f.prec < 0)
+					f.prec = -1;
+			}
+			while (*fmt >= '0' && *fmt <= '9')
+				f.prec = f.prec * 10 + (*fmt++ - '0');
+		}
+		if (*fmt == 'l') {
+			is_long = 1;
+			fmt++;
+		}
+
+		switch (*fmt) {
+		case 'd':
+		case 'i': {
+			long v = is_long ? va_arg(ap, long) : (long)va_arg(ap, int);
+
+			whole(&o, &f, sign_of(&f, v < 0),
+			      v < 0 ? -(unsigned long)v : (unsigned long)v, 10, "0123456789");
+			break;
+		}
+		case 'u':
+		case 'x':
+		case 'X': {
+			unsigned long v = is_long ? va_arg(ap, unsigned long)
+			                          : (unsigned long)va_arg(ap, unsigned int);
+
+			if (*fmt == 'u')
+				whole(&o, &f, "", v, 10, "0123456789");
+			else if (*fmt == 'x')
+				whole(&o, &f, f.alt && v ? "0x" : "", v, 16, "0123456789abcdef");
+			else
+				whole(&o, &f, f.alt && v ? "0X" : "", v, 16, "0123456789ABCDEF");
+			break;
+		}
+		case 'c': {
+			char c = (char)va_arg(ap, int);
+
+			field(&o, &f, "", 0, &c, 1);
+			break;
+		}
+		case 's':
+			s = va_arg(ap, char *);
+			if (!s)
+				s = "(null)";
+			for (n = 0; (f.prec < 0 || n < f.prec) && s[n]; n++)
+				;
+			field(&o, &f, "", 0, s, n);
+			break;
+		case 'p':			/* always 0x and 16 digits */
+			f = (struct spec){ .prec = 16 };
+			whole(&o, &f, "0x", (unsigned long)va_arg(ap, void *), 16, "0123456789abcdef");
+			break;
+		case '%':
+			put(&o, "%", 1);
+			break;
+		case '\0':			/* the text ends within a conversion */
+			put(&o, "%", 1);
+			continue;
+		case 'f': case 'e': case 'g':
+		case 'F': case 'E': case 'G':
+			if (ap.__vr_offs != __VR_NOT_SAVED) {
+				real(&o, &f, *fmt, next_double(&ap));
+				break;
+			}
+			/* fall through */
+		default:			/* what is not known stays as it is */
+			put(&o, "%", 1);
+			put(&o, fmt, 1);
+		}
+		fmt++;
+	}
+	va_end(ap);
+
+	if (size)
+		buf[o.total < o.room ? o.total : o.room] = '\0';
+	return (int)o.total;
 }
 
 int vprintf(const char *fmt, va_list ap)
 {
-    char buf[1024];
-    int  len = vsnprintf(buf, sizeof(buf), fmt, ap);
-    if (len > 0) {
-        size_t out = (size_t)len < sizeof(buf) ? (size_t)len : sizeof(buf) - 1;
-        __syscall3(__NR_write, 1, (long)(unsigned long)buf, (long)out);
-    }
-    return len;
-}
+	char buf[1024];
+	int  len = vsnprintf(buf, sizeof(buf), fmt, ap);
 
-int printf(const char *fmt, ...)
-{
-    va_list ap;
-    va_start(ap, fmt);
-    int r = vprintf(fmt, ap);
-    va_end(ap);
-    return r;
-}
+	if (len > 0) {
+		size_t out = (size_t)len < sizeof(buf) ? (size_t)len : sizeof(buf) - 1;
 
-int snprintf(char *buf, size_t n, const char *fmt, ...)
-{
-    va_list ap;
-    va_start(ap, fmt);
-    int r = vsnprintf(buf, n, fmt, ap);
-    va_end(ap);
-    return r;
+		__syscall3(__NR_write, 1, (long)(unsigned long)buf, (long)out);
+	}
+	return len;
 }
-
-int sprintf(char *buf, const char *fmt, ...)
-{
-    va_list ap;
-    va_start(ap, fmt);
-    /* Use a very large limit; caller is responsible for buffer size */
-    int r = vsnprintf(buf, (size_t)0x7fffffff, fmt, ap);
-    va_end(ap);
-    return r;
-}
-
-/* puts and putchar are defined in file.c (FILE* layer) */

@@ -127,18 +127,19 @@ static void numbered(UIStackView *rows, const struct status_driver *d, int n)
 		[about appendString:@"  The list that came from kappara was not whole: its end is missing here."];
 	_about.text = about;
 
-	/* The kernel's objects that streams are made of (/proc/slabinfo): a pair of queues for
-	 * each piece of each stream, and the messages that go through them. */
+	/* The kernel's objects that streams are made of (/proc/slabinfo): a head for each stream, a
+	 * pair of queues for each piece of it, the messages that go through them, and what TCP
+	 * knows of each connection. */
 	NSMutableArray<NSArray<NSString *> *> *rows = [NSMutableArray array];
-	NSDictionary<NSString *, NSString *> *what = @{ @"queue": @"Pairs of queues in use",
-	                                                @"mblk": @"Messages in use",
-	                                                @"dblk": @"Data blocks in use" };
-	for (int i = 0; i < s->slabs; i++) {
-		NSString *of = what[@(s->slab[i].name)];
-		if (of) [rows addObject:@[of, [NSString stringWithFormat:@"%ld of %ld", s->slab[i].used, s->slab[i].all]]];
+	for (NSArray<NSString *> *of in @[@[@"Stream heads in use", @"stream_head"],
+	                                  @[@"Pairs of queues in use", @"queue"],
+	                                  @[@"Messages in use", @"dblk_"],
+	                                  @[@"TCP connections in use", @"tcp_tcb"]]) {
+		const struct status_slab sum = status_objects(s, of[1].UTF8String);
+		[rows addObject:@[of[0], [NSString stringWithFormat:@"%ld of %ld", sum.used, sum.all]]];
 	}
 	fill(_queues, rows);
-	_queueCard.hidden = !rows.count;
+	_queueCard.hidden = !s->slabs;
 
 	NSMutableArray<NSString *> *names = [NSMutableArray array];
 	NSMutableSet<NSString *> *used = [NSMutableSet set];

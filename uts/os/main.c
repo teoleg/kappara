@@ -483,6 +483,7 @@ void kmain(void)
 		kprintf("tcp: selftest PASS\n");
 	tcp_init_late();	/* spawn retransmit kthread now that
 				 * sched is ready */
+	kmem_reap_start();
 #if !defined(PLATFORM_VIRT)
 	/* Bring up SLIP on the mini-UART after IP is ready -- slip_init
 	 * needs ip_attach_stream to I_LINK the slip0 stream underneath.

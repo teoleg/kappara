@@ -1486,6 +1486,7 @@ void sched_tick(void)
 	 * actual retransmit work runs in thread context. */
 	extern void tcp_tick(void);
 	tcp_tick();
+	kmem_tick();
 	/* Wake every polling thread parked on the tick wait queue.
 	 * tcp_rtx + uart_rx use this so they're not yielding hot at
 	 * SYS priority (pri 60) and starving TS-class user threads. */

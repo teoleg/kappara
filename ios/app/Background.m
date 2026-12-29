@@ -3,6 +3,18 @@
  */
 #import "Background.h"
 
+#ifdef KAPPARA_STORE	/* the build for the App Store: no switch, and nothing in it that asks for a location */
+
+@implementation BackgroundSwitch
++ (BackgroundSwitch *)shared { return nil; }
+- (BOOL)chosen               { return NO; }
+- (BOOL)refused              { return NO; }
+- (void)choose:(BOOL)on      { }
+- (void)beginIfChosen        { }
+@end
+
+#else
+
 #import <CoreLocation/CoreLocation.h>
 
 static NSString *const CHOICE = @"background";		/* in the app's settings: YES or nothing */
@@ -81,3 +93,5 @@ static NSString *const CHOICE = @"background";		/* in the app's settings: YES or
 }
 
 @end
+
+#endif

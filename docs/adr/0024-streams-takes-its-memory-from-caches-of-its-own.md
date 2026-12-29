@@ -3,7 +3,6 @@ id: ADR-0024
 title: "STREAMS takes its memory from caches of its own, a message is one object, and a slab that is not needed goes back"
 status: accepted
 date: 2026-12-27
-built: no
 paths:
   - "uts/os/core/kmem.c"
   - "include/kappara/core/kmem.h"
@@ -106,8 +105,22 @@ Done means, measured:
 *Point 2 was built first, on 2026-12-27: the owner had seen the row `queue` at 0 all through a
 load test and asked for it in version 0.20 of the app.  Measured in QEMU with 4 CPUs: at the
 prompt the row shows 39 pairs in use, and 39 again after `load all -t 4`, during which the cache
-grew to 84 pairs.  `size-128`, where the queues came from, has no object in use.  Points 1, 3, 4
-and 5 and the self-test are not built.*
+grew to 84 pairs.  `size-128`, where the queues came from, has no object in use.*
+
+*The rest was built on 2026-12-29.  Measured against the kernel before it, on a PC with 4 CPUs:*
+
+- *`load net -j 13 -t 4` in QEMU: 18 MB/s in place of 10.  In the app's emulator: 10.9 in place of
+  10.3, the mean of four runs each.*
+- *The caches held 40 slabs before that test, 474 at its end, and 36 after 40 seconds of rest.*
+- *On a copy with counters `load net -j 13 -t 10` made 2.8 million allocations.  None passed a full
+  slab, nothing was written after it was freed, and nothing was freed twice.*
+- *The self-test is `test slabs`.  It also sends pings to two streams at one time, because nothing
+  else uses `dupb`.*
+- *A TCP connection block has 312 bytes today and a queue pair 192, so 13 and 21 fill a slab.*
+- *`/proc/meminfo` counts all caches now.  Before, it left out those of STREAMS.*
+- *Point 2 had made the self-test `push` of ADR-0023 blind.  It wrote letters into the memory of a
+  freed queue, and that memory had become the queues' own.  Now it looks whether a queue that waits
+  behind the freed one gets its turn.*
 
 ## Consequences
 

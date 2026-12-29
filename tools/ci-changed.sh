@@ -14,6 +14,9 @@
 #                iPhone the app fetches the model itself, as on a phone, some 10 minutes
 #     fetch=no   it did not: the model's two parts are put into the app's folder, from what
 #                GitHub kept of an earlier run, or else by curl
+#     store=yes  the number in ios/store is new, or the test of the app is: that test also starts
+#                the build for the App Store, on a simulated iPad, some 8 minutes more
+#     store=no   neither is
 #
 # A document is a file under docs/ or .claude/, a manual page (man/*.txt), and every file whose
 # name ends in .md.  Manual pages and documents are in the kernel file, as the manual and as what
@@ -28,8 +31,8 @@
 # The file of another workflow is nobody's code but that workflow's: a push that changes only
 # aws.yml starts the test of the AWS image, and is to the others what a push without a change is.
 #
-# The app is the code under ios/, with the number in ios/release that sends a version to
-# TestFlight, and the three files from outside that it is compiled with.  The job for it also
+# The app is the code under ios/, with the numbers in ios/release and ios/store that send a
+# version to Apple, and the three files from outside that it is compiled with.  The job for it also
 # reads its own scripts, the sums of the model, and its workflow, iphone.yml.  The kernel file
 # is in the app too, and a push that changes only the kernel does not start that job: the same
 # emulator runs that kernel on the ARM server in every run, and before a version goes to
@@ -39,18 +42,18 @@
 # which says what the app may do while it is not in front.  The sums of the model are in
 # models/gemma4/sha256.
 #
-# Whenever something is not clear the answers are code=yes, app=yes and fetch=yes: a run that
-# was started by hand, a branch without a run that passed, a commit that is not
-# here any more, GitHub without an answer.
+# Whenever something is not clear every answer is yes: a run that was started by hand, a branch
+# without a run that passed, a commit that is not here any more, GitHub without an answer.
 #
 # The answers go to standard output, and the reason to standard error and to the page of the
 # run.  Away from GitHub, `tools/ci-changed.sh OLD [NEW]` compares two commits.
 
 DOCUMENT='^docs/|^\.claude/|^man/[^/]*\.txt$|\.md$'
 APP='^ios/|^cmd/bigmodel\.h$|^cmd/maths\.h$|^include/kappara/io/model_req\.h$'
-APP="$APP"'|^tools/(test-app|send-app|model-parts)\.sh$|^tools/echo-server\.py$'
+APP="$APP"'|^tools/(test-app|send-app|model-parts)\.sh$|^tools/(echo-server|store-build)\.py$'
 APP="$APP"'|^models/gemma4/sha256$|^\.github/workflows/iphone\.yml$'
 FETCH='^ios/app/ModelDownload\.[mh]$|^ios/kappara\.xcodeproj/|^models/gemma4/sha256$'
+STORE='^ios/store$|^tools/(test-app\.sh|store-build\.py)$'
 
 # The file of the workflow that asks: .github/workflows/NAME.yml.  GitHub gives
 # OWNER/REPO/.github/workflows/NAME.yml@REF; away from GitHub, or with a third argument, it is
@@ -59,12 +62,13 @@ workflow=${3:-${GITHUB_WORKFLOW_REF%@*}}
 workflow=${workflow##*/}
 workflow=${workflow:-linux.yml}
 
-# answer CODE APP REASON [FETCH]: without FETCH it is what APP is
+# answer CODE APP REASON [FETCH STORE]: without the last two they are what APP is
 answer() {
 	echo "code=$1"
 	echo "app=$2"
 	echo "fetch=${4:-$2}"
-	echo "ci-changed: code=$1 app=$2 fetch=${4:-$2}: $3" >&2
+	echo "store=${5:-$2}"
+	echo "ci-changed: code=$1 app=$2 fetch=${4:-$2} store=${5:-$2}: $3" >&2
 	if [ -n "$GITHUB_STEP_SUMMARY" ]; then
 		if [ "$1" = no ]; then echo "No code changed that this workflow tests.  ($3)"
 		elif [ "$2" = no ]; then echo "Code changed, and nothing of the app.  ($3)"
@@ -99,6 +103,9 @@ git diff --name-only --no-renames "${old%%,*}" "$new" -- > "$list.all" 2> /dev/n
 grep -v -E '^\.github/workflows/' "$list.all" > "$list"
 grep -x -F ".github/workflows/$workflow" "$list.all" >> "$list"
 
+# changed PATTERN: is there a file of that name among them?
+changed() { if grep -q -E "$1" "$list"; then echo yes; else echo no; fi; }
+
 files=$(grep -c '' "$list")
 other=$(grep -c -v -E "$DOCUMENT" "$list")
 if [ "$other" -gt 0 ]; then
@@ -106,9 +113,7 @@ if [ "$other" -gt 0 ]; then
 	[ "$other" -gt 1 ] && first="$first and $((other - 1)) more"
 	app=$(grep -v -E "$DOCUMENT" "$list" | grep -E "$APP" | head -n 1)
 	[ -n "$app" ] || answer yes no "changed since $old: $first; nothing of the app"
-	fetch=$(grep -E "$FETCH" "$list" | head -n 1)
-	[ -n "$fetch" ] || answer yes yes "changed since $old: $first; of the app: $app" no
-	answer yes yes "changed since $old: $first; of the app: $app; of the download: $fetch" yes
+	answer yes yes "changed since $old: $first; of the app: $app" "$(changed "$FETCH")" "$(changed "$STORE")"
 fi
 case $files in
 0) answer no no "nothing that $workflow tests differs from $old" ;;

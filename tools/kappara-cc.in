@@ -10,7 +10,7 @@
 #   kappara-cc [-c]      hello.c                    -- compile only
 #   kappara-cc           hello.c -o hello           -- compile + link
 #   kappara-cc -shared   foo.c   -o /lib/libfoo.so  -- shared object
-#   kappara-cc --fp      ...                        -- allow float/NEON
+#   kappara-cc --fp      ...                        -- floating point at once
 #
 # The wrapper picks compile-vs-link based on whether `-c` or
 # `-shared` appears in the argument list.
@@ -34,65 +34,94 @@ if ! command -v "$HOST_CC" > /dev/null 2>&1; then
     exit 1
 fi
 
-# Integer-only by default: a thread gets FP state (and the cost of
-# switching it) at its first FP instruction, so the compiler should not
-# emit one unasked.  --fp opts in (ADR-0002).  libc.so is integer-only
-# either way, so printf has no %f.
-FP_FLAG=-mgeneral-regs-only
+mode=link
+fp=
+stdin=
 n=$#
 while [ "$n" -gt 0 ]; do
     a=$1; shift; n=$((n - 1))
-    if [ "$a" = --fp ]; then FP_FLAG=; else set -- "$@" "$a"; fi
+    case "$a" in
+        --fp)    fp=yes; continue ;;
+        -c)      mode=compile-only ;;
+        -shared) mode=shared ;;
+        -)       stdin=yes ;;
+    esac
+    set -- "$@" "$a"
 done
 
-COMMON_CFLAGS="
-    --sysroot=$SDK_ROOT/sysroot
-    -isystem $SDK_ROOT/sysroot/include
-    -ffreestanding -nostdlib -nostartfiles
-    -fno-stack-protector
-    -mcpu=cortex-a53 $FP_FLAG
-    -O2 -g
-"
-
-# Parse mode out of args.
 # Both tables of symbol hashes, as the programs in the tree have.  The
 # kernel, ld-kappara and nm count the symbols of a file with the old one
 # (DT_HASH), and gcc alone would write only the new one.
 HASH=-Wl,--hash-style=both
 
-mode=link
-for a in "$@"; do
-    case "$a" in
-        -c)      mode=compile-only ;;
-        -shared) mode=shared ;;
+# compile FLAG ARGS...
+compile() {
+    COMMON_CFLAGS="
+        --sysroot=$SDK_ROOT/sysroot
+        -isystem $SDK_ROOT/sysroot/include
+        -ffreestanding -nostdlib -nostartfiles
+        -fno-stack-protector
+        -mcpu=cortex-a53 $1
+        -O2 -g
+    "
+    shift
+    case "$mode" in
+    compile-only)
+        "$HOST_CC" $COMMON_CFLAGS -fPIE "$@"
+        ;;
+    shared)
+        # A library reaches its own functions and variables by their place
+        # in it (-B symbolic, as in System V's ld).  Otherwise it would need
+        # them by name, and dlopen looks names up in libc.so only.
+        "$HOST_CC" $COMMON_CFLAGS -fPIC \
+                   -Wl,-z,max-page-size=4096 -Wl,-Bsymbolic \
+                   -Wl,--no-dynamic-linker $HASH \
+                   "$@" \
+                   -L"$SDK_ROOT/sysroot/lib"
+        ;;
+    link)
+        # PIE executable.  We link against libc.so via DT_NEEDED and use
+        # our crt0 for _start.  Drop --no-dynamic-linker so the resulting
+        # binary carries PT_INTERP=/lib/ld-kappara.so once stage 2 lands;
+        # for stage 1 the kernel doesn't read PT_INTERP yet, so it's
+        # harmless either way.
+        "$HOST_CC" $COMMON_CFLAGS -fPIE \
+                   -Wl,-z,max-page-size=4096 \
+                   -Wl,--no-dynamic-linker $HASH \
+                   -Wl,-T,$SDK_ROOT/sysroot/lib/prog_linker.ld \
+                   -pie \
+                   -nostartfiles \
+                   "$SDK_ROOT/sysroot/lib/crt0.o" \
+                   "$@" \
+                   -L"$SDK_ROOT/sysroot/lib" \
+                   -l:libc.so
+        ;;
     esac
-done
+}
 
-case "$mode" in
-compile-only)
-    exec "$HOST_CC" $COMMON_CFLAGS -fPIE "$@"
-    ;;
-shared)
-    exec "$HOST_CC" $COMMON_CFLAGS -fPIC \
-                    -Wl,-z,max-page-size=4096 \
-                    -Wl,--no-dynamic-linker $HASH \
-                    "$@"
-    ;;
-link)
-    # PIE executable.  We link against libc.so via DT_NEEDED and use
-    # our crt0 for _start.  Drop --no-dynamic-linker so the resulting
-    # binary carries PT_INTERP=/lib/ld-kappara.so once stage 2 lands;
-    # for stage 1 the kernel doesn't read PT_INTERP yet, so it's
-    # harmless either way.
-    exec "$HOST_CC" $COMMON_CFLAGS -fPIE \
-                    -Wl,-z,max-page-size=4096 \
-                    -Wl,--no-dynamic-linker $HASH \
-                    -Wl,-T,$SDK_ROOT/sysroot/lib/prog_linker.ld \
-                    -pie \
-                    -nostartfiles \
-                    "$SDK_ROOT/sysroot/lib/crt0.o" \
-                    "$@" \
-                    -L"$SDK_ROOT/sysroot/lib" \
-                    -l:libc.so
-    ;;
-esac
+# Whole numbers only at first.  A compiler that may use the floating-point
+# registers uses them for other things too, such as copying memory, and a
+# thread has 528 bytes more to save from then on (ADR-0002).  When the
+# compiler refuses, everything is compiled again with floating point allowed
+# (ADR-0031), and only the messages of the attempt that counts are shown.
+#
+# Only gcc refuses.  Others would take the program and make it wrong.
+[ -z "$KAPPARA_CC" ] || printf '#ifdef __clang__\n#error\n#endif\n' |
+    "$HOST_CC" -E -x c - > /dev/null 2>&1 || fp=yes
+
+if [ -z "$fp" ]; then
+    try=$(mktemp -d)
+    trap 'rm -rf "$try"' EXIT
+    trap 'exit 1' HUP INT TERM
+    if [ -n "$stdin" ]; then
+        cat > "$try/in"
+        exec < "$try/in"
+    fi
+    if compile -mgeneral-regs-only "$@" > "$try/out" 2> "$try/err"; then
+        cat "$try/out"
+        cat "$try/err" >&2
+        exit 0
+    fi
+    [ -z "$stdin" ] || exec < "$try/in"
+fi
+compile "" "$@"

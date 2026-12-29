@@ -493,6 +493,13 @@ smoke-sdk: $(KERNEL) sdk
 	     2>&1 | grep -v "^$$" | grep -v "build-id"; \
 	 test -f $$TMPDIR/libtwice.so && test -f $$TMPDIR/usetwice \
 	     || { echo "smoke-sdk: the shared library or its program was not built"; exit 1; }; \
+	 echo "==> build float.c without a flag, and once more for this computer"; \
+	 cp tools/sdk-test/float.c $$TMPDIR/; \
+	 ( cd $$TMPDIR && $(abspath $(SDK_BUILD))/bin/kappara-cc float.c -o float -lm ) \
+	     2>&1 | grep -v "^$$" | grep -v "build-id"; \
+	 $(HOST_TOOL) -o $$TMPDIR/float-here tools/sdk-test/float.c -lm \
+	     && $$TMPDIR/float-here 20000 0.75 > $$TMPDIR/expected && test -f $$TMPDIR/float \
+	     || { echo "smoke-sdk: the program with floating point was not built"; exit 1; }; \
 	 echo "==> boot kappara virt"; \
 	 rm -f $$LOG; \
 	 $(QEMU) $(QEMU_ARGS) -kernel $(KERNEL) > $$LOG 2>&1 & \
@@ -509,29 +516,36 @@ smoke-sdk: $(KERNEL) sdk
 	 printf 'user anonymous any\nbinary\ncd /home\nput %s/hello hello\nquit\n' $$TMPDIR \
 	     | HOME=/tmp ftp -pinv 127.0.0.1 2121 > /dev/null 2>&1 \
 	     || { echo "smoke-sdk: ftp upload failed"; exit 1; }; \
-	 for f in libtwice.so usetwice; do \
+	 for f in libtwice.so usetwice float; do \
 	     curl -sS --max-time 20 -T $$TMPDIR/$$f ftp://127.0.0.1:2121/ \
 	         || { echo "smoke-sdk: curl could not send $$f, as docs/DEVELOP.md says to"; exit 1; }; \
 	 done; \
 	 echo "==> exec /home/hello and /home/usetwice over telnet, nm on both files"; \
-	 OUT=$$( ( sleep 1; printf 'exec /home/hello 42\r'; sleep 3; \
-	           printf 'exec /home/usetwice\r'; sleep 2; \
-	           printf 'nm /home/libtwice.so /home/usetwice\r'; sleep 2; \
-	           printf 'uptime\r'; sleep 1 ) \
-	          | timeout 14 nc localhost 2323 2>&1 ); \
+	 : > $$TMPDIR/out; \
+	 ( sleep 1; printf 'exec /home/hello 42\r'; sleep 3; \
+	   printf 'exec /home/usetwice\r'; sleep 2; \
+	   printf 'nm /home/libtwice.so /home/usetwice\r'; sleep 2; \
+	   printf 'exec /home/float 20000 0.75\r'; \
+	   for i in $$(seq 40); do sleep 0.5; grep -q 'in one line' $$TMPDIR/out && break; done; \
+	   printf 'uptime\r'; sleep 1; printf 'exit\r'; sleep 1 ) \
+	  | timeout 40 nc localhost 2323 > $$TMPDIR/out 2>&1; \
+	 OUT=$$(tr -d '\0' < $$TMPDIR/out); \
 	 echo "$$OUT" | grep -q 'hello from outside the tree' \
 	     || { echo "smoke-sdk: expected hello message not seen"; \
 	          echo "$$OUT"; exit 1; }; \
 	 echo "$$OUT" | grep -q 'first arg: 42 (atoi: 42)' \
 	     || { echo "smoke-sdk: argv/atoi didn't work"; \
 	          echo "$$OUT"; exit 1; }; \
-	 echo "$$OUT" | grep -q 'twice 21 is 42' \
+	 echo "$$OUT" | grep -q 'twice 21 is 42' && echo "$$OUT" | grep -q 'four times 21 is 84' \
 	     || { echo "smoke-sdk: the program did not get its answer from its own shared library"; \
 	          echo "$$OUT"; exit 1; }; \
 	 echo "$$OUT" | grep -q ' T twice' && echo "$$OUT" | grep -q ' U dlopen' \
 	     && ! grep -q 'SIGSEGV' $$LOG && echo "$$OUT" | grep -q '^up [0-9]' \
 	     || { echo "smoke-sdk: nm did not show the symbols of the two files, or faulted"; \
 	          echo "$$OUT"; exit 1; }; \
+	 echo "$$OUT" | tr -d '\r' | grep -xFf $$TMPDIR/expected | cmp -s - $$TMPDIR/expected \
+	     || { echo "smoke-sdk: the program with floating point must write this:"; \
+	          cat $$TMPDIR/expected; echo "and wrote:"; echo "$$OUT"; exit 1; }; \
 	 echo "==> smoke-sdk PASS"
 
 # INDIE.md Path B stage 1: run a Linux-ABI static-pie binary.  Builds
@@ -719,8 +733,8 @@ smoke-boot: $(KERNEL)
 	 ( seen 'kappara:/# ' 180; sleep 2; echo "test all"; seen '^test: ' 300; sleep 1; printf '\001x' ) \
 	 | $(QEMU) $(QEMU_ARGS) -kernel $(KERNEL) > $$D/out 2>&1; \
 	 grep -a '^test: ' $$D/out | tail -1; \
-	 grep -aq '^test: 31 passed, 0 failed' $$D/out \
-	     || { echo "smoke-boot: test all did not pass 31/31"; \
+	 grep -aq '^test: 32 passed, 0 failed' $$D/out \
+	     || { echo "smoke-boot: test all did not pass 32/32"; \
 	          tr -d '\0\r' < $$D/out | grep -a 'FAIL' | cut -c1-300; tr -d '\0\r' < $$D/out | tail -5; exit 1; }; \
 	 echo "==> smoke-boot PASS"
 
@@ -759,8 +773,8 @@ smoke-ami: $(AMI_IMG)
 	     && ! grep -aq 'nvme0n1p1 formatted\|new format' $$D/2 \
 	     || { echo "smoke-ami: the file in /home did not survive"; tr -d '\0\r' < $$D/2 | tail -20; bad=1; }; \
 	 grep -a '^test: ' $$D/1 | tail -1; \
-	 grep -aq '^test: 31 passed, 0 failed' $$D/1 \
-	     || { echo "smoke-ami: test all did not pass 31/31"; tr -d '\0\r' < $$D/1 | grep -a 'FAIL' | cut -c1-300; bad=1; }; \
+	 grep -aq '^test: 32 passed, 0 failed' $$D/1 \
+	     || { echo "smoke-ami: test all did not pass 32/32"; tr -d '\0\r' < $$D/1 | grep -a 'FAIL' | cut -c1-300; bad=1; }; \
 	 [ $$bad = 0 ] || exit 1; \
 	 echo "==> smoke-ami PASS"
 
@@ -839,7 +853,7 @@ smoke-emu: $(EMU) $(KERNEL) check-vt check-status check-memtest smoke-net
 	 wait $$W || exit 1; \
 	 wait $$ISA || { echo "smoke-emu: differs from QEMU"; cat $$D/instructions; head -3 /proc/cpuinfo | tail -1; $(QEMU) --version | head -1; exit 1; }; \
 	 grep instructions: $$D/instructions; \
-	 for f in one four; do grep -q '^test: 31 passed, 0 failed' $$D/$$f \
+	 for f in one four; do grep -q '^test: 32 passed, 0 failed' $$D/$$f \
 	     || { echo "smoke-emu: test all with $$f CPU"; tail -40 $$D/$$f; exit 1; }; done; \
 	 $(BARE) < $$D/one | tr -s '\r\n ' ' ' > $$D/one.bare; \
 	 grep -q 'preemptive, with 64 priorities' $$D/one.bare && grep -q 'has no language model' $$D/one.bare \
@@ -993,8 +1007,8 @@ test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet sm
 	 wait; \
 	 for cpu in default max; do \
 	     grep -aE '^test:' $$TMPDIR/$$cpu | tail -1; \
-	     grep -aq 'test: 31 passed, 0 failed' $$TMPDIR/$$cpu \
-	         || { echo "test: cmd/test all did not pass 31/31 ($$cpu)"; \
+	     grep -aq 'test: 32 passed, 0 failed' $$TMPDIR/$$cpu \
+	         || { echo "test: cmd/test all did not pass 32/32 ($$cpu)"; \
 	              tail -20 $$TMPDIR/$$cpu; exit 1; }; \
 	 done; \
 	 echo "==> ALL TESTS PASS"
@@ -1086,6 +1100,9 @@ CMD_BUILD  := build/cmd
 LIBC_DIR    := lib/libc
 LIBC_SRCS   := $(LIBC_DIR)/src/string.c \
                $(LIBC_DIR)/src/printf.c  \
+               $(LIBC_DIR)/src/varargs.c \
+               $(LIBC_DIR)/src/decimal.c \
+               $(LIBC_DIR)/src/strtod.c  \
                $(LIBC_DIR)/src/stdlib.c  \
                $(LIBC_DIR)/src/io.c      \
                $(LIBC_DIR)/src/proc.c    \
@@ -1097,7 +1114,8 @@ LIBC_SRCS   := $(LIBC_DIR)/src/string.c \
                $(LIBC_DIR)/src/time.c    \
                $(LIBC_DIR)/src/dlfcn.c   \
                $(LIBC_DIR)/src/resolv.c
-LIBC_OBJS   := $(patsubst $(LIBC_DIR)/src/%.c,$(CMD_BUILD)/libc/%.o,$(LIBC_SRCS))
+LIBC_OBJS   := $(patsubst $(LIBC_DIR)/src/%.c,$(CMD_BUILD)/libc/%.o,$(LIBC_SRCS)) \
+               $(CMD_BUILD)/libc/varargs_fp.o
 LIBC_CRT0   := $(CMD_BUILD)/libc/crt0.o
 LIBC_SETJMP := $(CMD_BUILD)/libc/setjmp.o
 LIBC_A      := $(CMD_BUILD)/libc/libc.a
@@ -1107,14 +1125,32 @@ LIBC_CFLAGS := -Wall -Wextra -Werror -std=gnu11 \
                -ffreestanding -nostdlib -nostartfiles \
                -fno-stack-protector -fPIC \
                -mcpu=cortex-a53 -mgeneral-regs-only \
-               -O2 -g \
+               -O2 -g -MMD -MP \
                -I$(LIBC_DIR)/include
+LIBC_FP_CFLAGS := $(filter-out -mgeneral-regs-only,$(LIBC_CFLAGS))
 
-$(CMD_BUILD)/libc:
+$(CMD_BUILD)/libc $(CMD_BUILD)/libm:
 	mkdir -p $@
 
 $(CMD_BUILD)/libc/%.o: $(LIBC_DIR)/src/%.c | $(CMD_BUILD)/libc
 	$(USER_CC) $(LIBC_CFLAGS) -c $< -o $@
+
+# The functions of printf with "..." a second time, for programs with floating
+# point: <stdio.h> gives them another name then (ADR-0031).  strtod returns a double.
+$(CMD_BUILD)/libc/varargs_fp.o: $(LIBC_DIR)/src/varargs.c | $(CMD_BUILD)/libc
+	$(USER_CC) $(LIBC_FP_CFLAGS) -c $< -o $@
+$(CMD_BUILD)/libc/strtod.o: LIBC_CFLAGS := $(LIBC_FP_CFLAGS)
+
+# <math.h>: Sun's fdlibm, a part of libc.so too.  Its formulas count on every
+# operation being rounded, so none may be joined with the next.  The files are
+# Sun's and FreeBSD's: what a newer compiler finds in them does not stop the build.
+LIBM_DIR    := lib/libm
+LIBM_OBJS   := $(patsubst $(LIBM_DIR)/%.c,$(CMD_BUILD)/libm/%.o,$(sort $(wildcard $(LIBM_DIR)/*.c)))
+LIBM_CFLAGS := $(filter-out -Werror,$(LIBC_FP_CFLAGS)) -Wno-sign-compare -Wno-maybe-uninitialized \
+               -ffp-contract=off -fno-math-errno -fno-asynchronous-unwind-tables -fvisibility=hidden
+
+$(CMD_BUILD)/libm/%.o: $(LIBM_DIR)/%.c | $(CMD_BUILD)/libm
+	$(USER_CC) $(LIBM_CFLAGS) -c $< -o $@
 
 # The resolver talks TPI to /dev/udp, so it needs the kernel's net headers.
 $(CMD_BUILD)/libc/resolv.o: LIBC_CFLAGS += -Iinclude
@@ -1127,7 +1163,7 @@ $(LIBC_SETJMP): $(LIBC_DIR)/aarch64/setjmp.S | $(CMD_BUILD)/libc
 	$(USER_CC) $(filter-out -finstrument-functions,$(LIBC_CFLAGS)) \
 	           -c $< -o $@
 
-$(LIBC_A): $(LIBC_OBJS) $(LIBC_SETJMP)
+$(LIBC_A): $(LIBC_OBJS) $(LIBM_OBJS) $(LIBC_SETJMP)
 	$(CROSS)ar rcs $@ $^
 
 # DYNAMIC.md stage 6: libc.so shared object.  Same .o files (already
@@ -1136,11 +1172,11 @@ $(LIBC_A): $(LIBC_OBJS) $(LIBC_SETJMP)
 # for every ET_DYN exec; ld-kappara.so applies its R_AARCH64_RELATIVE relocs
 # and resolves cmd binaries' GLOB_DAT / JUMP_SLOT entries against its
 # dynsym.
-$(LIBC_SO): $(LIBC_OBJS) $(LIBC_SETJMP)
+$(LIBC_SO): $(LIBC_OBJS) $(LIBM_OBJS) $(LIBC_SETJMP)
 	$(USER_LD) -shared -nostdlib -soname libc.so \
 	           -Bsymbolic \
 	           -z max-page-size=4096 -s \
-	           -o $@ $(LIBC_OBJS) $(LIBC_SETJMP)
+	           -o $@ $(LIBC_OBJS) $(LIBM_OBJS) $(LIBC_SETJMP)
 
 # DYNAMIC.md stage 7: tiny shared object for testing
 # dlopen / dlsym end-to-end.  It needs libc.so, and has two exported functions
@@ -1174,7 +1210,7 @@ $(DLTEST_SO): $(DLTEST_BUILD)/dltest.o $(LIBC_SO)
 # so people can build cmd-shaped binaries without checking out uts/.
 SDK_BUILD := build/sdk
 
-$(SDK_BUILD)/.stamp: $(LIBC_SO) $(LIBC_CRT0) $(LDK_ELF) \
+$(SDK_BUILD)/.stamp: $(LIBC_SO) $(LIBC_CRT0) $(LDK_ELF) COPYRIGHT $(LIBM_DIR)/COPYRIGHT \
                     tools/kappara-cc.in user/prog_linker.ld
 	rm -rf $(SDK_BUILD)
 	mkdir -p $(SDK_BUILD)/sysroot/include
@@ -1190,6 +1226,10 @@ $(SDK_BUILD)/.stamp: $(LIBC_SO) $(LIBC_CRT0) $(LDK_ELF) \
 	cp $(LIBC_SO)   $(SDK_BUILD)/sysroot/lib/libc.so
 	cp $(LIBC_CRT0) $(SDK_BUILD)/sysroot/lib/crt0.o
 	cp user/prog_linker.ld $(SDK_BUILD)/sysroot/lib/prog_linker.ld
+	# <math.h> is in libc.so.  This one is empty: -lm, as everywhere else, works.
+	$(CROSS)ar rcs $(SDK_BUILD)/sysroot/lib/libm.a
+	{ cat COPYRIGHT; printf '\n\n--- lib/libm/COPYRIGHT ---\n\n'; cat $(LIBM_DIR)/COPYRIGHT; } \
+	    > $(SDK_BUILD)/COPYRIGHT
 	# ld-kappara.so for completeness (kernel currently embeds its own
 	# copy, but binaries that ship via PT_INTERP -> /lib/ld-kappara.so
 	# would reference this artefact).
@@ -1320,11 +1360,11 @@ $(INDEX): build/manual
 # one of the directories does not get in.  Left out is what belongs to Claude or to git: .claude,
 # CLAUDE.md, .github and .gitignore, which are not named here, and NOT_IN_SRC.
 SRC_KINDS  := %.c %.h %.S %.m %.ld %.py %.sh %.in %.txt %.md \
-              %.plist %.json %.xcprivacy %.pbxproj ios/release
+              %.plist %.json %.xcprivacy %.pbxproj ios/release ios/store %/COPYRIGHT %/LICENSE
 NOT_IN_SRC := tools/adr-gate.py docs/adr/0001-% docs/adr/0017-% \
               tools/ci-changed.sh tools/ci-run.sh docs/releases/%
-USR_SRC := Makefile README.md $(filter-out $(NOT_IN_SRC),$(filter $(SRC_KINDS),$(sort $(shell \
-             find uts lib cmd user include ios tools man docs -type f ! -name '.*' ! -path '*/xcuserdata/*'))))
+USR_SRC := Makefile README.md COPYRIGHT $(filter-out $(NOT_IN_SRC),$(filter $(SRC_KINDS),$(sort $(shell \
+             find uts lib cmd user include ios tools man docs models -type f ! -name '.*' ! -path '*/xcuserdata/*'))))
 
 # The list is a file, so that a file that is gone starts this too.
 .PHONY: src-list
@@ -1368,4 +1408,4 @@ $(BUILD)/uts/aarch64/helloblob.o: $(HELLO_ELF)
 # Pull in compiler-emitted header deps so editing a header forces a
 # rebuild of every .o that includes it.  Placed at the very end so
 # the .d files' rules don't poison the default-goal selection.
--include $(DEPS) $(wildcard $(CMD_BUILD)/*.d)
+-include $(DEPS) $(wildcard $(CMD_BUILD)/*.d $(CMD_BUILD)/libc/*.d $(CMD_BUILD)/libm/*.d)

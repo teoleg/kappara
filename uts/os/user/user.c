@@ -1517,9 +1517,9 @@ static void exec_thread_main(void *p)
 static unsigned char elf_read_buf[256 * 1024];
 
 /* DYNAMIC.md stage 7: separate read buffer for dlopen so it doesn't
- * race with execve.  64 KB is enough for our largest .so today
- * (libc.so at ~22 KB). */
-static unsigned char dlopen_read_buf[64 * 1024];
+ * race with execve.  128 KB is enough for our largest .so today
+ * (libc.so at 79 KB). */
+static unsigned char dlopen_read_buf[128 * 1024];
 static spinlock_t dlopen_buf_lock;
 
 /*

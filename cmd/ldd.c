@@ -15,7 +15,7 @@
 
 #include "kappara/abi/elf.h"
 
-static unsigned char buf[64 * 1024];
+static unsigned char buf[256 * 1024];
 
 static void dump(const char *path)
 {

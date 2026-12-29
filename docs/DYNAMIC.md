@@ -77,9 +77,7 @@ What landed:
 | `<netdb.h>`  | `dns_lookup` (A records via `/dev/udp`) and `host_to_ip` (address or name); shared by `host`, `ping` and `tcpconnect` |
 | `<time.h>`   | `clock_gettime(CLOCK_MONOTONIC, ts)` + `time(NULL)` via new `SYS_clock_gettime` (35), kernel reads CNTPCT_EL0 / CNTFRQ_EL0 |
 
-Not done: `atof`.  `-mgeneral-regs-only` rejects `double` return
-types; we can't legally declare it under the current ABI.  EL0
-FP works since ADR-0002, but libc is still built integer-only.
+`atof`, `strtod` and `<math.h>` came later, with ADR-0031.
 
 Build artefacts: added `lib/libc/src/{ctype,errno,time}.c`,
 `lib/libc/include/{ctype,errno,setjmp,time}.h`, and

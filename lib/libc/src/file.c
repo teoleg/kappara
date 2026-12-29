@@ -109,14 +109,6 @@ int vfprintf(FILE *f, const char *fmt, va_list ap) {
     return n;
 }
 
-int fprintf(FILE *f, const char *fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    int n = vfprintf(f, fmt, ap);
-    va_end(ap);
-    return n;
-}
-
 int putchar(int c) { return fputc(c, stdout); }
 int getchar(void)  { return fgetc(stdin); }
 

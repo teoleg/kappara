@@ -231,6 +231,18 @@ int status_slabinfo(struct status *s, const char *text)
 	return s->slabs > 0;
 }
 
+struct status_slab status_objects(const struct status *s, const char *name)
+{
+	struct status_slab sum = { .used = 0 };
+	for (int i = 0; i < s->slabs; i++)
+		if (!strncmp(s->slab[i].name, name, strlen(name))) {
+			sum.used += s->slab[i].used;
+			sum.all  += s->slab[i].all;
+			sum.kb   += s->slab[i].kb;
+		}
+	return sum;
+}
+
 /* A line of numbers and names, "   1 loop          2 null          3 console": each goes into
  * the list while there is room.  Returns how many the list has then. */
 static int add_drivers(struct status_driver *list, int n, int room, const char *l)

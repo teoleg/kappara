@@ -66,7 +66,7 @@ the other programs go on.
 | Threads of one program at one time | 31 beside the first |
 | Programs and threads at one time, in all of kappara | 256 |
 | Words on the command line, with the name | 32, each shorter than 128 characters |
-| Shared libraries loaded with `dlopen` | 4 at a time, each file at most 64 KB |
+| Shared libraries loaded with `dlopen` | 4 at a time, each file at most 128 KB |
 
 What a program gives back it can take again (ADR-0021).  `mmap` takes the lowest free stretch of
 its 128 MB that is long enough, and `munmap` makes the addresses free, also for a part of a
@@ -77,15 +77,16 @@ other data and gets no fault, as in Unix.
 
 ## The C library
 
-The library `/lib/libc.so` is 26 KB and has 110 functions.  It is how a program gets at what the
-system has: files, the terminal, memory, other programs, signals, the clock, the devices in
-`/dev` and the state of the kernel in `/proc`.  Where a function needs the kernel, it makes one
-of kappara's 47 system calls (`man syscalls`).
+The library `/lib/libc.so` is 79 KB and has 226 functions, half of them for mathematics.  It is
+how a program gets at what the system has: files, the terminal, memory, other programs, signals,
+the clock, the devices in `/dev` and the state of the kernel in `/proc`.  Where a function needs
+the kernel, it makes one of kappara's 47 system calls (`man syscalls`).
 
 | Header | What is in it |
 |---|---|
 | `stdio.h` | `printf`, `snprintf`, `puts`, `getchar`, `fopen`, `fgets`, `getline`, `fread`, `fwrite`, `fseek`, `fclose`, `perror`; `proc_cat` prints a file of `/proc` |
-| `stdlib.h` | `malloc`, `calloc`, `realloc`, `free`, `atoi`, `strtol`, `qsort`, `bsearch`, `getenv`, `exit` |
+| `stdlib.h` | `malloc`, `calloc`, `realloc`, `free`, `atoi`, `strtol`, `atof`, `strtod`, `qsort`, `bsearch`, `getenv`, `exit` |
+| `math.h` | the functions of C99 for `double` and `float`: `sqrt`, `pow`, `exp`, `log`, `sin`, `floor`, `fmod` and the others |
 | `string.h`, `ctype.h` | `memcpy`, `memset`, `strlen`, `strcmp`, `strchr`, `strstr`, `strtok`, `strdup` and the others; `isdigit`, `toupper` and the others |
 | `unistd.h` | `open`, `read`, `write`, `close`, `lseek`, `creat`, `unlink`, `mkdir`, `rmdir`, `chdir`, `getcwd`, `pipe`, `dup`, `dup2`, `fork`, `execve`, `wait`, `getpid`; `ls` and `ll` list a directory |
 | `signal.h` | `sigaction`, `sigprocmask`, `sigsuspend`, `kill` |
@@ -127,8 +128,10 @@ Ctrl-Z stops a program and `fg` lets it go on ([`SHELL.md`](SHELL.md), "Jobs"). 
 nothing for that, unless it draws the whole window: then it draws again when it gets `SIGCONT`, as
 `cmd/vi.c` does.
 
-`printf` knows `%d`, `%i`, `%u`, `%x`, `%X`, `%s`, `%c`, `%p` and `%%`, with `l` for long numbers,
-a width, `-` and `0`.  It has no `%f`.
+`printf` knows `%d`, `%i`, `%u`, `%x`, `%X`, `%s`, `%c`, `%p` and `%%`, and for floating point `%f`,
+`%e` and `%g`.  Before the letter go the flags `-`, `0`, `+`, `#` and blank, a width, a precision
+such as `%.2f`, and `l` for long numbers.  There is no `%o` and no `%a`, and no `h`, `ll` or `z`
+before a letter.
 
 ## Step by step
 
@@ -175,15 +178,18 @@ outside kappara's source: the C library, its headers, the start code, and the co
 
 ```
 build/sdk/
+  COPYRIGHT                 what you may do with it, and the notices of Sun and BSD, whose
+                            <math.h> is in libc.so
   bin/kappara-cc            the compiler command
   sysroot/include/          the headers of the C library
   sysroot/lib/libc.so       the C library, to link against
   sysroot/lib/crt0.o        the start code: it calls main
   sysroot/lib/prog_linker.ld
   sysroot/lib/ld-kappara.so
+  sysroot/lib/libm.a        empty, for programs that are built with -lm
 ```
 
-`make sdk-tarball` packs the SDK into `build/kappara-sdk.tar.gz`, 28 KB, for a computer without
+`make sdk-tarball` packs the SDK into `build/kappara-sdk.tar.gz`, 59 KB, for a computer without
 kappara's source.  Unpacked anywhere, its `bin/kappara-cc` finds the rest beside itself.  It
 starts the compiler that built the SDK; where that one has another name or place, the variable
 `KAPPARA_CC` says which.
@@ -218,11 +224,19 @@ settings that kappara needs, so it takes the options of gcc, such as `-Wall` and
 | `hello.c -o hello` | compiles and links a program |
 | `-c part.c` | compiles only, to `part.o` |
 | `-shared lib.c -o lib.so` | makes a shared library |
-| `--fp` | allows floating point in the program |
+| `--fp` | allows floating point at once, see below |
 
-A program may not use floating point unless it is built with `--fp`.  Without it the compiler
-refuses `float` and `double`.  The reason is speed: kappara saves the floating-point registers
-only for a program that has used them (ADR-0002).
+**Floating point** needs no flag.  `double`, `float`, `printf("%.2f")` and `<math.h>` work as in any
+C program, with `-lm` or without it.  `kappara-cc` compiles with whole numbers only at first, and
+when the compiler refuses that, once more with floating point.  So only a program that calculates
+with such numbers pays for their registers (ADR-0031).  There is no `long double`.
+
+The functions of `<math.h>` are as exact as those of a PC, up to the last digit.  Only `lgamma` has
+fewer right digits, below 0 near the places where its result is 0.
+
+One case needs `--fp`: a function of your own with `...`, such as `say(const char *format, ...)`,
+in a file without floating point that is compiled alone with `-c`.  Such a function gets a `double`
+from another file and writes `%f` as it stands, until its file is compiled with `--fp`.
 
 ### 4. Copy it into kappara
 
@@ -352,13 +366,19 @@ from Homebrew, but not started.  Nothing checks that since then.  On macOS 12 no
 ## A shared library of your own
 
 A program can load a shared library while it runs.  `kappara-cc -shared` makes the library, and
-the program finds a function in it by name with `dlopen` and `dlsym`.  These are
-`tools/sdk-test/libtwice.c` and `tools/sdk-test/usetwice.c`:
+the program finds a function in it by name with `dlopen` and `dlsym`.  The functions of a library
+can call each other and the C library, but nothing of the program or of another library.  These
+are `tools/sdk-test/libtwice.c` and `tools/sdk-test/usetwice.c`:
 
 ```c
 int twice(int x)
 {
 	return 2 * x;
+}
+
+int four_times(int x)
+{
+	return twice(twice(x));
 }
 ```
 
@@ -375,12 +395,14 @@ int main(void)
 	}
 
 	int (*twice)(int) = (int (*)(int))dlsym(lib, "twice");
-	if (!twice) {
+	int (*four_times)(int) = (int (*)(int))dlsym(lib, "four_times");
+	if (!twice || !four_times) {
 		printf("usetwice: %s\n", dlerror());
 		return 1;
 	}
 
 	printf("twice 21 is %d\n", twice(21));
+	printf("four times 21 is %d\n", four_times(21));
 	return dlclose(lib);
 }
 ```
@@ -395,8 +417,10 @@ curl -T usetwice ftp://127.0.0.1:2121/
 ```
 kappara:/# exec /home/usetwice
 twice 21 is 42
+four times 21 is 84
 kappara:/# nm /home/libtwice.so
-0000000000000270 T twice
+00000000000002a0 T four_times
+0000000000000290 T twice
 ```
 
 ## Reaching what the system has
@@ -472,7 +496,6 @@ cannot open a file, because kappara does not know Linux's call for that.  `make 
 - **Threads in the C library.**  The kernel has them (`sys_spawn`), and `tellme` uses them for
   the model, but only programs in `cmd/` reach them.
 - **Sockets.**  The network is `/dev/tcp` with messages, see above.
-- **Floating point in `printf`.**
 - **The headers of bigger systems.**  A program written for another Unix needs changes: there
   is no `fcntl.h`, `pthread.h`, `sys/socket.h` or `dirent.h`.
 - **Users and permissions.**  Every program may do whatever a program can do.
@@ -480,7 +503,8 @@ cannot open a file, because kappara does not know Linux's call for that.  `make 
 
 ## Tests
 
-`make smoke-sdk` builds `hello.c`, `libtwice.c` and `usetwice.c` from `tools/sdk-test` with
-`kappara-cc`, in a directory outside kappara's source.  It starts kappara in QEMU, copies the
-three files in over FTP, runs the two programs over telnet, and lets `nm` read them.  It is a
-part of `make test`.  The steps of [On a Mac](#on-a-mac) are not a part of it.
+`make smoke-sdk` builds `hello.c`, `libtwice.c`, `usetwice.c` and `float.c` from `tools/sdk-test`
+with `kappara-cc`, in a directory outside kappara's source.  It starts kappara in QEMU, copies the
+four files in over FTP, runs the three programs over telnet, and lets `nm` read files.  `float.c`
+calculates, prints and reads 20,000 numbers, and must write the same as on the PC.  It is a part of
+`make test`.  The steps of [On a Mac](#on-a-mac) are not a part of it.

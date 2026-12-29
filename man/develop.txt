@@ -6,9 +6,11 @@ the command kappara-cc. Send the file from there to kappara over FTP, where it a
 store.
 
 A program reaches the system through kappara's C library, /lib/libc.so, a small shared
-library of 110 functions. It gives a program files, the terminal, memory, other programs,
+library of 226 functions. It gives a program files, the terminal, memory, other programs,
 signals, the clock, the devices in /dev and the state of the kernel in /proc. It has
-printf, fopen, malloc, fork, execve, sigaction, mmap, dlopen and more.
+printf, fopen, malloc, fork, execve, sigaction, mmap, dlopen and more, and the functions
+of math.h, such as sqrt, sin and pow. Floating point works as in any C program: double,
+float and printf with %f need no flag.
 
 The compiler command comes with kappara's source. On a Linux computer or a Mac, make sdk
 puts the C library, its headers and kappara-cc into build/sdk. Then
@@ -36,9 +38,9 @@ waits for it. wait returns what the program ended with, once: a second wait for 
 number returns -1, and so does a wait for a number that kappara does not know. waitpid
 says more, and does not have to wait.
 
-What a program for kappara cannot have: threads from the library, sockets, floating
-point in printf, C++, and a file larger than 256 KB. The network is reached as in SVR4:
-the program opens /dev/tcp and sends messages with putmsg and getmsg.
+What a program for kappara cannot have: threads from the library, sockets, long double,
+C++, and a file larger than 256 KB. The network is reached as in SVR4: the program opens
+/dev/tcp and sends messages with putmsg and getmsg.
 
 kappara is not Linux, and a program made for Linux runs only if it is static-pie for
 64-bit ARM and does no more than read, write and use memory. Windows, Mac and iPhone

@@ -151,15 +151,26 @@ kappara:/# cat - /proc/ps
   TID  STATE  PRI  CL       TIME  NAME
     0  RUN      -  SYS       -  main
     1  BLOCK   60  SYS    0.00  tcp_rtx
-    2  BLOCK   60  SYS    0.00  telnetd
-    3  BLOCK   60  SYS    0.00  uart_rx
-    4  BLOCK   30  TS     0.01  user-init-0
-    5  BLOCK   30  TS     0.00  user-init-1
-    6  BLOCK   30  TS     0.00  user-init-2
-    7  BLOCK   30  TS     0.00  user-init-3
-    8  BLOCK   30  TS     0.00  user-init-4
-   10  BLOCK   30  TS     0.00  ftpd
-   11  RUN     30  TS     0.00  cat
+    2  BLOCK   60  SYS    0.00  kmem_reap
+    3  BLOCK   60  SYS    0.00  telnetd-4
+    4  BLOCK   60  SYS    0.00  telnetd-5
+    5  BLOCK   60  SYS    0.00  telnetd-6
+    6  BLOCK   60  SYS    0.00  telnetd-7
+    7  BLOCK   60  SYS    0.00  telnetd
+    8  BLOCK   60  SYS    0.00  uart_rx
+    9  BLOCK   30  TS     0.00  user-init-0
+   10  BLOCK   30  TS     0.00  user-init-1
+   11  BLOCK   30  TS     0.00  user-init-2
+   12  BLOCK   30  TS     0.00  user-init-3
+   13  BLOCK   30  TS     0.00  user-init-4
+   14  BLOCK   30  TS     0.00  user-init-5
+   15  BLOCK   30  TS     0.00  user-init-6
+   16  BLOCK   30  TS     0.00  user-init-7
+   17  RUN      -  SYS       -  idle
+   18  RUN      -  SYS       -  idle
+   19  RUN      -  SYS       -  idle
+   21  BLOCK   30  TS     0.00  ftpd
+   22  RUN     30  TS     0.00  cat
 ```
 
 Columns:
@@ -189,51 +200,62 @@ reap path; usually you don't see them at all.
 ```
 kappara:/# cat - /proc/meminfo
 ram_total_KiB:     262144
-pmm_free_pages:     56172
-pmm_free_KiB:      224688
+pmm_free_pages:     59538
+pmm_free_KiB:      238152
 model_KiB:              0
-slab_objs_used:       469
-slab_objs_free:       335
-slab_bytes_tot:     84256
+slab_objs_used:      1655
+slab_objs_free:       337
+slab_bytes_tot:    154720
 ```
 
 - `ram_total_KiB` — all memory of the machine, from the device tree (started by UEFI it
   always says 256 MB)
 - `model_KiB` — the big model, which all programs share; 0 without one
 - `pmm_free_*` — free pages (`pmm_free` returns them here; `kfree` gives an object back
-  to its cache, and the cache keeps the page)
-- `slab_*` — totals across all `kmalloc` size caches
+  to its cache, and the thread `kmem_reap` gives back the pages that no cache needs)
+- `slab_*` — all rows of `/proc/slabinfo` together: objects in use, free ones, and the bytes of both
 
 ### /proc/slabinfo
 
 ```
 kappara:/# cat /proc/slabinfo
 NAME           OBJSZ   USED   FREE  TOTAL  SLABS    KB
-size-16          16     35    219    254      1     4
-size-32          32    159     95    254      2     8
-size-64          64     90     36    126      2     8
-size-128        128      0     31     31      1     4
-size-256        256     43      2     45      3    12
-size-512        512     31      4     35      5    20
+size-16          16    142    111    253      1     4
+size-32          32    726     30    756      6    24
+size-64          64    655     38    693     11    44
+size-128        128      0      0      0      0     0
+size-256        256     29      1     30      2     8
+size-512        512     29      6     35      5    20
 size-1024      1024     10      2     12      4    16
 size-2048      2048      0      0      0      0     0
-mblk             56      0     72     72      1     4
-dblk             24      0    169    169      1     4
-queue           192     39      3     42      2     8
-                                                     22    88  (totals)
+mblk             56      0      0      0      0     0
+dblk_16          96      0     42     42      1     4
+dblk_64         144      0     28     28      1     4
+dblk_128        208      0     19     19      1     4
+dblk_256        336      0     12     12      1     4
+dblk_496        576      0      7      7      1     4
+dblk_1272      1352      0      3      3      1     4
+dblk_1944      2024      0      0      0      0     0
+dblk_2048      2128      0      0      0      0     0
+queue           192     44     19     63      3    12
+stream_head     152     16     10     26      1     4
+tcp_tcb         312      4      9     13      1     4
+                                                     40   160  (totals)
 ```
 
-One row per slab cache:
-- The size-N buckets back `kmalloc(N')` for any `N' <= N`.
-- Per-subsystem named caches (today: STREAMS `mblk` / `dblk` /
-  `queue`) appear below the size buckets if they've been
-  `kmem_cache_init`'d -- the registry picks them up at init.
-- An object of `queue` is a pair of queues: the read queue and the
-  write queue of a stream head, a module or a driver, 192 bytes
-  together.  `USED` is how many pairs all open streams have: a
-  terminal with `ldterm` has three, a pipe two.  After a test that
-  opens and closes streams the number is the same as before; when it
-  is not, queues were lost.
+One row for each cache of the kernel's slab allocator.  What the objects are and who takes them
+is in [`ARCHITECTURE.md`](ARCHITECTURE.md), "Slab (kmem)".  What the numbers in `USED` say:
+
+- `stream_head` — how many streams are open.  A pipe is two.
+- `queue` — how many pairs of queues they have: a terminal with `ldterm` has three, for the head,
+  the module and the driver.
+- `dblk_N` — messages on their way, by size.  When nothing moves, they are 0.
+- `mblk` — message blocks that share the bytes of another one, as when two programs get one `ping`.
+- `tcp_tcb` — TCP's connections and listeners.
+- `size-N` — everything that asks `kmalloc` for N bytes or a little less.
+
+After a test that opens and closes streams these numbers are the same as before; when they are
+not, something was lost.  The self-test `slabs` looks at that (`test slabs`).
 
 Columns:
 - `OBJSZ`  -- per-object size after alignment rounding.
@@ -242,15 +264,16 @@ Columns:
 - `TOTAL`  -- objects carved across all backing slab pages.
 - `SLABS`  -- distinct 4 KB pages the cache has pulled from
               PMM; that's the memory committed to this cache.
+              What it no longer needs goes back after 15 to
+              30 seconds.
 - `KB`     -- `SLABS * 4`, restating the commitment as KiB.
 
 The trailing `(totals)` line sums `SLABS` and `KB` across every
 cache so you can read peak slab-allocator memory pressure at a
 glance.
 
-Use this to spot leaks: snapshot before + after a workload and
-watch `USED` (without a matching drop on shutdown), `SLABS`, or
-the totals climb.
+Use this to spot leaks: snapshot before a workload and half a
+minute after it, and watch `USED`, `SLABS`, or the totals climb.
 
 ### /proc/streams
 

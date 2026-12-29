@@ -10,6 +10,8 @@
  *
  * There is one.  The choice is kept between starts of the app; at first it is off, and nothing
  * here asks iOS for anything until it is on.
+ *
+ * The build for the App Store has no such switch: `shared` is nil there (docs/APPSTORE.md).
  */
 #import <Foundation/Foundation.h>
 
