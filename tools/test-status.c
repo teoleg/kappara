@@ -1,0 +1,331 @@
+/*
+ * tools/test-status.c -- does the app's dashboard understand kappara?  (`make check-status`)
+ *
+ * Starts kappara in the emulator, asks it as the app does, reads the answers with
+ * ios/app/status.c, switches it off and on again, and asks once more.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "../ios/app/status.h"
+#include "../ios/emu/emu.h"
+
+static void output(uint8_t c) { (void)c; }
+
+static int ask(struct status *s, const char *file, int (*parse)(struct status *, const char *))
+{
+	char *text = monitor_ask(file);
+	int ok = text && parse(s, text);
+	free(text);
+	return ok;
+}
+
+static int ask_all(struct status *s)
+{
+	return ask(s, "ps", status_ps) && ask(s, "cpuload", status_cpuload)
+	    && ask(s, "meminfo", status_meminfo) && ask(s, "mounts", status_mounts)
+	    && ask(s, "netif", status_netif) && ask(s, "tcp", status_tcp)
+	    && ask(s, "slabinfo", status_slabinfo) && ask(s, "tellme", status_tellme)
+	    && ask(s, "streams", status_streams) && ask(s, "arp", status_arp);
+}
+
+static void *run(void *unused) { machine_run(); return unused; }
+
+#define CHECK(x) do { if (!(x)) { printf("check-status: no: %s\n", #x); exit(1); } } while (0)
+
+/* The kind of open stream with this name. */
+static const struct status_stream *stream(const struct status *s, const char *name)
+{
+	for (int i = 0; i < s->streams; i++)
+		if (!strcmp(s->stream[i].name, name)) return &s->stream[i];
+	printf("check-status: no open stream %s\n", name);
+	exit(1);
+}
+
+/* kappara's list with more in it than a table of a fixed length would take, before the streams
+ * that it has: a thousand connections, and a stream with 40 modules in a line of 700 bytes.
+ * Every line counts, the long one keeps its driver, and what the network card is linked under is
+ * still found, at the end of it all.  Then 40 kinds in front, more than there is room for: the
+ * streams of the kinds without room are counted. */
+static void long_list(const char *real)
+{
+	enum { MORE = 1000, DEEP = 40, KINDS = 40 };
+	static const char open[] = "open streams:\n";
+	const char *at = strstr(real, open);
+	struct status was = { 0 }, s = { 0 };
+	CHECK(at && status_streams(&was, real));
+	at += sizeof open - 1;
+	char *text = malloc(strlen(real) + MORE * 64 + DEEP * 20 + KINDS * 64 + 200), *p = text;
+	CHECK(text);
+	memcpy(p, real, (size_t)(at - real));
+	p += at - real;
+	char *list = p;
+	for (int i = 0; i < MORE; i++)
+		p += sprintf(p, "  tcp        refs= 1 dev=19,%d  stack: strhead -> tcp -> ip\n", 100 + i);
+	p += sprintf(p, "  deep       refs= 1 dev=5,0  stack: strhead");
+	for (int i = 0; i < DEEP; i++) p += sprintf(p, " -> mod_number_%d", i);
+	p += sprintf(p, " -> loop  [EOF]\n");
+	strcpy(p, at);
+	CHECK(status_streams(&s, text) && !s.streams_cut && !s.more_streams);
+	CHECK(s.open_streams == was.open_streams + MORE + 1 && s.streams == was.streams + 1);
+	CHECK(stream(&s, "tcp")->count == stream(&was, "tcp")->count + MORE);
+	const struct status_stream *deep = stream(&s, "deep");
+	CHECK(deep->count == 1 && deep->pieces == STATUS_PIECES && deep->left_out == DEEP + 2 - STATUS_PIECES);
+	CHECK(!strcmp(deep->piece[0], "strhead") && !strcmp(deep->piece[1], "mod_number_0"));
+	CHECK(!strcmp(deep->piece[STATUS_PIECES - 1], "loop") && !strcmp(deep->note, "EOF") && !deep->group);
+	const struct status_stream *card = stream(&s, "eth0_drv");
+	int linked = 0;
+	const char *mux = status_multiplexor(&s, card->group, &linked);
+	CHECK(card->below && mux && !strcmp(mux, "ip") && linked == 2);
+	CHECK(stream(&s, "tcp")->group == card->group && stream(&s, "ip_ctl")->group == card->group);
+
+	p = list;
+	for (int i = 0; i < KINDS; i++)
+		p += sprintf(p, "  kind%d     refs= 1  stack: strhead -> driver%d\n", i, i);
+	strcpy(p, at);
+	CHECK(status_streams(&s, text) && !s.streams_cut);
+	CHECK(s.streams == STATUS_STREAMS && s.open_streams == was.open_streams + KINDS);
+	CHECK(s.more_streams == s.open_streams - STATUS_STREAMS);	/* each kind that has room is one stream */
+	free(text);
+}
+
+/* The interface with this name. */
+static const struct status_net *net(const struct status *s, const char *name)
+{
+	for (int i = 0; i < s->nets; i++)
+		if (!strcmp(s->net[i].name, name)) return &s->net[i];
+	printf("check-status: no interface %s\n", name);
+	exit(1);
+}
+
+/* The file system that is mounted there. */
+static const struct status_disk *disk(const struct status *s, const char *where)
+{
+	for (int i = 0; i < s->disks; i++)
+		if (!strcmp(s->disk[i].where, where)) return &s->disk[i];
+	printf("check-status: nothing is mounted on %s\n", where);
+	exit(1);
+}
+
+int main(int argc, char **argv)
+{
+	const struct machine_parts parts = { .cpus = 4, .megabytes = 256, .kernel = argv[1],
+	                                     .net = 1 };
+	if (argc != 2) return 1;
+	serial_output = output;
+	CHECK(!monitor_ask("ps"));		/* there is nobody yet */
+	for (int time = 0; time < 2; time++) {
+		struct status s = { 0 }, later;
+		int shells = 0, monitors = 0, open = 0;
+		pthread_t cpu;
+		CHECK(!machine_new(&parts));
+		pthread_create(&cpu, NULL, run, NULL);
+		for (int i = 0; i < 100 && !(ask_all(&s) && s.cores == 4 && s.threads > 12
+		                                && s.ports == 2 && s.dns[0]); i++)
+			usleep(100000);
+		/* A shell that sleeps has the priority of a program, 30, and a thread of the kernel
+		 * has 60; one that stands for a core with nothing to do has none. */
+		for (int i = 0; i < s.threads; i++) {
+			const struct status_thread *t = &s.thread[i];
+			shells   += !strncmp(t->name, "user-init-", 10) && !t->kernel && t->priority == 30;
+			monitors += !strcmp(t->name, "monitor") && t->kernel && t->priority == 60;
+			CHECK(!t->idle || !t->priority);
+		}
+		CHECK(s.cores == 4);
+		CHECK(shells == 8 && monitors == 1);
+		/* The thread that answers here runs on the first core at that moment, and
+		 * the row of that core leaves it out. */
+		CHECK(s.runs[0][0] && strcmp(s.runs[0], "monitor"));
+		CHECK(s.runs[1][0] && s.runs[2][0] && s.runs[3][0]);
+		CHECK(s.switches > 10 && s.calls > 10 && s.interrupts > 10);
+		CHECK(s.loadavg[0] >= 0 && s.loadavg[0] < 64 && s.loadavg[2] <= s.loadavg[0] + 0.01);
+		CHECK(s.ram_kb == 256 * 1024 && s.ram_free_kb > 0 && s.ram_free_kb < s.ram_kb);
+		CHECK(s.home_kb >= 256 && s.home_free_kb > 0 && s.home_free_kb < s.home_kb);
+		/* The programs were written to the disk of /usr/bin when kappara started. */
+		const struct status_disk *bin = disk(&s, "/usr/bin"), *home = disk(&s, "/home");
+		CHECK(s.disks == 2 && !strcmp(bin->type, "kfs") && !strncmp(bin->device, "ramdisk", 7));
+		CHECK(bin->kb > bin->free_kb && bin->free_kb > 0 && bin->written > 10);
+		CHECK(home->kb == s.home_kb && home->free_kb == s.home_free_kb && home->written >= 1);
+		CHECK(strcmp(home->device, bin->device) && home->read >= 0);
+		CHECK(s.pages_free * 4 == s.ram_free_kb && s.objects > 100 && s.objects_kb > 10);
+		const struct status_net *eth = net(&s, "eth0"), *lo = net(&s, "lo0");
+		CHECK(s.nets == 2);
+		CHECK(!strcmp(eth->ip, "10.0.2.15") && !strcmp(eth->mask, "255.255.255.0"));
+		CHECK(!strcmp(lo->ip, "127.0.0.1") && !strcmp(lo->mask, "255.0.0.0"));
+		CHECK(!strcmp(s.gateway, "10.0.2.2") && !strcmp(s.dns, "10.0.2.3"));
+		CHECK(eth->packets_in >= 2 && eth->in > 400 && eth->packets_out >= 2 && eth->out > 400);
+		CHECK(eth->mtu == 1500 && lo->mtu >= 1500);
+		CHECK(s.ports == 2 && s.port[0] + s.port[1] == 21 + 23 && !s.peers);
+		long objects = 0;
+		for (int i = 0; i < s.slabs; i++) {
+			CHECK(s.slab[i].used <= s.slab[i].all && s.slab[i].each >= 16);
+			CHECK(strcmp(s.slab[i].name, "size-64") || s.slab[i].each == 64);
+			if (!strncmp(s.slab[i].name, "size-", 5)) objects += s.slab[i].used;
+		}
+		CHECK(s.slabs == 11 && objects > s.objects * 9 / 10 && objects < s.objects * 11 / 10);
+		/* What kappara has of STREAMS, and the streams that are open: a terminal for each of
+		 * the eight shells, and the network card under IP. */
+		for (int i = 0; i < s.streams; i++) open += s.stream[i].count;
+		printf("check-status: %d modules, %d drivers, %d disk drivers, %d open streams of %d kinds\n",
+		       s.modules, s.drivers, s.disk_drivers, s.open_streams, s.streams);
+		CHECK(s.modules >= 10 && s.drivers >= 20 && s.disk_drivers >= 1);
+		int ldterm = 0, clone = 0, tty_driver = 0, ramdisk = 0;
+		for (int i = 0; i < s.modules; i++) ldterm += !strcmp(s.module[i], "ldterm");
+		for (int i = 0; i < s.drivers; i++) {
+			clone      += s.driver[i].number == 30 && !strcmp(s.driver[i].name, "clone");
+			tty_driver += s.driver[i].number == 14 && !strcmp(s.driver[i].name, "tty");
+		}
+		for (int i = 0; i < s.disk_drivers; i++) ramdisk += !strcmp(s.disk_driver[i].name, "ramdisk");
+		CHECK(ldterm == 1 && clone == 1 && tty_driver == 1 && ramdisk == 1);
+		CHECK(s.open_streams >= 12 && open == s.open_streams);
+		const struct status_stream *tty = stream(&s, "tty"), *card = stream(&s, "eth0_drv");
+		const struct status_stream *ctl = stream(&s, "ip_ctl"), *tcp = stream(&s, "tcp");
+		CHECK(tty->count == 8 && tty->pieces == 3 && !strcmp(tty->piece[0], "strhead"));
+		CHECK(!strcmp(tty->piece[1], "ldterm") && !strcmp(tty->piece[2], "tty"));
+		CHECK(!tty->note[0] && !tty->under[0] && !tty->group && !tty->below);
+		/* IP is a multiplexor.  The network card's stream is linked under the stream ip_ctl,
+		 * whose driver is ip, and so is below ip.  The streams of TCP end in ip: they are
+		 * above it, three of them with three names, which share too little to be a name. */
+		CHECK(card->count == 1 && card->pieces == 2 && !strcmp(card->piece[1], "eth0"));
+		CHECK(!strcmp(card->under, "ip_ctl") && card->group && card->below && !card->note[0]);
+		CHECK(ctl->count == 1 && ctl->pieces == 2 && !strcmp(ctl->piece[1], "ip"));
+		CHECK(ctl->group == card->group && !ctl->below);
+		CHECK(tcp->count >= 3 && tcp->pieces == 3 && !strcmp(tcp->piece[1], "tcp"));
+		CHECK(!strcmp(tcp->piece[2], "ip") && tcp->group == card->group && !tcp->below);
+		int linked = 0;
+		const char *mux = status_multiplexor(&s, card->group, &linked);
+		CHECK(mux && !strcmp(mux, "ip") && linked == 2);	/* the network card and lo0 */
+		CHECK(!status_multiplexor(&s, card->group + 1, &linked) && !linked);
+		CHECK(!s.streams_cut);
+		/* A list that kappara had no room to end: the line that was cut is not a stream. */
+		char *whole = monitor_ask("streams");
+		struct status all = { 0 }, less = { 0 };
+		CHECK(whole && strlen(whole) > 40 && status_streams(&all, whole) && !all.streams_cut);
+		long_list(whole);
+		whole[strlen(whole) - 20] = 0;		/* in the middle of the last line */
+		CHECK(status_streams(&less, whole) && less.streams_cut);
+		CHECK(less.open_streams == all.open_streams - 1 && less.modules == all.modules);
+		for (int i = 0; i < less.streams; i++)
+			for (int k = 0; k < less.stream[i].pieces; k++) {
+				int known = 0;
+				for (int j = 0; j < all.streams; j++)
+					for (int m = 0; m < all.stream[j].pieces; m++)
+						known += !strcmp(less.stream[i].piece[k], all.stream[j].piece[m]);
+				CHECK(known);
+			}
+		free(whole);
+		/* kappara asked who the router is when it got its address, and ARP keeps the answer. */
+		CHECK(s.neighbours >= 1 && !strcmp(s.neighbour[0].ip, "10.0.2.2"));
+		CHECK(strlen(s.neighbour[0].mac) == 17 && !strcmp(s.neighbour[0].net, "eth0"));
+		CHECK(s.neighbour[0].age >= 0 && s.neighbour[0].age < 60);
+		char *none = monitor_ask("nothing");
+		CHECK(none && !*none);
+		free(none);
+
+		/* A share is never more than all of the time, nor less than nothing. */
+		CHECK(status_share(1.00, 2.02, 1.0) == 1 && status_share(2.00, 1.00, 1.0) == 0);
+		CHECK(status_share(1.00, 1.25, 1.0) == 0.25 && status_share(0, 0.5, 0) == 0);
+
+		/* Something to do: a program that enters the kernel 100,000 times. */
+		CHECK(ask_all(&s));
+		serial_input((const uint8_t *)"\rspawn\r", 7);
+		sleep(1);
+		CHECK(ask_all(&later));
+		double busy = 0;
+		for (int i = 0; i < 4; i++) {
+			CHECK(later.busy[i] >= s.busy[i]);
+			busy += later.busy[i] - s.busy[i];
+		}
+		printf("check-status: %d threads, %ld KB free, %.2f s of work in 1 s\n",
+		       later.threads, later.ram_free_kb, busy);
+		CHECK(busy > 0.02 && busy < 4 * 1.2);
+		/* What happened in that second: the program made its 100,000 system calls, the
+		 * clock interrupted, and the work was done by programs and by the kernel's threads. */
+		struct status_change c;
+		status_changed(&c, &s, &later, 1.0);
+		printf("check-status: in that second %.0f system calls, %.0f thread switches, %.0f interrupts;"
+		       " %.1f%% busy, of that programs %.1f%% and the kernel's threads %.1f%%\n",
+		       c.calls, c.switches, c.interrupts, 100 * c.busy, 100 * c.programs, 100 * c.kernel);
+		CHECK(c.calls >= 100000 && c.switches > 0 && c.interrupts >= 50);
+		CHECK(c.busy > 0.005 && c.busy <= 1 && c.programs >= 0 && c.kernel >= 0);
+		CHECK(c.programs + c.kernel > c.busy - 1e-9 && c.programs + c.kernel < c.busy + 1e-9);
+		for (int i = 0; i < later.threads; i++) CHECK(c.thread[i] >= 0 && c.thread[i] <= 1);
+		CHECK(status_rate(10, 30, 2) == 10 && status_rate(30, 10, 2) == 0 && status_rate(1, 2, 0) == 0);
+		/* tellme says what became of a question, and /proc/tellme counts it.  There is no
+		 * language model here, so both are counted as answered without one. */
+		CHECK(!later.answers.questions && !later.answers.alone);
+		if (!time) {
+			static const char ask2[] = "tellme how do i delete a folder\rtellme why is the sky blue\r";
+			serial_input((const uint8_t *)ask2, sizeof ask2 - 1);
+			for (int i = 0; i < 300 && !(ask_all(&later) && later.answers.questions == 2); i++)
+				usleep(100000);
+			const struct status_answers a = later.answers;
+			printf("check-status: %ld questions, %ld without a model\n",
+			       a.questions, a.without);
+			CHECK(a.questions == 2 && a.without == 2);
+			CHECK(!a.model && !a.learned && !a.alone);
+		}
+		/* Many streams at once: 15 connections of kappara to itself are 31 streams of TCP.
+		 * With them the list is longer than the 4096 bytes that the kernel has for a text,
+		 * and it comes whole, down to the oldest stream at its end.  Until the kernel sent it
+		 * in pieces, it ended after some 46 streams. */
+		if (time) {
+			static const char many[] = "load net -t 4 -j 15\r";
+			int most = 0, now = 0;
+			size_t longest = 0;
+			serial_input((const uint8_t *)many, sizeof many - 1);
+			for (int i = 0; i < 150 && !(most >= 42 && now < 30); i++) {
+				struct status m = { 0 };
+				char *text = monitor_ask("streams");
+				usleep(100000);
+				if (!text) continue;
+				CHECK(status_streams(&m, text) && !m.streams_cut);
+				CHECK(stream(&m, "ip_ctl")->count == 1 && stream(&m, "tty")->count == 8);
+				now = m.open_streams;
+				if (now > most) most = now;
+				if (strlen(text) > longest) longest = strlen(text);
+				free(text);
+			}
+			printf("check-status: %d streams open at once, a list of %zu bytes\n", most, longest);
+			CHECK(most >= 42 && now < 30 && longest > 4096);
+		}
+		/* What kappara sends to itself is counted on lo0, each packet once out and once in.
+		 * A sum of the network cards alone stood still while load ran. */
+		CHECK(ask_all(&s));
+		const double before = net(&s, "lo0")->packets_out;
+		serial_input((const uint8_t *)"tcpconnect 127.0.0.1 23\r", 24);
+		/* Until both ends are there and the first is established.  Asked a moment too early,
+		 * kappara shows one end alone, or one that still waits for the other's answer. */
+		for (int i = 0; i < 30 && !(ask_all(&later) && later.peers == 2
+		                            && !strcmp(later.peer[0].state, "ESTABLISHED")); i++)
+			usleep(100000);
+		/* Once more: the counts of lo0 are read before the list of connections, so a
+		 * connection that comes up between the two stands beside counts from before it. */
+		CHECK(ask_all(&later));
+		CHECK(later.peers == 2 && !strcmp(later.peer[0].state, "ESTABLISHED"));
+		CHECK(later.peer[0].port == 23 || later.peer[1].port == 23);
+		const struct status_net *own = net(&later, "lo0");
+		printf("check-status: lo0 carried %.0f packets for a connection of kappara to itself\n",
+		       own->packets_out - before);
+		CHECK(own->packets_out >= before + 3 && own->out > 0);
+		CHECK(own->packets_in == own->packets_out && own->in == own->out);
+		/* TCP counts its packets, and each one to itself both as sent and as received.  The
+		 * connection says how long an answer takes and how much may be on the way. */
+		printf("check-status: TCP counted %.0f segments in and %.0f out for it\n",
+		       later.segments_in - s.segments_in, later.segments_out - s.segments_out);
+		CHECK(later.segments_out >= s.segments_out + 3 && later.segments_in >= s.segments_in + 3);
+		CHECK(later.segments_again >= s.segments_again && !later.bad_sum && !later.damaged);
+		CHECK(later.peer[0].window >= 536 && later.peer[0].round_ms >= 0 && later.peer[0].waits >= 0);
+		status_changed(&c, &s, &later, 1.0);
+		CHECK(c.packets_out[own - later.net] >= 3 && c.out[own - later.net] > 0);
+		CHECK(c.packets_in[own - later.net] == c.packets_out[own - later.net]);
+		CHECK(!monitor_ask("halt"));
+		pthread_join(cpu, NULL);
+		machine_free();
+		CHECK(!monitor_ask("ps"));
+	}
+	puts("==> check-status PASS");
+	return 0;
+}

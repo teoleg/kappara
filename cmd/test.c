@@ -17,13 +17,21 @@
  */
 
 #include <dlfcn.h>
+#include <errno.h>
+#include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stropts.h>
+#include <sys/mkdev.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <termios.h>
+#include <time.h>
 #include <unistd.h>
 #include "../user/syscall.h"
+#include "kappara/io/model_req.h"
 #include "kappara/net/pktfilter.h"
 #include "kappara/net/tcp.h"
 #include "kappara/net/udp.h"
@@ -81,12 +89,18 @@ static int test_wait(void)
 
 /* ---- sig (basic signal handler delivery) ------------------------ */
 
-static volatile int sig_marker;
+static volatile int sig_marker, winches;
 
 static void sig_handler(int sig)
 {
 	(void)sig;
 	sig_marker = 0xC0DE;
+}
+
+static void winch_handler(int sig)
+{
+	(void)sig;
+	winches++;
 }
 
 static int test_sig(void)
@@ -104,7 +118,66 @@ static int test_sig(void)
 	restore.sa_mask = 0; restore.sa_flags = 0;
 	sys_sigaction(SIGTERM, &restore, 0);
 	if (!ok) { puts("sig: FAIL marker not set"); return 1; }
+
+	/* Another size of the window is a signal to the program in front.  The same size is not. */
+	struct winsize is, other;
+	if (tcgetwinsize(0, &is) == 0) {
+		long front = _syscall1(SYS_tcgetpgrp, 0), group = _syscall0(SYS_getpgrp);
+		int  seen[3];
+		struct sigaction ttou;
+		other = is;
+		other.ws_row++;
+		sa.sa_handler = SIG_IGN_PTR;	/* or taking the terminal could stop this program */
+		sys_sigaction(SIGTTOU, &sa, &ttou);
+		sa.sa_handler = winch_handler;
+		sys_sigaction(SIGWINCH, &sa, &old);
+		_syscall2(SYS_setpgid, 0, sys_getpid());
+		_syscall2(SYS_tcsetpgrp, 0, sys_getpid());
+		winches = 0;
+		tcsetwinsize(0, &other); seen[0] = winches;
+		tcsetwinsize(0, &other); seen[1] = winches;
+		tcsetwinsize(0, &is);    seen[2] = winches;
+		_syscall2(SYS_tcsetpgrp, 0, front);
+		_syscall2(SYS_setpgid, 0, group);
+		sys_sigaction(SIGWINCH, &old, 0);
+		sys_sigaction(SIGTTOU, &ttou, 0);
+		if (seen[0] != 1 || seen[1] != 1 || seen[2] != 2) {
+			printf("sig: FAIL SIGWINCH %d %d %d\n", seen[0], seen[1], seen[2]);
+			return 1;
+		}
+	}
 	puts("sig: PASS");
+	return 0;
+}
+
+/* ---- sigpriv (a forged signal frame must not change privilege) --- */
+
+/* Offset of saved_spsr in the kernel's struct sigframe: trampoline (8),
+ * signo + saved_mask (8), x0..x30 (248), sp_el0 (8), elr (8). */
+#define SIGFRAME_SPSR_OFF	280
+
+static void sigpriv_handler(int sig)
+{
+	(void)sig;
+	/* The kernel points our return address at the frame's first field. */
+	volatile uint64_t *spsr = (volatile uint64_t *)
+		((char *)__builtin_return_address(0) + SIGFRAME_SPSR_OFF);
+	*spsr = 0x3c5;		/* EL1h, all interrupts masked */
+}
+
+/* If the kernel believed the frame, we would return from the kill below
+ * at EL1: the kernel panics on its next fetch from a user page, or we
+ * own the machine.  Getting to the end is the pass. */
+static int test_sigpriv(void)
+{
+	struct sigaction sa, old;
+	sa.sa_handler = sigpriv_handler; sa.sa_mask = 0; sa.sa_flags = 0;
+	if (sys_sigaction(SIGTERM, &sa, &old) < 0) {
+		puts("sigpriv: FAIL sigaction"); return 1;
+	}
+	sys_kill((int)sys_getpid(), SIGTERM);
+	sys_sigaction(SIGTERM, &old, 0);
+	puts("sigpriv: PASS");
 	return 0;
 }
 
@@ -188,7 +261,19 @@ static int test_pipe(void)
 	}
 	char buf[64];
 	long n = read(fds[0], buf, sizeof(buf));
+
+	/* More than one block of the stream head, and more than kmalloc has. */
+	static char longer[5000], back[5000];
+	size_t got = 0;
+	for (size_t i = 0; i < sizeof(longer); i++) longer[i] = (char)(i * 7 + i / 256);
+	if (write(fds[1], longer, sizeof(longer)) == (long)sizeof(longer))
+		for (long k; got < sizeof(back) && (k = read(fds[0], back + got, sizeof(back) - got)) > 0; )
+			got += (size_t)k;
 	close(fds[0]); close(fds[1]);
+	if (got != sizeof(longer) || memcmp(longer, back, sizeof(back)) != 0) {
+		puts("pipe: FAIL long write");
+		return 1;
+	}
 	if (n != (long)strlen(msg)
 	    || memcmp(buf, msg, strlen(msg)) != 0) {
 		puts("pipe: FAIL data mismatch");
@@ -443,33 +528,37 @@ static int tcp_await_prim(int fd, uint8_t want)
 	return (cin.len >= 1 && buf[0] == want) ? 0 : -1;
 }
 
-static int test_tcp(void)
+/* One connection of kappara to itself, with data both ways and a graceful
+ * close.  The listener is opened through `lpath`, the two ends through
+ * `path`; `tag` names the test in what is printed. */
+static int tcp_roundtrip(const char *tag, const char *lpath, const char *path,
+			 uint16_t port)
 {
-	int L = open("/dev/tcp", 2);
-	int C = open("/dev/tcp", 2);
-	int R = open("/dev/tcp", 2);
-	if (L < 0 || C < 0 || R < 0) { puts("tcp: FAIL open"); goto fail_close; }
+	int L = open(lpath, 2);
+	int C = open(path, 2);
+	int R = open(path, 2);
+	if (L < 0 || C < 0 || R < 0) { printf("%s: FAIL open\n", tag); goto fail_close; }
 
 	uint16_t lport = 0;
-	if (tcp_bind_(L, 23456, &lport) < 0
+	if (tcp_bind_(L, port, &lport) < 0
 	    || tcp_bind_(C, 0, NULL) < 0) {
-		puts("tcp: FAIL bind"); goto fail_close;
+		printf("%s: FAIL bind\n", tag); goto fail_close;
 	}
 
 	struct t_tcp_listen_req lreq = { .prim = T_TCP_LISTEN_REQ };
 	if (tcp_put_prim(L, &lreq, sizeof(lreq)) < 0) {
-		puts("tcp: FAIL listen"); goto fail_close;
+		printf("%s: FAIL listen\n", tag); goto fail_close;
 	}
 
 	struct t_tcp_conn_req creq = {
 		.prim = T_TCP_CONN_REQ, .dst_ip = 0x7f000001u, .dst_port = lport,
 	};
 	if (tcp_put_prim(C, &creq, sizeof(creq)) < 0) {
-		puts("tcp: FAIL connect"); goto fail_close;
+		printf("%s: FAIL connect\n", tag); goto fail_close;
 	}
 
 	if (tcp_await_prim(L, T_TCP_CONN_IND) < 0) {
-		puts("tcp: FAIL CONN_IND"); goto fail_close;
+		printf("%s: FAIL CONN_IND\n", tag); goto fail_close;
 	}
 
 	/* Accept onto R (the responding endpoint).  L stays in LISTEN. */
@@ -477,11 +566,11 @@ static int test_tcp(void)
 		.prim = T_TCP_CONN_RES, .responding_fd = R,
 	};
 	if (tcp_put_prim(L, &cres, sizeof(cres)) < 0) {
-		puts("tcp: FAIL accept"); goto fail_close;
+		printf("%s: FAIL accept\n", tag); goto fail_close;
 	}
 	if (tcp_await_prim(C, T_TCP_CONN_CON) < 0
 	    || tcp_await_prim(R, T_TCP_CONN_CON) < 0) {
-		puts("tcp: FAIL CONN_CON"); goto fail_close;
+		printf("%s: FAIL CONN_CON\n", tag); goto fail_close;
 	}
 
 	/* Data round-trip both ways. */
@@ -492,7 +581,7 @@ static int test_tcp(void)
 	struct strbuf c2rdat = { .maxlen = 0, .len = sizeof(c2r) - 1,
 	                         .buf = (void *)c2r };
 	if (putmsg(C, &dctl, &c2rdat, 0) < 0) {
-		puts("tcp: FAIL C->R send"); goto fail_close;
+		printf("%s: FAIL C->R send\n", tag); goto fail_close;
 	}
 	{
 		uint8_t ctlbuf[16]; char db[32];
@@ -503,13 +592,13 @@ static int test_tcp(void)
 		    || ctlbuf[0] != T_TCP_DATA_IND
 		    || rdin.len != (int)(sizeof(c2r) - 1)
 		    || memcmp(db, c2r, sizeof(c2r) - 1) != 0) {
-			puts("tcp: FAIL C->R recv"); goto fail_close;
+			printf("%s: FAIL C->R recv\n", tag); goto fail_close;
 		}
 	}
 	struct strbuf r2cdat = { .maxlen = 0, .len = sizeof(r2c) - 1,
 	                         .buf = (void *)r2c };
 	if (putmsg(R, &dctl, &r2cdat, 0) < 0) {
-		puts("tcp: FAIL R->C send"); goto fail_close;
+		printf("%s: FAIL R->C send\n", tag); goto fail_close;
 	}
 	{
 		uint8_t ctlbuf[16]; char db[32];
@@ -520,7 +609,7 @@ static int test_tcp(void)
 		    || ctlbuf[0] != T_TCP_DATA_IND
 		    || rdin.len != (int)(sizeof(r2c) - 1)
 		    || memcmp(db, r2c, sizeof(r2c) - 1) != 0) {
-			puts("tcp: FAIL R->C recv"); goto fail_close;
+			printf("%s: FAIL R->C recv\n", tag); goto fail_close;
 		}
 	}
 
@@ -530,11 +619,10 @@ static int test_tcp(void)
 	 || tcp_await_prim(R, T_TCP_ORDREL_IND) < 0
 	 || tcp_put_prim(R, &oreq, sizeof(oreq)) < 0
 	 || tcp_await_prim(C, T_TCP_ORDREL_IND) < 0) {
-		puts("tcp: FAIL ORDREL"); goto fail_close;
+		printf("%s: FAIL ORDREL\n", tag); goto fail_close;
 	}
 
 	close(L); close(C); close(R);
-	puts("tcp: PASS");
 	return 0;
 
 fail_close:
@@ -542,6 +630,14 @@ fail_close:
 	if (C >= 0) close(C);
 	if (R >= 0) close(R);
 	return 1;
+}
+
+static int test_tcp(void)
+{
+	if (tcp_roundtrip("tcp", "/dev/tcp", "/dev/tcp", 23456))
+		return 1;
+	puts("tcp: PASS");
+	return 0;
 }
 
 /* ---- tcp multi-accept: two concurrent clients onto one listener ---- */
@@ -807,6 +903,7 @@ static int test_dl(void)
 /* ---- mmap (anonymous + file-backed) -------------------------------- */
 
 #include <sys/mman.h>
+#include <sys/auxv.h>
 
 static int test_mmap(void)
 {
@@ -863,10 +960,2911 @@ static int test_mmap(void)
 	return 0;
 }
 
+/* ---- badptr (ADR-0008: a bad address gives -1, not a panic) -------- */
+
+static long call(long nr, long a, long b, long c, long d)
+{
+	register long x8 __asm__("x8") = nr;
+	register long x0 __asm__("x0") = a;
+	register long x1 __asm__("x1") = b;
+	register long x2 __asm__("x2") = c;
+	register long x3 __asm__("x3") = d;
+	register long x4 __asm__("x4") = 0;
+	register long x5 __asm__("x5") = 0;
+	__asm__ volatile ("svc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3), "+r"(x4), "+r"(x5)
+	                  : "r"(x8) : "memory", "cc");
+	return x0;
+}
+
+/* Each system call that takes an address, with a bad one.  0 from dlopen and
+ * dlsym means that it failed. */
+static int badptr_calls(const char *what, long bad, int p[2], int file)
+{
+	struct strbuf in  = { 64, 8, (void *)bad };	/* a good one that points to a bad one */
+	long iov[2] = { bad, 8 };
+	char room[64];
+	const struct { const char *name; long nr, a[4]; } t[] = {
+		{ "log",        SYS_log,         { bad } },
+		{ "open",       SYS_open,        { bad } },
+		{ "creat",      SYS_creat,       { bad } },
+		{ "mkdir",      SYS_mkdir,       { bad } },
+		{ "unlink",     SYS_unlink,      { bad } },
+		{ "rmdir",      SYS_rmdir,       { bad } },
+		{ "mknod",      46 /* mknod */,  { bad, S_IFCHR, 0 } },
+		{ "chdir",      SYS_chdir,       { bad } },
+		{ "getcwd",     SYS_getcwd,      { bad, 64 } },
+		{ "ls",         SYS_ls,          { bad, (long)room, sizeof(room) } },
+		{ "ls out",     SYS_ls,          { (long)"/dev", bad, 512 } },
+		{ "ll out",     SYS_ll,          { (long)"/dev", bad, 512 } },
+		{ "pipe",       SYS_pipe,        { bad } },
+		{ "read file",  SYS_read,        { file, bad, 64 } },
+		{ "write file", SYS_write,       { file, bad, 64 } },
+		{ "read pipe",  SYS_read,        { p[0], bad, 8 } },
+		{ "write pipe", SYS_write,       { p[1], bad, 8 } },
+		{ "I_PUSH",     SYS_ioctl,       { p[1], 1, bad } },
+		{ "TCGETA",     SYS_ioctl,       { 1, 0x5401 /* TCGETA */, bad } },
+		{ "TCSETA",     SYS_ioctl,       { 1, 0x5402 /* TCSETA */, bad } },
+		{ "putmsg",     SYS_putmsg,      { p[1], bad, bad } },
+		{ "putmsg ctl", SYS_putmsg,      { p[1], (long)&in, 0 } },
+		{ "putmsg dat", SYS_putmsg,      { p[1], 0, (long)&in } },
+		{ "getmsg",     SYS_getmsg,      { p[0], bad, bad } },
+		{ "getmsg dat", SYS_getmsg,      { p[0], 0, (long)&in } },
+		{ "getmsg flg", SYS_getmsg,      { p[0], 0, 0, bad } },
+		{ "sigaction",  SYS_sigaction,   { SIGTERM, bad, 0 } },
+		{ "old action", SYS_sigaction,   { SIGTERM, 0, bad } },
+		{ "procmask",   SYS_sigprocmask, { SIG_BLOCK, bad, 0 } },
+		{ "old mask",   SYS_sigprocmask, { SIG_BLOCK, 0, bad } },
+		{ "waitpid",    SYS_waitpid,     { 1, bad, WNOHANG } },
+		{ "clock",      35 /* clock_gettime */, { 0, bad } },
+		{ "execve",     SYS_execve,      { bad } },
+		{ "exec argv",  SYS_execve,      { (long)"/bin/none", bad } },
+		{ "dlopen",     36 /* dlopen */,      { bad } },
+		{ "dlsym",      37 /* dlsym */,     { 0, bad } },
+		{ "writev",     66,              { p[1], bad, 1 } },
+		{ "writev buf", 66,              { p[1], (long)iov, 1 } },
+	};
+	int wrong = 0;
+	for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+		long want = t[i].nr == 36 || t[i].nr == 37 ? 0 : -1;
+		long r = call(t[i].nr, t[i].a[0], t[i].a[1], t[i].a[2], t[i].a[3]);
+		if (r == want) continue;
+		printf("badptr: FAIL %s, %s: got %ld\n", what, t[i].name, r);
+		wrong = 1;
+	}
+	return wrong;
+}
+
+static void badptr_reads_shell(long arg)
+{
+	(void)arg;
+	sys_exit(*(volatile int *)0x10000000 ? 1 : 2);
+}
+
+static void badptr_handler(int sig) { (void)sig; }
+
+/* A signal while the stack pointer is no good: there is no room for the frame. */
+static void badptr_no_stack(long arg)
+{
+	(void)arg;
+	struct sigaction sa = { .sa_handler = badptr_handler };
+	sys_sigaction(SIGTERM, &sa, 0);
+	register long x0 __asm__("x0") = sys_getpid();
+	register long x1 __asm__("x1") = SIGTERM;
+	register long x8 __asm__("x8") = SYS_kill;
+	register long hole __asm__("x9") = 0x29000000;
+	__asm__ volatile ("mov sp, x9\nsvc #0\nmov x0, #1\nmov x8, #16\nsvc #0"
+	                  : "+r"(x0) : "r"(x1), "r"(x8), "r"(hole) : "memory");
+	__builtin_unreachable();
+}
+
+static int test_badptr(void)
+{
+	const char *path = "/home/.badptr";
+	int p[2], wrong = 0;
+	char seen[16];
+	/* The last bytes of a page with nothing behind it. */
+	char *two = mmap(0, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (two == MAP_FAILED || munmap(two + 4096, 4096) < 0) { puts("badptr: FAIL mmap"); return 1; }
+	char *edge = two + 4096 - 4;
+	edge[3] = '/';			/* a path without an end */
+
+	int file = creat(path) < 0 ? -1 : open(path, 0);
+	if (file < 0 || sys_pipe(p) < 0) { puts("badptr: FAIL setup"); return 1; }
+	for (int i = 0; i < 4; i++) write(file, "0123456789abcdef0123456789abcdef", 32);
+	lseek(file, 0, 0);
+	write(p[1], "still in", 8);
+
+	wrong |= badptr_calls("the kernel", 0x40100000,    p, file);
+	wrong |= badptr_calls("a device",   0x09000000,    p, file);
+	wrong |= badptr_calls("the shells", 0x10000000,    p, file);
+	wrong |= badptr_calls("a hole",     0x29000000,    p, file);
+	wrong |= badptr_calls("the top",    -8,            p, file);
+	wrong |= badptr_calls("one byte",   (long)edge + 3, p, file);
+
+	/* What was in the pipe and in the file is still there, once. */
+	if (read(p[0], seen, sizeof(seen)) != 8 || memcmp(seen, "still in", 8)) {
+		puts("badptr: FAIL the pipe lost its message"); wrong = 1;
+	}
+	lseek(file, 0, 0);
+	if (read(file, seen, 16) != 16 || memcmp(seen, "0123456789abcdef", 16)) {
+		puts("badptr: FAIL the file changed"); wrong = 1;
+	}
+	/* Up to the edge is good. */
+	lseek(file, 0, 0);
+	if (read(file, edge, 4) != 4 || memcmp(edge, "0123", 4)) {
+		puts("badptr: FAIL the last bytes of a page"); wrong = 1;
+	}
+	/* -1: killed by a signal. */
+	if (sys_wait((int)sys_spawn(badptr_reads_shell, 0)) != -1) {
+		puts("badptr: FAIL a program can read the shells' memory"); wrong = 1;
+	}
+	long r = sys_wait((int)sys_spawn(badptr_no_stack, 0));
+	if (r != -1) {
+		printf("badptr: FAIL signal without a stack: %ld\n", r); wrong = 1;
+	}
+	close(p[0]); close(p[1]); close(file);
+	unlink(path);
+	munmap(two, 4096);
+	puts(wrong ? "badptr: FAIL" : "badptr: PASS");
+	return wrong;
+}
+
+static int has_sve;
+
+/* ---- fp (per-thread FP/SIMD state, ADR-0002) --------------------- */
+
+/*
+ * This file is built -mgeneral-regs-only, so the compiler never touches
+ * v0..v31 and whatever these leave there survives any C code in between.
+ *
+ *   fp_fill(seed)   every 64-bit half gets a different value; also sets
+ *                   FPCR.RMode and the FPSR flags from the seed
+ *   fp_check(seed)  number of halves / control registers that differ
+ *   fp_sum()        OR of all registers, FPSR and FPCR: 0 = all clear
+ *   fp_low8()       hash of d8..d15
+ */
+void     fp_fill(uint64_t seed);
+uint64_t fp_check(uint64_t seed);
+uint64_t fp_sum(void);
+uint64_t fp_low8(void);
+
+__asm__ (
+"	.text\n"
+"	.arch_extension simd\n"
+"	.macro	each op\n"
+"	.irp	n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31\n"
+"	\\op	\\n\n"
+"	.endr\n"
+"	.endm\n"
+"	.macro	fill1 n\n"
+"	mov	v\\n\\().d[0], x0\n"
+"	add	x0, x0, #1\n"
+"	mov	v\\n\\().d[1], x0\n"
+"	add	x0, x0, #1\n"
+"	.endm\n"
+"	.macro	check1 n\n"
+"	mov	x1, v\\n\\().d[0]\n"
+"	cmp	x1, x0\n"
+"	cinc	x2, x2, ne\n"
+"	add	x0, x0, #1\n"
+"	mov	x1, v\\n\\().d[1]\n"
+"	cmp	x1, x0\n"
+"	cinc	x2, x2, ne\n"
+"	add	x0, x0, #1\n"
+"	.endm\n"
+"	.macro	or1 n\n"
+"	mov	x1, v\\n\\().d[0]\n"
+"	orr	x0, x0, x1\n"
+"	mov	x1, v\\n\\().d[1]\n"
+"	orr	x0, x0, x1\n"
+"	.endm\n"
+"fp_fill:\n"
+"	and	x3, x0, #0x1f\n"
+"	msr	fpsr, x3\n"
+"	ubfiz	x3, x0, #22, #2\n"
+"	msr	fpcr, x3\n"
+"	each	fill1\n"
+"	ret\n"
+"fp_check:\n"
+"	mov	x2, #0\n"
+"	and	x3, x0, #0x1f\n"
+"	mrs	x1, fpsr\n"
+"	cmp	x1, x3\n"
+"	cinc	x2, x2, ne\n"
+"	ubfiz	x3, x0, #22, #2\n"
+"	mrs	x1, fpcr\n"
+"	cmp	x1, x3\n"
+"	cinc	x2, x2, ne\n"
+"	each	check1\n"
+"	mov	x0, x2\n"
+"	ret\n"
+"fp_sum:\n"
+"	mrs	x0, fpsr\n"
+"	mrs	x1, fpcr\n"
+"	orr	x0, x0, x1\n"
+"	each	or1\n"
+"	ret\n"
+"fp_low8:\n"
+"	fmov	x0, d8\n"
+"	.irp	n,9,10,11,12,13,14,15\n"
+"	fmov	x1, d\\n\n"
+"	eor	x0, x1, x0, ror #7\n"
+"	.endr\n"
+"	ret\n"
+);
+
+#define FP_SEED_PARENT	0x1111000000000015UL
+#define FP_SEED_CHILD	0x2222000000000a0aUL
+#define FP_SEED_SIG	0x3333000000000b1fUL
+
+/* Hold `seed` in every register across voluntary switches (yield) and
+ * involuntary ones (spin long enough for timer ticks to land). */
+static uint64_t fp_hold(uint64_t seed)
+{
+	uint64_t bad = 0;
+	fp_fill(seed);
+	for (int i = 0; i < 100 && !bad; i++) {
+		sys_yield();
+		bad = fp_check(seed);
+	}
+	for (int i = 0; i < 40 && !bad; i++) {
+		for (volatile int k = 0; k < 200000; k++)
+			;
+		bad = fp_check(seed);
+	}
+	return bad;
+}
+
+static void fp_fresh_worker(long arg)
+{
+	(void)arg;
+	sys_exit(fp_sum() == 0 ? 0 : 1);
+}
+
+static void fp_sig_handler(int sig)
+{
+	(void)sig;
+	fp_fill(FP_SEED_SIG);
+	sys_yield();
+}
+
+static void fp_sig_first_worker(long arg)
+{
+	(void)arg;
+	/* No FP before the signal: the handler is the first user. */
+	struct sigaction sa;
+	sa.sa_handler = fp_sig_handler; sa.sa_mask = 0; sa.sa_flags = 0;
+	if (sys_sigaction(SIGTERM, &sa, 0) < 0) sys_exit(2);
+	sys_kill((int)sys_getpid(), SIGTERM);
+	sys_exit(fp_sum() == 0 ? 0 : 1);
+}
+
+static int test_fp(void)
+{
+	/* Two processes, different values, competing for one CPU.  The
+	 * child first checks that it inherited the parent's registers. */
+	fp_fill(FP_SEED_PARENT);
+	pid_t kid = fork();
+	if (kid < 0) { puts("fp: FAIL fork"); return 1; }
+	if (kid == 0) {
+		if (fp_check(FP_SEED_PARENT)) _exit(11);
+		_exit(fp_hold(FP_SEED_CHILD) ? 12 : 42);
+	}
+	uint64_t bad = fp_check(FP_SEED_PARENT);
+	if (bad) { printf("fp: FAIL %ld changed by fork\n", (long)bad); return 1; }
+	bad = fp_hold(FP_SEED_PARENT);
+	int rc = wait((int)kid);
+	if (bad) { printf("fp: FAIL parent lost %ld values\n", (long)bad); return 1; }
+	if (rc != 42) {
+		printf("fp: FAIL child exit=%d (11=inherit 12=lost)\n", rc);
+		return 1;
+	}
+
+	/* A new thread must see zeros, not our values. */
+	fp_fill(FP_SEED_PARENT);
+	long tid = sys_spawn(fp_fresh_worker, 0);
+	if (tid < 0) { puts("fp: FAIL spawn"); return 1; }
+	if (sys_wait((int)tid) != 0) { puts("fp: FAIL new thread saw old values"); return 1; }
+
+	/* A handler that uses FP must not disturb what it interrupted. */
+	struct sigaction sa, old;
+	sa.sa_handler = fp_sig_handler; sa.sa_mask = 0; sa.sa_flags = 0;
+	if (sys_sigaction(SIGTERM, &sa, &old) < 0) { puts("fp: FAIL sigaction"); return 1; }
+	fp_fill(FP_SEED_PARENT);
+	sys_kill((int)sys_getpid(), SIGTERM);
+	bad = fp_check(FP_SEED_PARENT);
+	sys_sigaction(SIGTERM, &old, 0);
+	if (bad) { printf("fp: FAIL signal lost %ld values\n", (long)bad); return 1; }
+
+	tid = sys_spawn(fp_sig_first_worker, 0);
+	if (tid < 0) { puts("fp: FAIL spawn 2"); return 1; }
+	if (sys_wait((int)tid) != 0) { puts("fp: FAIL handler's values leaked out"); return 1; }
+
+	/* longjmp brings back d8..d15. */
+	static jmp_buf jb;
+	fp_fill(FP_SEED_PARENT);
+	uint64_t want = fp_low8();
+	if (setjmp(jb) == 0) {
+		fp_fill(FP_SEED_CHILD);
+		longjmp(jb, 1);
+	}
+	if (fp_low8() != want) { puts("fp: FAIL longjmp"); return 1; }
+
+	puts("fp: PASS");
+	return 0;
+}
+
+/* ---- sve (per-thread SVE state, ADR-0004) -------------------------- */
+
+/*
+ * As with fp, the compiler leaves these registers alone.
+ *
+ *   sve_put(buf)  load z0..z31, then p0..p15, then FFR
+ *   sve_get(buf)  store them in the same order
+ *   sve_len()     bytes in a z register
+ */
+#define SVE_BUF	(256 * 32 + 32 * 17)	/* for 2048-bit vectors, the widest */
+void sve_put(const void *buf);
+void sve_get(void *buf);
+long sve_len(void);
+
+__asm__ (
+"	.arch_extension sve\n"
+"	.macro	allz op\n"
+"	.irp	n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31\n"
+"	\\op	z\\n, [x0, #\\n, mul vl]\n"
+"	.endr\n"
+"	rdvl	x1, #16\n"
+"	add	x0, x0, x1, lsl #1\n"
+"	.endm\n"
+"	.macro	allp op\n"
+"	.irp	n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15\n"
+"	\\op	p\\n, [x0, #\\n, mul vl]\n"
+"	.endr\n"
+"	.endm\n"
+"sve_put:\n"
+"	allz	ldr\n"
+"	ldr	p0, [x0, #16, mul vl]\n"
+"	wrffr	p0.b\n"
+"	allp	ldr\n"
+"	ret\n"
+"sve_get:\n"
+"	allz	str\n"
+"	allp	str\n"
+"	rdffr	p0.b\n"
+"	str	p0, [x0, #16, mul vl]\n"
+"	ldr	p0, [x0]\n"
+"	ret\n"
+"sve_len:\n"
+"	rdvl	x0, #1\n"
+"	ret\n"
+"	.arch_extension nosve\n"
+);
+
+static unsigned char sve_mine[SVE_BUF], sve_other[SVE_BUF], sve_got[SVE_BUF];
+static long sve_size;			/* bytes of the buffers in use */
+
+/* Different values everywhere.  FFR must be ones and then zeros. */
+static void sve_pattern(unsigned char *b, unsigned seed)
+{
+	long ffr = sve_len() / 8;
+	for (long i = 0; i < sve_size; i++)
+		b[i] = (unsigned char)((((unsigned)i + seed) * 40503u) >> 7);
+	for (long i = 0; i < ffr; i++)
+		b[sve_size - ffr + i] = i <= (long)(seed % (unsigned)ffr) ? 0xff : 0;
+}
+
+static int sve_differs(const unsigned char *want)
+{
+	sve_get(sve_got);
+	return memcmp(sve_got, want, (size_t)sve_size) != 0;
+}
+
+/* Like fp_hold. */
+static int sve_hold(const unsigned char *want)
+{
+	int bad = 0;
+	sve_put(want);
+	for (int i = 0; i < 100 && !bad; i++) {
+		sys_yield();
+		bad = sve_differs(want);
+	}
+	for (int i = 0; i < 40 && !bad; i++) {
+		for (volatile int k = 0; k < 200000; k++)
+			;
+		bad = sve_differs(want);
+	}
+	return bad;
+}
+
+/* 1 if everything beyond v0..v31 is zero. */
+static int sve_upper_zero(void)
+{
+	long vl = sve_len();
+	sve_get(sve_got);
+	for (long i = 0; i < sve_size; i++)
+		if (sve_got[i] && (i >= 32 * vl || i % vl >= 16)) return 0;
+	return 1;
+}
+
+/* A new thread uses NEON, and then SVE for the first time. */
+static void sve_fresh_worker(long arg)
+{
+	(void)arg;
+	fp_fill(FP_SEED_CHILD);
+	int zero = sve_upper_zero();
+	sys_exit(zero && !fp_check(FP_SEED_CHILD) ? 0 : 1);
+}
+
+static void sve_sig_handler(int sig)
+{
+	(void)sig;
+	sve_put(sve_other);
+	sys_yield();
+}
+
+/* The handler is the first to use SVE; what it interrupted has NEON values. */
+static void sve_sig_first_worker(long arg)
+{
+	(void)arg;
+	struct sigaction sa;
+	sa.sa_handler = sve_sig_handler; sa.sa_mask = 0; sa.sa_flags = 0;
+	if (sys_sigaction(SIGTERM, &sa, 0) < 0) sys_exit(2);
+	fp_fill(FP_SEED_CHILD);
+	sys_kill((int)sys_getpid(), SIGTERM);
+	if (fp_check(FP_SEED_CHILD)) sys_exit(3);
+	sys_exit(sve_upper_zero() ? 0 : 1);
+}
+
+static int test_sve(void)
+{
+	if (!has_sve) { puts("sve: PASS (this CPU has none)"); return 0; }
+	sve_size = sve_len() * 32 + sve_len() / 8 * 17;
+	sve_pattern(sve_mine, 1);
+	sve_pattern(sve_other, 1000);
+
+	sve_put(sve_mine);
+	pid_t kid = fork();
+	if (kid < 0) { puts("sve: FAIL fork"); return 1; }
+	if (kid == 0) {
+		if (sve_differs(sve_mine)) _exit(11);
+		_exit(sve_hold(sve_other) ? 12 : 42);
+	}
+	int bad = sve_differs(sve_mine) || sve_hold(sve_mine);
+	int rc = wait((int)kid);
+	if (bad) { puts("sve: FAIL parent lost its values"); return 1; }
+	if (rc != 42) {
+		printf("sve: FAIL child exit=%d (11=inherit 12=lost)\n", rc);
+		return 1;
+	}
+
+	sve_put(sve_mine);
+	long tid = sys_spawn(sve_fresh_worker, 0);
+	if (tid < 0) { puts("sve: FAIL spawn"); return 1; }
+	if (sys_wait((int)tid) != 0) { puts("sve: FAIL first use in a new thread"); return 1; }
+
+	struct sigaction sa, old;
+	sa.sa_handler = sve_sig_handler; sa.sa_mask = 0; sa.sa_flags = 0;
+	if (sys_sigaction(SIGTERM, &sa, &old) < 0) { puts("sve: FAIL sigaction"); return 1; }
+	sve_put(sve_mine);
+	sys_kill((int)sys_getpid(), SIGTERM);
+	bad = sve_differs(sve_mine);
+	sys_sigaction(SIGTERM, &old, 0);
+	if (bad) { puts("sve: FAIL signal lost values"); return 1; }
+
+	tid = sys_spawn(sve_sig_first_worker, 0);
+	if (tid < 0) { puts("sve: FAIL spawn 2"); return 1; }
+	rc = (int)sys_wait((int)tid);
+	if (rc != 0) { printf("sve: FAIL handler's first use, exit=%d\n", rc); return 1; }
+
+	printf("sve: PASS (%d-bit vectors)\n", (int)sve_len() * 8);
+	return 0;
+}
+
+/* ---- cpus (threads of one process on several CPUs) --------------- */
+
+#define CPU_THREADS	4
+#define CPU_ROUNDS	60
+#define CPU_TURNS	2000
+
+static volatile unsigned cpu_turn;
+static volatile uint64_t cpu_sum[CPU_THREADS];
+static volatile uint64_t * volatile cpu_page;
+
+static unsigned cpu_count(void)
+{
+	static char text[2048];
+	int fd = open("/proc/cpuload", 0);
+	long n = fd < 0 ? 0 : read(fd, text, sizeof(text) - 1);
+	if (fd >= 0) close(fd);
+	text[n > 0 ? n : 0] = 0;
+	const char *p = strstr(text, "cores online: ");
+	return p ? (unsigned)atoi(p + 14) : 1;
+}
+
+/* What all CPUs have counted so far: the number after `line` in /proc/cpuload. */
+static long cpu_counted(const char *line)
+{
+	static char text[4096];
+	int fd = open("/proc/cpuload", 0), n = 0, r;
+	if (fd < 0) return -1;
+	while (n < (int)sizeof(text) - 1
+	    && (r = (int)read(fd, text + n, sizeof(text) - 1 - (size_t)n)) > 0) n += r;
+	close(fd);
+	text[n] = 0;
+	const char *p = strstr(text, line);
+	return p ? atol(p + strlen(line)) : -1;
+}
+
+static unsigned cpu_ms(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (unsigned)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
+
+static uint64_t cpu_work(uint64_t x, unsigned n)
+{
+	while (n--) x = x * 6364136223846793005u + 1442695040888963407u;
+	return x;
+}
+
+static void cpu_compute(long me)
+{
+	cpu_sum[me] = cpu_work((uint64_t)me, 30000000);
+	sys_exit(0);
+}
+
+/* ---- sigcpu (ADR-0009: signals for a program that makes no system call) -- */
+
+static volatile int busy_ready[CPU_THREADS], busy_caught;
+
+static void busy_forever(long me)
+{
+	busy_ready[me] = 1;
+	for (;;) cpu_sum[0] = cpu_work(1, 1000);
+}
+
+static void busy_handler(int sig)
+{
+	(void)sig;
+	fp_fill(77);			/* the handler has registers of its own */
+	busy_caught++;
+}
+
+/* The handler comes between any two instructions of this.  All registers and
+ * flags have to be as before, or the sum is wrong. */
+static void busy_sums(long want_sum)
+{
+	struct sigaction sa = { .sa_handler = busy_handler };
+	sys_sigaction(SIGTERM, &sa, 0);
+	fp_fill(5);
+	busy_ready[0] = 1;
+	int bad = 0;
+	while (busy_caught < 20)
+		if ((long)cpu_work(3, 100000) != want_sum) bad = 1;
+	sys_exit(bad ? 1 : fp_check(5) ? 2 : 0);
+}
+
+static int test_sigcpu(void)
+{
+	long tid[CPU_THREADS];
+	for (int i = 0; i < CPU_THREADS; i++) {
+		busy_ready[i] = 0;
+		tid[i] = sys_spawn(busy_forever, i);
+	}
+	for (int i = 0; i < CPU_THREADS; i++) while (!busy_ready[i]) sys_yield();
+	unsigned start = cpu_ms();
+	for (int i = 0; i < CPU_THREADS; i++) sys_kill((int)tid[i], i % 2 ? SIGKILL : SIGTERM);
+	for (int i = 0; i < CPU_THREADS; i++)
+		if (sys_wait((int)tid[i]) != -1) { puts("sigcpu: FAIL not killed"); return 1; }
+	unsigned took = cpu_ms() - start;
+
+	busy_ready[0] = busy_caught = 0;
+	tid[0] = sys_spawn(busy_sums, (long)cpu_work(3, 100000));
+	while (!busy_ready[0]) sys_yield();
+	for (int seen = 0; seen < 20; ) {
+		sys_kill((int)tid[0], SIGTERM);
+		while (busy_caught == seen) sys_yield();
+		seen = busy_caught;
+	}
+	long r = sys_wait((int)tid[0]);
+	if (r) { printf("sigcpu: FAIL %s changed\n", r == 1 ? "a register" : "an FP register"); return 1; }
+	printf("sigcpu: PASS (%d threads ended in %u ms)\n", CPU_THREADS, took);
+	return 0;
+}
+
+/* Wait in user mode until it is the turn of `t`. */
+static void cpu_wait(unsigned t)
+{
+	while (__atomic_load_n(&cpu_turn, __ATOMIC_ACQUIRE) != t)
+		;
+}
+
+static void cpu_pass(unsigned t)
+{
+	__atomic_store_n(&cpu_turn, t, __ATOMIC_RELEASE);
+}
+
+/* The odd turns are ours, up to the one after the last. */
+static void cpu_partner(long unused)
+{
+	(void)unused;
+	for (unsigned t = 1; t < 2 * CPU_TURNS; t += 2) {
+		cpu_wait(t);
+		cpu_pass(t + 1);
+	}
+	sys_exit(0);
+}
+
+static void cpu_page_reader(long unused)
+{
+	(void)unused;
+	int bad = 0;
+	for (unsigned t = 1; t < 2 * CPU_ROUNDS; t += 2) {
+		cpu_wait(t);
+		if (*cpu_page != 0) bad = 1;	/* that of the page before */
+		*cpu_page = t;
+		cpu_pass(t + 1);
+	}
+	sys_exit(bad);
+}
+
+/* Calculate with integers and FP registers, and go into the kernel and out of
+ * it all the time, which moves the thread from one CPU to the next. */
+static void cpu_mover(long me)
+{
+	uint64_t want = cpu_work((uint64_t)me, 50000);
+	fp_fill((uint64_t)me << 32);
+	for (int i = 0; i < CPU_ROUNDS; i++) {
+		if (cpu_work((uint64_t)me, 50000) != want) sys_exit(1);
+		if (fp_check((uint64_t)me << 32)) sys_exit(2);
+		uint64_t *p = mmap(0, 8192, PROT_READ | PROT_WRITE,
+				   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (p == MAP_FAILED) sys_exit(3);
+		for (int k = 0; k < 1024; k++) p[k] = want + (uint64_t)k;
+		for (int k = 0; k < 1024; k++)
+			if (p[k] != want + (uint64_t)k) sys_exit(4);
+		munmap(p, 8192);
+	}
+	sys_exit(0);
+}
+
+static int cpu_run(void (*fn)(long), unsigned n)
+{
+	long tid[CPU_THREADS];
+	int bad = 0;
+	for (unsigned i = 0; i < n; i++) tid[i] = sys_spawn(fn, (long)i);
+	for (unsigned i = 0; i < n; i++) {
+		int rc = tid[i] < 0 ? -1 : (int)sys_wait((int)tid[i]);
+		if (rc) bad = rc;
+	}
+	return bad;
+}
+
+static int test_cpus(void)
+{
+	unsigned cpus = cpu_count();
+	long switches = cpu_counted("\nthread switches: ");
+	long calls = cpu_counted("\nsystem calls: ");
+	long interrupts = cpu_counted("\ninterrupts: ");
+	int rc = cpu_run(cpu_mover, CPU_THREADS);
+	if (rc) {
+		printf("cpus: FAIL thread that moves, exit=%d (1=int 2=fp 3=mmap 4=memory)\n", rc);
+		return 1;
+	}
+	/* Those threads were switched and called the kernel, and the timer has
+	 * come since the start: /proc/cpuload has to have counted that. */
+	if (switches < 0 || cpu_counted("\nthread switches: ") <= switches
+	 || calls < 0 || cpu_counted("\nsystem calls: ") <= calls
+	 || interrupts <= 0 || cpu_counted("\ninterrupts: ") < interrupts) {
+		puts("cpus: FAIL /proc/cpuload does not count switches, system calls and interrupts");
+		return 1;
+	}
+	if (cpus == 1) { puts("cpus: PASS (this machine has one)"); return 0; }
+
+	/* Two threads take turns without the kernel.  On one CPU every turn
+	 * would last until the timer. */
+	cpu_turn = 0;
+	unsigned t0 = cpu_ms();
+	long tid = sys_spawn(cpu_partner, 0);
+	if (tid < 0) { puts("cpus: FAIL spawn"); return 1; }
+	for (unsigned t = 0; t < 2 * CPU_TURNS; t += 2) {
+		cpu_wait(t);
+		cpu_pass(t + 1);
+	}
+	sys_wait((int)tid);
+	unsigned turns = cpu_ms() - t0;
+	if (turns > 10000) {
+		printf("cpus: FAIL two threads do not run together (%u ms)\n", turns);
+		return 1;
+	}
+
+	/* A page that goes away has to go away for the other CPU too: it reads
+	 * the first word of a page that is a new one, all zeros, every time. */
+	uint64_t top = ((uint64_t)sys_brk(0) + 4095) & ~4095ul;
+	cpu_turn = 0;
+	cpu_page = (volatile uint64_t *)top;
+	tid = sys_spawn(cpu_page_reader, 0);
+	if (tid < 0) { puts("cpus: FAIL spawn 2"); return 1; }
+	for (unsigned t = 0; t < 2 * CPU_ROUNDS; t += 2) {
+		cpu_wait(t);
+		sys_brk(top);
+		sys_brk(top + 4096);
+		cpu_pass(t + 1);
+	}
+	rc = (int)sys_wait((int)tid);
+	sys_brk(top);
+	if (rc) { puts("cpus: FAIL a CPU still had the old page"); return 1; }
+
+	t0 = cpu_ms();
+	cpu_run(cpu_compute, 1);
+	unsigned one = cpu_ms() - t0;
+	uint64_t first = cpu_sum[0];
+	t0 = cpu_ms();
+	cpu_run(cpu_compute, cpus);
+	unsigned all = cpu_ms() - t0;
+	if (cpu_sum[0] != first) { puts("cpus: FAIL wrong sum"); return 1; }
+	unsigned speed = one * cpus * 10 / (all ? all : 1);
+	printf("cpus: PASS (%u CPUs, together %u.%u times as fast as one)\n",
+	       cpus, speed / 10, speed % 10);
+	return 0;
+}
+
+/* ---- model ------------------------------------------------------ */
+
+/* The number in a line of /proc/meminfo. */
+static long meminfo(const char *name)
+{
+	static char text[4096];
+	int fd = open("/proc/meminfo", 0), n = 0, r;
+	if (fd < 0) return -1;
+	while (n < (int)sizeof(text) - 1
+	    && (r = (int)read(fd, text + n, sizeof(text) - 1 - (size_t)n)) > 0) n += r;
+	close(fd);
+	text[n] = 0;
+	const char *p = strstr(text, name);
+	return p ? atol(p + strlen(name)) : -1;
+}
+
+/* A number from each page. */
+static uint64_t model_sum(const uint64_t *p, uint64_t bytes)
+{
+	uint64_t sum = 0;
+	for (uint64_t i = 0; i < bytes / 8; i += 512) sum = sum * 31 + p[i];
+	return sum;
+}
+
+/* One request to whoever computes the model: a message that is a control part and nothing
+ * else (ADR-0019). */
+static int model_send(int fd, const void *req, int len)
+{
+	struct strbuf ctl = { .len = len, .buf = (void *)req };
+	return putmsg(fd, &ctl, NULL, 0);
+}
+
+/* The next message at this end: how long its control part is, -1 when it has none, and
+ * -2 when no message comes in time.  *n_data: how long its data part is, -1 for none. */
+static int model_next_message(int fd, void *ctl, int room, int *n_data)
+{
+	char data[16];
+	struct strbuf c = { .maxlen = room, .buf = ctl };
+	struct strbuf d = { .maxlen = sizeof(data), .buf = data };
+	int flags = 0;
+	if (getmsg(fd, &c, &d, &flags) < 0) return -2;
+	if (n_data) *n_data = d.len;
+	return c.len;
+}
+
+/* The answer to a request.  1: it came, and it is this one. */
+static int model_gets(int fd, int error, int best)
+{
+	struct model_ans a;
+	return model_next_message(fd, &a, sizeof(a), NULL) == (int)sizeof(a)
+	    && a.error == error && a.best == best;
+}
+
+/* One request and its answer.  1: the answer came and says that it worked. */
+static int model_ask(int fd, uint32_t op, int at, int n, const int *token, struct model_ans *a)
+{
+	struct model_req r = { .op = op, .at = at, .n = n };
+	if (token) memcpy(r.token, token, sizeof(r.token));
+	return model_send(fd, &r, sizeof(r)) == 0
+	    && model_next_message(fd, a, sizeof(*a), NULL) == (int)sizeof(*a) && !a->error;
+}
+
+/* A score as a whole number that is in the same order: no floating point in this program. */
+static int32_t model_score(const struct model_ans *a)
+{
+	uint32_t bits;
+	memcpy(&bits, &a->score, sizeof(bits));
+	return bits & 0x80000000u ? -(int32_t)(bits & 0x7fffffffu) : (int32_t)bits;
+}
+
+/* Is there a file of this name in /dev?  An open() that fails is written to the console. */
+static int model_dev(const char *name)
+{
+	static char names[2048];
+	const size_t len = strlen(name);
+	long n = ls("/dev", names, sizeof(names) - 1);
+	names[n > 0 ? n : 0] = 0;
+	for (const char *p = names; (p = strstr(p, name)) != NULL; p += len)
+		if ((p == names || p[-1] == '\n') && (p[len] == '\n' || !p[len])) return 1;
+	return 0;
+}
+
+static int model_in_proc(const char *file, const char *words)
+{
+	static char text[8192];
+	int fd = open(file, 0), n = 0, r;
+	if (fd < 0) return 0;
+	while (n < (int)sizeof(text) - 1
+	    && (r = (int)read(fd, text + n, sizeof(text) - 1 - (size_t)n)) > 0) n += r;
+	close(fd);
+	text[n] = 0;
+	return strstr(text, words) != NULL;
+}
+
+#define MODEL_QUIET_MS	50	/* how long the test waits for what must not come */
+#define MODEL_CLOSES	200	/* streams that are closed with requests on them */
+#define MODEL_SLACK	4	/* objects that something else may take meanwhile */
+
+static const int model_tokens[MODEL_TOKENS] = { 2, 105, 2364, 107 };	/* any will do */
+
+/* The test as the one that computes, at the other end of a pipe: the next message there
+ * must be this request, as it was sent. */
+static int model_sees(int fd, const struct model_req *want)
+{
+	struct model_req got;
+	int n_data = 0;
+	return model_next_message(fd, &got, sizeof(got), &n_data) == (int)sizeof(got)
+	    && n_data < 0 && !memcmp(&got, want, sizeof(got));
+}
+
+static int model_quiet(int fd)
+{
+	struct model_req got;
+	return model_next_message(fd, &got, sizeof(got), NULL) == -2;
+}
+
+static int model_says(int fd, int best)
+{
+	struct model_ans a = { .best = best };
+	return model_send(fd, &a, sizeof(a)) == 0;
+}
+
+/*
+ * The module `model` alone, in every version (ADR-0019).  It is pushed on one end of a pipe,
+ * and the test reads at the other end what the module lets through, and answers there as
+ * the machine would.  Returns what is wrong, or NULL.
+ */
+static const char *model_module(void)
+{
+	const struct model_req read4 = { .op = MODEL_READ, .n = MODEL_TOKENS,
+					 .token = { 2, 105, 2364, 107 } };
+	const struct model_req next  = { .op = MODEL_NEXT, .at = MODEL_TOKENS - 1 };
+	const struct model_req hello = { .op = MODEL_HELLO };
+	const struct model_req close_it = { .op = MODEL_CLOSE };	/* not for programs */
+	const char *why = NULL;
+	char big[200], c = 0;
+	int p[2], n_data = 0;
+
+	if (pipe(p) < 0) return "no pipe";
+	const int me = p[0], machine = p[1];
+	if (ioctl(me, I_PUSH, (long)(unsigned long)"model") < 0) {
+		close(me);
+		close(machine);
+		return "it cannot be pushed";
+	}
+	ioctl(me, I_SRDTMO, MODEL_QUIET_MS);
+	ioctl(machine, I_SRDTMO, MODEL_QUIET_MS);
+	memset(big, 0, sizeof(big));
+
+	/* 1. Five messages before anything is read: a request, what is no request, a request,
+	 *    a plain write, a request.  One request is below at a time, and a wrong message is
+	 *    answered when its turn comes, so the answers have the order of the messages. */
+	if (model_send(me, &read4, sizeof(read4)) || model_send(me, &close_it, sizeof(close_it))
+	 || model_send(me, &next, sizeof(next)) || write(me, "x", 1) != 1
+	 || model_send(me, &hello, sizeof(hello)))
+		why = "five messages cannot be sent";
+	else if (!model_sees(machine, &read4))
+		why = "a request does not come through as it was sent";
+	else if (!model_quiet(machine))
+		why = "a second request is below before the first has its answer";
+	else if (!model_says(machine, 111) || !model_gets(me, 0, 111))
+		why = "the answer does not come up";
+	else if (!model_gets(me, MODEL_EINVAL, 0))
+		why = "what is no request gets no answer that says so";
+	else if (!model_sees(machine, &next) || !model_quiet(machine))
+		why = "the request after a wrong one does not go down, or not alone";
+	else if (!model_says(machine, 222) || !model_gets(me, 0, 222)
+	      || !model_gets(me, MODEL_EINVAL, 0))
+		why = "a plain write is not answered as a wrong request, in its turn";
+	else if (!model_sees(machine, &hello) || !model_says(machine, 333)
+	      || !model_gets(me, 0, 333) || !model_quiet(me))
+		why = "the last of five messages is not answered, or more than five answers come";
+
+	/* 2. Wrong sizes, and a request with data behind it.  Each has its answer at once, the
+	 *    one that computes sees none of them, and the file goes on working. */
+	if (!why) {
+		struct strbuf ctl  = { .len = sizeof(hello), .buf = (void *)&hello };
+		struct strbuf data = { .len = 3, .buf = "abc" };
+		if (model_send(me, &hello, sizeof(hello) - 1) || !model_gets(me, MODEL_EINVAL, 0)
+		 || model_send(me, big, sizeof(big)) || !model_gets(me, MODEL_EINVAL, 0)
+		 || putmsg(me, &ctl, &data, 0) || !model_gets(me, MODEL_EINVAL, 0))
+			why = "a request of a wrong size, or with data, gets no answer";
+		else if (!model_quiet(machine))
+			why = "a wrong request went down";
+		else if (model_send(me, &hello, sizeof(hello)) || !model_sees(machine, &hello)
+		      || !model_says(machine, 444) || !model_gets(me, 0, 444))
+			why = "the file does not work after wrong requests";
+	}
+
+	/* The most likely tokens are a request too (ADR-0028).  The kind after it is none. */
+	if (!why) {
+		const struct model_req top = { .op = MODEL_TOP, .at = MODEL_TOKENS - 1, .n = 5 };
+		const struct model_req beyond = { .op = MODEL_TOP + 1 };
+		if (model_send(me, &top, sizeof(top)) || !model_sees(machine, &top)
+		 || !model_says(machine, 555) || !model_gets(me, 0, 555))
+			why = "a request for the most likely tokens does not go through";
+		else if (model_send(me, &beyond, sizeof(beyond))
+		      || !model_gets(me, MODEL_EINVAL, 0) || !model_quiet(machine))
+			why = "a kind of request that nobody knows goes down";
+	}
+
+	/* 3. What comes from below and is no answer goes up as it is. */
+	if (!why && (write(machine, "y", 1) != 1
+		  || model_next_message(me, big, sizeof(big), &n_data) != -1 || n_data != 1))
+		why = "data from below does not come up";
+
+	/* 4. I_POP takes the module off, and the pipe is a pipe again. */
+	if (!why && (ioctl(me, I_POP, 0) < 0 || write(me, "p", 1) != 1
+		  || read(machine, &c, 1) != 1 || c != 'p' || write(machine, "q", 1) != 1
+		  || read(me, &c, 1) != 1 || c != 'q'))
+		why = "the pipe does not work after the module was popped";
+	close(me);
+	close(machine);
+	if (why) return why;
+
+	/* 5. A stream is closed with one request below and two that wait on the module.  The
+	 *    kernel keeps nothing of it. */
+	long before = meminfo("slab_objs_used:");
+	for (int i = 0; i < MODEL_CLOSES; i++) {
+		if (pipe(p) < 0) return "no pipe for the closes";
+		if (ioctl(p[0], I_PUSH, (long)(unsigned long)"model") < 0
+		 || model_send(p[0], &read4, sizeof(read4)) || model_send(p[0], &next, sizeof(next))
+		 || model_send(p[0], &next, sizeof(next)))
+			why = "requests cannot be sent before a close";
+		close(p[i & 1]);		/* either end first */
+		close(p[!(i & 1)]);
+		if (why) return why;
+	}
+	long after = meminfo("slab_objs_used:");
+	if (before < 0 || after > before + MODEL_SLACK) {
+		printf("model: %ld objects in use before %d closes, %ld after\n",
+		       before, MODEL_CLOSES, after);
+		return "a stream that is closed with requests on it keeps memory";
+	}
+	return NULL;
+}
+
+/* Where the machine computes the model, as in the iPhone app, every open file has a text of
+ * its own (ADR-0015): what one has the model read must not change what the other gets.  The
+ * two take turns here, so each request waits for the other's turn to end.  Returns 0 when
+ * that holds. */
+static int model_texts(void)
+{
+	static const int two[MODEL_TOKENS] = { 2, 105, 4368, 107 };
+	const int last = MODEL_TOKENS - 1;
+	struct model_ans a, b, again;
+	int x = open("/dev/model", 2), y = open("/dev/model", 2);
+	int bad = x < 0 || y < 0
+	       || !model_ask(x, MODEL_HELLO, 0, 0, NULL, &a)
+	       || !model_ask(y, MODEL_HELLO, 0, 0, NULL, &b)
+	       || !model_ask(x, MODEL_READ, 0, MODEL_TOKENS, model_tokens, &a)
+	       || !model_ask(y, MODEL_READ, 0, MODEL_TOKENS, two, &b)
+	       || !model_ask(x, MODEL_NEXT, last, 0, NULL, &a)
+	       || !model_ask(y, MODEL_NEXT, last, 0, NULL, &b)
+	       || !model_ask(x, MODEL_NEXT, last, 0, NULL, &again)
+	       || memcmp(&a, &again, sizeof(a))	/* bytes: no floating point in this program */
+	       || !memcmp(&a.score, &b.score, sizeof(a.score));
+	close(x);
+	close(y);
+	return bad;
+}
+
+#define MODEL_FILES	40	/* open at one time, more than the machine takes requests */
+#define MODEL_THREADS	4	/* a thread has 16 open files */
+#define MODEL_EACH	(MODEL_FILES / MODEL_THREADS)
+#define MODEL_WAIT_MS	60000	/* for an answer that 39 others may be before */
+#define MODEL_GONE	40	/* files that are closed while the machine computes for them */
+
+static int model_sent;		/* requests that are on their way, of all threads */
+static volatile int model_go;	/* 1: all are, read the answers.  2: give up */
+
+/* Opens its files and sends a request on each.  When all threads have done that, it reads
+ * the answers, and closes each file when it has its answer.  Ends with the number of
+ * answers that say "it worked". */
+static void model_many(long unused)
+{
+	int fd[MODEL_EACH], good = 0;
+	struct model_req r = { .op = MODEL_READ, .n = MODEL_TOKENS };
+	struct model_ans a;
+	(void)unused;
+	memcpy(r.token, model_tokens, sizeof(r.token));
+	for (int i = 0; i < MODEL_EACH; i++) {
+		fd[i] = open("/dev/model", 2);
+		if (fd[i] < 0 || model_send(fd[i], &r, sizeof(r))) continue;
+		ioctl(fd[i], I_SRDTMO, MODEL_WAIT_MS);
+		__atomic_fetch_add(&model_sent, 1, __ATOMIC_ACQ_REL);
+	}
+	while (!model_go) sys_yield();
+	for (int i = 0; i < MODEL_EACH; i++) {
+		if (fd[i] < 0) continue;
+		if (model_go == 1) {
+			if (model_next_message(fd[i], &a, sizeof(a), NULL) != (int)sizeof(a))
+				model_go = 2;	/* lost: nobody waits a minute for each of the rest */
+			else if (!a.error)
+				good++;
+		}
+		close(fd[i]);
+	}
+	sys_exit(good);
+}
+
+/*
+ * /dev/model, where a machine computes (ADR-0019): the stream has its two pieces, a wrong
+ * request has its answer and the file goes on, nobody is refused, and the driver stands
+ * without the module above it.  Returns what is wrong, or NULL.
+ */
+static const char *model_machine(void)
+{
+	struct model_ans a, b;
+	struct model_req r = { .op = MODEL_READ, .n = MODEL_TOKENS };
+	const struct model_req what = { .op = 77 };
+	const char *why = NULL;
+	char big[200];
+	long tid[MODEL_THREADS];
+	int good = 0;
+
+	memcpy(r.token, model_tokens, sizeof(r.token));
+	memset(big, 0, sizeof(big));
+	int fd = open("/dev/model", 2);
+	if (fd < 0) return "cannot open /dev/model";
+	ioctl(fd, I_SRDTMO, MODEL_WAIT_MS);
+
+	/* 1. The two pieces, and what each of them refuses. */
+	if (!model_in_proc("/proc/streams", "strhead -> model -> virtio_model"))
+		why = "/proc/streams does not show strhead -> model -> virtio_model";
+	else if (mmap(0, 4096, PROT_READ, MAP_SHARED, fd, 0) != MAP_FAILED)
+		why = "/dev/model can be mapped";
+	else if (model_send(fd, &what, sizeof(what)) || !model_gets(fd, MODEL_EINVAL, 0)
+	      || write(fd, "x", 1) != 1 || !model_gets(fd, MODEL_EINVAL, 0))
+		why = "a wrong request gets no answer that says so";
+	else if (!model_ask(fd, MODEL_HELLO, 0, 0, NULL, &a)
+	      || !model_ask(fd, MODEL_READ, 0, MODEL_TOKENS, model_tokens, &a)
+	      || !model_ask(fd, MODEL_NEXT, MODEL_TOKENS - 1, 0, NULL, &a))
+		why = "after a wrong request the file does not work";
+
+	/* The most likely tokens after a position, one for each request (ADR-0028).  The first
+	 * is the token that comes next, no score is higher than the one before it, no token
+	 * is there twice, and there are MODEL_LIKELY of them.  What comes next is the same
+	 * after they were asked for. */
+	if (!why) {
+		static int32_t seen[MODEL_LIKELY];
+		const struct model_req past = { .op = MODEL_TOP, .at = MODEL_TOKENS - 1,
+						.n = MODEL_LIKELY };
+		int32_t before = 0;
+		for (int i = 0; i < MODEL_LIKELY && !why; i++) {
+			if (!model_ask(fd, MODEL_TOP, MODEL_TOKENS - 1, i, NULL, &b))
+				why = "the most likely tokens are not answered";
+			else if (!i && b.best != a.best)
+				why = "the most likely token is not the one that comes next";
+			else if (i && model_score(&b) > before)
+				why = "the most likely tokens are not in the order of their scores";
+			for (int k = 0; k < i && !why; k++)
+				if (seen[k] == b.best) why = "a token is twice among the most likely";
+			seen[i] = b.best;
+			before  = model_score(&b);
+		}
+		if (why) { }
+		else if (model_send(fd, &past, sizeof(past))
+		      || model_next_message(fd, &b, sizeof(b), NULL) != (int)sizeof(b) || !b.error)
+			why = "the machine names more of the most likely tokens than it has";
+		else if (!model_ask(fd, MODEL_NEXT, MODEL_TOKENS - 1, 0, NULL, &b)
+		      || memcmp(&a, &b, sizeof(a)))
+			why = "after the most likely tokens another token comes next";
+	}
+
+	/* 2. Without the module the driver takes what comes.  Three requests at once are three
+	 *    answers in their order; a message of a wrong size is dropped, since nobody is
+	 *    there to answer it; what the machine does not know, the machine refuses. */
+	if (!why) {
+		struct model_req nx = { .op = MODEL_NEXT, .at = MODEL_TOKENS - 1 };
+		if (ioctl(fd, I_POP, 0) < 0
+		 || !model_in_proc("/proc/streams", "strhead -> virtio_model"))
+			why = "the module cannot be popped";
+		else if (model_send(fd, big, 5) || model_send(fd, big, sizeof(big))
+		      || write(fd, "x", 1) != 1
+		      || model_send(fd, &r, sizeof(r)) || model_send(fd, &nx, sizeof(nx))
+		      || model_send(fd, &nx, sizeof(nx)))
+			why = "messages cannot be sent to the driver alone";
+		else if (model_next_message(fd, &b, sizeof(b), NULL) != (int)sizeof(b) || b.error
+		      || model_next_message(fd, &b, sizeof(b), NULL) != (int)sizeof(b)
+		      || memcmp(&a, &b, sizeof(a))
+		      || model_next_message(fd, &b, sizeof(b), NULL) != (int)sizeof(b)
+		      || memcmp(&a, &b, sizeof(a)))
+			why = "the driver alone does not answer three requests in their order";
+		else if (model_send(fd, &what, sizeof(what))
+		      || model_next_message(fd, &b, sizeof(b), NULL) != (int)sizeof(b) || !b.error)
+			why = "the machine takes a request that it does not know";
+		else if (ioctl(fd, I_PUSH, (long)(unsigned long)"model") < 0
+		      || model_send(fd, &what, sizeof(what)) || !model_gets(fd, MODEL_EINVAL, 0)
+		      || !model_ask(fd, MODEL_NEXT, MODEL_TOKENS - 1, 0, NULL, &b)
+		      || memcmp(&a, &b, sizeof(a)))
+			why = "the module does not work when it is pushed again";
+	}
+	close(fd);
+	if (why) return why;
+
+	/* 3. Two files, two texts (ADR-0015). */
+	if (model_texts()) return "two open files do not each have a text of their own";
+
+	/* 4. Files that are closed while the machine computes for them, more of them than
+	 *    the machine has texts.  It hears of every close: the next file has a text. */
+	for (int i = 0; i < MODEL_GONE; i++) {
+		fd = open("/dev/model", 2);
+		if (fd < 0) return "cannot open /dev/model again";
+		ioctl(fd, I_SRDTMO, MODEL_WAIT_MS);
+		if (!model_ask(fd, MODEL_HELLO, 0, 0, NULL, &a)) why = "no answer before a close";
+		else if (model_send(fd, &r, sizeof(r))) why = "no request before a close";
+		close(fd);
+		if (why) return why;
+	}
+
+	/* 5. Forty files open at one time, and a request on each before one answer is read.
+	 *    The machine takes 32 requests at a time: the others wait on the driver's queue. */
+	model_sent = 0;
+	model_go = 0;
+	for (int i = 0; i < MODEL_THREADS; i++) tid[i] = sys_spawn(model_many, i);
+	int sent = 0;
+	for (int waited = 0; sent < MODEL_FILES; waited++) {
+		sent = __atomic_load_n(&model_sent, __ATOMIC_ACQUIRE);
+		if (waited == 200000) { model_go = 2; break; }
+		sys_yield();
+	}
+	if (!model_go) model_go = 1;
+	for (int i = 0; i < MODEL_THREADS; i++)
+		if (tid[i] >= 0) good += (int)sys_wait((int)tid[i]);
+	if (sent != MODEL_FILES || good != MODEL_FILES) {
+		printf("model: of %d files at one time %d sent a request and %d got an answer\n",
+		       MODEL_FILES, sent, good);
+		return "not every file at one time gets its answer";
+	}
+	return NULL;
+}
+
+/* /dev/weights: two processes map it and read the same, a write ends the one that
+ * tries, and all of that costs no memory.  Before it, the module `model`; after it,
+ * the machine that computes, where there is one. */
+static int test_model(void)
+{
+	const char *why = model_module();
+	if (why) { printf("model: FAIL the module: %s\n", why); return 1; }
+
+	long kb = meminfo("model_KiB:");
+	const int weights = model_dev("weights"), machine = model_dev("model");
+	if (kb <= 0) {
+		if (kb == 0 && !weights && !machine) {
+			puts("model: PASS (this version has none)");
+			return 0;
+		}
+		puts("model: FAIL /proc/meminfo and /dev do not agree");
+		return 1;
+	}
+	int fd = weights ? open("/dev/weights", 0) : -1;
+	if (fd < 0) { puts("model: FAIL cannot open /dev/weights"); return 1; }
+	uint64_t bytes = (uint64_t)kb * 1024;
+	char c;
+	if (read(fd, &c, 1) != 0) {
+		puts("model: FAIL /dev/weights gives something to read");
+		return 1;
+	}
+	if (mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) != MAP_FAILED
+	 || mmap(0, bytes + (2 << 20), PROT_READ, MAP_SHARED, fd, 0) != MAP_FAILED) {
+		puts("model: FAIL mapped for writing, or past the end");
+		return 1;
+	}
+	long before = 0;
+	uint64_t sum = 0;
+	for (int round = 0; round < 3; round++) {
+		pid_t kid = fork();
+		if (kid == 0) {
+			volatile uint64_t *p = mmap(0, bytes, PROT_READ, MAP_SHARED, fd, 0);
+			if (p == MAP_FAILED || memcmp((const void *)p, "KAPMODEL", 8)) _exit(1);
+			sum = model_sum((const void *)p, bytes);
+			pid_t grandkid = fork();
+			if (grandkid == 0) {
+				if (model_sum((const void *)p, bytes) != sum) _exit(1);
+				p[1] = 5;	/* ends it */
+				_exit(2);
+			}
+			int rc = wait((int)grandkid);
+			_exit(rc == 1 || rc == 2 || model_sum((const void *)p, bytes) != sum
+			      ? 1 : 42);
+		}
+		if (kid < 0 || wait((int)kid) != 42) {
+			puts("model: FAIL in the child or its child");
+			return 1;
+		}
+		long now = meminfo("pmm_free_KiB:");
+		if (round == 0) before = now;	/* the first round fills caches */
+		else if (now != before) {
+			printf("model: FAIL free memory was %ld KB, is %ld\n", before, now);
+			return 1;
+		}
+	}
+	/* Here as well: the same as in the child, seen through another map. */
+	const void *p = mmap(0, bytes, PROT_READ, MAP_SHARED, fd, 0);
+	if (p == MAP_FAILED) { puts("model: FAIL mmap"); return 1; }
+	close(fd);
+	if (machine && (why = model_machine()) != NULL) {
+		printf("model: FAIL the machine: %s\n", why);
+		return 1;
+	}
+	printf("model: PASS (%ld MB, sum %lx%s)\n", kb / 1024, (unsigned long)model_sum(p, bytes),
+	       machine ? ", 40 files at the machine" : "");
+	return 0;
+}
+
+/* ---- mknod (device files with any numbers; ADR-0018) --------------- */
+
+/* What the test does with a file that opened. */
+enum { JUST_CLOSE, WRITE, READ_BLOCK };
+
+/* The 24 files of the trial that ADR-0018 tells of.  The last two hurt the
+ * kernel then: after a write to terminal 9 and its close the kernel stopped
+ * with a fault, and after the open of a clone file of the terminal driver the
+ * console took no more commands.  Both have to be refused now, and after each
+ * of the 24 the test has to go on. */
+static const struct devtry {
+	const char *name;
+	char        kind;		/* c or b */
+	unsigned    driver, device;
+	int         opens;		/* 1: the open has to work.  0: it has to fail. */
+	int         then;
+} devtries[] = {
+	{ "null5",   'c',  2,  5, 1, WRITE },		/* null does not look at the number */
+	{ "nullc",   'c', 30,  2, 0, 0 },		/* null takes no clone opens */
+	{ "cons1",   'c',  3,  1, 1, WRITE },
+	{ "consc",   'c', 30,  3, 0, 0 },		/* nor does the console */
+	{ "klog0",   'c',  4,  0, 1, WRITE },
+	{ "loop0",   'c',  1,  0, 1, WRITE },
+	{ "ksyms0",  'c', 27,  0, 1, WRITE },
+	{ "ps0",     'c',  8,  0, 1, WRITE },
+	/* Device 0 of tcp can be the connection of another program, which
+	 * this open then shares, as on Unix.  So nothing is written to it. */
+	{ "tcp0",    'c', 19,  0, 1, JUST_CLOSE },
+	{ "clone0",  'c', 30,  0, 0, 0 },		/* no driver 0 */
+	{ "clone39", 'c', 30, 39, 0, 0 },		/* no driver 39 */
+	{ "clone99", 'c', 30, 99, 0, 0 },		/* no driver 99 */
+	{ "clonec",  'c', 30, 30, 0, 0 },		/* a clone file of clone */
+	{ "fbconc",  'c', 30,  7, 0, 0 },		/* no clone opens, or no such driver */
+	{ "dl9",     'c', 29,  9, 0, 0 },		/* no interface 9, or no network card */
+	{ "dlc",     'c', 30, 29, 0, 0 },		/* an interface is named by its file */
+	{ "ram0",    'b',  1,  0, 1, READ_BLOCK },
+	{ "ram9",    'b',  1,  9, 0, 0 },		/* the driver has one disk */
+	{ "rd9",     'b',  3,  9, 0, 0 },		/* and this one has two */
+	/* delay and upper are modules that have a driver's number too.  delay
+	 * keeps a message for its service routine, and the close comes before
+	 * the kernel runs that.  The queue is taken off the kernel's list
+	 * first (ADR-0023), so the test does not wait before it closes. */
+	{ "delay",   'c',  6,  0, 1, WRITE },
+	{ "upper",   'c',  5,  0, 1, WRITE },
+	{ "upperc",  'c', 30,  5, 0, 0 },
+	{ "tty9",    'c', 14,  9, 0, 0 },		/* there are the terminals 0 to 7 */
+	{ "ttyc",    'c', 30, 14, 0, 0 },		/* a terminal is named by its file */
+};
+
+/* How many names a directory has, or -1. */
+static int names_in(const char *dir)
+{
+	static char names[8192];
+	long n = ls(dir, names, sizeof(names) - 1);
+	int count = 0;
+	if (n < 0) return -1;
+	for (long i = 0; i < n; i++)
+		if (names[i] == '\n') count++;
+	return count;
+}
+
+static int test_mknod(void)
+{
+	char path[64], block[512];
+	int wrong = 0, opened = 0, refused = 0;
+	int before = names_in("/dev");
+
+	for (unsigned i = 0; i < sizeof(devtries) / sizeof(devtries[0]); i++) {
+		const struct devtry *t = &devtries[i];
+		snprintf(path, sizeof(path), "/dev/t-%s", t->name);
+		if (mknod(path, t->kind == 'c' ? S_IFCHR : S_IFBLK,
+			  makedev(t->driver, t->device)) < 0) {
+			printf("mknod: FAIL cannot make %s\n", path); wrong = 1;
+			continue;
+		}
+		int fd = open(path, 2);
+		if ((fd >= 0) != t->opens) {
+			printf("mknod: FAIL %s (%c %u, %u) %s\n", path, t->kind, t->driver,
+			       t->device, t->opens ? "does not open" : "opens");
+			wrong = 1;
+		}
+		if (fd >= 0) {
+			opened++;
+			if (t->then == WRITE)
+				(void)write(fd, " \n", 2);
+			if (t->then == READ_BLOCK && read(fd, block, sizeof(block)) != sizeof(block)) {
+				printf("mknod: FAIL %s gives no block\n", path); wrong = 1;
+			}
+			close(fd);
+		} else {
+			refused++;
+		}
+		if (unlink(path) < 0) {
+			printf("mknod: FAIL cannot remove %s\n", path); wrong = 1;
+		}
+	}
+
+	/* What mknod itself refuses. */
+	if (mknod("/home/t-null", S_IFCHR, makedev(2, 0)) == 0) {
+		puts("mknod: FAIL a device file outside /dev"); wrong = 1;
+		unlink("/home/t-null");
+	}
+	if (mknod("/dev/null", S_IFCHR, makedev(2, 0)) == 0) {
+		puts("mknod: FAIL a name that is taken"); wrong = 1;
+	}
+	if (mknod("/dev/t-kind", 0, makedev(2, 0)) == 0) {
+		puts("mknod: FAIL a file of no kind"); wrong = 1;
+		unlink("/dev/t-kind");
+	}
+	if (mknod("/dev/t-a-name-that-has-28-letters", S_IFCHR, makedev(2, 0)) == 0) {
+		puts("mknod: FAIL a name of 28 letters"); wrong = 1;
+		unlink("/dev/t-a-name-that-has-28-letters");
+	}
+	if (unlink("/dev/t-nothing") == 0) {
+		puts("mknod: FAIL removed a name that is not there"); wrong = 1;
+	}
+
+	/* A second name for /dev/tcp opens what /dev/tcp opens: a connection
+	 * between the two carries data both ways. */
+	if (mknod("/dev/t-tcp", S_IFCHR, makedev(30, 19)) < 0
+	    || tcp_roundtrip("mknod", "/dev/tcp", "/dev/t-tcp", 23457)) {
+		puts("mknod: FAIL a second name for /dev/tcp"); wrong = 1;
+	}
+	unlink("/dev/t-tcp");
+
+	/* A device that is open stays open when its name goes. */
+	int loop = mknod("/dev/t-loop", S_IFCHR, makedev(30, 1)) < 0 ? -1 : open("/dev/t-loop", 2);
+	if (loop < 0 || unlink("/dev/t-loop") < 0) {
+		puts("mknod: FAIL a second name for /dev/loop"); wrong = 1;
+	} else {
+		char back[2] = "";
+		ioctl(loop, I_SRDTMO, 1000);
+		if (write(loop, "ok", 2) != 2 || read(loop, back, 2) != 2 || memcmp(back, "ok", 2)) {
+			puts("mknod: FAIL the device went with its name"); wrong = 1;
+		}
+	}
+	if (loop >= 0) close(loop);
+
+	/* A file of the kernel's own can go, and strsetup -i brings it back. */
+	const char *const argv[] = { "strsetup", "-i", NULL };
+	int udp = -1, made = -1;
+	if (unlink("/dev/udp") < 0 || (udp = open("/dev/udp", 2)) >= 0) {
+		puts("mknod: FAIL /dev/udp is not removed"); wrong = 1;
+	}
+	if (udp >= 0) close(udp);
+	if ((made = execve("/bin/strsetup", argv)) < 0 || wait(made) != 0
+	    || (udp = open("/dev/udp", 2)) < 0 || udp_bind(udp, 23002) < 0) {
+		puts("mknod: FAIL strsetup -i does not bring /dev/udp back"); wrong = 1;
+	}
+	if (udp >= 0) close(udp);
+
+	if (names_in("/dev") != before) {
+		printf("mknod: FAIL /dev had %d names and has %d\n", before, names_in("/dev"));
+		wrong = 1;
+	}
+	if (wrong) return 1;
+	printf("mknod: PASS (%d of %d files opened, %d refused)\n", opened, opened + refused, refused);
+	return 0;
+}
+
+/* ---- tid: the numbers of threads (ADR-0020) --------------------- */
+
+#define TID_OTHERS	1000	/* programs that come and go while an end is kept */
+#define TID_SLEEPERS	30	/* threads of a helper; a program gets 31 in its life */
+#define TID_HELPERS	12
+#define TID_TABLE	256	/* KSCHED_NTHREAD in uts/os/proc/sched.c */
+
+struct tid_report {
+	int made, refused;
+	int tids[TID_SLEEPERS];
+};
+
+/* How many threads there are: the numbers that kill() finds, and the first thread of the
+ * kernel, which has number 0 and cannot be asked for. */
+static int tid_alive(void)
+{
+	int n = 1;
+	for (int t = 1; t < 30000; t++)
+		if (sys_kill(t, 0) == 0) n++;
+	return n;
+}
+
+static int tid_value(int tid) { return 1 + tid % 97; }
+
+static void tid_told(int sig) { (void)sig; _exit(5); }
+
+/* Wait here until SIGTERM comes, and end with 5 then. */
+static void tid_until_told(void)
+{
+	struct sigaction sa = { .sa_handler = tid_told };
+	sys_sigaction(SIGTERM, &sa, 0);
+}
+
+/* A thread of a helper: it is there until the first thread of its program has ended, and
+ * ends with a value that follows from its own number. */
+static void tid_sleeper(long first)
+{
+	(void)sys_wait((int)first);
+	sys_exit(tid_value((int)getpid()));
+}
+
+/* Not a test: `test fill N` is a helper of test tid.  It starts as many threads as kappara
+ * gives it, writes into file N how many and which, and is there until SIGTERM comes. */
+__attribute__((noreturn)) static void tid_fill(int out)
+{
+	struct tid_report r;
+	memset(&r, 0, sizeof(r));
+	tid_until_told();
+	while (r.made < TID_SLEEPERS) {
+		long t = sys_spawn(tid_sleeper, (long)getpid());
+		if (t < 0) { r.refused = 1; break; }
+		r.tids[r.made++] = (int)t;
+	}
+	(void)write(out, &r, sizeof(r));
+	for (;;) sys_sigsuspend(0);
+}
+
+static int tid_read(int fd, void *to, size_t size)
+{
+	size_t got = 0;
+	long k;
+	while (got < size && (k = read(fd, (char *)to + got, size - got)) > 0) got += (size_t)k;
+	return got == size ? 0 : -1;
+}
+
+static int test_tid(void)
+{
+	static struct tid_report reports[TID_HELPERS];
+	int helpers[TID_HELPERS], n_helpers = 0, sleepers = 0, wrong = 0, rc, p[2];
+	char c;
+
+	/* A number that kappara does not know: wait and kill say -1.  The number of a program
+	 * that has ended and was asked for is such a number. */
+	pid_t kid = fork();
+	if (kid == 0) _exit(3);
+	if (kid < 0 || (rc = wait((int)kid)) != 3) {
+		printf("tid: FAIL a program ended with 3, and wait says %d\n", kid < 0 ? -1 : rc);
+		return 1;
+	}
+	if ((rc = wait((int)kid)) != -1 || sys_kill((int)kid, 0) != -1) {
+		printf("tid: FAIL after its end was asked for, wait says %d and kill %ld\n",
+		       rc, sys_kill((int)kid, 0));
+		return 1;
+	}
+
+	/* An end is kept until it is asked for, however many programs come and go.  Their
+	 * numbers go far above the 255 at which kappara lost its threads before. */
+	pid_t first = fork(), low = 0, high = 0;
+	if (first == 0) _exit(7);
+	if (first < 0) { puts("tid: FAIL fork"); return 1; }
+	for (int i = 0; i < TID_OTHERS; i++) {
+		int want = 1 + i % 100;
+		kid = fork();
+		if (kid == 0) _exit(want);
+		if (kid < 0 || (rc = wait((int)kid)) != want) {
+			printf("tid: FAIL program %d (number %d) ended with %d, and wait says %d\n",
+			       i, (int)kid, want, kid < 0 ? -1 : rc);
+			return 1;
+		}
+		if (!i) low = kid;
+		high = kid;
+	}
+	if ((rc = wait((int)first)) != 7) {
+		printf("tid: FAIL a program ended with 7; after %d others wait says %d\n", TID_OTHERS, rc);
+		return 1;
+	}
+
+	/* As many threads at one time as kappara has places for.  One program that waits for a
+	 * signal, and helpers with TID_SLEEPERS threads each, until a start is refused. */
+	int before = tid_alive();
+	if (pipe(p) < 0) { puts("tid: FAIL pipe"); return 1; }
+	pid_t one = fork();
+	if (one == 0) {
+		tid_until_told();
+		(void)write(p[1], "r", 1);
+		for (;;) sys_sigsuspend(0);
+	}
+	if (one < 0 || read(p[0], &c, 1) != 1) { puts("tid: FAIL the program that waits"); return 1; }
+
+	int full = 0;
+	while (!full && n_helpers < TID_HELPERS) {
+		char fd[12];
+		const char *const argv[] = { "test", "fill", fd, NULL };
+		snprintf(fd, sizeof(fd), "%d", p[1]);
+		int h = execve("/usr/bin/test", argv);
+		if (h < 0) { full = 1; break; }
+		struct tid_report *r = &reports[n_helpers];
+		helpers[n_helpers++] = h;
+		if (tid_read(p[0], r, sizeof(*r)) < 0) { puts("tid: FAIL a helper said nothing"); wrong = 1; break; }
+		sleepers += r->made;
+		full = r->refused;
+	}
+	int most = tid_alive();
+	if (!wrong && (!full || most != TID_TABLE)) {
+		printf("tid: FAIL %d threads are there%s, and not %d\n", most,
+		       full ? " when a start is refused" : " and no start is refused", TID_TABLE);
+		wrong = 1;
+	}
+
+	/* A start that is refused leaves nothing behind: the free memory stays the same. */
+	long free1 = 0, free3 = 0;
+	for (int i = 0; i < 3 && !wrong; i++) {
+		kid = fork();
+		if (kid == 0) _exit(0);
+		if (kid > 0) {
+			(void)wait((int)kid);
+			puts("tid: FAIL fork starts a program when all places are taken");
+			wrong = 1;
+		}
+		if (i == 0) free1 = meminfo("pmm_free_KiB:");
+		if (i == 2) free3 = meminfo("pmm_free_KiB:");
+	}
+	if (!wrong && free1 != free3) {
+		printf("tid: FAIL a refused fork takes memory: %ld KB free, then %ld KB\n", free1, free3);
+		wrong = 1;
+	}
+
+	/* One thread ends, and a start works again. */
+	if (sys_kill((int)one, SIGTERM) < 0 || (rc = wait((int)one)) != 5) {
+		printf("tid: FAIL the program that waits ended with %d and not 5\n", rc);
+		wrong = 1;
+	}
+	if (!wrong) {
+		kid = fork();
+		if (kid == 0) _exit(9);
+		if (kid < 0 || (rc = wait((int)kid)) != 9) {
+			printf("tid: FAIL after one thread ended, fork says %d and wait %d\n",
+			       (int)kid, kid < 0 ? -1 : rc);
+			wrong = 1;
+		}
+	}
+
+	/* The helpers end, their threads after them.  Every one of them left its end, all are
+	 * kept at the same time, and each is what its thread ended with. */
+	for (int i = 0; i < n_helpers; i++) sys_kill(helpers[i], SIGTERM);
+	for (int i = 0; i < n_helpers; i++) {
+		(void)wait(helpers[i]);	/* 5, or -1 when one of its threads asked first */
+		for (int k = 0; k < reports[i].made; k++) {
+			int t = reports[i].tids[k];
+			if ((rc = wait(t)) != tid_value(t) && !wrong) {
+				printf("tid: FAIL thread %d ended with %d, and wait says %d\n",
+				       t, tid_value(t), rc);
+				wrong = 1;
+			}
+		}
+	}
+	close(p[0]);
+	close(p[1]);
+	int after = tid_alive();
+	if (!wrong && after != before) {
+		printf("tid: FAIL %d threads were there before and %d are there after\n", before, after);
+		wrong = 1;
+	}
+	if (wrong) return 1;
+	printf("tid: PASS (%d programs with the numbers %d to %d; %d threads at one time, %d of them here)\n",
+	       TID_OTHERS, (int)low, (int)high, most, sleepers + n_helpers + 1);
+	return 0;
+}
+
+/* ---- push (a module goes on a stream and off again; ADR-0023) ------- */
+
+#define PUSH_ROUNDS	200	/* closes, and as many pops, of a queue that waits */
+#define PUSH_LDTERM	1000	/* times that ldterm goes on and off */
+#define PUSH_SLACK	4	/* objects that something else may take meanwhile */
+
+static long push_name(const char *name)
+{
+	return (long)(unsigned long)name;
+}
+
+/* Takes the memory that the kernel freed a moment ago: twelve times 128
+ * letters A go into a pipe, and a queue is in the size class of 128 bytes.
+ * Then the kernel runs its list of service routines (sys_yield does that, as
+ * a clock tick does), and the letters are read back, so that the pipe is
+ * empty for the next time. */
+static int push_fill(int p[2])
+{
+	char a[128], back[128];
+	long k;
+
+	memset(a, 'A', sizeof(a));
+	for (int i = 0; i < 12; i++)
+		if (write(p[1], a, sizeof(a)) != (long)sizeof(a)) return -1;
+	sys_yield();
+	for (long got = 0; got < 12 * (long)sizeof(a); got += k)
+		if ((k = read(p[0], back, sizeof(back))) <= 0) return -1;
+	return 0;
+}
+
+/* /dev/loop with the module delay on it and a byte that delay keeps for its
+ * service routine: the queue is on the kernel's list. */
+static int push_waiting(void)
+{
+	int fd = open("/dev/loop", 2);
+	if (fd < 0) return -1;
+	if (ioctl(fd, I_PUSH, push_name("delay")) < 0 || write(fd, "x", 1) != 1) {
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+/* The loop driver sends a byte back.  `first` is a byte that may come before
+ * it, or 0: one that was written earlier and was through a module before the
+ * module went.  *n_first counts the times that it came. */
+static int push_echo(int fd, char c, char first, int *n_first)
+{
+	char back = 0;
+	ioctl(fd, I_SRDTMO, 1000);
+	if (write(fd, &c, 1) != 1 || read(fd, &back, 1) != 1) return 0;
+	if (first && back == first) {
+		(*n_first)++;
+		if (read(fd, &back, 1) != 1) return 0;
+	}
+	return back == c;
+}
+
+static int test_push(void)
+{
+	int fill[2], p[2], fd = -1, wrong = 0, through = 0;
+	long before, after, ld_before, ld_after;
+
+	if (pipe(fill) < 0) { puts("push: FAIL no pipe"); return 1; }
+
+	/* 1. A stream is closed while a queue of it waits for its service
+	 *    routine.  Before ADR-0023 the freed queue stayed on the kernel's
+	 *    list, and the kernel stopped when it ran the list. */
+	for (int i = 0; i < PUSH_ROUNDS && !wrong; i++) {
+		if ((fd = push_waiting()) < 0) {
+			puts("push: FAIL cannot push delay on /dev/loop"); wrong = 1;
+			break;
+		}
+		close(fd);
+		if (push_fill(fill) < 0) { puts("push: FAIL the pipe for filling"); wrong = 1; }
+	}
+
+	/* 2. The same with I_POP in place of the close.  The stream has to
+	 *    work afterwards.
+	 *
+	 *    A clock tick can come between the write and the I_POP.  Then
+	 *    delay's service routine has passed the x on, the loop driver has
+	 *    sent it back, and it is at the stream head before the module
+	 *    goes.  It comes first then, before the y, and that is right; in
+	 *    such a round no queue waited.  In QEMU this is about one round
+	 *    in 3000.  The first form of this test took the x for a wrong
+	 *    answer and failed about one run in 15.  Most rounds must have a
+	 *    queue that waits, or this point tests nothing. */
+	for (int i = 0; i < PUSH_ROUNDS && !wrong; i++) {
+		if ((fd = push_waiting()) < 0) {
+			puts("push: FAIL cannot push delay on /dev/loop"); wrong = 1;
+			break;
+		}
+		if (ioctl(fd, I_POP, 0) < 0) { puts("push: FAIL I_POP of delay"); wrong = 1; }
+		if (!wrong && push_fill(fill) < 0) { puts("push: FAIL the pipe for filling"); wrong = 1; }
+		if (!wrong && !push_echo(fd, 'y', 'x', &through)) {
+			puts("push: FAIL the stream does not work after I_POP"); wrong = 1;
+		}
+		close(fd);
+	}
+	if (!wrong && through > PUSH_ROUNDS / 2) {
+		printf("push: FAIL in %d of %d pops the byte was through the module, so no queue waited\n",
+		       through, PUSH_ROUNDS);
+		wrong = 1;
+	}
+	if (wrong) { close(fill[0]); close(fill[1]); return 1; }
+
+	/* 3. ldterm keeps memory for each stream that it is on.  After it
+	 *    went on and off 1000 times the kernel has as much in use as
+	 *    before.  Before, I_POP did not call a module's close routine. */
+	fd = open("/dev/loop", 2);
+	if (fd < 0) { puts("push: FAIL cannot open /dev/loop"); wrong = 1; }
+	ld_before = meminfo("slab_objs_used:");
+	for (int i = 0; i < PUSH_LDTERM && !wrong; i++)
+		if (ioctl(fd, I_PUSH, push_name("ldterm")) < 0 || ioctl(fd, I_POP, 0) < 0) {
+			printf("push: FAIL ldterm on and off, time %d\n", i); wrong = 1;
+		}
+	ld_after = meminfo("slab_objs_used:");
+	if (!wrong && (ld_before < 0 || ld_after > ld_before + PUSH_SLACK)) {
+		printf("push: FAIL %ld objects in use before ldterm went on and off, %ld after\n",
+		       ld_before, ld_after);
+		wrong = 1;
+	}
+
+	/* 4. A module that says no.  The terminal driver can be named in a
+	 *    push like a module, and its open routine refuses, because it
+	 *    finds no terminal (the kernel says "tty: qopen with no sd
+	 *    backref").  I_PUSH has to answer -1, nothing may be kept, and
+	 *    the stream works as before.  Then I_POP: there is no module, and
+	 *    the driver must stay. */
+	before = meminfo("slab_objs_used:");
+	if (!wrong && ioctl(fd, I_PUSH, push_name("tty")) != -1) {
+		puts("push: FAIL a module that says no at its open is on the stream"); wrong = 1;
+	}
+	after = meminfo("slab_objs_used:");
+	if (!wrong && after > before + PUSH_SLACK) {
+		printf("push: FAIL a refused push keeps memory: %ld objects before, %ld after\n",
+		       before, after);
+		wrong = 1;
+	}
+	if (!wrong && !push_echo(fd, 'z', 0, NULL)) {
+		puts("push: FAIL the stream does not work after a refused push"); wrong = 1;
+	}
+	if (!wrong && ioctl(fd, I_POP, 0) != -1) {
+		puts("push: FAIL I_POP takes the driver off"); wrong = 1;
+	}
+	if (!wrong && !push_echo(fd, 'z', 0, NULL)) {
+		puts("push: FAIL the stream does not work after a refused I_POP"); wrong = 1;
+	}
+	if (fd >= 0) close(fd);
+
+	/* 5. A pipe whose reading end is closed.  Before, the writing end
+	 *    went on pointing at the queues of the closed end, and the write
+	 *    stopped the kernel.  It has to answer -1. */
+	if (!wrong && pipe(p) == 0) {
+		close(p[0]);
+		for (int k = 0; k < 3 && !wrong; k++)
+			if (write(p[1], "12345678", 8) != -1) {
+				puts("push: FAIL a write into a pipe that nobody reads does not answer -1");
+				wrong = 1;
+			}
+		close(p[1]);
+	}
+
+	/* 6. A module on one end of a pipe.  The other end cannot take it
+	 *    off, and it goes with its own end, also while it holds a byte
+	 *    for its service routine. */
+	if (!wrong && pipe(p) == 0) {
+		if (ioctl(p[0], I_PUSH, push_name("delay")) < 0) {
+			puts("push: FAIL cannot push delay on a pipe"); wrong = 1;
+		}
+		if (!wrong && ioctl(p[1], I_POP, 0) != -1) {
+			puts("push: FAIL one end of a pipe takes off the module of the other"); wrong = 1;
+		}
+		if (!wrong && write(p[1], "x", 1) != 1) {
+			puts("push: FAIL a write into a pipe with delay on its reading end"); wrong = 1;
+		}
+		close(p[0]);
+		if (!wrong && push_fill(fill) < 0) { puts("push: FAIL the pipe for filling"); wrong = 1; }
+		if (!wrong && write(p[1], "x", 1) != -1) {
+			puts("push: FAIL a write after the end with the module closed does not answer -1");
+			wrong = 1;
+		}
+		close(p[1]);
+	}
+
+	close(fill[0]); close(fill[1]);
+	if (wrong) return 1;
+	printf("push: PASS (%d closes and %d pops of a module that held a byte, in %d of the pops a "
+	       "clock tick had passed it on first; ldterm on and off %d times, %ld objects before "
+	       "and %ld after; a refused push; two pipes)\n",
+	       PUSH_ROUNDS, PUSH_ROUNDS, through, PUSH_LDTERM, ld_before, ld_after);
+	return 0;
+}
+
+/* ---- munmap (the addresses of mmap come back; ADR-0021) ------------- */
+
+#define MAP_PAGE	4096ul
+#define MAP_BLOCK	(64 * MAP_PAGE)		/* 256 KB */
+#define MAP_PART	(16 * MAP_PAGE)
+#define MAP_ROUNDS	10000
+#define MAP_FILLERS	256
+/* What the free memory may differ by when nothing was lost: a cache of the kernel
+ * that grew by some pages meanwhile. */
+#define MAP_SLACK_KB	64
+static uint8_t *map_take(size_t n)
+{
+	void *p = mmap(0, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	return p == MAP_FAILED ? 0 : p;
+}
+
+static int map_all(const uint8_t *p, size_t n, uint8_t v)
+{
+	for (size_t i = 0; i < n; i++)
+		if (p[i] != v) return 0;
+	return 1;
+}
+
+/* Not enough memory: mmap says no, and neither memory nor addresses are lost.  One
+ * program has 128 MB of addresses, so on a machine with much free memory it cannot ask
+ * for more than there is, not even while a second program holds 120 MB.  Then this is
+ * not tried.  Returns 0: as it has to be, 1: wrong, 2: not tried.
+ *
+ * The call asks for more than is free, and kappara says no before it takes a page.  The
+ * other case, memory that runs out in the middle of the call, is not in this test: it
+ * uses up all memory once, and after that kappara can make no kernel stack for a new
+ * thread (pmm_alloc_run).  It was tried by hand when this was built. */
+static int map_without_memory(long *free_mb)
+{
+	long kb = meminfo("pmm_free_KiB:");
+	*free_mb = kb >> 10;
+	if (kb <= 0 || kb > 224l << 10) return 2;
+
+	/* A second program holds memory until 64 MB are left. */
+	long hold_kb = kb > 72l << 10 ? kb - (64l << 10) : 0;
+	if (hold_kb > 120l << 10) hold_kb = 120l << 10;
+	int up[2], down[2];
+	pid_t holder = 0;
+	char c = 'n';
+	if (hold_kb) {
+		if (pipe(up) < 0 || pipe(down) < 0) { puts("munmap: FAIL pipe"); return 1; }
+		holder = fork();
+		if (holder == 0) {
+			c = map_take((size_t)hold_kb << 10) ? 'y' : 'n';
+			close(up[0]); close(down[1]);
+			(void)write(up[1], &c, 1);
+			(void)read(down[0], &c, 1);	/* until the parent closes its end */
+			_exit(0);
+		}
+		close(up[1]); close(down[0]);
+		if (holder < 0 || read(up[0], &c, 1) != 1 || c != 'y') {
+			close(up[0]); close(down[1]);
+			if (holder > 0) (void)wait((int)holder);
+			printf("munmap: FAIL a second program did not get %ld MB of %ld MB\n",
+			       hold_kb >> 10, kb >> 10);
+			return 1;
+		}
+	}
+
+	long before = meminfo("pmm_free_KiB:");
+	size_t ask = ((size_t)before << 10) + (16ul << 20);
+	uint8_t *lo = map_take(MAP_BLOCK), *no, *lo2;
+	if (lo) munmap(lo, MAP_BLOCK);
+	no = map_take(ask);
+	long after = meminfo("pmm_free_KiB:");
+	lo2 = map_take(MAP_BLOCK);
+	if (lo2) munmap(lo2, MAP_BLOCK);
+	if (no) munmap(no, ask);
+	if (holder > 0) {
+		close(up[0]); close(down[1]);
+		(void)wait((int)holder);
+	}
+
+	if (no) {
+		printf("munmap: FAIL mmap gave %lu MB when %ld MB were free\n",
+		       (unsigned long)(ask >> 20), before >> 10);
+		return 1;
+	}
+	if (after < before - MAP_SLACK_KB) {
+		printf("munmap: FAIL an mmap that was refused kept memory: %ld KB free before "
+		       "and %ld after\n", before, after);
+		return 1;
+	}
+	if (!lo || lo2 != lo) {
+		printf("munmap: FAIL an mmap that was refused kept addresses: a block was at "
+		       "%lx before and is at %lx after\n", (unsigned long)lo, (unsigned long)lo2);
+		return 1;
+	}
+	return 0;
+}
+
+static int test_munmap(void)
+{
+	/* 1. Three blocks, and the middle one is given back: the next block of that size
+	 *    gets its addresses.  Each block took the lowest stretch that was long enough,
+	 *    so nothing below the middle one has room for it. */
+	uint8_t *a = map_take(MAP_BLOCK), *b = map_take(MAP_BLOCK), *c = map_take(MAP_BLOCK);
+	if (!a || !b || !c) { puts("munmap: FAIL no three blocks"); return 1; }
+	memset(a, 0xA1, MAP_BLOCK);
+	memset(b, 0xB2, MAP_BLOCK);
+	memset(c, 0xC3, MAP_BLOCK);
+	if (munmap(b, MAP_BLOCK) < 0) { puts("munmap: FAIL munmap of the middle block"); return 1; }
+
+	/* A child has the note of its parent, and from then on one of its own. */
+	pid_t kid = fork();
+	if (kid == 0) {
+		uint8_t *d = map_take(MAP_BLOCK);
+		if (d != b) _exit(11);
+		if (!map_all(d, MAP_BLOCK, 0)) _exit(12);
+		if (!map_all(a, MAP_BLOCK, 0xA1) || !map_all(c, MAP_BLOCK, 0xC3)) _exit(13);
+		if (munmap(a, MAP_BLOCK) < 0) _exit(14);
+		if (map_take(MAP_BLOCK) != a) _exit(15);
+		_exit(0);
+	}
+	int rc = kid > 0 ? wait((int)kid) : -1;
+	if (rc) {
+		printf("munmap: FAIL the child ended with %d (11: its next block is not where the "
+		       "middle one was, 12: it is not empty, 13: the other two changed, 14: munmap, "
+		       "15: what the child gave back does not come back)\n", rc);
+		return 1;
+	}
+	uint8_t *d = map_take(MAP_BLOCK);
+	if (d != b) {
+		printf("munmap: FAIL the middle block was at %lx, and the next block is at %lx\n",
+		       (unsigned long)b, (unsigned long)d);
+		return 1;
+	}
+	if (!map_all(d, MAP_BLOCK, 0) || !map_all(a, MAP_BLOCK, 0xA1) || !map_all(c, MAP_BLOCK, 0xC3)) {
+		puts("munmap: FAIL the block that came back is not empty, or the other two changed");
+		return 1;
+	}
+
+	/* An address in the middle of a page is refused, as in System V, and takes nothing. */
+	if (munmap(a + 1, MAP_PAGE) != -1 || munmap(a + MAP_PAGE - 1, 2) != -1
+	    || !map_all(a, MAP_BLOCK, 0xA1)) {
+		puts("munmap: FAIL munmap took an address in the middle of a page");
+		return 1;
+	}
+
+	/* 2. A part of a block goes, and the rest stays.  First every lower stretch that
+	 *    has room for 16 pages is taken, so that the hole in the block is the lowest. */
+	static uint8_t *filler[MAP_FILLERS];
+	int n_fill = 0, wrong = 0;
+	uint8_t *q;
+	while ((q = map_take(MAP_PART)) != 0 && q < a && n_fill < MAP_FILLERS) filler[n_fill++] = q;
+	if (q) munmap(q, MAP_PART);
+	if (!q || q < a) { puts("munmap: FAIL the stretches below the block do not end"); return 1; }
+	if (munmap(a + MAP_PART, MAP_PART) < 0) { puts("munmap: FAIL munmap of a part"); return 1; }
+	uint8_t *big  = map_take(MAP_PART + MAP_PAGE);	/* 17 pages do not fit into 16 */
+	uint8_t *part = map_take(MAP_PART);
+	if (!big || big < a + MAP_BLOCK) {
+		printf("munmap: FAIL 17 pages are at %lx, where 16 were free\n", (unsigned long)big);
+		wrong = 1;
+	} else if (part != a + MAP_PART) {
+		printf("munmap: FAIL 16 pages of a block were given back at %lx, and the next 16 "
+		       "pages are at %lx\n", (unsigned long)(a + MAP_PART), (unsigned long)part);
+		wrong = 1;
+	} else if (!map_all(part, MAP_PART, 0) || !map_all(a, MAP_PART, 0xA1)
+	        || !map_all(a + 2 * MAP_PART, MAP_BLOCK - 2 * MAP_PART, 0xA1)) {
+		puts("munmap: FAIL the part that came back is not empty, or the rest of the block changed");
+		wrong = 1;
+	}
+	if (big) munmap(big, MAP_PART + MAP_PAGE);
+	if (part && part != a + MAP_PART) munmap(part, MAP_PART);
+	for (int i = 0; i < n_fill; i++) munmap(filler[i], MAP_PART);
+	munmap(a, MAP_BLOCK);	/* with the part in it */
+	munmap(c, MAP_BLOCK);
+	munmap(d, MAP_BLOCK);
+	if (wrong) return 1;
+
+	/* 3. 2.5 GB in sum, where a program had 128 MB in its life. */
+	uint8_t *first = map_take(MAP_BLOCK);
+	if (!first || munmap(first, MAP_BLOCK) < 0) { puts("munmap: FAIL a first block"); return 1; }
+	long before = meminfo("pmm_free_KiB:");
+	for (int i = 0; i < MAP_ROUNDS; i++) {
+		uint8_t *p = map_take(MAP_BLOCK);
+		if (p != first) {
+			printf("munmap: FAIL block %d of %d is at %lx, and the first was at %lx\n",
+			       i, MAP_ROUNDS, (unsigned long)p, (unsigned long)first);
+			return 1;
+		}
+		for (size_t at = 0; at < MAP_BLOCK; at += MAP_PAGE) {
+			uint64_t *x = (uint64_t *)(void *)(p + at);
+			if (*x) { printf("munmap: FAIL a page of block %d is not empty\n", i); return 1; }
+			*x = (uint64_t)i + 1;
+		}
+		if (munmap(p, MAP_BLOCK) < 0) { printf("munmap: FAIL munmap of block %d\n", i); return 1; }
+	}
+	long after = meminfo("pmm_free_KiB:");
+	if (before < 0 || after < before - MAP_SLACK_KB || after > before + MAP_SLACK_KB) {
+		printf("munmap: FAIL %ld KB were free before %d blocks, and %ld KB after\n",
+		       before, MAP_ROUNDS, after);
+		return 1;
+	}
+
+	/* 4. An mmap that is refused. */
+	long free_mb;
+	int nomem = map_without_memory(&free_mb);
+	if (nomem == 1) return 1;
+	printf("munmap: PASS (%d times %lu KB taken and given back, %ld KB free before and %ld "
+	       "after; the middle of three blocks and a part of one come back, in a child too; ",
+	       MAP_ROUNDS, MAP_BLOCK >> 10, before, after);
+	if (nomem) printf("an mmap without memory was not tried, %ld MB are free)\n", free_mb);
+	else puts("an mmap without memory keeps nothing)");
+	return 0;
+}
+
+/* ---- threads (the place of a stack comes back; ADR-0021) ------------ */
+
+#define THR_ROUNDS	1000
+#define THR_MOST	31	/* threads beside the first, at one time */
+
+static volatile int thr_go;				/* the waiting threads may end */
+static volatile int thr_end[THR_MOST + 1];		/* this one may end */
+static volatile uintptr_t thr_at[THR_MOST + 1];	/* where its stack is */
+
+static void thr_quick(long with)
+{
+	sys_exit((int)with);
+}
+
+/* Writes on its stack, waits, and says with 0 that nobody else wrote there. */
+static void thr_waiter(long me)
+{
+	volatile uint8_t mark[512];
+	for (unsigned i = 0; i < sizeof(mark); i++) mark[i] = (uint8_t)(me * 7 + (long)i);
+	thr_at[me] = (uintptr_t)mark;
+	while (!thr_go && !thr_end[me]) sys_yield();
+	for (unsigned i = 0; i < sizeof(mark); i++)
+		if (mark[i] != (uint8_t)(me * 7 + (long)i)) sys_exit(1);
+	sys_exit(0);
+}
+
+/* Start the waiters 0 to n-1, until kappara says no, and wait until each has said where
+ * its stack is.  Returns how many were started. */
+static int thr_start(long *tid, int n)
+{
+	int k = 0;
+	for (; k < n; k++) {
+		thr_at[k] = 0;
+		thr_end[k] = 0;
+		tid[k] = sys_spawn(thr_waiter, k);
+		if (tid[k] < 0) break;
+	}
+	for (int i = 0; i < k; i++)
+		while (!thr_at[i]) sys_yield();
+	return k;
+}
+
+/* Let the waiters go.  Returns how many did not end with 0. */
+static int thr_finish(const long *tid, int n)
+{
+	int bad = 0;
+	thr_go = 1;
+	for (int i = 0; i < n; i++)
+		if (sys_wait((int)tid[i]) != 0) bad++;
+	thr_go = 0;
+	return bad;
+}
+
+/* A program that starts as many waiters as kappara gives it, and ends with their number;
+ * above 100 when one of them found another thread's bytes on its stack. */
+static void thr_count(void)
+{
+	long tid[THR_MOST + 1];
+	thr_go = 0;
+	int n = thr_start(tid, THR_MOST + 1);
+	int bad = thr_finish(tid, n);
+	_exit(bad ? 100 + bad : n);
+}
+
+/* A thread forks.  Its child has that one thread, on the stack of its place. */
+static void thr_forker(long unused)
+{
+	(void)unused;
+	pid_t kid = fork();
+	if (kid == 0) thr_count();
+	sys_exit(kid > 0 ? wait((int)kid) : 99);
+}
+
+static int test_threads(void)
+{
+	long tid[THR_MOST + 1], more;
+	int rc, n;
+
+	/* 1. One after the other, many more than the 31 that a program had in its life.
+	 *    They leave nothing behind.  The first one comes before the memory is looked
+	 *    at: the kernel keeps the stack that it made for it and uses it for the next. */
+	more = sys_spawn(thr_quick, 0);
+	if (more < 0 || sys_wait((int)more) != 0) { puts("threads: FAIL a first thread"); return 1; }
+	long before = meminfo("pmm_free_KiB:");
+	for (int i = 0; i < THR_ROUNDS; i++) {
+		int with = 1 + i % 100;
+		long t = sys_spawn(thr_quick, with);
+		rc = t < 0 ? -1 : (int)sys_wait((int)t);
+		if (rc != with) {
+			printf("threads: FAIL thread %d of %d %s (%d)\n", i + 1, THR_ROUNDS,
+			       t < 0 ? "was not started" : "did not end with its number", rc);
+			return 1;
+		}
+	}
+	long after = meminfo("pmm_free_KiB:");
+	if (before < 0 || after < before - MAP_SLACK_KB) {
+		printf("threads: FAIL %ld KB were free before %d threads, and %ld KB after\n",
+		       before, THR_ROUNDS, after);
+		return 1;
+	}
+
+	/* 2. 31 at one time, each on a place of its own, and no 32nd. */
+	thr_go = 0;
+	n = thr_start(tid, THR_MOST);
+	if (n != THR_MOST) {
+		printf("threads: FAIL of %d threads at one time, number %d was not started\n",
+		       THR_MOST, n + 1);
+		thr_finish(tid, n);
+		return 1;
+	}
+	more = sys_spawn(thr_quick, 0);
+	if (more >= 0) {
+		sys_wait((int)more);
+		puts("threads: FAIL a 32nd thread was started");
+		thr_finish(tid, n);
+		return 1;
+	}
+	for (int i = 0; i < n; i++) {
+		for (int j = 0; j < i; j++) {
+			uintptr_t far = thr_at[i] > thr_at[j] ? thr_at[i] - thr_at[j] : thr_at[j] - thr_at[i];
+			if (far >= 60000) continue;
+			printf("threads: FAIL the threads %d and %d have one place for a stack\n", j, i);
+			thr_finish(tid, n);
+			return 1;
+		}
+	}
+
+	/* A child of the first thread has none of the 31, so it can start 31 itself. */
+	pid_t kid = fork();
+	if (kid == 0) thr_count();
+	rc = kid > 0 ? wait((int)kid) : -1;
+	if (rc != THR_MOST) {
+		printf("threads: FAIL a child of a program with 31 threads started %d threads\n", rc);
+		thr_finish(tid, n);
+		return 1;
+	}
+
+	/* 3. One of the 31 ends, and the next thread has its place. */
+	uintptr_t was = thr_at[7];
+	thr_end[7] = 1;
+	rc = (int)sys_wait((int)tid[7]);
+	thr_end[7] = 0;
+	thr_at[7] = 0;
+	tid[7] = sys_spawn(thr_waiter, 7);
+	if (rc || tid[7] < 0) {
+		printf("threads: FAIL one of 31 threads ended with %d, and the start after it says "
+		       "%ld\n", rc, tid[7]);
+		tid[7] = tid[n - 1];	/* the others still have to end */
+		thr_finish(tid, n - 1);
+		return 1;
+	}
+	while (!thr_at[7]) sys_yield();
+	uintptr_t far = thr_at[7] > was ? thr_at[7] - was : was - thr_at[7];
+	more = sys_spawn(thr_quick, 0);
+	if (more >= 0) sys_wait((int)more);
+	rc = thr_finish(tid, n);
+	if (far >= 60000 || more >= 0 || rc) {
+		printf("threads: FAIL after one of 31 ended: the next thread is %lu bytes from its "
+		       "place, a 32nd %s, %d threads found the bytes of another on their stack\n",
+		       (unsigned long)far, more >= 0 ? "was started" : "was refused", rc);
+		return 1;
+	}
+
+	/* 4. A thread forks: its child has one place taken, its own. */
+	more = sys_spawn(thr_forker, 0);
+	rc = more < 0 ? -1 : (int)sys_wait((int)more);
+	if (rc != THR_MOST - 1) {
+		printf("threads: FAIL the child of a thread started %d threads, not %d\n", rc, THR_MOST - 1);
+		return 1;
+	}
+
+	printf("threads: PASS (%d threads one after the other, %ld KB free before and %ld after; "
+	       "%d at one time, each on a place of its own, and no 32nd; a place is used again; "
+	       "a child has all %d places and the child of a thread %d)\n",
+	       THR_ROUNDS, before, after, THR_MOST, THR_MOST, THR_MOST - 1);
+	return 0;
+}
+
+/* ---- tcpfind: TCP finds the stream that a segment is for (ADR-0022) ----
+ *
+ * TCP keeps every connection and listener in one list, and finds the stream of an arriving
+ * segment by four numbers: our address and port, the other side's address and port.  Each
+ * point failed before:
+ *   1. a port has one owner: a second bind is refused, and after the owner's close the port
+ *      is free; a caller of a port where nobody is gets a refusal at once
+ *   2. a listener is closed, and the connection that it accepted carries 1 MB each way
+ *   3. a new listener at the same port takes a second connection, and every byte comes out
+ *      of the connection that it went into
+ *   4. 40 streams are connected at one time, in 5 programs, and each carries data
+ *   5. more ports are asked for than there are, and none is a port of a living connection
+ */
+#define FIND_PORT	7777
+#define FIND_BYTES	(1024 * 1024)
+#define FIND_PIECE	4096
+#define FIND_KIDS	5		/* programs ... */
+#define FIND_PAIRS	4		/* ... with so many connections each: 40 streams */
+#define FIND_BINDS	16500		/* the counter has the 16384 ports from 49152 */
+#define FIND_WAIT_MS	5000		/* no step waits longer, so a fault ends the test */
+
+static int find_open(void)
+{
+	int fd = open("/dev/tcp", 2);
+	if (fd >= 0) ioctl(fd, I_SRDTMO, FIND_WAIT_MS);
+	return fd;
+}
+
+/* Asks for a port (0: any).  The port that the stream got; 0: refused; -1: no answer. */
+static long find_bind(int fd, uint16_t port)
+{
+	struct t_tcp_bind_req req = { .prim = T_TCP_BIND_REQ, .port = port };
+	struct t_tcp_bind_ack ack = { .prim = 0 };
+	struct strbuf ctl = { .maxlen = 0, .len = sizeof(req), .buf = &req };
+	struct strbuf cin = { .maxlen = sizeof(ack), .len = 0, .buf = &ack };
+	int flags = 0;
+	if (putmsg(fd, &ctl, NULL, 0) < 0 || getmsg(fd, &cin, NULL, &flags) < 0 || cin.len < 1)
+		return -1;
+	if (ack.prim == T_TCP_BIND_NAK) return 0;
+	return ack.prim == T_TCP_BIND_ACK ? (long)ack.port : -1;
+}
+
+/* A stream that listens, or -1.  *port: the port to ask for (0: any), then the port it has. */
+static int find_listen(uint16_t *port)
+{
+	struct t_tcp_listen_req lreq = { .prim = T_TCP_LISTEN_REQ };
+	int L = find_open();
+	long p = L < 0 ? -1 : find_bind(L, *port);
+	if (p <= 0 || tcp_put_prim(L, &lreq, sizeof(lreq)) < 0) {
+		if (L >= 0) close(L);
+		return -1;
+	}
+	*port = (uint16_t)p;
+	return L;
+}
+
+/* A connection of kappara to itself through the listener L: *c asked for it, from the port
+ * *cport, and *r is the end that L accepted.  0: made; else the step that failed. */
+static int find_pair(int L, uint16_t port, int *c, int *r, uint16_t *cport)
+{
+	struct t_tcp_conn_req creq = {
+		.prim = T_TCP_CONN_REQ, .dst_ip = 0x7f000001u, .dst_port = port,
+	};
+	struct t_tcp_conn_res cres = { .prim = T_TCP_CONN_RES };
+	*c = find_open();
+	*r = find_open();
+	if (*c < 0 || *r < 0) return 1;
+	long p = find_bind(*c, 0);
+	if (p <= 0) return 2;
+	if (cport) *cport = (uint16_t)p;
+	if (tcp_put_prim(*c, &creq, sizeof(creq)) < 0 || tcp_await_prim(L, T_TCP_CONN_IND) < 0)
+		return 3;
+	cres.responding_fd = *r;
+	if (tcp_put_prim(L, &cres, sizeof(cres)) < 0 || tcp_await_prim(*c, T_TCP_CONN_CON) < 0)
+		return 4;
+	return tcp_await_prim(*r, T_TCP_CONN_CON) < 0 ? 5 : 0;
+}
+
+/* Byte `at` of the data that the end `who` of a connection sends. */
+static unsigned char find_byte(unsigned who, unsigned long at)
+{
+	return (unsigned char)(at * 7 + (at >> 8) * 13 + who * 31 + 1);
+}
+
+/* `len` bytes go into `from` and have to come out of `to`, each as it went in.  `at` is where
+ * they are in the data of `who`.  0: they did; -1: they did not come; -2: other bytes came. */
+static int find_carry(int from, int to, unsigned who, unsigned long at, unsigned len)
+{
+	static unsigned char out[FIND_PIECE], in[FIND_PIECE];
+	struct t_tcp_data_req dreq = { .prim = T_TCP_DATA_REQ };
+	struct strbuf dctl = { .maxlen = 0, .len = sizeof(dreq), .buf = &dreq };
+	struct strbuf ddat = { .maxlen = 0, .len = (int)len, .buf = out };
+
+	for (unsigned i = 0; i < len; i++) out[i] = find_byte(who, at + i);
+	if (putmsg(from, &dctl, &ddat, 0) < 0) return -1;
+	for (unsigned got = 0; got < len; ) {
+		uint8_t ctl[16];
+		struct strbuf rc = { .maxlen = sizeof(ctl), .len = 0, .buf = ctl };
+		struct strbuf rd = { .maxlen = (int)(len - got), .len = 0, .buf = in + got };
+		int flags = 0;
+		if (getmsg(to, &rc, &rd, &flags) < 0 || rc.len < 1 || ctl[0] != T_TCP_DATA_IND
+		    || rd.len <= 0)
+			return -1;
+		got += (unsigned)rd.len;
+	}
+	return memcmp(out, in, len) ? -2 : 0;
+}
+
+static void find_close(int *fd)
+{
+	if (*fd >= 0) close(*fd);
+	*fd = -1;
+}
+
+/* Point 1. */
+static int find_owner(void)
+{
+	struct t_tcp_conn_req creq = {
+		.prim = T_TCP_CONN_REQ, .dst_ip = 0x7f000001u, .dst_port = FIND_PORT,
+	};
+	int a = find_open(), b = find_open(), rc = 1;
+	long first = a < 0 ? -1 : find_bind(a, FIND_PORT);
+	long second = b < 0 ? -1 : find_bind(b, FIND_PORT);
+
+	if (first != FIND_PORT) {
+		printf("tcpfind: FAIL port %d could not be bound (%ld)\n", FIND_PORT, first);
+	} else if (second) {
+		printf("tcpfind: FAIL a second stream asked for port %d, which has an owner, and %s\n",
+		       FIND_PORT, second > 0 ? "got it" : "got no answer");
+	} else {
+		find_close(&a);
+		second = find_bind(b, FIND_PORT);
+		find_close(&b);
+		a = find_open();
+		if (second != FIND_PORT)
+			printf("tcpfind: FAIL after its owner's close port %d is not free (%ld)\n",
+			       FIND_PORT, second);
+		else if (a < 0 || find_bind(a, 0) <= 0 || tcp_put_prim(a, &creq, sizeof(creq)) < 0
+			 || tcp_await_prim(a, T_TCP_DISCON_IND) < 0)
+			printf("tcpfind: FAIL nobody is at port %d, and a caller was not refused\n",
+			       FIND_PORT);
+		else
+			rc = 0;
+	}
+	find_close(&a);
+	find_close(&b);
+	return rc;
+}
+
+/* Points 2 and 3. */
+static int find_listener_closed(void)
+{
+	uint16_t port = FIND_PORT;
+	int c1 = -1, r1 = -1, c2 = -1, r2 = -1, rc = 1, step, bad = 0;
+	int L = find_listen(&port);
+
+	step = L < 0 ? 9 : find_pair(L, port, &c1, &r1, NULL);
+	find_close(&L);
+	if (step) {
+		printf("tcpfind: FAIL no connection through a listener at port %d (step %d)\n",
+		       FIND_PORT, step);
+		goto out;
+	}
+	for (unsigned long at = 0; at < FIND_BYTES && !bad; at += FIND_PIECE) {
+		bad = find_carry(c1, r1, 1, at, FIND_PIECE);
+		if (!bad) bad = find_carry(r1, c1, 2, at, FIND_PIECE);
+		if (bad)
+			printf("tcpfind: FAIL the listener is closed, and after %lu bytes each way its "
+			       "connection %s\n", at, bad == -1 ? "carries nothing" : "gave other bytes");
+	}
+	if (bad) goto out;
+
+	/* 3. The port has no owner now, and r1 still has it. */
+	L = find_listen(&port);
+	step = L < 0 ? 9 : find_pair(L, port, &c2, &r2, NULL);
+	if (step) {
+		printf("tcpfind: FAIL no second listener and connection at port %d beside the first "
+		       "connection (step %d)\n", FIND_PORT, step);
+		goto out;
+	}
+	for (unsigned long at = 0; at < 16 * FIND_PIECE && !bad; at += FIND_PIECE) {
+		if (at == 8 * FIND_PIECE) find_close(&L);
+		bad = find_carry(c1, r1, 1, at, FIND_PIECE) || find_carry(c2, r2, 3, at, FIND_PIECE)
+		   || find_carry(r1, c1, 2, at, FIND_PIECE) || find_carry(r2, c2, 4, at, FIND_PIECE);
+	}
+	if (bad) {
+		puts("tcpfind: FAIL two connections at one port: bytes did not come out of the "
+		     "connection that they went into");
+		goto out;
+	}
+	rc = 0;
+out:
+	find_close(&L);
+	find_close(&c1);
+	find_close(&r1);
+	find_close(&c2);
+	find_close(&r2);
+	return rc;
+}
+
+/* One of the programs of point 4: connections through a listener of its own, which it then
+ * closes.  It says when they stand, waits until all programs have said so, and sends data
+ * through each of them. */
+static void find_kid(int k, int ready, int go)
+{
+	int c[FIND_PAIRS], r[FIND_PAIRS], step;
+	uint16_t port = 0;
+	char turn;
+	int L = find_listen(&port);
+
+	step = L < 0 ? 9 : 0;
+	for (int i = 0; !step && i < FIND_PAIRS; i++) step = find_pair(L, port, &c[i], &r[i], NULL);
+	find_close(&L);
+	turn = step ? 'F' : 'R';
+	(void)write(ready, &turn, 1);
+	if (step) {
+		printf("tcpfind: FAIL program %d of %d could not make its %d connections (step %d)\n",
+		       k + 1, FIND_KIDS, FIND_PAIRS, step);
+		_exit(1);
+	}
+	ioctl(go, I_SRDTMO, 6 * FIND_WAIT_MS);
+	if (read(go, &turn, 1) != 1 || turn != 'G') _exit(2);
+	for (unsigned long at = 0; at < 4 * FIND_PIECE; at += FIND_PIECE) {
+		for (int i = 0; i < FIND_PAIRS; i++) {
+			unsigned who = (unsigned)(k * 2 * FIND_PAIRS + i * 2);
+			if (find_carry(c[i], r[i], who, at, FIND_PIECE)
+			    || find_carry(r[i], c[i], who + 1, at, FIND_PIECE)) {
+				printf("tcpfind: FAIL program %d of %d: connection %d did not carry its "
+				       "data\n", k + 1, FIND_KIDS, i + 1);
+				_exit(3);
+			}
+		}
+	}
+	_exit(0);
+}
+
+/* Point 4. */
+static int find_forty(void)
+{
+	int ready[2], go[2], started = 0, stand = 0, carried = 0;
+	pid_t kid[FIND_KIDS];
+	char turn;
+
+	if (pipe(ready) < 0) { puts("tcpfind: FAIL no pipe"); return 1; }
+	if (pipe(go) < 0) { close(ready[0]); close(ready[1]); puts("tcpfind: FAIL no pipe"); return 1; }
+	for (int k = 0; k < FIND_KIDS; k++) {
+		kid[k] = fork();
+		if (kid[k] == 0) {
+			close(ready[0]);
+			close(go[1]);
+			find_kid(k, ready[1], go[0]);
+		}
+		if (kid[k] < 0) break;
+		started++;
+	}
+	ioctl(ready[0], I_SRDTMO, 6 * FIND_WAIT_MS);
+	for (int k = 0; k < started; k++)
+		if (read(ready[0], &turn, 1) == 1 && turn == 'R') stand++;
+	/* Here all the streams are connected at one time, or a program has said why not. */
+	turn = stand == FIND_KIDS ? 'G' : 'S';
+	for (int k = 0; k < started; k++) (void)write(go[1], &turn, 1);
+	for (int k = 0; k < started; k++)
+		if (wait((int)kid[k]) == 0) carried++;
+	close(ready[0]);
+	close(ready[1]);
+	close(go[0]);
+	close(go[1]);
+	if (carried != FIND_KIDS) {
+		printf("tcpfind: FAIL %d programs with %d connections each: %d were started, %d made "
+		       "their connections, %d carried their data\n",
+		       FIND_KIDS, FIND_PAIRS, started, stand, carried);
+		return 1;
+	}
+	return 0;
+}
+
+/* Point 5. */
+static int find_round(void)
+{
+	uint16_t port = 0, cport = 0;
+	int c = -1, r = -1, rc = 1, step;
+	int L = find_listen(&port);
+
+	step = L < 0 ? 9 : find_pair(L, port, &c, &r, &cport);
+	find_close(&L);		/* r has the listener's port from here on, and nobody owns it */
+	if (step) {
+		printf("tcpfind: FAIL no connection through a listener at any port (step %d)\n", step);
+		goto out;
+	}
+	for (int i = 0; i < FIND_BINDS; i++) {
+		int fd = open("/dev/tcp", 2);
+		long got = fd < 0 ? -1 : find_bind(fd, 0);
+		if (fd >= 0) close(fd);
+		if (got <= 0) {
+			printf("tcpfind: FAIL stream %d of %d that asked for any port got none (%ld)\n",
+			       i + 1, FIND_BINDS, got);
+			goto out;
+		}
+		if (got == port || got == cport) {
+			printf("tcpfind: FAIL stream %d of %d that asked for any port got %ld, the port "
+			       "of a living connection\n", i + 1, FIND_BINDS, got);
+			goto out;
+		}
+	}
+	if (find_carry(c, r, 5, 0, FIND_PIECE) || find_carry(r, c, 6, 0, FIND_PIECE)) {
+		printf("tcpfind: FAIL after %d streams had asked for a port, the connection that was "
+		       "there all the time carries no data\n", FIND_BINDS);
+		goto out;
+	}
+	rc = 0;
+out:
+	find_close(&c);
+	find_close(&r);
+	return rc;
+}
+
+static int test_tcpfind(void)
+{
+	if (find_owner() || find_listener_closed() || find_forty() || find_round()) return 1;
+	printf("tcpfind: PASS (a second bind to port %d refused, the port free after the close, "
+	       "nobody there refuses; the listener closed and %d KB each way through its "
+	       "connection; a second listener and connection at the port; %d streams connected at "
+	       "one time in %d programs; %d streams asked for a port and none got the port of a "
+	       "living connection)\n",
+	       FIND_PORT, FIND_BYTES / 1024, FIND_KIDS * FIND_PAIRS * 2, FIND_KIDS, FIND_BINDS);
+	return 0;
+}
+
+/* ---- tcpidle: a connection of kappara to itself that rests (ADR-0026) ------
+ *
+ * 4 KB go through a connection to 127.0.0.1, it rests, and 4 KB more go.  To
+ * itself the confirmation of data is there before the send returns.  TCP
+ * counted the data as sent only after the send, so the confirmation left its
+ * timer running with nothing on the way: after a second the timer ended, TCP
+ * took that for a loss, and after a minute it closed the connection.
+ */
+#define IDLE_REST_MS	3000
+
+static void idle_nap(unsigned ms)
+{
+	int p[2];
+	char c;
+	if (pipe(p) < 0) return;
+	if (ioctl(p[0], I_SRDTMO, (long)ms) == 0) (void)read(p[0], &c, 1);
+	close(p[0]);
+	close(p[1]);
+}
+
+/* What /proc/tcp says of the stream with the port `lport` whose peer has `pport`. */
+static int idle_row(unsigned lport, unsigned pport, char *state, unsigned *ssthresh, unsigned *rto)
+{
+	static char text[16384];
+	char needle[64];
+	int fd = open("/proc/tcp", 0), n = 0, got;
+	if (fd < 0) return -1;
+	while (n < (int)sizeof(text) - 1
+	    && (got = (int)read(fd, text + n, sizeof(text) - 1 - (unsigned)n)) > 0)
+		n += got;
+	close(fd);
+	text[n] = 0;
+	snprintf(needle, sizeof(needle), " %u  127.0.0.1:%u  sbuf=", lport, pport);
+	char *at = strstr(text, needle);
+	if (!at) return -1;
+	char *line = at;
+	while (line > text && line[-1] != '\n') line--;
+	int i = 0;
+	while (line[i] && line[i] != ' ' && i < 15) { state[i] = line[i]; i++; }
+	state[i] = 0;
+	char *st = strstr(at, "ssthresh="), *r = strstr(at, "rto=");
+	if (!st || !r) return -1;
+	*ssthresh = (unsigned)atoi(st + 9);
+	*rto = (unsigned)atoi(r + 4);
+	return 0;
+}
+
+static int idle_run(unsigned rest_ms)
+{
+	uint16_t port = 0, cport = 0;
+	int c = -1, r = -1, fails = 0;
+	int L = find_listen(&port);
+	char state[16] = "";
+	unsigned ssthresh = 0, rto = 0;
+
+	if (L < 0 || find_pair(L, port, &c, &r, &cport)) {
+		printf("tcpidle: FAIL no connection\n");
+		fails++;
+	} else if (find_carry(c, r, 1, 0, FIND_PIECE)) {
+		printf("tcpidle: FAIL the first 4 KB did not arrive\n");
+		fails++;
+	} else {
+		idle_nap(rest_ms);
+		if (idle_row(cport, port, state, &ssthresh, &rto) < 0) {
+			printf("tcpidle: FAIL /proc/tcp does not show the connection\n");
+			fails++;
+		} else if (strcmp(state, "ESTABLISHED") || ssthresh != 65535 || rto != 1000) {
+			printf("tcpidle: FAIL after %u s of rest the end that sent is %s, with "
+			       "ssthresh=%u and rto=%u ms: its timer ran with nothing on the way\n",
+			       rest_ms / 1000, state, ssthresh, rto);
+			fails++;
+		}
+		int rc = find_carry(c, r, 1, FIND_PIECE, FIND_PIECE);
+		if (rc) {
+			printf("tcpidle: FAIL after the rest the connection carries nothing (%d)\n", rc);
+			fails++;
+		}
+	}
+	find_close(&c);
+	find_close(&r);
+	find_close(&L);
+	if (!fails)
+		printf("tcpidle: PASS (4 KB to itself, %u s of rest, 4 KB more; after the rest "
+		       "ssthresh=%u and rto=%u ms, as at the start)\n", rest_ms / 1000, ssthresh, rto);
+	return fails ? 1 : 0;
+}
+
+static int test_tcpidle(void) { return idle_run(IDLE_REST_MS); }
+
+/* ---- turn: a thread that waits for the kernel gets its turn (ADR-0025) -----
+ *
+ * Eight threads pass four bytes round through two pipes.  Each of them sleeps
+ * often and so keeps its priority, and together they keep the first CPU busy.
+ * The thread that started them computes, asks the kernel for the time,
+ * computes, asks again.  Computing costs it its priority.  Before ADR-0025 it
+ * then waited for the kernel as long as the others went on.
+ */
+#define TURN_SIDE	4	/* threads at each of the two pipes */
+#define TURN_BYTES	4	/* bytes that go round */
+#define TURN_PLAY_MS	8000
+#define TURN_MAY_WAIT	3000	/* ms.  The kernel lifts it after 1 to 2 s. */
+
+static unsigned turn_end;
+static int turn_p[2][2];
+static volatile unsigned long turn_passes[2 * TURN_SIDE];
+
+static unsigned turn_ms(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (unsigned)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
+
+/* Takes a byte from one pipe and puts it into the other. */
+static void turn_player(long who)
+{
+	int side = (int)(who & 1);
+	int in = turn_p[side][0], out = turn_p[!side][1];
+	char c;
+
+	/* A plain read: one with a time limit looks for its byte only at the
+	 * clock tick, and then nobody keeps the first CPU busy. */
+	while (read(in, &c, 1) == 1) {
+		if ((int)(turn_ms() - turn_end) >= 0) break;
+		turn_passes[who]++;
+		if (write(out, &c, 1) != 1) break;
+	}
+	sys_exit(0);
+}
+
+static int test_turn(void)
+{
+	long tid[2 * TURN_SIDE];
+	char bytes[2 * TURN_SIDE];
+	int started = 0;
+
+	memset(bytes, 'x', sizeof(bytes));
+	if (pipe(turn_p[0]) < 0) { puts("turn: FAIL no pipe"); return 1; }
+	if (pipe(turn_p[1]) < 0) {
+		close(turn_p[0][0]); close(turn_p[0][1]);
+		puts("turn: FAIL no pipe");
+		return 1;
+	}
+	unsigned t0 = turn_ms();
+	turn_end = t0 + TURN_PLAY_MS;
+	for (; started < 2 * TURN_SIDE; started++) {
+		turn_passes[started] = 0;
+		tid[started] = sys_spawn(turn_player, started);
+		if (tid[started] < 0) break;
+	}
+	if (started < 2 * TURN_SIDE)
+		turn_end = t0;			/* nobody plays */
+	else
+		(void)write(turn_p[0][1], bytes, TURN_BYTES);
+
+	volatile uint64_t x = 1;
+	unsigned asked = 0, longest = 0, last = turn_ms();
+	while ((int)(last - turn_end) < 0) {
+		for (unsigned i = 0; i < 3000000; i++)
+			x = x * 6364136223846793005ULL + 1442695040888963407ULL;
+		unsigned now = turn_ms();
+		if (now - last > longest) longest = now - last;
+		last = now;
+		asked++;
+	}
+	/* So that each one that waits for a byte gets one and sees the time. */
+	(void)write(turn_p[0][1], bytes, sizeof(bytes));
+	(void)write(turn_p[1][1], bytes, sizeof(bytes));
+	unsigned long passes = 0;
+	for (int i = 0; i < started; i++) {
+		sys_wait((int)tid[i]);
+		passes += turn_passes[i];
+	}
+	for (int i = 0; i < 2; i++) { close(turn_p[i][0]); close(turn_p[i][1]); }
+	if (started < 2 * TURN_SIDE) {
+		printf("turn: FAIL thread %d of %d could not be started\n", started + 1, 2 * TURN_SIDE);
+		return 1;
+	}
+	if (longest > TURN_MAY_WAIT) {
+		printf("turn: FAIL a thread that computes waited %u ms for the kernel, and may wait "
+		       "%u (it asked %u times in %u s, while %d threads passed %d bytes on %lu "
+		       "times)\n", longest, TURN_MAY_WAIT, asked, (last - t0) / 1000,
+		       2 * TURN_SIDE, TURN_BYTES, passes);
+		return 1;
+	}
+	printf("turn: PASS (%d threads passed %d bytes on %lu times in %u s; a ninth, which "
+	       "computes, asked the kernel %u times and never waited longer than %u ms)\n",
+	       2 * TURN_SIDE, TURN_BYTES, passes, (last - t0) / 1000, asked, longest);
+	return 0;
+}
+
+/* ---- jobs (ADR-0030: a program stops with all its threads, and goes on) ----
+ *
+ * The first thread of a program does one of these things, and the second one writes a dot
+ * every 5 ms.  Then the program is stopped, and no dot comes any more.  What it waits for
+ * happens during the stop in one round, and after the stop in the other.  Until SIGCONT
+ * nothing may come of it, and then the program has to end as if it had never stopped.
+ */
+enum { JOB_COMPUTES, JOB_READS, JOB_SLEEPS, JOB_WAITS, JOB_LISTENS, JOB_KINDS };
+static const char *const job_does[JOB_KINDS] = {
+	"computes", "reads", "sleeps", "waits for a program", "waits for a signal",
+};
+#define JOB_MS		500	/* that long it computes or sleeps */
+
+static int job_in[2], job_out[2];
+
+static void job_dots(long me)
+{
+	(void)me;
+	while (write(job_out[1], ".", 1) == 1)
+		for (unsigned t0 = cpu_ms(); cpu_ms() - t0 < 5; ) sys_yield();
+	sys_exit(0);
+}
+
+static void job_told(int sig) { (void)sig; _exit(10 + JOB_LISTENS); }
+
+/* The program.  It ends with 10 + kind when all was right. */
+__attribute__((noreturn)) static void job_program(int kind)
+{
+	const struct sigaction sa = { .sa_handler = job_told };
+	const uint64_t want = cpu_work(3, 100000);
+	int right = 0, nothing[2] = { -1, -1 };
+	pid_t kid = 0;
+	char c = 0;
+
+	close(job_out[0]);		/* so that the dots end when nobody reads them any more */
+	if (kind == JOB_LISTENS) sys_sigaction(SIGTERM, &sa, 0);
+	if (kind == JOB_WAITS && (kid = fork()) == 0) _exit(read(job_in[0], &c, 1) == 1 ? 33 : 1);
+	if (kid < 0 || pipe(nothing) < 0) _exit(2);
+	ioctl(nothing[0], I_SRDTMO, JOB_MS);
+	const unsigned t0 = cpu_ms();
+	if (sys_spawn(job_dots, 0) < 0) _exit(3);
+
+	switch (kind) {
+	case JOB_COMPUTES:
+		for (right = 1; cpu_ms() - t0 < JOB_MS; ) right &= cpu_work(3, 100000) == want;
+		break;
+	case JOB_READS:
+		right = read(job_in[0], &c, 1) == 1 && c == 'x';
+		break;
+	case JOB_SLEEPS:		/* a read that ends without a byte when the time is up */
+		right = read(nothing[0], &c, 1) == -1 && cpu_ms() - t0 >= JOB_MS;
+		break;
+	case JOB_WAITS:
+		right = wait(kid) == 33;
+		break;
+	case JOB_LISTENS:		/* it does not come back: job_told ends the program */
+		sys_sigsuspend(0);
+		break;
+	}
+	_exit(right ? 10 + kind : 1);
+}
+
+/* 1 when no dot comes for 50 ms, after those that are there already. */
+static int job_quiet(void)
+{
+	char dots[64];
+	ioctl(job_out[0], I_SRDTMO, 50);
+	for (int i = 0; i < 40; i++)
+		if (read(job_out[0], dots, sizeof(dots)) <= 0) return 1;
+	return 0;
+}
+
+static int job_writes(void)
+{
+	char dots[64];
+	ioctl(job_out[0], I_SRDTMO, 3000);
+	return read(job_out[0], dots, sizeof(dots)) > 0;
+}
+
+/* What the program waits for. */
+static void job_event(int kind, pid_t pid, unsigned started)
+{
+	if (kind == JOB_LISTENS)    sys_kill((int)pid, SIGTERM);
+	else if (kind == JOB_WAITS || kind == JOB_READS) (void)write(job_in[1], "x", 1);
+	else while (cpu_ms() - started < JOB_MS + 50) sys_yield();
+}
+
+#define JOB_MUST(is_so, text) do { if (!bad && !(is_so)) bad = text; } while (0)
+
+static int job_round(int kind, int during)
+{
+	static const int signals[] = { SIGTSTP, SIGSTOP, SIGTTIN, SIGTTOU };
+	const int sig = signals[(2 * kind + during) % 4];
+	const char *bad = 0;
+	int st = 0;
+
+	if (pipe(job_in) < 0) { puts("jobs: FAIL no pipe"); return 1; }
+	if (pipe(job_out) < 0) {
+		close(job_in[0]); close(job_in[1]);
+		puts("jobs: FAIL no pipe");
+		return 1;
+	}
+	const unsigned t0 = cpu_ms();
+	const pid_t pid = fork();
+	if (pid == 0) job_program(kind);
+
+	JOB_MUST(pid > 0, "fork said no");
+	JOB_MUST(job_writes(), "it does not run");
+	while (cpu_ms() - t0 < 30) sys_yield();		/* it is where it waits now */
+	JOB_MUST(waitpid(pid, &st, WNOHANG | WUNTRACED) == 0, "waitpid has news of it before the stop");
+	JOB_MUST(_syscall2(SYS_setpgid, pid, pid) == 0 && sys_kill((int)-pid, sig) == 0,
+	         "no signal to its group");
+	JOB_MUST(waitpid(pid, &st, WUNTRACED) == pid && WIFSTOPPED(st) && WSTOPSIG(st) == sig,
+	         "waitpid does not say that it was stopped");
+	JOB_MUST(waitpid(pid, &st, WNOHANG | WUNTRACED) == 0, "waitpid says it twice");
+	JOB_MUST(job_quiet(), "its second thread did not stop");
+	if (!bad && during) job_event(kind, pid, t0);
+	JOB_MUST(job_quiet(), "its second thread did not stay stopped");
+	JOB_MUST(waitpid(pid, &st, WNOHANG) == 0, "it did not stay stopped");
+	JOB_MUST(sys_kill((int)-pid, SIGCONT) == 0, "no SIGCONT to its group");
+	if (!during) {
+		JOB_MUST(waitpid(pid, &st, WCONTINUED) == pid && WIFCONTINUED(st),
+		         "waitpid does not say that it goes on");
+		JOB_MUST(job_writes(), "its second thread does not go on");
+		if (!bad) job_event(kind, pid, t0);
+	}
+	JOB_MUST(waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 10 + kind,
+	         "it did not end as if it had never stopped");
+	if (bad && pid > 0) {
+		printf("jobs: FAIL signal %d to a program that %s, and what it waits for comes %s: "
+		       "%s (status 0x%x)\n", sig, job_does[kind], during ? "during the stop" : "after it",
+		       bad, (unsigned)st);
+		sys_kill((int)-pid, SIGKILL);
+		sys_kill((int)pid, SIGKILL);
+		(void)waitpid(pid, 0, 0);
+	} else if (bad) {
+		printf("jobs: FAIL %s\n", bad);
+	}
+	for (int i = 0; i < 2; i++) { close(job_in[i]); close(job_out[i]); }
+	return bad != 0;
+}
+
+static int test_jobs(void)
+{
+	const char *bad = 0;
+	int st = 0;
+
+	for (int kind = 0; kind < JOB_KINDS; kind++)
+		if (job_round(kind, 0) || job_round(kind, 1)) return 1;
+
+	/* SIGKILL ends a stopped program at once.  Then nobody knows its number any more. */
+	const pid_t pid = fork();
+	if (pid == 0) for (;;) sys_sigsuspend(0);
+	JOB_MUST(pid > 0 && sys_kill((int)pid, SIGSTOP) == 0, "no program to stop");
+	JOB_MUST(waitpid(pid, &st, WUNTRACED) == pid && WIFSTOPPED(st), "SIGSTOP did not stop it");
+	if (pid > 0) sys_kill((int)pid, SIGKILL);
+	JOB_MUST(waitpid(pid, &st, 0) == pid && WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL,
+	         "SIGKILL did not end a stopped program");
+	JOB_MUST(waitpid(pid, &st, 0) == -1 && errno == ECHILD, "waitpid knows a program that is gone");
+	JOB_MUST(waitpid(getpid(), &st, 0x40) == -1 && errno == EINVAL, "waitpid takes any option");
+
+	/* A program can catch or ignore Ctrl-Z, but not SIGSTOP. */
+	struct sigaction sa = { .sa_handler = sig_handler }, old;
+	JOB_MUST(sys_sigaction(SIGSTOP, &sa, 0) == -1, "SIGSTOP can be caught");
+	JOB_MUST(sys_sigaction(SIGTSTP, &sa, &old) == 0, "SIGTSTP cannot be caught");
+	if (!bad) {
+		sig_marker = 0;
+		sys_kill((int)getpid(), SIGTSTP);
+		JOB_MUST(sig_marker == 0xC0DE, "the handler for SIGTSTP was not called");
+		sa.sa_handler = SIG_IGN_PTR;
+		sys_sigaction(SIGTSTP, &sa, 0);
+		sys_kill((int)getpid(), SIGTSTP);
+		sys_sigaction(SIGTSTP, &old, 0);
+	}
+	if (bad) { printf("jobs: FAIL %s\n", bad); return 1; }
+	printf("jobs: PASS (a program that computes, reads, sleeps, waits for a program or a signal "
+	       "was stopped with both its threads, and went on)\n");
+	return 0;
+}
+
 static const struct test_entry tests[] = {
 	{ "fork",     test_fork },
 	{ "wait",     test_wait },
 	{ "sig",      test_sig },
+	{ "sigpriv",  test_sigpriv },
 	{ "mask",     test_mask },
 	{ "segv",     test_segv },
 	{ "pipe",     test_pipe },
@@ -879,6 +3877,21 @@ static const struct test_entry tests[] = {
 	{ "tcpbig",   test_tcpbig },
 	{ "dl",       test_dl },
 	{ "mmap",     test_mmap },
+	{ "badptr",   test_badptr },
+	{ "fp",       test_fp },
+	{ "sve",      test_sve },
+	{ "cpus",     test_cpus },
+	{ "sigcpu",   test_sigcpu },
+	{ "model",    test_model },
+	{ "mknod",    test_mknod },
+	{ "tid",      test_tid },
+	{ "push",     test_push },
+	{ "munmap",   test_munmap },
+	{ "threads",  test_threads },
+	{ "tcpfind",  test_tcpfind },
+	{ "turn",     test_turn },
+	{ "tcpidle",  test_tcpidle },
+	{ "jobs",     test_jobs },
 };
 
 #define N_TESTS (sizeof(tests) / sizeof(tests[0]))
@@ -892,8 +3905,9 @@ static void print_list(void)
 	}
 }
 
-int main(int argc, char **argv)
+int main(int argc, char **argv, char **envp)
 {
+	has_sve = (getauxval_from(envp, AT_HWCAP) & HWCAP_SVE) != 0;
 	if (argc < 2 || strcmp(argv[1], "list") == 0) {
 		print_list();
 		return 0;
@@ -913,6 +3927,16 @@ int main(int argc, char **argv)
 	for (unsigned i = 0; i < N_TESTS; i++) {
 		if (strcmp(argv[1], tests[i].name) == 0)
 			return tests[i].fn();
+	}
+
+	/* Not a test: a helper of test tid. */
+	if (strcmp(argv[1], "fill") == 0 && argc > 2)
+		tid_fill(atoi(argv[2]));
+
+	/* Not a test: to try Ctrl-C and kill on a program that only computes. */
+	if (strcmp(argv[1], "spin") == 0) {
+		puts("computing until a signal comes");
+		for (;;) cpu_sum[0] = cpu_work(1, 1000);
 	}
 
 	printf("test: unknown '%s'\n", argv[1]);

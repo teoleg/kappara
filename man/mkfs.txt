@@ -1,0 +1,5 @@
+mkfs - erase a disk
+
+mkfs /dev/vioblk0 erases a disk, so that kappara can use it for /home. It asks first,
+because all files on that disk are lost. After it, start kappara again: an empty disk gets
+a file system at the start. mkfs does not touch a disk that is in use; mount lists those.

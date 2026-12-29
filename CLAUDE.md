@@ -2,6 +2,59 @@
 
 ## House rules
 
+- **Ask the owner before changing anything in the repository** (the
+  owner, 2026-12-26).  Say in the chat what would change, in which
+  files and why, and wait for a yes.  A request from the owner is the
+  yes for what it names, and for nothing more: "show me" is not "do
+  it", and finding a fault is not permission to fix it.  When what
+  the owner asks for needs an ADR, the request is the yes for writing
+  the proposal, not for building (ADR-0017).  An ADR's full
+  text is shown in the chat before its file is written.  Reading,
+  building, testing and measuring need no yes.  A trial of a change is
+  made on a copy outside the repository, and the report says so.
+
+- **When Claude waits for the owner, it asks in a question prompt**
+  (the owner, 2026-12-27: "im not mind reader").  Whatever Claude
+  cannot decide itself (a yes for an ADR, a choice between two ways, a
+  version to publish) is asked with the app's question card
+  (`AskUserQuestion`), one question for each decision, and each answer
+  says what it leads to.  A line such as "waiting for your word" inside
+  a report is not asking.  Meanwhile Claude goes on with the work that
+  does not depend on the answer.
+
+- **No code that works out what a person means** (the owner,
+  2026-12-27: "understading of question must be done by llm not tellme
+  code!", "stop hardcoding logic of parsing").  What a person types is
+  understood by the language model, as typed.  Claude does not write,
+  and does not recommend, code that does it: lists of words, rules for
+  spelling or word forms, kinds of question, limits of closeness that
+  decide what a question is about, or tests on the words of the model's
+  answer.  What the model must know about kappara it gets as texts and
+  an index of them, and it uses that index itself while it works out
+  the answer.  A wrong answer is cured in the texts or in what the
+  model is told, for all questions at once, never in code for one word
+  or one question.  Code may do what needs no understanding: fetch a
+  text that the model named, fill in a value from `/proc`, cut a text
+  to a length.  What `cmd/tellme.c` has of the old kind stays until an
+  ADR replaces it; nothing is added to it.
+
+- **tellme has one simple path: the question goes to Gemma with RAG
+  attached** (the owner, 2026-12-28: "i need simple path to prompt
+  gemma with rag attached that is trained on knowlage abiut kapara
+  that is req!!!! hard code rule!!!", "traning data is simple parcing
+  of documents inckding code thats all i asked").  kappara's documents
+  and source code are cut into pieces, and Gemma reads them into an
+  index when kappara is built.  For every question the nearest pieces
+  are put in front of it, and Gemma answers (ADR-0029).  Nothing
+  stands in between: no step before the answer, by code or by the
+  model, that decides whether the texts are used, picks among them or
+  sends a question another way, and no code reads what the model
+  wrote, except to print it.  Claude adds nothing to this and writes
+  no questions for it.  Claude does not judge tellme's answers by
+  questions or limits of its own ("dont build any code that test
+  sustem on your own rules", "i dont trust your tests anymore"): the
+  owner judges on the phone.
+
 - This is a **SVR4-flavored Unix-like kernel**, not Linux-flavored.
   When given a choice between the two design lineages, prefer SVR4 /
   Solaris idioms (vnodes, cdevsw[major], STREAMS modules with
@@ -11,15 +64,36 @@
   complex AND the gain doesn't justify it; if you do, note it
   explicitly in the commit body.
 
+- **Linux was not the model; the whole history of Unix is** (the
+  owner, 2026-12-26).  kappara takes from Research Unix, BSD, SVR4,
+  SunOS and Solaris what the owner judges the best answer.  The docs
+  must say so where a reader meets the project first: `README.md`,
+  "Where the ideas come from" in `docs/ARCHITECTURE.md`,
+  `man/kappara.txt`, `man/compare.txt`.  When a text says where an
+  idea comes from, name the Unix system that had it first.  Linux is
+  one of the systems to compare with, never the source.
+
+- **Say each thing once in the docs** (the owner, 2026-12-27: "dont
+  repeat same info in docs i see it all the time").  Each fact stands
+  in one document: the one that the table below names for it.  Where
+  another document needs it, that one gets a line and a link to the
+  place, not the text again.  Before a fact is written down, look
+  whether it stands somewhere already, and if it does, change it
+  there.
+
 - **Always update the docs when changing code.**  Specifically:
 
   | When you change…                       | Update…                                  |
   |----------------------------------------|------------------------------------------|
   | Shell command set in `user/init.c`     | `docs/SHELL.md`                          |
   | `ked` behavior                         | `docs/KED.md`                            |
+  | `tellme`, `teach`, `man` or how they work | `docs/TELLME.md`                      |
+  | A shell command or program             | its manual page in `man/`                |
   | `/proc/*` or `/dev/*` entries          | `docs/PROCFS.md`                         |
   | Kernel internals (sched, vfs, streams, signals, mmu, boot) | `docs/ARCHITECTURE.md` |
   | Build/run/QEMU flags                   | `docs/BUILDING.md`                       |
+  | The iPhone app and its emulator, `ios/` | `docs/APP.md`                           |
+  | What a program can use: `lib/libc`, `tools/kappara-cc.in` | `docs/DEVELOP.md`, `man/develop.txt` |
   | Top-level layout, big-picture status   | `README.md`                              |
 
   This is non-optional: a commit that changes a public-facing
@@ -29,8 +103,9 @@
 
 ## Build invariants
 
-- `make` produces `build/kernel.img`.  Single ARCH (QEMU `virt`,
-  which is also the AWS Graviton on-ramp -- see `docs/AWS.md`).
+- `make` produces `build/kernel.img`.  Single ARCH (QEMU `virt`),
+  used on an iPhone in UTM (`docs/PHONE.md`); AWS Graviton is parked
+  (`docs/AWS.md`).
   Pi-specific drivers moved to `attic/raspi3b/` and the
   `ARCH=aarch64` build path is retired.
 - Two-pass link populates `.kallsyms` for backtraces.  Don't reorder
@@ -44,13 +119,13 @@
 ## Testing convention
 
 - Canonical "is HEAD healthy?": `make test`.  Runs `smoke-ftp +
-  smoke-sdk + smoke-linux + smoke-linux-mmap` plus `cmd/test all
-  14/14` and reports a single "ALL TESTS PASS" line.
+  smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-telnet + smoke-loss + smoke-tellme + smoke-disk + smoke-files + smoke-load + smoke-model + smoke-jobs + smoke-emu` plus `cmd/test all
+  31/31` and reports a single "ALL TESTS PASS" line.
 - Run interactively: `make run` (Ctrl-A x to quit QEMU).
 - Drive specific shell commands:
   ```
   /tmp/test_in.sh | timeout NN qemu-system-aarch64 \
-      -M virt,gic-version=3 -cpu cortex-a72 -nographic -m 256 \
+      -M virt,gic-version=3 -cpu cortex-a72 -smp 4 -nographic -m 256 \
       -netdev user,id=n0 -device virtio-net-device,netdev=n0 \
       -kernel build/kernel.img 2>&1 | tail -N
   ```
@@ -68,6 +143,10 @@
 - **`struct file_ops` growth is an ABI break** between .o files unless
   `make clean` runs.  With `-MMD -MP` this is now automatic — don't
   remove it.
+- **Interrupts run on the kernel stack of the thread they interrupt**, and
+  a packet goes through IP and TCP there.  `KSTACK_SIZE` is 16 KB; with
+  4 KB the overflow overwrote other pages without a sound.  No big arrays
+  in kernel functions.  "kernel stack overflow" comes from `kstack_check`.
 - **`context_switch` saves/restores DAIF per thread** (`switch.S`).
   Don't remove the daif slot from the saved-register frame; the
   sleep/wake path depends on each thread carrying its own IRQ-mask
@@ -97,7 +176,7 @@
   can race the increment/decrement — `struct file::f_refs`,
   `struct inode::i_count` today — goes through
   `atomic_inc(&p)` / `atomic_dec_and_test(&p)` in
-  `include/kappara/atomic.h`.  Never write raw `++` / `--`; one
+  `include/kappara/core/atomic.h`.  Never write raw `++` / `--`; one
   lost decrement either leaks the object or double-frees it,
   and the symptom (close hook running on already-freed memory)
   is delayed enough that it presents as random later corruption.
@@ -105,6 +184,10 @@
   and `vfs_iget` / `vfs_iput` for inodes — those are the only
   acceptable touchpoints.  If you add a new shared refcount,
   follow the same shape and document it here.
+- **Only the first CPU runs kernel code, and nothing preempts it
+  there** (`uts/os/proc/sched.c`, "Several CPUs").  Kernel threads must
+  yield or sleep, never spin on something another thread does.  Pages and
+  code that go away must go away on all CPUs: `tlbi ...is`, `ic ialluis`.
 - **SMP-shared allocator/freelist state needs a spinlock.**  pmm
   and kmem are guarded by `pmm_lock` and `kmem_lock`.  Lock
   order is **kmem → pmm** (`grow_cache` holds `kmem_lock` across
@@ -112,34 +195,30 @@
   CPUs touch (a global queue, a hash table, etc.), pick a lock
   for it before the first SMP test, not after.
 
-## Git workflow — squash-merge drift (critical)
+## Git workflow
 
-This repo merges PRs via **squash-merge**.  Every squash-merge
-creates a new commit hash on `main` even if the content is
-identical to what was on the branch.  The result: the branch
-always looks "1 ahead" of main after a merge, and `git status`
-shows diverged history forever.
-
-**At the start of every session, before writing any code:**
+PRs are merged with true merge commits, so branch commits keep their
+hashes on `main`.  At the start of every session, before writing code:
 
 ```sh
 git fetch origin
-git log --oneline HEAD..origin/main   # anything new on main?
-git log --oneline origin/main..HEAD   # anything unmerged on branch?
+git log --oneline HEAD..origin/main   # merged since last time
+git log --oneline origin/main..HEAD   # not merged yet
 ```
 
-If `origin/main..HEAD` shows commits whose subject lines match
-recent merged PRs, reset the branch:
+If the second list is empty, fast-forward:
+`git merge --ff-only origin/main`, then push.  If it is not empty,
+those commits are unmerged work: keep them.  Only when a subject there
+matches an already-merged PR was that PR squashed; `/git-sync` covers it.
 
-```sh
-git checkout -B claude/custom-os-build-kUWVJ origin/main
-# cherry-pick only commits NOT yet in main (if any)
-git push -u origin claude/custom-os-build-kUWVJ --force-with-lease
-```
+## Decisions (ADRs)
 
-Never stack new commits on a branch that has already-merged
-history — the PR diff will show those old commits as new changes
-and confuse the reviewer.
+Choices that are expensive to reverse or span files (register-save
+policy, on-disk format, lock order, ABI) get an ADR in `docs/adr/`.
+So does the fix of a serious problem.
+Draft it as `proposed` and stop; only the owner accepts.  Accepting
+adds a link in `.claude/rules/`, which is what makes it load when the
+code it covers is opened.  See ADR-0001 for the format.
 
 **Plans and design notes** belong in `docs/` as `.md` files,
 following the same table in the "Always update the docs" rule

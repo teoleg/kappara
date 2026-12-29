@@ -4,9 +4,8 @@
  * IP is a full SVR4-style multiplexor: multiple lower streams (one
  * per netif, joined via I_LINK from ip_init) AND multiple upper
  * bindings (one per transport module instance, registered via
- * M_PROTO{IP_T_BIND_REQ}).  All routing is putnext + put across
- * queue boundaries -- there are no direct C calls between IP and
- * a transport module.
+ * M_PROTO{IP_T_BIND_REQ}).  What comes in goes up by putnext + put
+ * across queue boundaries.  To send, a transport module calls ip_send.
  *
  * Lower side
  * ----------
@@ -24,7 +23,9 @@
  * put() (not putnext -- there is no shared q_next chain across
  * streams).  Multiple uppers can bind the same proto; rx is
  * multicast via dupmsg so each gets a copy.  Filtering by deeper
- * key (ICMP id, UDP local port) is the module's job.
+ * key (ICMP id, UDP local port) is the module's job.  The list has
+ * IP_MAX_UPPERS places, for ping and UDP.  TCP has one of them, for
+ * all its streams: it finds the connection itself (ADR-0022).
  *
  * Send side
  * ---------
@@ -45,6 +46,7 @@
 
 #include "kappara/core/kmem.h"
 #include "kappara/net/ip.h"
+#include "kappara/net/arp.h"
 #include "kappara/net/netif.h"
 #include "kappara/net/sockio.h"
 #include "kappara/core/printk.h"
@@ -396,12 +398,17 @@ static int ip_handle_ifreq(queue_t *q, mblk_t *mp)
 				kprintf("ip: %s %s %u.%u.%u.%u\n",
 					nif->name,
 					ic->ic_cmd == SIOCSIFADDR    ? "addr" :
-					ic->ic_cmd == SIOCSIFNETMASK ? "netmask"
-					                             : "gw",
+					ic->ic_cmd == SIOCSIFNETMASK ? "netmask" :
+					ic->ic_cmd == SIOCSIFGW      ? "gw" : "dns",
 					(ifr->ifr_addr >> 24) & 0xff,
 					(ifr->ifr_addr >> 16) & 0xff,
 					(ifr->ifr_addr >>  8) & 0xff,
 					 ifr->ifr_addr        & 0xff);
+			/* Announce a new address, and learn the router's MAC
+			 * now rather than at the first packet through it. */
+			if (ok && (ic->ic_cmd == SIOCSIFADDR
+			        || ic->ic_cmd == SIOCSIFGW))
+				arp_request(nif, ifr->ifr_addr);
 		}
 	}
 

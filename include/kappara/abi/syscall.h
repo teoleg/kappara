@@ -1,5 +1,5 @@
 /*
- * include/kappara/syscall.h -- syscall numbers and dispatcher
+ * include/kappara/abi/syscall.h -- syscall numbers and dispatcher
  *
  * Calling convention (matches the trap-frame layout each arch saves):
  *
@@ -14,11 +14,10 @@
  *              return  in r0
  *              trap    svc #0   (lands at SVC vector, vec_id == 2)
  *
- * Today every call originates in the kernel (we do not have EL0/USR
- * mode yet) so the "user" pointer in sys_log et al. is a kernel
- * pointer.  When userspace lands, syscall_dispatch picks up
- * copy_from_user / copy_to_user wrappers for the ones that take
- * pointers and the calling convention above is unchanged.
+ * Programs run at EL0 and make these calls with svc.  The kernel reads and
+ * writes their pointers through copy_from_user / copy_to_user, which
+ * refuse addresses outside of the program and survive those without
+ * memory (kappara/core/uaccess.h, ADR-0008).
  */
 #ifndef KAPPARA_SYSCALL_H
 #define KAPPARA_SYSCALL_H
@@ -39,14 +38,14 @@
 #define SYS_seek	13	/* (int fd, long off, int whence) -> newpos */
 #define SYS_mkdir	14	/* (const char *path) -> 0 / -1             */
 #define SYS_spawn	15	/* (void (*entry)(long), long arg) -> tid   */
-#define SYS_exit	16	/* (void)  no return                        */
+#define SYS_exit	16	/* (int status)  no return                  */
 #define SYS_unlink	17	/* (const char *path) -> 0 / -1             */
 #define SYS_rmdir	18	/* (const char *path) -> 0 / -1             */
 #define SYS_kill	19	/* (int tid, int sig) -> 0 / -1             */
 #define SYS_ll		20	/* same args as SYS_ls but emits "type     */
 				/* size name\n" rows (ls -l style)         */
-#define SYS_halt	21	/* ARM semihosting SYS_EXIT -- asks QEMU   */
-				/* to terminate cleanly (no return)        */
+#define SYS_halt	21	/* PSCI SYSTEM_OFF: switches the machine   */
+				/* off (no return)                         */
 #define SYS_sigaction	22	/* (int sig, const sigaction *act,         *
 				 *  sigaction *oldact) -> 0/-1            */
 #define SYS_sigreturn	23	/* (void) -- restores sigframe; only       *
@@ -54,7 +53,7 @@
 #define SYS_sigprocmask	24	/* (int how, const uint32_t *set,          *
 				 *  uint32_t *oldset) -> 0/-1             */
 #define SYS_sigsuspend	25	/* (uint32_t mask) -> -1 (after handler)   */
-#define SYS_wait	26	/* (int tid) -> 0 once tid has exited,     *
+#define SYS_wait	26	/* (int tid) -> its exit status,           *
 				 * -1 on bad tid or interruption          */
 #define SYS_execve	27	/* (const char *path) -> tid / -1          */
 #define SYS_setpgid	28	/* (pid, pgid) -- POSIX setpgid             */
@@ -64,9 +63,8 @@
 #define SYS_tcgetpgrp	32	/* (fd) -> pgid                             */
 #define SYS_brk		33	/* (uintptr_t addr) -> new break / -1      */
 #define SYS_fork	34	/* () -> child tid (parent) / 0 (child)    *
-				 * v0: child shares parent's vm_map, gets  *
-				 * its own stack slot with parent's stack  *
-				 * copied.  See docs/ARCHITECTURE.md.      */
+				 * The child gets a copy of all memory.    *
+				 * See docs/ARCHITECTURE.md.               */
 #define SYS_clock_gettime 35	/* (int clk_id, struct timespec *ts) -> 0/-1 *
 				 * clk_id is currently ignored; we always   *
 				 * return CNTPCT-derived monotonic time.    */
@@ -103,13 +101,48 @@
 				 * the file's [off, off+len) into fresh    *
 				 * PMM pages mapped at the same VA -- the  *
 				 * eager-load shape llama-class weights    *
-				 * want.  Caller-provided addr ignored.    */
+				 * want.  Caller-provided addr ignored:    *
+				 * the kernel takes the lowest free        *
+				 * stretch of its 128 MB (ADR-0021).       */
 #define SYS_munmap	45	/* (addr, len) -> 0 / -1                    *
 				 * Unmap + pmm_free the pages covering     *
-				 * [addr, addr+len).  No VA reclamation    *
-				 * yet -- anon_next bump never rewinds.    */
+				 * [addr, addr+len), a part of a mapping   *
+				 * too.  Their addresses are free for a    *
+				 * later mmap (ADR-0021).  addr has to be  *
+				 * the start of a page, as in System V.    */
 
-#define SYS_MAX		46
+#define SYS_mknod	46	/* (path, mode, dev) -> 0 / -1              *
+				 * Make a device file, in /dev only.  The  *
+				 * shape of System V Release 4: mode says  *
+				 * character or block device, dev holds the *
+				 * driver's number in its upper 8 bits and  *
+				 * the device's in the other 24.  The file  *
+				 * is made whatever the numbers are; a     *
+				 * wrong number shows at the open.         */
+
+#define SYS_waitpid	47	/* (tid, int *status, options) ->          *
+				 * tid / 0 / -1, -EINTR, -ECHILD (ADR-0030)*
+				 * As wait, and *status says how the       *
+				 * program ended, with the bits that every *
+				 * Unix uses since the Seventh Edition:    *
+				 *   n << 8          it ended with n       *
+				 *   s               signal s ended it     *
+				 *   s << 8 | 0177   signal s stopped it   *
+				 *   0177777         it goes on again      */
+
+/* The options of waitpid.  The first two have the values of 4.2BSD, where they come
+ * from, the third the one of System V Release 4. */
+#define WNOHANG		1	/* answer at once: 0 when there is nothing new */
+#define WUNTRACED	2	/* tell when it was stopped, too */
+#define WCONTINUED	8	/* tell when it goes on, too */
+
+/* The kinds of file that mknod's mode can name, with the values that
+ * Research Unix gave them. */
+#define S_IFMT		0170000		/* the bits that hold the kind */
+#define S_IFCHR		0020000		/* character device */
+#define S_IFBLK		0060000		/* block device */
+
+#define SYS_MAX		48
 
 long syscall_dispatch(long num, long a0, long a1, long a2,
 		      long a3, long a4, long a5);

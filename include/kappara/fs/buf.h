@@ -6,14 +6,14 @@
  * read a block; the cache either hands back an in-memory copy or
  * blocks while the driver pulls it from the disk.  bwrite(buf)
  * commits a dirty buffer; bdwrite(buf) marks it for delayed
- * write-back so the next bdflush sweep handles it.
+ * write-back: it is written when its place is needed (no bdflush yet).
  *
  * Phase S1.  SVR4 buffer-cache shape with the standard verbs;
  * implementation in uts/os/io/buf.c.
  *
  * Memory model:
  *   - A fixed pool of BUF_POOL_SIZE struct buf headers.
- *   - Each buf owns one BUF_BLOCK_SIZE data page.
+ *   - Each buf owns BUF_BLOCK_SIZE bytes of data.
  *   - Lookup via hash on (dev, blkno).
  *   - Eviction: pick the head of the LRU free list.
  *
@@ -31,7 +31,7 @@
  *   B_DONE     I/O completed (successfully or otherwise).
  *   B_ERROR    I/O failed.
  *   B_BUSY     Buffer is checked out; another getblk() must wait.
- *   B_DELWRI   Delayed write -- dirty, will be written by bdflush.
+ *   B_DELWRI   Delayed write -- dirty, written when it is evicted.
  *   B_VALID    Data in b_data reflects the on-disk content.
  */
 #ifndef KAPPARA_BUF_H
@@ -43,12 +43,9 @@
 #include "kappara/proc/sched.h"
 #include "kappara/core/spinlock.h"
 
-/* Cache slot size = device logical sector size.  512 B matches
- * kfs's on-disk layout and every block device we ship today
- * (ramdisk, nvme); the 4096 B legacy value pre-dated the kfs/nvme
- * shape and only made sense when the bram test driver was the
- * sole consumer. */
-#define BUF_BLOCK_SIZE	512
+/* A slot is one block, which is also one page: the disk writes to and reads from
+ * one piece of physical memory. */
+#define BUF_BLOCK_SIZE	4096
 #define BUF_POOL_SIZE	64		/* total cache slots          */
 #define BUF_HASH_BUCKETS 16
 
@@ -83,7 +80,7 @@ struct buf {
 };
 
 /* Initialise the buffer cache.  Allocates the pool of buf headers
- * + their data pages from pmm.  Called once from kmain, after
+ * + a page for each.  Called once from kmain, after
  * pmm_init but before any fs touches it. */
 void buf_init(void);
 
@@ -105,7 +102,7 @@ struct buf *bread(dev_t dev, uint64_t blkno);
  * clears B_DELWRI.  Returns 0 on success, -1 on driver error. */
 int  bwrite(struct buf *bp);
 
-/* Delayed write: mark B_DELWRI; bdflush will commit later.  Cheap. */
+/* Delayed write: mark B_DELWRI; written when it is evicted.  Cheap. */
 void bdwrite(struct buf *bp);
 
 /* Optional callback: hint that this buf is unlikely to be reused
@@ -127,9 +124,13 @@ int  biowait(struct buf *bp);
 /* Diagnostic: dump cache stats via kprintf. */
 void buf_stats(void);
 
+/* How many blocks the disk `dev` has read and written since the start, for
+ * /proc/mounts.  A block that the cache still had is not among them. */
+void buf_io_counts(dev_t dev, unsigned long *reads, unsigned long *writes);
+
 /* In-memory test block device + selftest harness.  bram_init
- * registers BDEV_MAJ_RAM minor 0 backed by a static 256 KiB
- * buffer; buf_selftest exercises the cache through it. */
+ * registers BDEV_MAJ_RAM minor 0 backed by a buffer in
+ * memory; buf_selftest exercises the cache through it. */
 void bram_init    (void);
 void buf_selftest (void);
 

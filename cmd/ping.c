@@ -1,43 +1,20 @@
 /*
  * cmd/ping.c -- send ICMP echo requests via /dev/icmp
  *
- * Usage:  ping [ip-address] [count]
- *   ip-address  dotted-quad IPv4 (default: 127.0.0.1)
- *   count       number of pings (default: 4)
+ * Usage:  ping [host] [count]
+ *   host   IPv4 address or name (default: 127.0.0.1)
+ *   count  number of pings (default: 4)
  *
  * Protocol: write struct icmp_ping_req to /dev/icmp,
  *           read  struct icmp_ping_rep back.
  */
 
+#include <netdb.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stropts.h>
 #include <unistd.h>
 #include "kappara/net/icmp.h"
-
-/* Parse "a.b.c.d" into host-byte-order uint32_t.
- * Returns 0 on success, -1 on bad input. */
-static int parse_ipv4(const char *s, uint32_t *out)
-{
-	uint32_t ip = 0;
-	for (int i = 3; i >= 0; i--) {
-		if (*s < '0' || *s > '9')
-			return -1;
-		unsigned octet = 0;
-		while (*s >= '0' && *s <= '9')
-			octet = octet * 10 + (unsigned)(*s++ - '0');
-		if (octet > 255)
-			return -1;
-		ip |= ((uint32_t)octet << (i * 8));
-		if (i > 0) {
-			if (*s != '.')
-				return -1;
-			s++;
-		}
-	}
-	*out = ip;
-	return 0;
-}
 
 static int do_ping(int fd, uint32_t dst_ip, uint16_t seq)
 {
@@ -72,8 +49,9 @@ int main(int argc, char **argv)
 	int count = 4;
 
 	if (argc >= 2) {
-		if (parse_ipv4(argv[1], &dst) < 0) {
-			puts("ping: invalid address");
+		const char *err;
+		if (host_to_ip(argv[1], &dst, &err) < 0) {
+			printf("ping: %s: %s\n", argv[1], err);
 			return 1;
 		}
 	}

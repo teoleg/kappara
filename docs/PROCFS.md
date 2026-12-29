@@ -1,6 +1,7 @@
 # procfs and /dev — introspection
 
-Everything in `/proc` and `/dev` is a **STREAMS character device**.
+Everything in `/proc`, and everything in `/dev` except the disks, is a **STREAMS
+character device**.
 There is no "procfs" filesystem in the Linux sense — each entry is a
 chrdev whose driver's `qi_qopen` formats a snapshot into the read
 queue.  `cat /proc/ps` works because the qopen primes the queue with
@@ -9,13 +10,22 @@ text and the snapshot is followed by an `M_HANGUP` so the next
 
 The same pattern powers `/dev/klog`: opening it replays the boot log.
 
-Each `/proc` entry opens with a plain-language `# ` preamble
+Each `/proc` entry except `/proc/ftrace` opens with a plain-language `# ` preamble
 explaining, for a reader new to computer internals, what the file
 represents.  The commands that read `/proc` -- `cat`, `ps`,
 `netstat`, `ifconfig`, `mount` -- take a `-` flag that strips the
 preamble for bare, script-friendly output: `cat - /proc/ps`,
 `ps -`, `netstat -`.  The kernel always emits the header; the `-`
-flag filters `# ` lines in the reader (`proc_cat` in libc).
+flag filters `# ` lines in the reader (`proc_cat` in libc, `lib/libc/src/proc.c`).
+
+The kernel writes each file as for a wide screen.  `proc_cat` fits it to the
+window when that is narrower and its size is known (`stty`): columns of a table
+get narrower, long explanations are broken between words, and a row that still
+does not fit goes on in the next one, so no letter is lost.  The file itself is
+the same for every reader.
+
+A new `/proc` file should explain its terms in the preamble, as `X = ...`, `X means ...` or
+`X is ...`: `cat` shows that text above the numbers.
 
 ## /dev — drivers
 
@@ -25,42 +35,141 @@ flag filters `# ` lines in the reader (`proc_cat` in libc).
 | `/dev/null`    | 2     | Sink: writes drop, reads return 0             |
 | `/dev/console` | 3     | UART TX + RX through the stream head          |
 | `/dev/klog`    | 4     | Kernel log buffer (replay on open)            |
-| `/dev/fbcon`   | 7     | Framebuffer text console (write-only)         |
+| `/dev/fbcon`   | 7     | Text on a framebuffer.  Nothing behind it on `virt`, which has none; reading it hangs |
+| `/dev/tty0`..`tty7` | 14 | Virtual consoles; `Ctrl-X 0`..`3` switches, tty4 to tty7 belong to telnet |
+| `/dev/icmp`    | 16    | Ping requests (`cmd/ping`)                    |
+| `/dev/udp`     | 18    | UDP endpoint; also takes the `SIOCSIF*` ioctls |
+| `/dev/tcp`     | 19    | TCP endpoint                                  |
+| `/dev/ksyms`   | 27    | Kernel symbol table                           |
+| `/dev/weights` | 33    | The weights of the big language model of `tellme`, when this version has one: `mmap`, read-only, and nothing else (ADR-0005, ADR-0019) |
+| `/dev/model`   | 31    | Only where a machine computes the model, as in the iPhone app (ADR-0007): a stream for asking it, `strhead -> model -> virtio_model`.  `putmsg` a request and `getmsg` the answer (ADR-0019).  A clone node, as `/dev/tcp`: every open has a text of its own (ADR-0015) |
+| `/dev/eth0`    | 29    | Raw Ethernet frames; see below                |
+| `/dev/ramdisk0`, `ramdisk1` | 3 (block) | The disks in memory behind `/usr/bin` and `/home` |
+| `/dev/nvme0n1`, `nvme0n1p1` | 4 (block) | The NVMe disk and its `/home` part, when there is one |
+| `/dev/vioblk0` | 5 (block) | The virtio disk behind `/home`, when there is one, as on the iPhone |
 
-`lsl /dev` shows the major,minor tuple:
+`ll /dev` shows the major,minor tuple:
 
 ```
-kappara:/# lsl /dev
+kappara:/# ll /dev
+chr   29,  0 eth0
+blk    3,  1 ramdisk1
+blk    3,  0 ramdisk0
+chr   30, 19 tcp
+chr   30, 18 udp
+chr   30, 16 icmp
+chr   14,  4 tty4
+chr   14,  5 tty5
+chr   14,  6 tty6
+chr   14,  7 tty7
+...
+chr   14,  0 tty0
 chr    7,  0 fbcon
-chr    4,  0 klog
+chr   30, 27 ksyms
+chr   30,  4 klog
 chr    3,  0 console
 chr    2,  0 null
-chr    1,  0 loop
+chr   30,  1 loop
 ```
 
-The major number IS the index into `cdevsw[]`.
+For a character device the major number IS the index into `cdevsw[]`, for a
+block device into `bdevsw[]`.  Major 30 is the clone driver: the minor is
+then the major of the real driver, and each open gets a stream of its own.
+
+### Making and removing device files
+
+`/dev` is not fixed when kappara has started (ADR-0018).  `mknod name c|b major minor` makes
+a device file there, and `rm` removes one.  A program does the same with
+`mknod(path, mode, dev)` from `<sys/stat.h>` and with `unlink`.  Both work in `/dev` only:
+`/proc` stays as the kernel makes it, and kfs has no place for the two numbers.  `mknod` is
+from Research Unix, and the three arguments of the call are those of System V Release 4.
+
+`mknod` makes the file whatever the numbers are, as on Unix.  The kernel looks at them when
+the file is opened.  The open fails in three cases, and the kernel says which:
+
+| The file | The kernel says | Made with |
+|---|---|---|
+| names a driver that is not there | `stream_open: no driver at major 99` | `mknod /dev/x c 99 0` |
+| names a device that the driver does not have | `stream_open: tty does not open device 9` | `mknod /dev/x c 14 9` |
+| is a clone file for a driver that takes no clone opens | `stream_open: tty takes no clone opens` | `mknod /dev/x c 30 14` |
+
+For a disk the line is `blkdev_open: no disk with the numbers 3, 9`.
+
+A driver says when it registers whether it takes clone opens (`CDEV_CLONE` in
+`cdev_register`).  loop, klog, ksyms, icmp, udp, tcp, model and the drivers of `/proc` do:
+each open gets a device of its own.  null, the console, the frame buffer and the terminals
+are one device each, and `/dev/eth0` names its interface, so they do not.  SVR4 passes
+`CLONEOPEN` to the driver's open routine, which may refuse; here the driver says it once.
+
+A second name for a device reaches the same device, as on Unix: after `mknod /dev/x c 14 0`,
+`/dev/x` is the first terminal.  That also holds for a device that another program has open,
+such as its TCP connection (`c 19 0`).  kappara has no users and no permissions, so nothing
+keeps a program from it.
+
+`rm` takes only the name away.  A program that has the device open goes on with it.  The
+kernel notes every device file that it makes in `/dev` when it starts, the disks too, and
+`/etc/strsetup.conf` shows these notes:
+
+```
+kappara:/# cat /etc/strsetup.conf
+# The device files that the kernel makes in /dev when it starts.
+# strsetup -i makes those that are missing.  The kernel writes
+# this list at every open, so it cannot be edited.
+#
+# driver   file              kind  device
+loop       /dev/loop         c     clone
+null       /dev/null         c     0
+console    /dev/console      c     0
+...
+tty        /dev/tty7         c     7
+icmp       /dev/icmp         c     clone
+udp        /dev/udp          c     clone
+tcp        /dev/tcp          c     clone
+ramdisk    /dev/ramdisk0     b     0
+ramdisk    /dev/ramdisk1     b     1
+vioblk     /dev/vioblk0      b     0
+dl         /dev/eth0         c     0
+```
+
+`strsetup -i` makes the files of that list that are missing.  `strsetup -d` removes the files
+in `/dev` whose driver is not there.  `strsetup -c` shows the kernel's drivers, modules and
+disk drivers as one table, which it reads from `/proc/streams` (`man strsetup`).  The command
+and its three options are from Digital UNIX.  There the administrator kept the list and
+`strsetup -i` ran at every start; here the kernel makes its files itself and writes the list.
+
+What `mknod` made is gone after a restart, because `/dev` is in memory.
 
 ## /proc — kernel state
 
-All read-only.  Each `cat /proc/X` produces a fresh snapshot.
+All read-only, except `/proc/ftrace` and `/proc/tellme`.  Each `cat /proc/X` produces a fresh
+snapshot.  The examples leave out the `# ` preamble.
 
 ### /proc/ps
 
 ```
-kappara:/# cat /proc/ps
-  TID  STATE  PRI  CL   NAME
-    0  RUN      -  SYS  main
-    1  RUN     60  SYS  uart_rx
-    2  RUN     30  TS   user-init
-    3  RUN      -  SYS  idle
-    4  RUN      -  SYS  idle
-    5  RUN      -  SYS  idle
-    9  RUN     30  TS   ps
+kappara:/# cat - /proc/ps
+  TID  STATE  PRI  CL       TIME  NAME
+    0  RUN      -  SYS       -  main
+    1  BLOCK   60  SYS    0.00  tcp_rtx
+    2  BLOCK   60  SYS    0.00  telnetd
+    3  BLOCK   60  SYS    0.00  uart_rx
+    4  BLOCK   30  TS     0.01  user-init-0
+    5  BLOCK   30  TS     0.00  user-init-1
+    6  BLOCK   30  TS     0.00  user-init-2
+    7  BLOCK   30  TS     0.00  user-init-3
+    8  BLOCK   30  TS     0.00  user-init-4
+   10  BLOCK   30  TS     0.00  ftpd
+   11  RUN     30  TS     0.00  cat
 ```
 
 Columns:
-- **TID** — thread id, monotonic
-- **STATE** — `READY`/`RUN`/`BLOCK`/`DEAD` (= KT_* enum)
+- **TID** — the number of the thread, 1 to 29999 (0 is the first thread of the kernel).  The
+  numbers count up and begin again, and one that is in use is skipped (ADR-0020).  The list is by
+  rising number.  Every thread has its row: the text goes to the reader in pieces, as that of
+  `/proc/tcp` does
+- **STATE** — `READY`/`RUN`/`BLOCK`/`DEAD` (= KT_* enum), and `STOP` for a thread that a signal
+  such as that of Ctrl-Z has stopped
+- **TIME** — seconds of CPU time so far, in user mode and in the kernel.  Not shown for idle threads
 - **PRI** — dispatch priority.  Higher = picked first.  Idle threads
   show ` - ` (they carry `KSCHED_PRI_IDLE = -1` as a marker; they're
   never enqueued, so the number wouldn't mean anything).  SYS threads
@@ -69,7 +178,8 @@ Columns:
   demotes them on quantum expiry (see ARCHITECTURE.md scheduling).
 - **CL** — scheduling class: `SYS` (kernel threads, fixed priority)
   or `TS` (EL0 user threads, priority ages with CPU consumption).
-- **NAME** — thread name passed to `kthread_create`
+- **NAME** — thread name; for a program, its file name.  `main` is the
+  thread that booted the kernel and is now the idle thread
 
 DEAD threads stay visible until the next `switch_to_next` runs the
 reap path; usually you don't see them at all.
@@ -77,15 +187,21 @@ reap path; usually you don't see them at all.
 ### /proc/meminfo
 
 ```
-kappara:/# cat /proc/meminfo
-pmm_free_pages:    243957
-pmm_free_KiB:      975828
-slab_objs_used:        58
-slab_objs_free:       432
-slab_bytes_tot:     19968
+kappara:/# cat - /proc/meminfo
+ram_total_KiB:     262144
+pmm_free_pages:     56172
+pmm_free_KiB:      224688
+model_KiB:              0
+slab_objs_used:       469
+slab_objs_free:       335
+slab_bytes_tot:     84256
 ```
 
-- `pmm_free_*` — the page-frame freelist (kfree/pmm_free return here)
+- `ram_total_KiB` — all memory of the machine, from the device tree (started by UEFI it
+  always says 256 MB)
+- `model_KiB` — the big model, which all programs share; 0 without one
+- `pmm_free_*` — free pages (`pmm_free` returns them here; `kfree` gives an object back
+  to its cache, and the cache keeps the page)
 - `slab_*` — totals across all `kmalloc` size caches
 
 ### /proc/slabinfo
@@ -93,18 +209,18 @@ slab_bytes_tot:     19968
 ```
 kappara:/# cat /proc/slabinfo
 NAME           OBJSZ   USED   FREE  TOTAL  SLABS    KB
-size-16          16      0    254    254      1     4
-size-32          32     88     39    127      1     4
-size-64          64     40     23     63      1     4
-size-128        128     54      8     62      2     8
-size-256        256     11      4     15      1     4
-size-512        512     18      3     21      3    12
-size-1024      1024      5      1      6      2     8
+size-16          16     35    219    254      1     4
+size-32          32    159     95    254      2     8
+size-64          64     90     36    126      2     8
+size-128        128      0     31     31      1     4
+size-256        256     43      2     45      3    12
+size-512        512     31      4     35      5    20
+size-1024      1024     10      2     12      4    16
 size-2048      2048      0      0      0      0     0
-mblk             56      1     71     72      1     4
-dblk             24      1    168    169      1     4
-queue           104      0      0      0      0     0
-                                                     13    52  (totals)
+mblk             56      0     72     72      1     4
+dblk             24      0    169    169      1     4
+queue           192     39      3     42      2     8
+                                                     22    88  (totals)
 ```
 
 One row per slab cache:
@@ -112,6 +228,12 @@ One row per slab cache:
 - Per-subsystem named caches (today: STREAMS `mblk` / `dblk` /
   `queue`) appear below the size buckets if they've been
   `kmem_cache_init`'d -- the registry picks them up at init.
+- An object of `queue` is a pair of queues: the read queue and the
+  write queue of a stream head, a module or a driver, 192 bytes
+  together.  `USED` is how many pairs all open streams have: a
+  terminal with `ldterm` has three, a pipe two.  After a test that
+  opens and closes streams the number is the same as before; when it
+  is not, queues were lost.
 
 Columns:
 - `OBJSZ`  -- per-object size after alignment rounding.
@@ -132,20 +254,47 @@ the totals climb.
 
 ### /proc/streams
 
-Two sections.  First the static registry (anything `streams_register`'d
-at boot); second the **live** stdata list, one row per open stream,
-showing refcount + the module name walk from the stream head down.
+Four sections.  First the static registry (anything `streams_register`'d
+at boot): the names that `push` knows.  Then the two tables by number,
+`cdevsw` and `bdevsw`, three drivers to a line.  Last the **live** stdata
+list, one row per open stream, showing refcount + the module name walk
+from the stream head down.  The text goes to the reader in pieces, as
+that of `/proc/tcp` does, so no list has a limit: every open stream has
+its row, with all its modules.
+
+The tables by number say what the first number of a file in `/dev` or
+`/proc` means, which `ll` shows.  Number 30 is the clone driver: a clone
+node has the real driver as its second number, so `chr 30, 19 tcp` is
+the driver 19, `tcp`, opened anew each time.  The two tables come
+from Research Unix and the clone driver from the STREAMS of System V
+Release 3; Digital UNIX printed such a table with `strsetup -c`, and
+Solaris keeps it in `/etc/name_to_major`.  kappara's `strsetup` reads the
+three lists here: `-c` shows them as one table, and `-i` and `-d` find a
+driver's number by its name.
 
 ```
 kappara:/# cat /proc/streams
 registered modules/drivers:
-  fbcon
-  delay
-  upper
-  klog
-  console
-  null
+  model
+  pktfilter
+  tcp
+  udp
+  icmp
+  tty
+  ldterm
+  ...
   loop
+
+drivers by number:
+   1 loop          2 null          3 console
+   4 klog          5 upper         6 delay
+   ...
+  17 proc-netif   18 udp          19 tcp
+   ...
+  29 dl           30 clone        32 proc-tellme
+
+disk drivers by number:
+   1 ram           3 ramdisk
 
 open streams:
   console    refs= 1  stack: strhead -> console
@@ -157,6 +306,16 @@ The `[pipe]` tag marks the two ends of a `sys_pipe`; their write side
 points at the peer's read queue instead of a driver, so the stack
 walk stops after the head.  `[EOF]` shows up when `SD_EOF` is set
 (peer closed; M_HANGUP was processed).
+
+The numbers 31 and 33 are not in the table of a kernel without a
+language model.  With a model there is `33 weights`, and where a
+machine computes it, as in the iPhone app, also `31 model`.  While a
+program asks the model there, the list of open streams has its stream,
+a module on a driver as with `/dev/tcp` (ADR-0019):
+
+```
+  model      refs= 1 dev=31,0  stack: strhead -> model -> virtio_model
+```
 
 Every `/proc` entry is a **clone node** (see ARCHITECTURE.md,
 "Clone devices"): each open mints a fresh stream + minor on the
@@ -177,7 +336,7 @@ and `lo0` look free-standing without the tag:
   ip_ctl     refs= 1  stack: strhead -> ip
 ```
 
-You can correlate this with `lsl /dev` and `lsl /proc` — every chrdev
+You can correlate this with `ll /dev` and `ll /proc` — every chrdev
 inode under those is *potentially* an open here, but only the ones
 someone has called `sys_open` on (or which the pipe constructor
 built) show up.
@@ -203,28 +362,59 @@ empty and the verbs are no-ops; the entry still exists.
 
 ### /proc/cpuload
 
-One row per CPU.  Snapshot of the scheduler's per-CPU dispatcher
-state: who's running right now, whether the CPU is on its idle
-thread, and how many runnable threads are waiting in that CPU's
-dispatch queue.  Useful for watching the push-side load balancer
-do its thing.
+One row per running CPU, up to four.  The first runs the kernel, the others only
+programs that calculate (ARCHITECTURE.md, "SMP").  Snapshot of who's running
+right now, whether the CPU is on its idle thread, and how many runnable threads
+are waiting.  Under the rows: what all CPUs together have counted since kappara
+started, and the load average.
 
 ```
 kappara:/# spawn
 kappara:/# spawn
-kappara:/# spawn
-kappara:/# cat /proc/cpuload
-CPU  STATE  DISPQ  CURRENT
-  0  BUSY       0  user-init
-  1  BUSY       0  spawn
-  2  BUSY       0  spawn
-  3  BUSY       0  spawn
+kappara:/# cat - /proc/cpuload
+cores online: 4
+vector width: 2048 bits
+
+CPU  STATE  DISPQ     TIME  CURRENT
+  0  IDLE       0     0.31  main
+  1  IDLE       0     0.12  idle
+  2  BUSY       0     1.04  spawn
+  3  BUSY       0     0.98  spawn
+
+thread switches: 11173
+system calls: 6617
+interrupts: 9026
+load average: 0.78 0.19 0.07
 ```
 
-`STATE = IDLE` means that core is parked on its `cpu_idle` thread
+`TIME` is how many seconds the CPU was not on its idle thread, since it was switched on.  Two readings
+give the load between them; the app's dashboard does that.
+
+The four lines under the rows:
+
+| Line | What it says |
+|---|---|
+| `thread switches` | how often a CPU went from one thread to another |
+| `system calls` | how many calls programs made into the kernel |
+| `interrupts` | how many interrupts the CPUs took: the timer, 100 times a second on each CPU that is not idle, the devices, and the calls of one CPU to another |
+| `load average` | how many threads ran or waited for a CPU, on average over the last 1, 5 and 15 minutes |
+
+The first three count since kappara started and never go back, so two readings give how many
+there were between them.  The load average is rounded to hundredths.  How the kernel counts,
+and which Unix had each count before, is in ARCHITECTURE.md, "What the kernel counts".
+
+The first CPU runs the kernel, so whatever reads this file runs there while it reads.  The row
+of that CPU leaves the reader out: `CURRENT` is the thread that gets the CPU next, the first in
+its queue, which is then not counted in `DISPQ`, and the CPU is `IDLE` with its idle thread,
+`main`, when no thread waits.
+
+`vector width` is what one instruction can calculate with: 128 bits with NEON alone, more
+with SVE.  The iPhone bundle's CPU has 2048; `cortex-a72` in `make run` has 128.
+
+`STATE = IDLE` means that a core is parked on its `cpu_idle` thread
 (WFI'd, waiting for an IPI or a tick).  `DISPQ` is the length of
-the CPU's per-CPU dispatch queue at sample time — non-zero only
-when more runnable threads exist than cores.  Single-word reads,
+the dispatch queue at sample time.  All threads wait in that of the first
+core, so the others show 0.  Single-word reads,
 no locks — the sample may be stale by one instruction, which is
 fine for a diagnostic.
 
@@ -232,15 +422,25 @@ fine for a diagnostic.
 
 One row per registered network interface (`netif_for_each` walk of
 the registry).  Columns: name, flags, MTU, IPv4 address, netmask.
-The user-facing tool is `cmd/ifconfig`, which just reads this file
-and dumps it verbatim.  Real Solaris `ifconfig -a` shows much more
-(zone, multicast, broadcast, error counters); we'll add columns when
-we add the kernel state to back them.
+A second table has the traffic since boot, as Solaris's kstat does
+(`ipackets`, `rbytes`, `opackets`, `obytes` in `struct netif`): the
+drivers count whole Ethernet frames, `lo0` IP packets.  Then the gateway
+and the name server, if there are any.  The user-facing tool is
+`cmd/ifconfig`, which just reads this file and dumps it verbatim; the
+dashboard of the iPhone app reads it too.
 
 ```
 kappara:/# cat /proc/netif
 NAME    FLAGS  MTU     IP              NETMASK
+eth0    UP      1500  10.0.2.15       255.255.255.0
 lo0     UP      1500  127.0.0.1       255.0.0.0
+
+NAME    PACKETS IN    BYTES IN  PACKETS OUT   BYTES OUT
+eth0             5        1010            5         908
+lo0              0           0            0           0
+
+gateway:  10.0.2.2
+dns:      10.0.2.3
 ```
 
 The read side is this file; mutation goes through the SIOCSIF*
@@ -256,7 +456,9 @@ One row per live entry in the shared ARP cache (`uts/os/net/arp.c`,
 interface, seconds since learned/refreshed.  Entries are served
 stale after 300 s but re-requested in the background; a MAC change
 for a cached IP is logged to the console (`arp: <ip> moved ...`).
-Solaris equivalent: `arp -a`.
+The router is there from boot on, because setting a gateway
+asks for its address; other machines appear once there is traffic with
+them.  Solaris equivalent: `arp -a`.
 
 ```
 kappara:/# cat /proc/arp
@@ -278,7 +480,10 @@ retransmit.
 
 ### /proc/tcp
 
-One row per registered TCP TCB (`tcp_for_each_tcb` walk).  Columns:
+One row for every stream to `/dev/tcp`, in the order in which they were opened
+(`tcp_for_each_tcb`): connections, ports that wait, and streams that are open and nothing
+more.  The text goes to the reader in pieces, so the number of rows has no limit
+(ADR-0022).  Columns:
 state, local port, peer (ip:port or `-` for unconnected), send-buffer
 length, send window (`swnd`, peer's last advertised receive window),
 receive window (`rwnd`, what we'd advertise right now), congestion
@@ -311,17 +516,30 @@ State names match the RFC 793 graph:
 ```
 kappara:/# cat /proc/tcp
 STATE         LPORT  PEER             EXTRAS
-LISTEN         24680  -                sbuf=0  swnd=0 rwnd=8192  cwnd=1072 ssthresh=65535  srtt=0ms rto=0ms backlog=2
-ESTABLISHED    49152  127.0.0.1:24680  sbuf=0  swnd=8192 rwnd=8192  cwnd=2680 ssthresh=65535  srtt=10ms rto=40ms
+LISTEN         24680  -                sbuf=0  swnd=0 rwnd=65535  cwnd=1072 ssthresh=65535  srtt=0ms rto=0ms backlog=2
+ESTABLISHED    49152  127.0.0.1:24680  sbuf=0  swnd=65535 rwnd=65535  cwnd=2680 ssthresh=65535  srtt=10ms rto=40ms
+
+segments:  in=237603 out=237603 again=0
+rx drops:  ip_runt=0 ip_badver=0 ip_badihl=0 ip_badlen=0
+           ip_badcsum=0 tcp_badcsum=0
 ```
+
+`segments` counts for all connections together, since kappara started: `in`, the segments
+that IP gave to TCP, the damaged ones too; `out`, those that TCP gave to IP; and `again`,
+those of `out` that were sent a second time because no confirmation came.  A connection of
+kappara to itself counts every segment twice, once on each side.
+
+`rx drops` counts the packets that were thrown away as they came in, and why: too short, not
+IPv4, a wrong length, or a checksum that does not fit.
 
 The user-facing tool is `cmd/netstat`, which concatenates
 `/proc/netif`, `/proc/slip`, and `/proc/tcp`.
 
 ### /proc/slip
 
-Per-line counters for `slip0`: total UART bytes received, plus SLIP
-framing counters (rx_frames, rx_runts, rx_overflow, tx_frames).
+Counters for `slip0`, IP over a serial line.  The driver needs the second
+serial port of a Raspberry Pi 3, so on `virt` this always says
+`(slip not initialised)`.
 
 ### /proc/acpi
 
@@ -382,9 +600,9 @@ EFI memory map snapshot captured by `efi_main` before
 ```
 kappara:/# cat /proc/efi
 TYPE          START              PAGES     END
-Conventional  0x0000000040000000      128  0x0000000040080000
-LoaderCode    0x0000000040080000     1925  0x0000000040805000
-Conventional  0x0000000040805000    14331  0x0000000044000000
+Conventional  0x0000000040000000      512  0x0000000040200000
+LoaderCode    0x0000000040200000     8197  0x0000000042205000
+Conventional  0x0000000042205000     7675  0x0000000044000000
 BootData      0x0000000044000000       32  0x0000000044020000
 ...
 ACPIReclaim   0x000000004c760000       16  0x000000004c770000
@@ -397,8 +615,9 @@ unknown types print as `?`.  Empty when booted via `-kernel`.
 
 `ACPIReclaim` is where the firmware-installed static tables live
 (RSDP / XSDT / MADT / ...); the kernel must NOT hand those pages
-to the PMM until acpi_init has finished walking them.  Today the
-PMM starts above `__kernel_end` so the question doesn't arise;
+to the PMM until acpi_init has finished walking them.  The PMM takes everything from
+`__kernel_end` to the end of memory, these pages included.  That works because `kmain`
+calls `acpi_init`, which copies what it needs, before `pmm_init`;
 when stage D consumes the EFI memory map directly it'll filter
 this type explicitly.
 
@@ -428,28 +647,77 @@ Empty / "no controller" line when no PCI device with class
 ### /proc/mounts
 
 Live kfs mount table.  One row per mounted block_device with its
-mountpoint path and filesystem type.  Backs the `mount` userspace
-command.
+mountpoint path, filesystem type, and the space that the file system can use and has free.  Backs the `mount` userspace
+command.  A second table says how much each of these disks has worked.
 
 ```
 kappara:/# mount
-DEVICE     MOUNTPOINT     FSTYPE
-ramdisk0  on  /usr/bin  type kfs
-nvme0n1   on  /home     type kfs
+DEVICE     MOUNTPOINT     FSTYPE  SPACE
+ramdisk0  on  /usr/bin  type kfs  512 KB, 244 KB free
+nvme0n1p1  on  /home  type kfs  1015808 KB, 983280 KB free
+
+DISK       BLOCKS READ  WRITTEN
+ramdisk0            12      240
+nvme0n1p1          486     1170
 ```
 
-`nvme0n1` only shows up under UEFI boot when an NVMe controller
-is present (AWS.md stage F.1); the `-kernel` path falls back to
-`ramdisk1` for `/home`.  Runtime `mount` / `umount` (taking
+The second table counts, for each mounted disk, the blocks of 4096 bytes that its driver has
+read and written since kappara started.  These are real transfers: a block that the buffer
+cache still has is not read again and not counted, so `BLOCKS READ` stays small.  kfs writes
+a block at once, so every change of a file is in `WRITTEN`.
+
+`nvme0n1p1` only shows up under UEFI boot when an NVMe controller
+is present (AWS.md stage F.1).  The iPhone bundle has `vioblk0` for `/home`
+([`PHONE.md`](PHONE.md)), and without any disk it is `ramdisk1`, in memory.  Runtime `mount` / `umount` (taking
 device + path arguments) isn't wired yet -- the kernel's
 `kfs_mount` is only called from `exec_space_init` at boot.
+
+### /proc/tellme
+
+What became of the questions that `tellme` was asked since kappara started.  Major 32.
+
+```
+kappara:/# cat - /proc/tellme
+
+questions:                      12
+by the model, with texts:       12
+by the model, learned:           0
+without a model:                 0
+
+model alone:                     0
+```
+
+- `questions` is the sum of the three rows under it.
+- `by the model, with texts`: the language model answered with the nearest pieces of kappara's
+  texts in front of the question ([`TELLME.md`](TELLME.md)).
+- `by the model, learned`: the model answered without a text.  Since ADR-0029 that happens only
+  where kappara has a model and no index of its texts.
+- `without a model`: this kappara has no language model, and `tellme` said so.  That is every
+  question after a plain `make`.
+- `model alone` counts `tellme -m`, which is not among the questions.
+
+Until ADR-0028 two more rows counted a taught answer and a value from `/proc` that were shown
+as they are.  The model reads both now, like every other text.
+
+Only `tellme` knows what became of a question, so it tells the kernel: after each answer it
+opens this file and writes one word (`count_as` in `cmd/tellme.c`), as the shell writes `off`
+to `/proc/ftrace`.  The words are `model`, `learned`, `without` and `alone`;
+anything else is dropped.  `tellme -n`, which only shows
+the pieces, writes nothing.  The kernel only counts (`proc_tellme_wq_putp` in
+`uts/os/fs/procfs.c`), in plain counters: only the first CPU runs kernel code.  Nothing is
+stored, so a restart begins at 0, like the network card's totals.
+
+The dashboard of the iPhone app reads this file through the monitor (`status_tellme` in
+`ios/app/status.c`) and shows the shares in its model card ([`APP.md`](APP.md)).  It finds the
+rows by the words before the colons, so those are not to be changed lightly; `make
+check-status` asks two questions and checks the counts.
 
 ## How to add a new /proc entry
 
 Three steps:
 
-1. **Claim a major** in `include/kappara/cdevsw.h` (`CDEV_MAJ_PROC_*`).
-2. **Write the snapshot generator** in `uts/os/proc.c`.  Pattern:
+1. **Claim a major** in `include/kappara/io/cdevsw.h` (`CDEV_MAJ_PROC_*`).
+2. **Write the snapshot generator** in `uts/os/fs/procfs.c`.  Pattern:
    ```c
    static struct procbuf foo_pb;
 
@@ -466,9 +734,19 @@ Three steps:
    ```
 3. **Register** in `proc_init`:
    ```c
-   cdev_register(CDEV_MAJ_PROC_FOO, "proc-foo", &foo_streamtab);
-   vfs_mknod_chrdev(proc, "foo", MKDEV(CDEV_MAJ_PROC_FOO, 0));
+   cdev_register(CDEV_MAJ_PROC_FOO, "proc-foo", &foo_streamtab, CDEV_CLONE);
+   vfs_mknod_chrdev(proc, "foo", MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_FOO));
    ```
+
+`CDEV_CLONE` says that the driver takes clone opens.  Without it the open
+of the clone node is refused (ADR-0018).
 
 `pb_flush_to_q` automatically appends an `M_HANGUP` message so `cat`
 exits after the snapshot is drained.
+
+`cdevsw[]` has room for `CDEV_MAX` majors, 40 since `/proc/tellme` took number 32.
+
+An entry that also takes writes has a put procedure of its own on the write side instead of
+`PROC_DRIVER`: see `proc_ftrace_wq_putp` and `proc_tellme_wq_putp`.  The program opens the file,
+which fills the read side and hangs up, and then writes; a write still goes down after the
+hang-up.

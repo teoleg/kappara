@@ -1,0 +1,6 @@
+halt - switch the machine off
+
+halt shuts the machine down and switches it off.
+
+There is no command to restart or reboot. In the kappara app, Dashboard has buttons
+to restart, switch off and switch on. In UTM, type halt and start the machine again.

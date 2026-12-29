@@ -138,6 +138,7 @@ int            stream_push_kernel  (struct stdata *sd,
  * directly.  Returns muxid > 0 on success, -1 on failure. */
 long           stream_ilink  (struct stdata *upper, struct stdata *lower);
 long           stream_iunlink(struct stdata *upper, int muxid);
+struct stdata *stream_linked_under(const struct stdata *lower);
 
 /* Boot self-test exercising I_LINK end-to-end. */
 void           mux_selftest(void);

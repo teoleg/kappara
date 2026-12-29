@@ -26,17 +26,18 @@
 
 #include <stdint.h>
 
+#include "kappara/io/termios.h"
 #include "kappara/io/vt.h"
 
 /* NTTY: total tty minors that exist as /dev/tty<i> chrdevs.  The
  * first NTTY_VISIBLE (tty0..tty3) are local consoles routed through
  * the UART; the remaining ones are "remote ttys" -- their output
  * goes through tty_minor.output_hook instead of UART, and their
- * input is pushed via tty_remote_feed_byte().  Today tty4 is the
- * single telnet-console slot (telnetd takes over its hook on each
- * accept and bridges the bytes to/from a TCP session). */
+ * input is pushed via tty_remote_feed_byte().  tty4..tty7 belong to
+ * telnetd, one for each session: it takes over the hook and bridges
+ * the bytes to/from a TCP connection. */
 #define NTTY_VISIBLE	4
-#define NTTY		5
+#define NTTY		8
 
 struct stdata;	/* fwd; defined in kappara/io/stream_head.h */
 
@@ -44,6 +45,7 @@ struct tty_minor {
 	struct vt        vt;
 	struct stdata   *sd;
 	int              minor;
+	struct winsize   win;		/* of whoever looks at it; 0: not known */
 	/* When non-NULL, tty_drv_wq_putp routes each output byte
 	 * through this hook instead of touching the UART.  Used by
 	 * telnetd to bridge a remote-tty's writes into a TCP socket.
@@ -51,20 +53,26 @@ struct tty_minor {
 	void           (*output_hook)(int minor, const void *buf,
 	                              unsigned len, void *arg);
 	void            *output_hook_arg;
+	int            (*hangup_hook)(void *arg);	/* a program ends the connection */
 };
 
-/* Install (or clear with fn=NULL) an output redirect on this minor.
+/* Install (or clear with fn=NULL) an output redirect on this minor, and
+ * what ends the connection when a program asks for it (TIOCCDTR).
  * One slot per minor; the next call overwrites.  Reads stay routed
  * through the normal head sd_rq -- the input side is fed via
  * tty_remote_feed_byte() from the bridge. */
 void tty_set_output_hook(int minor,
                          void (*fn)(int, const void *, unsigned, void *),
-                         void *arg);
+                         int (*hangup)(void *), void *arg);
 
 /* Push one byte into the remote tty's driver read queue, exactly as
  * if it arrived from a UART.  ldterm + the head pick it up the same
  * way they do for tty0..3. */
 void tty_remote_feed_byte(int minor, unsigned char c);
+
+/* Say whether the other side of a remote tty shows what is typed there itself
+ * (on = 1), so that nothing here echoes it a second time. */
+void tty_remote_extproc(int minor, int on);
 
 /* Register the tty driver + create /dev/tty0..tty<NTTY-1>.  Also
  * initialises tty_minors[i].vt for each.  Called once from
@@ -94,6 +102,33 @@ struct queue *tty_drv_rq(int minor);
 void tty_set_fg_pgrp(int minor, unsigned pgrp);
 unsigned tty_fg_pgrp(int minor);
 int  tty_signal_fg_pgrp(int minor, unsigned sig);
+
+/* Job control (ADR-0030).  A terminal is the controlling terminal of one session, 0: of
+ * none.  sys_tcsetpgrp sets it. */
+void     tty_set_session(int minor, unsigned session);
+unsigned tty_session(int minor);
+
+/* Is the running program in the background of this terminal: in its session, and not in the
+ * group in front? */
+int  tty_in_background(int minor);
+
+/*
+ * Before a program reads the terminal (sig is SIGTTIN) or changes its settings (SIGTTOU).
+ * One in the background gets the signal, with its whole group, and stops here until it is
+ * in front.  0: go on.  -1: the call must fail, because it is a read and the program ignores
+ * SIGTTIN, or because a signal has to be dealt with first.  System V Release 4 has this as
+ * straccess() in the stream head.
+ */
+int  tty_access(int minor, unsigned sig);
+
+/* The line of this terminal is gone, as when a telnet connection ends.  What was typed and not
+ * read yet is thrown away.  SIGHUP goes to the group in front and to the leader of the session,
+ * a shell, which passes it on to the programs that are stopped. */
+void tty_hangup(int minor);
+
+/* The window of /dev/tty<i> has this size now.  When that is new, the foreground process
+ * group gets SIGWINCH.  An interrupt handler may call it. */
+void tty_set_winsize(int minor, const struct winsize *w);
 
 /* Boot-time self-test -- writes bytes to tty 1 (inactive), checks
  * the cell buffer, switches, switches back. */

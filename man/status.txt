@@ -1,0 +1,12 @@
+status - what the system is doing now
+
+The state of the system now: it has been running for $uptime. The network is $network.
+$free_mb MB of $total_mb MB of memory are free. Not counting the program that shows
+this, $busy of $cores CPU cores are busy. Disks: $disks. Programs running in the
+background: $programs. Connections: $connections.
+
+For more about one of these, ask for it, or look at the lists that ifconfig, netstat, ps
+and mount print.
+
+status is a command as well: typed alone, it prints the state of the system with the
+values of this moment. man status shows the same page.

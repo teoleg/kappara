@@ -20,6 +20,8 @@
 #include "kappara/arch/gic.h"
 #include "kappara/arch/ipi.h"
 #include "kappara/arch/timer.h"
+#include "kappara/arch/virtio_console.h"
+#include "kappara/arch/virtio_model.h"
 #include "kappara/arch/virtio_net.h"
 #include "kappara/core/printk.h"
 #include "kappara/proc/sched.h"
@@ -50,11 +52,20 @@ void timer_init_this_cpu(void)
 	 * banked per-CPU but the enable register lives in the
 	 * distributor's GICD_ISENABLER0 with a per-CPU view; writing
 	 * to it from each CPU is the canonical sequence. */
+	/* CNTKCTL_EL1: programs may read the virtual counter and its frequency,
+	 * so that they can tell the time without a system call. */
+	__asm__ volatile ("msr cntkctl_el1, %0; isb" :: "r"(2UL));
 	gic_cpu_init();
 	gic_enable_irq(PLAT_TIMER_PPI);
+	gic_enable_irq(PLAT_IPI_SGI);
 
+	timer_tick_enable(1);
+}
+
+void timer_tick_enable(int on)
+{
 	write_cntp_tval(tick_cycles);
-	write_cntp_ctl(1);	/* ENABLE=1, IMASK=0 */
+	write_cntp_ctl(on ? 1 : 0);	/* ENABLE, IMASK=0 */
 }
 
 void timer_init(unsigned hz)
@@ -103,11 +114,13 @@ void irq_dispatch(void)
 		return;
 	}
 	/* Virtio-mmio SPIs start at INTID 48 (SPI 16 + base 32) per
-	 * QEMU virt's machine description.  Fan out to the virtio-net
-	 * driver if it's plausibly its IRQ. */
+	 * QEMU virt's machine description.  Each driver looks
+	 * whether its device has something. */
 	if (intid >= 48 && intid <= 79) {
 		gic_eoi(iar);
 		virtio_net_irq();
+		virtio_model_irq();
+		virtio_console_irq();
 		return;
 	}
 	if (intid >= 1020) {

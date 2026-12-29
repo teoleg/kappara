@@ -13,10 +13,11 @@
  *        Returns the symbol's runtime address or NULL.
  *
  *   int dlclose(void *handle)
- *     -- Not implemented yet; returns 0 unconditionally.  Stage 8.
+ *     -- Unmaps the object and frees its memory.  Returns 0, or -1
+ *        for a handle that is not open.
  *
  *   const char *dlerror(void)
- *     -- Not implemented; returns NULL.
+ *     -- Says what went wrong last, once: the next call returns NULL.
  */
 
 #define RTLD_LAZY    0x1

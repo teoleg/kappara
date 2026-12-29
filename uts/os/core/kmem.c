@@ -1,5 +1,5 @@
 /*
- * kernel/kmem.c -- slab-flavoured kernel heap
+ * uts/os/core/kmem.c -- slab-flavoured kernel heap
  * ===========================================
  *
  * What this file is

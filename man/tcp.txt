@@ -1,0 +1,81 @@
+tcp - connections that lose nothing
+
+TCP carries data between two programs on different machines, in order and without loss.
+Open connections: $connections. Ports where a program waits: $ports. cat /proc/tcp shows
+every connection with its state.
+
+How it works
+
+A TCP connection begins with three packets: one side asks (SYN), the other agrees (SYN
+and ACK), and the first confirms. In these packets both also say how big a segment may
+be. A port where nobody waits answers with a refusal (RST) at once.
+
+A server waits in the state LISTEN. Up to 8 callers can queue there until the program
+accepts them, and each gets a connection of its own. Such a connection goes on when the
+server stops waiting at the port.
+
+TCP keeps all connections and all ports that wait in one list. A segment that arrives
+belongs to the connection that has its four numbers: the address and the port of each
+side. When no connection has them, it belongs to the port that waits. kappara has no
+fixed number of connections; memory and the open files of a program end them. A port has
+one owner, and a second program that asks for the same port is refused.
+
+TCP sends lost data again. The time it waits for a confirmation follows how long answers
+took so far, at least 1 second, and doubles each time up to 60. After 5 tries it gives
+the connection up. Three more confirmations of the same place mean that a segment is
+missing, and it goes out again at once (fast retransmit). When more are missing, each
+goes out as soon as the one before is confirmed.
+
+As receiver kappara answers every segment with data. If it has the data already, or
+something before it is missing, the answer says which byte it waits for. Data that comes
+too early is thrown away, and the other side sends it again.
+
+A confirmation of bytes that kappara never sent is not taken. Nothing of such a segment
+is used, and when it carries data kappara answers with the place where it really is.
+
+A segment has up to 1460 bytes on Ethernet.
+
+Congestion control limits how much is on the way. TCP begins with ten segments (the
+congestion window, cwnd), and doubles that each round trip (slow start), up to 64 KB,
+until something is lost. After a fast retransmit it goes on with half and grows slowly.
+After waiting in vain it begins again with one segment.
+
+Flow control protects a slow receiver. Each side tells how much room it has (the
+window); kappara offers up to 64 KB. A program that sends faster than the network takes
+it has to wait. When the other side has no room at all, TCP asks with one byte whether there is
+room again, after 1 second, then after 2, 4 and up to 60.
+
+Closing a TCP connection takes a FIN and a confirmation in each direction. The side that
+closed first remembers the connection for one more second (TIME_WAIT), in case its last
+packet was lost, unless the program closes the device before that.
+
+Under the connections cat /proc/tcp counts the TCP segments of all connections since
+kappara started: how many came in, how many went out, and how many had to be sent again
+because no confirmation came. Many segments sent again mean a network that loses packets.
+
+Why it is made this way
+
+TCP follows the main parts of the published rules (RFC 793, 5681, 6298, 7323), because
+it has to work with every other system. Selective confirmations (SACK) and timestamps
+are missing.
+
+Keeping early data would save the other side from sending it twice, and needs more code
+and memory. On a network that loses one packet in twenty, a file of 90 KB still arrives
+whole within seconds.
+
+TCP is a STREAMS module of its own, apart from IP. Solaris joined the two for speed.
+Here they are apart so that each can be read and replaced alone.
+
+One list of all connections, searched by the four numbers of a segment, is from 4.2BSD
+(in_pcblookup). Taking a caller into a second open stream is how TLI of System V
+accepts a connection.
+
+TCP counts data as sent, and starts its timer, before it hands the segment to IP, as
+4.2BSD does. A connection of kappara to itself has its answer back before the send
+returns, and counted in the other order such a connection lost its speed after a second
+of rest and was closed after a minute.
+
+In the source
+
+TCP is in uts/os/net/tcp.c, all in one file. A program uses it through /dev/tcp with the
+messages in cmd/tpi.h; cmd/tcpconnect.c is a short example.

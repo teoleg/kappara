@@ -1,0 +1,46 @@
+jobs, fg, bg - programs in the background
+
+Write & at the end of a line, and the program runs in the background: load cpu -t 60 &.
+The prompt is back at once. Ctrl-Z stops the program in front of you for a while. fg goes
+on with it in front, and bg lets it go on in the background.
+
+jobs lists what runs in the background and what is stopped, each with a number. fg %2,
+bg %2 and kill %2 mean the job with that number. Without a number, fg and bg take the one
+that was stopped last. Before the prompt the shell says which jobs have ended: Done, or
+Exit 1 with the number that the program ended with, or Signal 15 when a signal ended it.
+
+A program in the background that wants to read a key is stopped until you bring it back
+with fg, because it would take the keys away from the shell. What it prints appears on the
+screen. vi and more draw their window again after fg, and tellme goes on with its answer
+at the word where it stopped.
+
+A pipe such as load cpu | more is one job. Ctrl-C ends both of its programs, and nothing
+that runs in the background. Commands that are a part of the shell, such as cd and kc,
+cannot run in the background. Each terminal has jobs of its own, 64 at most.
+
+When a telnet connection ends, the program in front ends too, and so do the stopped ones.
+Those in the background go on, and the next caller who gets the same terminal sees them
+with jobs.
+
+How it works
+
+A job is a process group. The terminal belongs to one group at a time, the one in front,
+and Ctrl-C and Ctrl-Z become a signal to that group. The signals that stop a program are
+SIGTSTP (Ctrl-Z), SIGSTOP, and SIGTTIN and SIGTTOU, which it gets when it is in the
+background and wants the terminal. SIGCONT lets it go on. fg gives the terminal to the
+group of the job, sends SIGCONT and waits.
+
+A program that sleeps in the kernel, for a key or for the network, is stopped there and
+sleeps on after fg. So its read does not end with an error. A stopped program keeps its
+memory, and ps shows it as STOP.
+
+Why it is made this way
+
+Job control came with 4BSD in 1980, and System V took it over in Release 4. Before that,
+System V had several shells for one terminal instead. kappara has this too: Ctrl-X and a
+number.
+
+In the source
+
+The jobs are in user/init.c, from job_run on. The group in front of a terminal is in
+uts/os/io/tty.c, and kthread_stop, where a thread stops, in uts/os/proc/sched.c.

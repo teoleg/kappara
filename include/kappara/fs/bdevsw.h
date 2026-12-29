@@ -66,6 +66,7 @@ struct bdev_entry {
 #define BDEV_MAJ_MMC		2	/* SD/EMMC (phase S2)             */
 #define BDEV_MAJ_RAMDISK	3	/* ramdisk.c -- /usr/bin + /home  */
 #define BDEV_MAJ_NVME		4	/* AWS.md stage F -- NVMe ns1     */
+#define BDEV_MAJ_VIOBLK		5	/* virtio_blk.c -- /home on a phone */
 
 #define BDEV_MAX		16
 

@@ -1,5 +1,5 @@
 /*
- * kernel/printk.c -- freestanding kernel printf
+ * uts/os/core/printk.c -- freestanding kernel printf
  * =============================================
  *
  * What this file is
@@ -70,7 +70,7 @@
 /*
  * Serialisation: kprintf acquires uart_lock (held across the entire
  * call), and feeds bytes via uart_putc_unlocked.  The console driver
- * (kernel/stream_head.c) does the same shape around each mblk it
+ * (uts/os/io/stream_head.c) does the same shape around each mblk it
  * writes.  Because both paths share the same lock, kprintf-vs-
  * kprintf, kprintf-vs-console, and console-vs-console output stay
  * contiguous on the UART without per-character lock contention.

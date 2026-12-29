@@ -1,6 +1,6 @@
 /*
- * kernel/user.c -- AArch64 EL0 userspace, first cut
- * =================================================
+ * uts/os/user/user.c -- AArch64 EL0 userspace: exec, fork, dlopen
+ * =========================================================
  *
  * What this file is
  * -----------------
@@ -45,7 +45,9 @@
  * ----------------------------------
  * We have one TTBR0 with kernel + user mappings co-resident; the
  * AP[2:1]=01 bit on the user 2 MB block is what makes it accessible
- * from EL0.  No TTBR1 split yet, no per-process page tables.
+ * from EL0.  No TTBR1 split yet.  This block is for the shells, and all of
+ * them share it; programs that are exec'd get page tables of their own,
+ * in which it is visible too.
  *
  * user_storage is a 2 MB-aligned BSS region; mmu_map_user_2mb
  * remaps VA 0x10000000..0x10200000 to user_storage's PA with user
@@ -68,12 +70,16 @@
 #include "kappara/fs/blkdev.h"
 #include "kappara/abi/elf.h"
 #include "kappara/arch/nvme.h"
+#include "kappara/io/cdevsw.h"
+#include "kappara/io/modeldev.h"
+#include "kappara/arch/virtio_blk.h"
 #include "kappara/fs/kfs.h"
 #include "kappara/core/kmem.h"
 #include "kappara/arch/mmu.h"
 #include "kappara/core/pmm.h"
 #include "kappara/core/printk.h"
 #include "kappara/proc/process.h"
+#include "kappara/arch/fpsimd.h"
 #include "kappara/proc/sched.h"
 #include "kappara/core/string.h"
 #include "kappara/core/uaccess.h"
@@ -92,16 +98,15 @@
 #define SPAWN_STACK_SIZE	0x10000UL
 
 /* R6: per-process exec state lives on the current thread's vm_map.
- * Helper returns a pointer at the vm_map's spawn-slot counter, or
- * NULL if the caller isn't on a per-process vm_map (init shell on
- * the boot map). */
-static unsigned *cur_exec_spawn_next(void)
+ * Returns that map, or NULL if the caller isn't on a per-process
+ * vm_map (a shell or a thread of the kernel, on the boot map). */
+static struct vm_map *cur_exec_vm(void)
 {
 	struct kthread *t = curthread;
 	if (!t || !t->t_proc || !t->t_proc->vm) return 0;
 	struct vm_map *vm = t->t_proc->vm;
 	if (vm->heap_brk == 0) return 0;	/* boot vm_map, no per-proc state */
-	return &vm->spawn_next;
+	return vm;
 }
 
 /*
@@ -113,7 +118,7 @@ static unsigned char user_storage[USER_SIZE];
 
 /*
  * The user init binary, embedded into the kernel image by
- * arch/aarch64/userblob.S via .incbin "build/user/init.bin".  The
+ * uts/aarch64/userblob.S via .incbin "build/user/init.bin".  The
  * sources live in user/, the build rules in Makefile.  Bytes start
  * with _start (linker.ld in user/ forces .text._start first), so
  * entry is USER_VA + 0.
@@ -164,9 +169,6 @@ void user_init(void)
 #include "kappara/proc/user.h"
 #include "kappara/fs/vfs.h"
 
-/* Forward decl -- defined later, near sys_spawn_impl. */
-static unsigned spawn_next;
-
 /* Per-init-shell launch args.  Each entry of the multi-shell pool
  * spawned by user_spawn carries the same EL0 entry point but a
  * different stack slot + tty number (in user x0). */
@@ -195,8 +197,9 @@ void user_spawn(void)
 	 * currently-active tty drives output to UART; inactive shells
 	 * paint into their cell buffer and surface on tty_switch.
 	 *
-	 * Bump spawn_next past the multi-shell slots so any future
-	 * sys_spawn-ed workers don't collide with the shell stacks. */
+	 * The shells have the stack places 0 to NTTY-1 for ever, so the
+	 * workers that sys_spawn starts for them get the places below
+	 * (stack_place_take). */
 	for (unsigned i = 0; i < NTTY; i++) {
 		struct init_args *a = kmalloc(sizeof(*a));
 		if (!a) {
@@ -218,9 +221,7 @@ void user_spawn(void)
 		if (!t) { kfree(a); continue; }
 		kthread_setclass(t, SCLASS_TS);
 	}
-	/* spawn_next is incremented BEFORE use in sys_spawn_impl, so the
-	 * first sys_spawn worker wants `++spawn_next` to equal NTTY. */
-	spawn_next = NTTY - 1;
+	init_vm_map.stack_used = (1u << NTTY) - 1;
 }
 
 /*
@@ -238,8 +239,12 @@ void user_spawn(void)
  *                            |  64 KB  spawn[1] stack
  *                            +-- ...
  *
- * With 64 KB stacks we get (USER_SIZE / 64 KB) - 1 = 31 spawn slots.
- * Plenty for a learning OS.
+ * With 64 KB stacks there are USER_SIZE / 64 KB = 32 places.  The eight
+ * shells have the first eight, so their workers have 24 at one time.  A
+ * program of its own has the same 32 places in its own 2 MB of stack
+ * (EXEC_STACK_VA): one for its first thread and 31 for the threads it
+ * starts.  "The places for the stacks of threads" below says who has
+ * which.
  */
 
 /*
@@ -260,9 +265,9 @@ void user_spawn(void)
 #define EXEC_HEAP_SIZE 0x00400000UL	/* 4 MB ceiling */
 
 /* INDIE.md Path B stage 3: anonymous mmap window.  SYS_mmap with
- * MAP_ANONYMOUS allocates pages here; vm->anon_next is the high-water
- * mark.  Sits between the exec range and LD_VA so cmd binaries and
- * Linux-ABI programs share the same anon allocator. */
+ * MAP_ANONYMOUS allocates pages here; vm->anon_map says which of its
+ * pages are taken (ADR-0021).  Sits between the exec range and LD_VA
+ * so cmd binaries and Linux-ABI programs share the same anon allocator. */
 #define ANON_VA        0x22000000UL
 #define ANON_SIZE      0x08000000UL	/* 128 MB */
 
@@ -276,9 +281,8 @@ void user_spawn(void)
 
 /* DYNAMIC.md stage 6: libc.so window.  Shared C library, ET_DYN
  * (PIE), loaded by the kernel at this fixed VA for every ET_DYN
- * exec.  Kernel applies its RELATIVE relocs and resolves the app's
- * GLOB_DAT / JUMP_SLOT entries against libc.so's dynsym.  Stage 7
- * (dlopen) moves the resolution into ld-kappara.so user-space.
+ * exec.  ld-kappara.so applies its RELATIVE relocs and resolves the app's
+ * GLOB_DAT / JUMP_SLOT entries against its dynsym, in user space.
  *
  * Sits at 0x38000000 (NOT 0x40000000) because each vm_map uses a
  * single L2 table backing the first 1 GB of VA (L1[0] -> L2);
@@ -298,9 +302,38 @@ void user_spawn(void)
 /* SPAWN_STACK_SIZE is defined near the top of the file. */
 #define SPAWN_MAX		((USER_SIZE / SPAWN_STACK_SIZE) - 1)
 
-/* spawn_next forward-declared earlier so user_spawn can reset it.
- * exec_spawn_next_per_slot[] is defined further down with the
- * per-process exec backing pool. */
+/*
+ * The places for the stacks of threads (ADR-0021).
+ *
+ * A program has 2 MB for stacks and a thread gets 64 KB of them, so there
+ * are 32 places.  Place s ends s times 64 KB below the top.  Place 0 is the
+ * first thread's.  sys_spawn takes the lowest of the places 1 to 31 that is
+ * free, and a thread that ends gives its place back (sys_exit_impl): 31
+ * threads beside the first at one time, any number in the life of a
+ * program.  Before, a counter went up and never down, and a program could
+ * start 31 threads in its life.
+ *
+ * vm->stack_used has one bit for each place.  The shells are on the boot
+ * map and have their 2 MB at USER_VA; their note is in init_vm_map, and
+ * user_spawn takes the places 0 to 7 for the eight shells for ever.
+ *
+ * Only the first CPU runs this, and a thread in the kernel is interrupted
+ * by nothing that comes here (ADR-0006), so the note needs no lock.
+ */
+static int stack_place_take(struct vm_map *vm)
+{
+	for (unsigned s = 1; s <= SPAWN_MAX; s++) {
+		if (vm->stack_used & (1u << s)) continue;
+		vm->stack_used |= 1u << s;
+		return (int)s;
+	}
+	return -1;
+}
+
+static void stack_place_give(struct vm_map *vm, unsigned s)
+{
+	vm->stack_used &= ~(1u << s);
+}
 
 struct spawn_args {
 	uint64_t entry;
@@ -312,51 +345,51 @@ static void spawn_thread_main(void *p)
 {
 	struct spawn_args a = *(struct spawn_args *)p;
 	kfree(p);
-	kprintf("user: spawn entering EL0 (entry=0x%lx, sp=0x%lx, arg=0x%lx)\n",
-		(unsigned long)a.entry, (unsigned long)a.sp,
-		(unsigned long)a.arg);
 	aarch64_enter_userspace(a.entry, a.sp, a.arg);
 	/* unreachable */
 }
 
 long sys_spawn_impl(uint64_t entry, uint64_t arg)
 {
-	uint64_t stack_top;
+	struct vm_map *vm = cur_exec_vm();	/* whose stack places these are */
+	uint64_t top;				/* where its 2 MB of stacks end */
 
-	if (entry >= USER_VA && entry < USER_VA + USER_SIZE) {
-		if (spawn_next >= SPAWN_MAX) {
-			kprintf("sys_spawn: init pool exhausted\n");
-			return -1;
-		}
-		unsigned slot = ++spawn_next;
-		stack_top = USER_VA + USER_SIZE - (uint64_t)slot * SPAWN_STACK_SIZE;
+	if (entry >= USER_VA && entry < USER_VA + USER_SIZE && !vm) {
+		vm  = &init_vm_map;		/* a shell starts a worker */
+		top = USER_VA + USER_SIZE;
 	} else if (entry >= EXEC_VA && entry < EXEC_VA + EXEC_SIZE) {
-		unsigned *sn = cur_exec_spawn_next();
-		if (!sn) {
+		if (!vm) {
 			kprintf("sys_spawn: no per-process spawn counter\n");
 			return -1;
 		}
-		if (*sn >= SPAWN_MAX) {
-			kprintf("sys_spawn: exec pool exhausted\n");
-			return -1;
-		}
-		unsigned slot = ++*sn;
-		/* slot 1 = EXEC_STACK_TOP - 64KB; main exec thread owns the top 64KB */
-		stack_top = EXEC_STACK_TOP - (uint64_t)slot * SPAWN_STACK_SIZE;
+		top = EXEC_STACK_TOP;
 	} else {
 		kprintf("sys_spawn: entry 0x%lx not in user range\n",
 			(unsigned long)entry);
 		return -1;
 	}
 
+	int slot = stack_place_take(vm);
+	if (slot < 0) {
+		kprintf("sys_spawn: every place for a stack is taken\n");
+		return -1;
+	}
+	/* place 1 ends 64 KB below the top; the first thread owns the top 64 KB */
+	uint64_t stack_top = top - (uint64_t)slot * SPAWN_STACK_SIZE;
+
+	/* A start that is refused leaves nothing behind (ADR-0020): the stack place
+	 * goes back too. */
 	struct spawn_args *a = kmalloc(sizeof(*a));
-	if (!a) return -1;
+	if (!a) { stack_place_give(vm, (unsigned)slot); return -1; }
 	a->entry = entry;
 	a->sp    = stack_top;
 	a->arg   = arg;
 
-	struct kthread *t = kthread_create("spawn", spawn_thread_main, a);
-	if (!t) { kfree(a); return -1; }
+	struct kthread *t = kthread_create(curthread->name, spawn_thread_main, a);
+	if (!t) { kfree(a); stack_place_give(vm, (unsigned)slot); return -1; }
+	/* The new thread runs kernel code first, and that waits until this call
+	 * has left the kernel: it cannot end before its place is noted. */
+	t->t_ustack = (unsigned)slot;
 
 	/* Hand the child a copy of the parent's fd table so it inherits
 	 * pipes, the console, and anything else the parent had open --
@@ -373,6 +406,16 @@ long sys_spawn_impl(uint64_t entry, uint64_t arg)
 void sys_exit_impl(int status) __attribute__((noreturn));
 void sys_exit_impl(int status)
 {
+	struct kthread *me = curthread;
+
+	/* The place of its stack is free for the next thread (ADR-0021).  This
+	 * thread does not go back to its program, so nothing uses that stack
+	 * any more.  Every end of a thread of a program comes through here:
+	 * exit, a signal that ends it, a fault. */
+	if (me && me->t_ustack && me->t_proc && me->t_proc->vm) {
+		stack_place_give(me->t_proc->vm, me->t_ustack);
+		me->t_ustack = 0;
+	}
 	kthread_exit(status);
 	for (;;)
 		;
@@ -382,20 +425,18 @@ void sys_exit_impl(int status)
  * Exec address space and ELF loader
  * =========================================================================
  *
- * A second pair of 2 MB windows lets exec'd programs live separately from
- * init without per-process page tables.  Layout:
+ * Every program runs at the same addresses, in page tables of its own:
  *
- *   0x20000000 .. 0x20200000   EXEC_VA       code + data (exec_storage)
- *   0x20200000 .. 0x20400000   EXEC_STACK_VA stack backing (exec_stack_storage)
+ *   0x20000000   EXEC_VA        code + data, 16 MB
+ *   0x21000000   EXEC_STACK_VA  stack, 2 MB, grows down from EXEC_STACK_TOP
+ *   0x21200000   EXEC_HEAP_VA   heap, 4 MB, grows up with sys_brk
  *
- * Both windows are mapped once at exec_space_init time and reused for every
- * exec call (only one exec'd process at a time; the shell waits with
- * sys_wait before accepting the next command).
+ * "R6" below says how the memory behind them is managed.
  *
  * Blob file ops
  * -------------
  * /bin programs are NOT stored on the kfs ramdisk -- they're ELF files
- * incbin'd into the kernel image itself (arch/aarch64/helloblob.S) and
+ * incbin'd into the kernel image itself (uts/aarch64/helloblob.S) and
  * registered in the VFS as read-only blob inodes.  No ramdisk
  * block-size constraints, no bitmap management.
  *
@@ -416,8 +457,8 @@ void sys_exit_impl(int status)
  *     full stack region (512 pages = 2 MB), and zero heap pages.
  *     The heap break starts at EXEC_HEAP_VA and grows via sys_brk.
  *   - sys_fork allocates fresh pages for every user page in the
- *     parent's vm_map and kmemcpys content; child's heap_brk and
- *     spawn_next inherit from parent.
+ *     parent's vm_map and kmemcpys content; the child inherits
+ *     heap_brk and the note of the taken mmap addresses.
  *   - On process exit, vm_map_put -> mmu_vmap_destroy walks L3
  *     tables, pmm_free's user pages, then frees the L3s + L0/L1/L2.
  */
@@ -462,6 +503,104 @@ static int vmap_copyin(struct vm_map *vm, uint64_t user_va,
 	return 0;
 }
 
+/* The part of sys_mmap for a device.  Returns 0 when fd is none that can be
+ * mapped. */
+static long mmap_device(struct vm_map *vm, uint64_t length, int prot, int fd,
+			uint64_t offset)
+{
+	const uint64_t step = 1UL << 21;
+	struct file *f = fd < 0 ? NULL : fd_get(fd);
+	if (!f || !f->f_inode || f->f_inode->i_type != INODE_CHRDEV) return 0;
+	/* A clone node names its driver in the minor, as in stream_open (ADR-0015).  The
+	 * driver gets its own number: which of its streams asks makes no difference to the
+	 * memory of a device. */
+	dev_t dev = f->f_inode->i_rdev;
+	if (MAJOR(dev) == CDEV_MAJ_CLONE) dev = MKDEV(MINOR(dev), 0);
+	struct cdev_entry *c = cdev_lookup(MAJOR(dev));
+	if (!c || !c->d_mmap) return 0;
+
+	const int PROT_WRITE = 2;
+	uint64_t end;
+	if ((prot & PROT_WRITE) || (offset & (step - 1))
+	 || __builtin_add_overflow(offset, length, &end) || end > MODEL_MAX)
+		return -1;
+	for (uint64_t off = offset; off < end; off += step) {
+		int64_t pa = c->d_mmap(dev, off);
+		if (pa < 0 || mmu_vmap_map_ro_2mb(vm, MODEL_VA + off, (uint64_t)pa) < 0)
+			return -1;
+	}
+	return (long)(MODEL_VA + offset);
+}
+
+/* ---- which addresses of mmap are taken (ADR-0021) ------------------------ */
+
+#define ANON_PAGES	((unsigned)(ANON_SIZE / PAGE_SIZE))	/* 32768 */
+
+/*
+ * A program has 128 MB of addresses for mmap, from ANON_VA on.  vm->anon_map
+ * has one bit for each page of them: 1, the page is taken.  That is 4 KB,
+ * one page, which the program gets at its first mmap.
+ *
+ * mmap takes the lowest free stretch that is long enough, and munmap makes
+ * the addresses free again, also those of a part of what one mmap took.
+ * Before, a counter went up and never down: a program that had taken 128 MB
+ * in sum got no more, however much it had given back.
+ *
+ * mmap and munmap in this form are from SunOS 4, and System V Release 4 took
+ * them over.  There the kernel keeps a list of segments for the addresses of
+ * a program.  kappara has one window of a fixed size and no segments, so a
+ * bit for a page says all there is to say (ADR-0021, "Alternatives").
+ *
+ * Nothing here sleeps, and only the first CPU runs it (ADR-0006): no lock.
+ */
+
+/* Take the lowest n free pages in a row.  Returns the number of the first, or
+ * -1 when there is no such stretch. */
+static long anon_take(struct vm_map *vm, unsigned n)
+{
+	uint64_t *map = vm->anon_map;
+	unsigned i = 0, run = 0;	/* run: free pages in a row, up to page i */
+
+	while (i < ANON_PAGES) {
+		uint64_t wd = map[i >> 6];
+		if (!(i & 63) && wd == ~(uint64_t)0) {		/* 64 taken */
+			run = 0;
+			i += 64;
+		} else if (!(i & 63) && !wd) {			/* 64 free */
+			run += 64;
+			i += 64;
+		} else if (wd >> (i & 63) & 1) {
+			run = 0;
+			i++;
+		} else {
+			run++;
+			i++;
+		}
+		if (run >= n) {
+			unsigned first = i - run;
+			for (unsigned k = first; k < first + n; k++)
+				map[k >> 6] |= (uint64_t)1 << (k & 63);
+			return (long)first;
+		}
+	}
+	return -1;
+}
+
+/* Give back n pages from page `first` on: the memory, where there is some, and
+ * the addresses.  For munmap, and for an mmap that could not be finished. */
+static void anon_give(struct vm_map *vm, unsigned first, unsigned n)
+{
+	for (unsigned k = first; k < first + n; k++) {
+		mmu_vmap_unmap_user_4k(vm, ANON_VA + (uint64_t)k * PAGE_SIZE);
+		vm->anon_map[k >> 6] &= ~((uint64_t)1 << (k & 63));
+	}
+	__asm__ volatile (
+		"dsb	ishst\n"
+		"tlbi	vmalle1is\n"
+		"dsb	ish\n"
+		"isb\n" ::: "memory");
+}
+
 /* INDIE.md Path B stage 3 + LLM-on-kappara stage 1: SYS_mmap.
  *
  * mmap(addr, length, prot, flags, fd, offset) -> user VA or -1
@@ -477,20 +616,25 @@ static int vmap_copyin(struct vm_map *vm, uint64_t user_va,
  *                  open an internal struct file with its own cursor,
  *                  same trick read_file_kernel uses.
  *
+ *   a character device with d_mmap: the memory of the device itself,
+ *                  read-only and shared, at MODEL_VA.  Only /dev/weights has
+ *                  it.  Mapping it again gives the same address, so a
+ *                  program can map the start, read the size, and map all.
+ *
  * Caller-provided `addr` is ignored (kernel always picks).
  * `prot` is accepted but every mapping is user-RW currently;
  * proper PROT_READ-only / PROT_NONE landing is a follow-up that
  * needs vmap_map_user_4k to take an AP override.
  *
- * VA allocation: shared bump cursor (vm->anon_next) walks from
- * ANON_VA forward.  No free-range tracking yet, no coalescing.
- * Enough for the LLM-weights case where you mmap once and keep
- * it for the process lifetime.
+ * The addresses: the lowest free stretch of the window at ANON_VA that
+ * is long enough (anon_take above).  munmap makes them free again.  A
+ * call that fails leaves nothing behind: no memory and no taken
+ * address (ADR-0021).
  */
 long sys_mmap_impl(uint64_t addr, uint64_t length, int prot,
 		   int flags, int fd, uint64_t offset)
 {
-	(void)addr; (void)prot;
+	(void)addr;
 	struct kthread *t = curthread;
 	if (!t || !t->t_proc || !t->t_proc->vm) return -1;
 	struct vm_map *vm = t->t_proc->vm;
@@ -504,6 +648,8 @@ long sys_mmap_impl(uint64_t addr, uint64_t length, int prot,
 	 * SHARED yet) and a real fd.  Either it's anon or fd is sane. */
 	struct file *uf = NULL;
 	if (!is_anon) {
+		long at = mmap_device(vm, length, prot, fd, offset);
+		if (at) return at;
 		if (!(flags & MAP_PRIVATE) || fd < 0) {
 			kprintf("mmap: unsupported flags=0x%x fd=%d\n",
 				flags, fd);
@@ -516,21 +662,49 @@ long sys_mmap_impl(uint64_t addr, uint64_t length, int prot,
 		}
 	}
 
-	/* Initialise anon_next on first use.  Pre-stage-3 vm_maps don't
-	 * touch this field (kmemset zeros it), so check against 0. */
-	if (vm->anon_next == 0) vm->anon_next = ANON_VA;
+	if (length > ANON_SIZE) {
+		kprintf("mmap: %lu KB is more than the window has\n",
+			(unsigned long)(length / 1024));
+		return -1;
+	}
+	/* The note of the taken addresses comes with the first mmap. */
+	if (!vm->anon_map) {
+		void *note = pmm_alloc();
+		if (!note) {
+			kprintf("mmap: PMM exhausted\n");
+			return -1;
+		}
+		kmemset(note, 0, PAGE_SIZE);
+		vm->anon_map = note;
+	}
 
 	uint64_t aligned = (length + PAGE_SIZE - 1) & ~(uint64_t)PAGE_MASK;
-	uint64_t base    = vm->anon_next;
-	if (base + aligned > ANON_VA + ANON_SIZE) {
-		kprintf("mmap: ANON window exhausted (asking %lu KB)\n",
+	unsigned n_pages = (unsigned)(aligned / PAGE_SIZE);
+	/* More than is free cannot work, and the call says so before it takes
+	 * the first page.  Taking all that is free and giving it back would
+	 * leave the kernel without memory for that time, and a kernel stack
+	 * can be made only of pages that nobody has used yet
+	 * (pmm_alloc_run). */
+	if (n_pages > pmm_free_count()) {
+		kprintf("mmap: PMM exhausted (asked %lu KB)\n",
 			(unsigned long)(aligned / 1024));
 		return -1;
 	}
-	unsigned n_pages = (unsigned)(aligned / PAGE_SIZE);
+	long first = anon_take(vm, n_pages);
+	if (first < 0) {
+		kprintf("mmap: no %lu KB of addresses free in a row\n",
+			(unsigned long)(aligned / 1024));
+		return -1;
+	}
+	/* The addresses are this call's from here on, also if the read below
+	 * sleeps and another thread of the program maps meanwhile. */
+	uint64_t base = ANON_VA + (uint64_t)first * PAGE_SIZE;
 	if (vmap_alloc_pages(vm, base, n_pages, /*zero=*/1) < 0) {
 		kprintf("mmap: PMM exhausted (asked %lu KB)\n",
 			(unsigned long)(aligned / 1024));
+		/* The pages that were there go back, and the addresses are
+		 * free for the next call. */
+		anon_give(vm, (unsigned)first, n_pages);
 		return -1;
 	}
 
@@ -548,6 +722,7 @@ long sys_mmap_impl(uint64_t addr, uint64_t length, int prot,
 		vfs_iget(uf->f_inode);
 		if (tmp.f_ops->open && tmp.f_ops->open(&tmp) < 0) {
 			vfs_iput(uf->f_inode);
+			anon_give(vm, (unsigned)first, n_pages);
 			return -1;
 		}
 		/* Seek to the requested offset.  f_ops->seek returns the
@@ -567,9 +742,7 @@ long sys_mmap_impl(uint64_t addr, uint64_t length, int prot,
 			if (!kva) break;
 			size_t pos = 0;
 			while (pos < PAGE_SIZE) {
-				long n = tmp.f_ops->read(&tmp,
-				                         (char *)kva + pos,
-				                         PAGE_SIZE - pos);
+				long n = kread(&tmp, (char *)kva + pos, PAGE_SIZE - pos);
 				if (n <= 0) break;
 				pos += (size_t)n;
 			}
@@ -580,7 +753,6 @@ long sys_mmap_impl(uint64_t addr, uint64_t length, int prot,
 		vfs_iput(uf->f_inode);
 	}
 
-	vm->anon_next = base + aligned;
 	return (long)base;
 }
 
@@ -589,17 +761,21 @@ long sys_munmap_impl(uint64_t addr, uint64_t length)
 	struct kthread *t = curthread;
 	if (!t || !t->t_proc || !t->t_proc->vm) return -1;
 	struct vm_map *vm = t->t_proc->vm;
-	if (length == 0) return -1;
-	if (addr < ANON_VA || addr + length > ANON_VA + ANON_SIZE) return -1;
+	if (length == 0 || length > ANON_SIZE) return -1;
+	if (addr < ANON_VA || addr - ANON_VA > ANON_SIZE - length) return -1;
+	/* System V refuses an address that is not the start of a page
+	 * (EINVAL), and so does kappara now that an address is given out
+	 * again: it has to be clear which pages a call means. */
+	if (addr & PAGE_MASK) return -1;
+	if (!vm->anon_map) return 0;	/* the program never took any */
 
-	uint64_t aligned = (length + PAGE_SIZE - 1) & ~(uint64_t)PAGE_MASK;
-	for (uint64_t v = addr; v < addr + aligned; v += PAGE_SIZE)
-		mmu_vmap_unmap_user_4k(vm, v);
-	__asm__ volatile (
-		"dsb	ishst\n"
-		"tlbi	vmalle1\n"
-		"dsb	ish\n"
-		"isb\n" ::: "memory");
+	/* Every page from addr to the last byte of the stretch: its memory
+	 * goes back to kappara, and its address is free for a later mmap
+	 * (ADR-0021).  A part of what one mmap took can go, and the rest
+	 * stays. */
+	unsigned first = (unsigned)((addr - ANON_VA) / PAGE_SIZE);
+	unsigned last  = (unsigned)((addr - ANON_VA + length - 1) / PAGE_SIZE);
+	anon_give(vm, first, last - first + 1);
 	return 0;
 }
 
@@ -648,7 +824,7 @@ long sys_brk_impl(uint64_t addr)
 	 * map" case. */
 	__asm__ volatile (
 		"dsb	ishst\n"
-		"tlbi	vmalle1\n"
+		"tlbi	vmalle1is\n"
 		"dsb	ish\n"
 		"isb\n" ::: "memory");
 	return (long)vm->heap_brk;
@@ -722,8 +898,8 @@ long sys_fork_impl(struct trap_frame *parent_tf)
 		return -1;
 	}
 
-	/* Build child vm_map and walk parent's three user regions
-	 * (code, stack, heap), per-page allocating + copying. */
+	/* Build child vm_map and walk parent's user regions
+	 * (code, stack, heap, mmap, libraries), per-page allocating + copying. */
 	struct vm_map *cvm = vm_map_create();
 	if (!cvm) {
 		kprintf("fork: vm_map_create failed\n");
@@ -745,10 +921,21 @@ long sys_fork_impl(struct trap_frame *parent_tf)
 	     * is zero for processes that don't dlopen. */
 	    fork_clone_pages(cvm, pvm, DLOPEN_VA, DLOPEN_VA + DLOPEN_SIZE) < 0 ||
 	    /* INDIE.md Path B stage 3: clone the anon mmap window. */
-	    fork_clone_pages(cvm, pvm, ANON_VA, ANON_VA + ANON_SIZE) < 0) {
+	    fork_clone_pages(cvm, pvm, ANON_VA, ANON_VA + ANON_SIZE) < 0 ||
+	    mmu_vmap_share_ro(cvm, pvm) < 0) {
 		kprintf("fork: PMM exhausted during page clone\n");
 		vm_map_put(cvm);	/* destroy frees the partial mappings */
 		return -1;
+	}
+	/* The note of the taken mmap addresses goes with the pages (ADR-0021). */
+	if (pvm->anon_map) {
+		cvm->anon_map = pmm_alloc();
+		if (!cvm->anon_map) {
+			kprintf("fork: PMM exhausted during page clone\n");
+			vm_map_put(cvm);
+			return -1;
+		}
+		kmemcpy(cvm->anon_map, pvm->anon_map, PAGE_SIZE);
 	}
 
 	/* Inherit the dlopen slot table so the child can dlsym/dlclose the
@@ -766,14 +953,16 @@ long sys_fork_impl(struct trap_frame *parent_tf)
 	cvm->dlerror_msg[0] = '\0';
 
 	cvm->heap_brk   = pvm->heap_brk;
-	cvm->spawn_next = pvm->spawn_next;
-	cvm->anon_next  = pvm->anon_next;	/* INDIE.md stage 3 */
+	/* The child has one thread, the one that forks, on the stack that it
+	 * has in the parent.  The places of the parent's other threads are
+	 * free in the child (ADR-0021). */
+	cvm->stack_used = parent_t->t_ustack ? 1u << parent_t->t_ustack : 0;
 
 	/* Flush D-cache + invalidate I-cache for the freshly-copied
 	 * code pages so the child fetches them cleanly. */
 	__asm__ volatile (
 		"dsb  ish\n"
-		"ic   iallu\n"
+		"ic   ialluis\n"
 		"dsb  ish\n"
 		"isb\n"
 		::: "memory");
@@ -790,9 +979,24 @@ long sys_fork_impl(struct trap_frame *parent_tf)
 	 * "no_dispatch" variant + a dummy fn so we can stomp the saved
 	 * kernel-SP with the fork_trampoline frame layout BEFORE the
 	 * scheduler picks it up. */
+	struct fpsimd_state *cfp;
+	if (fpsimd_dup_current(&cfp) < 0) {
+		kprintf("fork: no memory for FP state\n");
+		process_put(cp);
+		return -1;
+	}
+	struct sve_state *csve;
+	if (sve_dup_current(&csve) < 0) {
+		kprintf("fork: no memory for SVE state\n");
+		if (cfp) kfree(cfp);
+		process_put(cp);
+		return -1;
+	}
 	struct kthread *ct = kthread_create_no_dispatch(parent_t->name,
 		fork_child_thunk, NULL);
 	if (!ct) {
+		if (cfp) kfree(cfp);
+		sve_free(csve);
 		process_put(cp);
 		return -1;
 	}
@@ -802,6 +1006,9 @@ long sys_fork_impl(struct trap_frame *parent_tf)
 	 * kthread_create_internal bumped. */
 	process_put(ct->t_proc);
 	ct->t_proc = cp;
+	ct->t_fp   = cfp;
+	ct->t_sve  = csve;
+	ct->t_ustack = parent_t->t_ustack;	/* its place, given back at its end */
 
 	/* Inherit fds from the parent thread (same SVR4 fork shape). */
 	kthread_inherit_fds(ct, parent_t);
@@ -812,7 +1019,7 @@ long sys_fork_impl(struct trap_frame *parent_tf)
 	 * for KERNEL_EXIT.  Parent and child share the EL0 VA, so the
 	 * child's sp_el0 is the parent's verbatim -- different physical
 	 * page underneath. */
-	ct->sp = arch_thread_init_fork_frame((char *)ct->stack_base + 4096,
+	ct->sp = arch_thread_init_fork_frame((char *)ct->stack_base + KSTACK_SIZE,
 					     parent_tf,
 					     parent_tf->sp_el0);
 
@@ -826,6 +1033,9 @@ long sys_fork_impl(struct trap_frame *parent_tf)
 struct blob_priv {
 	const unsigned char *data;
 	size_t               size;
+	/* For a file whose text the kernel writes: called at each open and
+	 * when its size is asked, and sets data and size. */
+	void               (*fill)(struct blob_priv *bp);
 };
 
 struct blob_cursor {
@@ -838,6 +1048,7 @@ static int blob_open(struct file *f)
 	struct blob_cursor *c = kmalloc(sizeof(*c));
 	if (!c) return -1;
 	c->bp  = f->f_inode->i_private;
+	if (c->bp->fill) c->bp->fill(c->bp);
 	c->pos = 0;
 	f->f_private = c;
 	return 0;
@@ -855,7 +1066,7 @@ static long blob_read(struct file *f, void *buf, size_t len)
 	struct blob_cursor *c = f->f_private;
 	size_t avail = c->bp->size - c->pos;
 	if (len > avail) len = avail;
-	kmemcpy(buf, c->bp->data + c->pos, len);
+	if (copy_to_caller(buf, c->bp->data + c->pos, len) < 0) return -1;
 	c->pos += len;
 	return (long)len;
 }
@@ -875,7 +1086,20 @@ static long blob_seek(struct file *f, long off, int whence)
 
 static long blob_size(struct inode *ino)
 {
-	return (long)((struct blob_priv *)ino->i_private)->size;
+	struct blob_priv *bp = ino->i_private;
+	if (bp->fill) bp->fill(bp);
+	return (long)bp->size;
+}
+
+/* /etc/strsetup.conf: the device files that the kernel made in /dev
+ * (ADR-0018).  The text is the kernel's and is written again at every open,
+ * because a driver can make its file after /etc is there (eth0). */
+static char strsetup_text[4096];
+
+static void strsetup_fill(struct blob_priv *bp)
+{
+	bp->data = (const unsigned char *)strsetup_text;
+	bp->size = vfs_devtab_text(strsetup_text, sizeof(strsetup_text));
 }
 
 static struct file_ops blob_fops = {
@@ -929,6 +1153,8 @@ extern char echo_blob_start[];
 extern char echo_blob_end[];
 extern char uptime_blob_start[];
 extern char uptime_blob_end[];
+extern char mkfs_blob_start[];
+extern char mkfs_blob_end[];
 extern char dhcpagent_blob_start[];
 extern char dhcpagent_blob_end[];
 extern char nm_blob_start[];
@@ -945,22 +1171,57 @@ extern char more_blob_start[];
 extern char more_blob_end[];
 
 /* DYNAMIC.md stage 5: ld-kappara.so is referenced directly by the
- * exec loader; it doesn't go through VFS for the bootstrap.  Once
- * dlopen lands (stage 7) the file will also be registered at
- * /lib/ld-kappara.so for symbolic discovery. */
+ * exec loader; it doesn't go through VFS for the bootstrap.  It is
+ * also registered at /lib/ld-kappara.so. */
 extern char ld_kappara_blob_start[];
 extern char ld_kappara_blob_end[];
 
 /* DYNAMIC.md stage 6: libc.so blob -- same path as ld-kappara.so.
- * Loaded by the kernel at LIBC_VA for every ET_DYN exec.  Stage 7
- * will register it at /lib/libc.so once dlopen needs symbolic
- * discovery. */
+ * Loaded by the kernel at LIBC_VA for every ET_DYN exec, and also
+ * registered at /lib/libc.so. */
 extern char libc_so_blob_start[];
 extern char libc_so_blob_end[];
 
 /* DYNAMIC.md stage 7: tiny test .so for dlopen end-to-end coverage. */
 extern char libdltest_blob_start[];
 extern char libdltest_blob_end[];
+
+/* tellme and other programs, the manual and the index of it: not in kfs, so there is no
+ * second copy. */
+extern char tellme_blob_start[],  tellme_blob_end[];
+extern char modeld_blob_start[],  modeld_blob_end[];
+extern char load_blob_start[],    load_blob_end[];
+extern char mknod_blob_start[],   mknod_blob_end[];
+extern char strsetup_blob_start[], strsetup_blob_end[];
+extern char vi_blob_start[], vi_blob_end[];
+extern char ked_blob_start[], ked_blob_end[];
+extern char manual_index_start[], manual_index_end[];
+extern char manual_start[],       manual_end[];
+
+/* /usr/src: the source code and the documents that this kernel was made from.
+ * tools/make-src.py writes the table when kappara is built. */
+struct src_file {
+	const char       *path;		/* "uts/os/main.c" */
+	struct blob_priv  text;
+};
+_Static_assert(sizeof(struct src_file) == 32, "make-src.py writes four words for a file");
+extern struct src_file usr_src_start[], usr_src_end[];
+
+void usr_src_init(void)
+{
+	struct dentry *usr = vfs_lookup("/usr");
+	struct dentry *src = usr ? vfs_mkdir(usr, "src") : NULL;
+	for (struct src_file *f = usr_src_start; src && f < usr_src_end; f++) {
+		struct dentry *dir = src;
+		const char *name = f->path;
+		for (const char *p = name; dir && *p; p++) {
+			if (*p != '/') continue;
+			dir  = vfs_subdir(dir, name, (size_t)(p - name));
+			name = p + 1;
+		}
+		if (dir) vfs_mknod_regfile(dir, name, &blob_fops, &f->text);
+	}
+}
 
 static struct blob_priv hello_priv;
 
@@ -977,6 +1238,44 @@ void exec_space_init(void)
 	hello_priv.size = (size_t)(hello_blob_end - hello_blob_start);
 	vfs_mknod_regfile(bin, "hello", &blob_fops, &hello_priv);
 
+	/* One program under four names, told apart by argv[0]. */
+	static struct blob_priv tellme_priv;
+	tellme_priv.data = (const unsigned char *)tellme_blob_start;
+	tellme_priv.size = (size_t)(tellme_blob_end - tellme_blob_start);
+	vfs_mknod_regfile(bin, "tellme", &blob_fops, &tellme_priv);
+	vfs_mknod_regfile(bin, "teach",  &blob_fops, &tellme_priv);
+	vfs_mknod_regfile(bin, "man",    &blob_fops, &tellme_priv);
+	vfs_mknod_regfile(bin, "status", &blob_fops, &tellme_priv);
+
+	static struct blob_priv modeld_priv;
+	modeld_priv.data = (const unsigned char *)modeld_blob_start;
+	modeld_priv.size = (size_t)(modeld_blob_end - modeld_blob_start);
+	vfs_mknod_regfile(bin, "modeld", &blob_fops, &modeld_priv);
+
+	/* The load test (man load). */
+	static struct blob_priv load_priv;
+	load_priv.data = (const unsigned char *)load_blob_start;
+	load_priv.size = (size_t)(load_blob_end - load_blob_start);
+	vfs_mknod_regfile(bin, "load", &blob_fops, &load_priv);
+
+	/* Making and removing device files (man mknod, man strsetup). */
+	static struct blob_priv mknod_priv, strsetup_priv;
+	mknod_priv.data = (const unsigned char *)mknod_blob_start;
+	mknod_priv.size = (size_t)(mknod_blob_end - mknod_blob_start);
+	vfs_mknod_regfile(bin, "mknod", &blob_fops, &mknod_priv);
+	strsetup_priv.data = (const unsigned char *)strsetup_blob_start;
+	strsetup_priv.size = (size_t)(strsetup_blob_end - strsetup_blob_start);
+	vfs_mknod_regfile(bin, "strsetup", &blob_fops, &strsetup_priv);
+
+	/* The editors.  Each one that runs has the text in memory of its own. */
+	static struct blob_priv vi_priv, ked_priv;
+	vi_priv.data = (const unsigned char *)vi_blob_start;
+	vi_priv.size = (size_t)(vi_blob_end - vi_blob_start);
+	vfs_mknod_regfile(bin, "vi", &blob_fops, &vi_priv);
+	ked_priv.data = (const unsigned char *)ked_blob_start;
+	ked_priv.size = (size_t)(ked_blob_end - ked_blob_start);
+	vfs_mknod_regfile(bin, "ked", &blob_fops, &ked_priv);
+
 	kprintf("exec: code=0x%lx stack_top=0x%lx, /bin/hello %lu bytes\n",
 		(unsigned long)EXEC_VA,
 		(unsigned long)EXEC_STACK_TOP,
@@ -991,7 +1290,8 @@ void exec_space_init(void)
 			"kappara: an SVR4-flavoured hobby kernel for AArch64.\n"
 			"  /bin       in-kernel blob ELFs\n"
 			"  /usr/bin   user programs on the kfs ramdisk\n"
-			"  /etc       this directory (motd, readme)\n"
+			"  /usr/src   the source code of this kernel, and its documents\n"
+			"  /etc       this directory (motd, readme, strsetup.conf)\n"
 			"  /proc      kernel state via STREAMS cdevs\n"
 			"  /dev       tty0..3, lo0, icmp, console, klog, null\n";
 		static const char motd_buf[] =
@@ -1004,9 +1304,11 @@ void exec_space_init(void)
 			.data = (const unsigned char *)motd_buf,
 			.size = sizeof(motd_buf) - 1,
 		};
+		static struct blob_priv conf_priv = { .fill = strsetup_fill };
 		struct dentry *etc = vfs_mkdir(vfs_root(), "etc");
 		vfs_mknod_regfile(etc, "readme", &blob_fops, &readme_priv);
 		vfs_mknod_regfile(etc, "motd",   &blob_fops, &motd_priv);
+		vfs_mknod_regfile(etc, "strsetup.conf", &blob_fops, &conf_priv);
 	}
 
 	/* /lib -- DYNAMIC.md stages 5/6: shared objects registered as
@@ -1053,7 +1355,6 @@ void exec_space_init(void)
 		PAY("ping",       ping_blob_start,       ping_blob_end),
 		PAY("ifconfig",   ifconfig_blob_start,   ifconfig_blob_end),
 		PAY("netstat",    netstat_blob_start,    netstat_blob_end),
-		PAY("test",       test_blob_start,       test_blob_end),
 		PAY("tcpconnect", tcpconnect_blob_start, tcpconnect_blob_end),
 		PAY("ftpd",       ftpd_blob_start,       ftpd_blob_end),
 		PAY("ls",         ls_blob_start,         ls_blob_end),
@@ -1075,6 +1376,8 @@ void exec_space_init(void)
 		PAY("mount",      mount_blob_start,      mount_blob_end),
 		PAY("more",       more_blob_start,       more_blob_end),
 		PAY("dhcpagent",  dhcpagent_blob_start,  dhcpagent_blob_end),
+		PAY("mkfs",       mkfs_blob_start,       mkfs_blob_end),
+		PAY("test",       test_blob_start,       test_blob_end),
 	};
 #undef PAY
 	const unsigned n_usrbin = sizeof(usrbin_payloads) / sizeof(usrbin_payloads[0]);
@@ -1083,57 +1386,56 @@ void exec_space_init(void)
 
 	struct dentry *usr    = vfs_mkdir(vfs_root(), "usr");
 	struct dentry *usrbin = vfs_mkdir(usr, "bin");
+	{
+		/* What man and tellme read: kappara's texts, and the index of them that the
+		 * language model made when kappara was built (cmd/manual.h). */
+		static struct blob_priv manual_priv, index_priv;
+		manual_priv.data = (const unsigned char *)manual_start;
+		manual_priv.size = (size_t)(manual_end - manual_start);
+		index_priv.data  = (const unsigned char *)manual_index_start;
+		index_priv.size  = (size_t)(manual_index_end - manual_index_start);
+		struct dentry *man = vfs_mkdir(vfs_mkdir(usr, "share"), "man");
+		vfs_mknod_regfile(man, "manual", &blob_fops, &manual_priv);
+		vfs_mknod_regfile(man, "index", &blob_fops, &index_priv);
+	}
 	if (kfs_mount(ramdisk_get(), usrbin) < 0)
 		kprintf("exec: kfs_mount /usr/bin failed\n");
 	else
 		kprintf("exec: /usr/bin mounted from ramdisk (%u files)\n",
 		        n_usrbin);
-
 	/* /home: writable kfs separate from /usr/bin so an FTP STOR can't
-	 * overwrite a binary mid-exec.  Prefer the NVMe namespace when
-	 * one was discovered at boot (AWS.md stage F/F.1 -- EBS or
-	 * QEMU's -device nvme), so files survive reboots.  Falls back to
-	 * a fresh in-RAM ramdisk1 when there's no NVMe.
+	 * overwrite a binary mid-exec.  On a disk when there is one, so that
+	 * files survive a restart: NVMe (docs/AWS.md stage F) or the virtio
+	 * disk of the iPhone bundle (docs/PHONE.md).  Otherwise in memory.
 	 *
-	 * NVMe path is "mount if a valid kfs is already on disk; format
-	 * + mount otherwise".  kfs_mount fails on bad magic (e.g. fresh
-	 * raw EBS volume / freshly-created qemu nvme.img); we then
-	 * mkimage and retry. */
+	 * A new disk has no filesystem yet and is formatted, but only when it is
+	 * blank: anything else may be somebody's files (ADR-0003). */
 	struct block_device *home_bd  = nvme_get();
 	const char          *home_src = "nvme0n1 (persistent)";
-	if (!home_bd) {
+	if (!home_bd && (home_bd = virtio_blk_get()))
+		home_src = "vioblk0 (persistent)";
+	struct dentry *home = vfs_mkdir(vfs_root(), "home");
+	if (home_bd && kfs_is_blank(home_bd) && kfs_mkimage(home_bd, NULL, 0) == 0)
+		kprintf("exec: %s formatted\n", home_bd->bd_name);
+	int mounted = home_bd && kfs_mount(home_bd, home) == 0;
+	if (!mounted) {
+		if (home_bd)
+			kprintf("exec: cannot read the filesystem on %s, so /home is "
+				"in memory. The disk was not changed. mkfs erases it.\n",
+				home_bd->bd_name);
 		home_bd  = ramdisk_home_get();
 		home_src = "ramdisk1 (volatile)";
 		kfs_mkimage(home_bd, NULL, 0);
+		mounted = kfs_mount(home_bd, home) == 0;
 	}
-	struct dentry *home = vfs_mkdir(vfs_root(), "home");
-	if (kfs_mount(home_bd, home) < 0) {
-		/* Likely a fresh NVMe namespace with no superblock yet --
-		 * format it and try once more.  Any persistent /home
-		 * content from a previous boot gets wiped here, which is
-		 * the right behavior for "first ever launch on this disk"
-		 * but would NOT be what we want once we ship to AWS -- a
-		 * future kfsck-style "is this our format?" probe will
-		 * keep us from clobbering a kfs that's just a different
-		 * version. */
-		kfs_mkimage(home_bd, NULL, 0);
-		if (kfs_mount(home_bd, home) < 0)
-			kprintf("exec: kfs_mount /home failed even after "
-				"mkimage\n");
-		else
-			kprintf("exec: /home formatted + mounted from %s\n",
-				home_src);
-	} else {
-		kprintf("exec: /home mounted from %s\n", home_src);
-	}
+	if (mounted) kprintf("exec: /home mounted from %s\n", home_src);
+	else         kprintf("exec: kfs_mount /home failed\n");
 }
 
 /* ---- ELF loader ---- */
 
 /*
- * Read an entire VFS regular file into a kernel buffer, going directly
- * through f_ops->read so the destination buffer can be anywhere in
- * kernel address space (skipping the copy_to_user path in sys_read_impl).
+ * Read an entire VFS regular file into a kernel buffer.
  */
 static long read_file_kernel(const char *path, void *buf, size_t maxsz)
 {
@@ -1157,7 +1459,7 @@ static long read_file_kernel(const char *path, void *buf, size_t maxsz)
 
 	size_t pos = 0;
 	while (pos < maxsz) {
-		long n = f->f_ops->read(f, (char *)buf + pos, maxsz - pos);
+		long n = kread(f, (char *)buf + pos, maxsz - pos);
 		if (n <= 0) break;
 		pos += (size_t)n;
 	}
@@ -1165,6 +1467,31 @@ static long read_file_kernel(const char *path, void *buf, size_t maxsz)
 	vfs_iput(ino);
 	kfree(f);
 	return (long)pos;
+}
+
+/* AT_HWCAP: the CPU features user programs may use, with Linux's bit values
+ * because Linux-ABI binaries get this vector too.  EL0 cannot read the ID
+ * registers itself.  A feature with register state of its own (SVE) must
+ * not be listed before the kernel saves that state. */
+static uint64_t user_hwcap(void)
+{
+	uint64_t isar0;
+	__asm__ volatile ("mrs %0, id_aa64isar0_el1" : "=r"(isar0));
+	uint64_t cap = (1UL << 0) | (1UL << 1);		/* FP, ASIMD */
+	if ((isar0 >> 44) & 0xf) cap |= 1UL << 20;	/* ASIMDDP: SDOT */
+	if (sve_present()) cap |= 1UL << 22;		/* SVE */
+	return cap;
+}
+
+/* AT_HWCAP2: more of them. */
+static uint64_t user_hwcap2(void)
+{
+	uint64_t zfr0, cap = 0;
+	if (!sve_present()) return 0;
+	__asm__ volatile ("mrs %0, S3_0_C0_C4_4" : "=r"(zfr0));	/* id_aa64zfr0_el1 */
+	if (zfr0 & 0xf) cap |= 1UL << 1;			/* SVE2 */
+	if ((zfr0 >> 44) & 0xf) cap |= 1UL << 9;		/* SVEI8MM: USDOT */
+	return cap;
 }
 
 /* Per-exec thread launch arguments. */
@@ -1625,14 +1952,14 @@ long sys_execve_impl(const char *path, int argc, const char *const argv[])
 	/* Flush D-cache and invalidate I-cache for the new code pages. */
 	__asm__ volatile (
 		"dsb  ish\n"
-		"ic   iallu\n"
+		"ic   ialluis\n"
 		"dsb  ish\n"
 		"isb\n"
 		::: "memory");
 
-	/* (4) Initialise heap break + per-process spawn counter. */
+	/* (4) Initialise heap break; no place for a thread's stack is taken yet. */
 	vm->heap_brk   = EXEC_HEAP_VA;
-	vm->spawn_next = 0;
+	vm->stack_used = 0;
 
 	/* (5) exec stack setup -- write argv/envp/auxv onto the mapped
 	 * stack via vmap_copyin (which walks vm's L3 to find each page).
@@ -1655,8 +1982,8 @@ long sys_execve_impl(const char *path, int argc, const char *const argv[])
 	 *
 	 * Padding test: total bytes from SP to strings is
 	 * 8 (argc) + 8*argc (argv slots) + 8 (argv NUL) + 8 (envp NUL)
-	 * + 4 * 16 (auxv: 3 entries + NULL terminator) = 88 + 8*argc.
-	 * SP must be 16-aligned, so we pad with 8 bytes when argc is odd. */
+	 * + 5 * 16 (auxv: 4 entries + NULL terminator) = 104 + 8*argc.
+	 * SP must be 16-aligned, so we pad with 8 bytes when argc is even. */
 	int effective_argc = (argc > EXEC_MAX_ARGS) ? EXEC_MAX_ARGS : argc;
 	uint64_t sp = EXEC_STACK_TOP;
 	uint64_t uva_strings[EXEC_MAX_ARGS];
@@ -1678,8 +2005,8 @@ long sys_execve_impl(const char *path, int argc, const char *const argv[])
 	sp &= ~(uint64_t)15;
 
 	/* Pad before auxv when argc is even.  Total below SP from strings:
-	 * 8(argc) + 8*argc + 8(argv NUL) + 8(envp NUL) + 64 (4 auxv slots)
-	 * = 88 + 8*argc.  88 mod 16 = 8, so for SP 16-aligned: need an
+	 * 8(argc) + 8*argc + 8(argv NUL) + 8(envp NUL) + 80 (5 auxv slots)
+	 * = 104 + 8*argc.  104 mod 16 = 8, so for SP 16-aligned: need an
 	 * extra 8 bytes of padding when 8*argc is also 0 mod 16 (= argc
 	 * even). */
 	if (!(effective_argc & 1)) {
@@ -1692,6 +2019,7 @@ long sys_execve_impl(const char *path, int argc, const char *const argv[])
 	 * object.  Order doesn't matter -- ld_main walks all entries; we
 	 * just terminate with AT_NULL.  Layout pushed top-down:
 	 *   AT_NULL                  | terminator
+	 *   AT_HWCAP, AT_HWCAP2      | CPU features, see user_hwcap()
 	 *   AT_ENTRY = app's _start  | where ld.so jumps after relocs
 	 *   AT_KAPPARA_LIBC_BASE     | libc.so load_base (0 for ET_EXEC)
 	 *   AT_KAPPARA_APP_BASE      | app load_base (0 for ET_EXEC)
@@ -1700,6 +2028,16 @@ long sys_execve_impl(const char *path, int argc, const char *const argv[])
 		uint64_t at_null[2] = { 0, 0 };
 		sp -= sizeof(at_null);
 		vmap_copyin(vm, sp, at_null, sizeof(at_null));
+	}
+	{
+		uint64_t at_hwcap2[2] = { 26 /* AT_HWCAP2 */, user_hwcap2() };
+		sp -= sizeof(at_hwcap2);
+		vmap_copyin(vm, sp, at_hwcap2, sizeof(at_hwcap2));
+	}
+	{
+		uint64_t at_hwcap[2] = { 16 /* AT_HWCAP */, user_hwcap() };
+		sp -= sizeof(at_hwcap);
+		vmap_copyin(vm, sp, at_hwcap, sizeof(at_hwcap));
 	}
 	{
 		uint64_t at_entry[2] = { 9 /* AT_ENTRY */,
@@ -1941,7 +2279,7 @@ uint64_t sys_dlopen_impl(const char *path)
 	/* D-cache flush + I-cache invalidate for the new code pages. */
 	__asm__ volatile (
 		"dsb  ish\n"
-		"ic   iallu\n"
+		"ic   ialluis\n"
 		"dsb  ish\n"
 		"isb\n"
 		::: "memory");
@@ -2048,7 +2386,7 @@ long sys_dlclose_impl(uint64_t handle)
 	 * code there. */
 	__asm__ volatile (
 		"dsb  ish\n"
-		"ic   iallu\n"
+		"ic   ialluis\n"
 		"dsb  ish\n"
 		"isb\n"
 		::: "memory");

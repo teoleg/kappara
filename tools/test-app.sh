@@ -1,0 +1,202 @@
+#!/bin/bash
+# tools/test-app.sh -- the iPhone app in the simulated iPhone, on a Mac (docs/APP.md)
+#
+#     tools/test-app.sh OUT [MODEL [ask]]
+#
+# Builds the app around build/kernel.img, starts it, types commands, and leaves pictures and
+# what kappara wrote in the folder OUT.  Starts it more than once: files in /home have to be there
+# again.
+#
+# MODEL says where the app's model comes from:
+#     app        the app fetches it itself, as on a phone.  That is the test of
+#                ios/app/ModelDownload.m, and takes some 10 minutes.  It is so without MODEL.
+#     release    curl fetches the two published parts into the app's folder, and their sums are
+#                checked: some 10 minutes too.
+#     a folder   the two parts are in it already, fetched and checked by tools/model-parts.sh
+#                parts (GitHub keeps such a folder from run to run).  They are moved into the
+#                app's folder.  A folder without them is the same as release.
+#     a file     the whole model, build/gemma4.model, which is cut into the two parts.
+#
+# `ask` is a test of its own: the key tellme, one question, and the model's answer, and nothing
+# else.  In the simulated iPhone on GitHub's Mac that takes about 10 minutes.  So the test that
+# a version has to pass before TestFlight asks nothing, and this one is started by hand.
+set -eu
+out=$1 model=${2:-app} only=${3:-}
+id=org.kappara.app
+mkdir -p "$out"
+for sum in $(cut -d' ' -f1 models/gemma4/sha256); do
+	grep -q "\"$sum\"" ios/app/ModelDownload.m ||
+	    { echo "test-app: the app wants another model than models/gemma4/sha256"; exit 1; }
+done
+
+xcodebuild -version
+# build SDK ARCH SIGNING: the simulated iPhone needs no certificate, but some signature for
+# downloads in the background
+build() {
+	xcodebuild -project ios/kappara.xcodeproj -scheme kappara -configuration Release \
+	    -sdk "$1" -derivedDataPath build/app ARCHS="$2" "$3" \
+	    -IDEBuildingContinueBuildingAfterErrors=YES \
+	    build > "$out/build-$1.log" 2>&1 && { echo "built for $1"; return; }
+	grep -E '(error|warning): ' "$out/build-$1.log" | sort -u | head -40
+	tail -5 "$out/build-$1.log"
+	exit 1
+}
+[ "$only" = ask ] || build iphoneos arm64 CODE_SIGNING_ALLOWED=NO
+build iphonesimulator "$(uname -m)" CODE_SIGN_IDENTITY=-
+app=build/app/Build/Products/Release-iphonesimulator/kappara.app
+echo "the app: $(du -sh "$app" | cut -f1)"
+# What the app uses of iOS and why: Apple wants that in every app.  The app works without it.
+plutil -lint "$app/PrivacyInfo.xcprivacy" || echo "test-app: NOTE: the app has no PrivacyInfo.xcprivacy"
+
+# The simulated iPhone starts when the app is built, not beside the builds.  Its start takes 4
+# to 6 minutes on GitHub's Mac and all its processors: started first, it made the two builds
+# take 12 minutes, which take a minute and a half alone.
+phone=$(xcrun simctl list devices available -j | python3 -c '
+import json, re, sys
+# The newest iOS that has an iPhone.  A key ends in the version, "iOS-27-0"; Xcode 27 also has
+# keys with a word after ".iOS-", so only the two numbers are taken, and other keys are left out.
+every = [(tuple(map(int, m.groups())), k, d) for k, l in json.load(sys.stdin)["devices"].items()
+         for m in [re.search(r"\.iOS-(\d+)-(\d+)", k)] if m
+         for d in l if d["name"].startswith("iPhone")]
+new = max((v, k) for v, k, d in every)
+names = [d for v, k, d in every if (v, k) == new]
+print(next((d for d in names if d["name"].endswith(" Pro")), names[0])["udid"])')
+xcrun simctl boot "$phone" || true
+xcrun simctl bootstatus "$phone" > /dev/null
+trap 'xcrun simctl shutdown "$phone" || true' EXIT
+# The keyboard explains itself to new users, over the terminal.
+xcrun simctl spawn "$phone" defaults write com.apple.keyboard.preferences \
+    DidShowContinuousPathIntroduction -bool true
+xcrun simctl install "$phone" "$app"
+# The app's folder, as this Mac sees it: for the model's parts, and for the notes of `tour`.
+files=$(xcrun simctl get_app_container "$phone" $id data)/Documents
+mkdir -p "$files"
+if [ "$model" != app ]; then
+	if [ -d "$model" ] && [ -s "$model/gemma4.model" ] && [ -s "$model/gemma4.model.2" ]; then
+		mv "$model/gemma4.model" "$model/gemma4.model.2" "$files"/
+	elif [ "$model" = release ] || [ -d "$model" ]; then tools/model-parts.sh parts "$files"
+	else tools/model-parts.sh split "$model" "$files"; fi
+	echo "the model: $(du -sh "$files" | cut -f1) in the app's folder, from $model"
+fi
+
+# picture NAME: what the phone shows now.  Small, in the log too: whoever can read that sees the
+# picture without a download.
+picture() {
+	xcrun simctl io "$phone" screenshot "$out/$1.png" > /dev/null 2>&1
+	sips -Z 1400 -s format jpeg -s formatOptions 60 "$out/$1.png" --out "$out/$1.jpg" > /dev/null
+	echo "picture $1 $(base64 < "$out/$1.jpg" | tr -d '\n')"
+}
+
+# start NAME SECONDS WHAT COMMANDS [ARGUMENTS]: until kappara has written WHAT, then a picture
+start() {
+	xcrun simctl launch --console --terminate-running-process "$phone" $id \
+	    -log YES -type "$4" "${@:5}" > "$out/$1.txt" 2>&1 &
+	for _ in $(seq "$2"); do
+		grep -aq "$3" "$out/$1.txt" && break
+		sleep 1
+	done
+	# Not there in time: is the app stuck, and where?
+	grep -aq "$3" "$out/$1.txt" || sample kappara 2 2>/dev/null |
+	    grep -A60 'com.apple.main-thread' | cut -c1-200 | head -60 || true
+	sleep 2
+	picture "$1"
+	grep -aq "$3" "$out/$1.txt" ||
+	    { echo "test-app: $1: no '$3'"; tail -30 "$out/$1.txt"; exit 1; }
+	! grep -a '^app: ' "$out/$1.txt" || { echo "test-app: $1: see above"; exit 1; }
+}
+
+# tour NAME SECONDS COMMANDS SCREENS: for COMMANDS that end in @tour.  The dashboard then shows
+# each of its screens and writes "screen: 4 Memory, Kernel" when one is ready: a picture of
+# each, NAME-4.  A picture takes 15 seconds on GitHub's Mac, so the app keeps the screen until
+# the file pictured-4 is in its folder (ios/app/main.m, tourWaits).  When the screens changed
+# by the clock, every 7 seconds, the pictures showed a later screen than their names said.
+tour() {
+	rm -f "$files"/pictured-*
+	xcrun simctl launch --console --terminate-running-process "$phone" $id \
+	    -log YES -type "$3" > "$out/$1.txt" 2>&1 &
+	local seen=0 n
+	for _ in $(seq "$2"); do
+		n=$(grep -ac '^screen: ' "$out/$1.txt" || true)
+		if [ "$n" -gt "$seen" ]; then
+			seen=$n
+			picture "$1-$((n - 1))"
+			touch "$files/pictured-$((n - 1))"
+		fi
+		grep -aq '^toured' "$out/$1.txt" && break
+		sleep 1
+	done
+	rm -f "$files"/pictured-*
+	grep -a '^screen: ' "$out/$1.txt" | tr -d '\r' | tr '\n' ';'
+	echo
+	[ "$(grep -ac '^screen: ' "$out/$1.txt")" = "$4" ] && grep -aq '^toured' "$out/$1.txt" ||
+	    { echo "test-app: $1: the tour of the dashboard did not end"; tail -30 "$out/$1.txt"; exit 1; }
+	! grep -a '^app: ' "$out/$1.txt" || { echo "test-app: $1: see above"; exit 1; }
+}
+
+save="cp /etc/motd /home/kept"
+if [ "$model" = app ]; then
+	start fetch 1500 '^model: The model is here' "$save" -fetch YES
+	save=uptime
+fi
+if [ "$only" = ask ]; then
+	# The key tellme types the word, so only the question follows.  The model reads the
+	# nearest pieces of kappara's texts with it, and answers (ADR-0029).  An answer is as long
+	# as the model makes it, and a long one takes many minutes here, so the question asks for
+	# one word.  tellme tells kappara what became of the question (/proc/tellme), and the
+	# dashboard shows it, on the screen of the model (9).
+	start key 1500 '^answers: 1 questions, 1 with texts, 0 learned' "uptime;@tellme;say only the word yes;@dashboard 9"
+	grep -a '^answers: ' "$out/key.txt" | tail -1
+	grep -aq 'read for this' "$out/key.txt" || { echo "test-app: the key tellme"; tail -30 "$out/key.txt"; exit 1; }
+	echo "test-app: PASS"
+	exit 0
+fi
+# The terminal, and a file in /home that the last start has to find again.  The first start of
+# an app in a new simulated iPhone can take a minute or more.  kappara has the driver weights
+# when the app found the model and handed it over.
+start prompt 300 '^up [0-9]' "$save;strsetup -c;uptime"
+grep -aq '^weights ' "$out/prompt.txt" || { echo "test-app: kappara got no model"; tail -50 "$out/prompt.txt"; exit 1; }
+# The size of the letters.  kappara knows how many fit in a row, a key changes that, and the app
+# keeps it until the next start.
+columns() { grep -a '^rows [0-9]*; columns [0-9]*' "$out/$1.txt" | sed 's/.*columns //' | tr -d '\r' | tr '\n' ' '; }
+start bigger 60 '^up [0-9]' "stty;@bigger;stty;uptime"
+read -r usual big <<< "$(columns bigger)"
+start smaller 60 '^up [0-9]' "stty;@smaller;stty;uptime"
+read -r kept back <<< "$(columns smaller)"
+echo "letters in a row: $usual, bigger $big, after a new start $kept, smaller again $back"
+[ "$usual" -ge 44 ] && [ "$usual" -le 48 ] && [ "$big" -lt "$usual" ] && [ "$kept" = "$big" ] && [ "$back" = "$usual" ] ||
+    { echo "test-app: the size of the letters"; tail -20 "$out/bigger.txt" "$out/smaller.txt"; exit 1; }
+# The dashboard, after kappara was switched off and on inside the app: all its screens, while
+# kappara sends data to itself, so that they have something to show.
+tour dashboard 400 "@restart;load net -t 300;@tour" 11
+grep -aq '^dashboard: 4 cores' "$out/dashboard.txt" && [ "$(grep -ac 'pages free' "$out/dashboard.txt")" = 2 ] ||
+    { echo "test-app: no restart, or no answer of kappara"; tail -30 "$out/dashboard.txt"; exit 1; }
+# Opening the dashboard again and again: its layout depends on the numbers, and once it never ended.
+looks=$(printf '@look;%.0s' $(seq 12))
+start looks 120 '^last' "@restart;${looks}uptime;touch /home/last;ls /home"
+[ "$(grep -ac '^looked' "$out/looks.txt")" = 12 ] || { echo "test-app: looks"; exit 1; }
+# The network: a name, this Mac's own address, and a server on it.
+python3 tools/echo-server.py 7007 & echo=$!
+start net 60 '^HELLO' "ping $(ipconfig getifaddr en0) 2;host github.com;tcpconnect 10.0.2.2 7007;hello"
+kill $echo
+grep -aq '^2 transmitted, 2 received' "$out/net.txt" && grep -aqE '^([0-9]+[.]){3}[0-9]+.?$' "$out/net.txt" ||
+    { echo "test-app: network"; tail -30 "$out/net.txt"; exit 1; }
+# Others come in: this Mac uses the shell (nc shows its lines itself, so an answer follows the
+# prompt) and puts a file there.  And the buttons /proc and /dev.
+start guests 60 '^dashboard: 4 cores' "@open;@proc;@dev;@dashboard 8"
+phone_ip=$(sed -n 's/^guests: //p' "$out/guests.txt" | tr -d '\r')
+echo "the app's address for others: $phone_ip"
+( sleep 1; echo uptime; sleep 1; echo "ps -"; sleep 2 ) | nc -w 5 "$phone_ip" 2323 > "$out/nc.txt" || true
+echo "from this Mac" > "$out/guest"
+curl -sS -m 20 -T "$out/guest" "ftp://anonymous:x@$phone_ip:2121/" || true
+grep -aq '# up [0-9]' "$out/nc.txt" && grep -aq telnetd "$out/nc.txt" && [ "$(curl -sS -m 20 "ftp://anonymous:x@$phone_ip:2121/guest")" = "from this Mac" ] ||
+    { echo "test-app: guests"; cat "$out/nc.txt"; tail -30 "$out/guests.txt"; exit 1; }
+grep -aq ' cpuload' "$out/guests.txt" && grep -aq ' ksyms' "$out/guests.txt" ||
+    { echo "test-app: /proc, /dev"; tail -60 "$out/guests.txt"; exit 1; }
+# Does a bigger model fit into the memory?  The numbers are this Mac's; here it only has to end.
+start room 200 '^room: ' "uptime;@room"
+grep -a '^memory: \|^room: ' "$out/room.txt"
+[ "$(grep -ac '^memory: ' "$out/room.txt")" = 4 ] || { echo "test-app: room"; exit 1; }
+start vi 30 'motd *1:1' "cat /home/kept;cat /home/guest;vi /etc/motd"
+grep -aq '^from this Mac' "$out/vi.txt" || { echo "test-app: no /home/guest"; exit 1; }
+grep -aq '^no soup for you' "$out/vi.txt" || { echo "test-app: /home was lost"; tail -30 "$out/vi.txt"; exit 1; }
+echo "test-app: PASS"

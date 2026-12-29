@@ -1,12 +1,12 @@
 /*
- * include/kappara/trap.h -- portable trap entry points
+ * include/kappara/arch/trap.h -- portable trap entry points
  *
  * trap_init() is the one piece of the exception path that every arch
  * implements: it installs the vector table so the CPU knows where to
  * jump on a fault.  Everything below the #ifdef is the AArch64 trap
  * frame layout and dispatch entry, shared between arch/aarch64
- * C files and arch/aarch64/vectors.S.  ARMv7 has a different frame,
- * defined locally in arch/arm/trap.c.
+ * C files and uts/aarch64/vectors.S.  ARMv7 has a different frame,
+ * defined locally in uts/aarch64/trap.c.
  */
 #ifndef KAPPARA_TRAP_H
 #define KAPPARA_TRAP_H

@@ -1,0 +1,1 @@
+../../docs/adr/0007-own-emulator-and-ai-device.md

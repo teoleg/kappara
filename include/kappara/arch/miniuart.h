@@ -1,5 +1,5 @@
 /*
- * include/kappara/miniuart.h -- BCM2837 mini-UART (UART1) driver.
+ * include/kappara/arch/miniuart.h -- BCM2837 mini-UART (UART1) driver.
  *
  * Sits alongside PL011 (uart.h) at the hardware level: PL011 is our
  * console UART (0x3F201000), the mini-UART is the secondary serial

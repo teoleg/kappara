@@ -1,0 +1,3 @@
+vc - write text to another terminal
+
+vc writes a line of text to another terminal: vc 2 hello. Ctrl-X 2 goes there.

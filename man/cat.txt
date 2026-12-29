@@ -1,0 +1,3 @@
+cat - show what is in a file
+
+cat shows the contents of a file, to read it: cat notes.

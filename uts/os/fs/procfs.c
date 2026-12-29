@@ -1,5 +1,5 @@
 /*
- * kernel/proc.c -- procfs STREAMS chrdevs for introspection
+ * uts/os/fs/procfs.c -- procfs STREAMS chrdevs for introspection
  * =========================================================
  *
  * Each /proc entry is a STREAMS driver with a single trick: its
@@ -27,12 +27,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "kappara/arch/fpsimd.h"
 #include "kappara/arch/acpi.h"
 #include "kappara/arch/efi.h"
 #include "kappara/arch/nvme.h"
 #include "kappara/arch/pcie.h"
 #include "kappara/fs/kfs.h"
 #include "kappara/io/cdevsw.h"
+#include "kappara/io/modeldev.h"
 #include "kappara/core/ftrace.h"
 #include "kappara/core/kmem.h"
 #include "kappara/net/arp.h"
@@ -47,7 +49,9 @@
 #include "kappara/io/stream_head.h"
 #include "kappara/io/streams.h"
 #include "kappara/core/string.h"
+#include "kappara/fs/bdevsw.h"
 #include "kappara/fs/blkdev.h"
+#include "kappara/fs/buf.h"
 #include "kappara/fs/vfs.h"
 
 /* ---- Tiny text formatter into a fixed buffer ------------------------ */
@@ -108,6 +112,24 @@ static void pb_pad_dec(struct procbuf *b, unsigned long v, int width)
 	while (i--) pb_putc(b, tmp[i]);
 }
 
+/* 1234 ms: "1.23" */
+static void pb_seconds(struct procbuf *b, unsigned long ms, int width)
+{
+	pb_pad_dec(b, ms / 1000, width - 3);
+	pb_putc(b, '.');
+	pb_putc(b, (char)('0' + ms / 100 % 10));
+	pb_putc(b, (char)('0' + ms / 10 % 10));
+}
+
+/* 123 hundredths: "1.23" */
+static void pb_hundredths(struct procbuf *b, unsigned long v)
+{
+	pb_pad_dec(b, v / 100, 0);
+	pb_putc(b, '.');
+	pb_putc(b, (char)('0' + v / 10 % 10));
+	pb_putc(b, (char)('0' + v % 10));
+}
+
 /* Lowercase hex, zero-padded to `width` digits (use 0 for compact).
  * `width` 0 means "as many digits as needed, minimum 1". */
 static void pb_hex(struct procbuf *b, unsigned long v, int width)
@@ -124,12 +146,10 @@ static void pb_hex(struct procbuf *b, unsigned long v, int width)
 	while (i--) pb_putc(b, tmp[i]);
 }
 
-/* Hand the formatted buffer up to the stream head as a single mblk
- * (assumes the snapshot fits in PB_SIZE, which is < kmalloc's
- * 2 KB cap so allocb is happy), then send M_HANGUP so the next
- * sys_read after the data is drained returns 0 instead of blocking
- * forever -- procfs entries are one-shot snapshots, not streams. */
-static void pb_flush_to_q(struct procbuf *b, queue_t *q)
+/* The text so far goes up to the stream head, and the buffer is empty
+ * again.  A file whose text can be longer than PB_SIZE calls this
+ * between its rows (/proc/tcp). */
+static void pb_send(struct procbuf *b, queue_t *q)
 {
 	/* allocb chains through kmalloc, whose largest size-cache is
 	 * 2 KB.  Chunk the buffer into <=PB_FLUSH_CHUNK mblks so any
@@ -146,6 +166,16 @@ static void pb_flush_to_q(struct procbuf *b, queue_t *q)
 		putnext(q, mp);
 		off += n;
 	}
+	b->len = 0;
+}
+
+/* Hand the formatted buffer up to the stream head, then send M_HANGUP
+ * so the next sys_read after the data is drained returns 0 instead of
+ * blocking forever -- procfs entries are one-shot snapshots, not
+ * streams. */
+static void pb_flush_to_q(struct procbuf *b, queue_t *q)
+{
+	pb_send(b, q);
 	/* The hangup is a metadata mblk -- size 1 just because some
 	 * older allocb variants reject size 0; the buffer is unused. */
 	mblk_t *hup = allocb(1, 0);
@@ -156,6 +186,13 @@ static void pb_flush_to_q(struct procbuf *b, queue_t *q)
 }
 
 /* ---- /proc/ps -------------------------------------------------------- */
+
+/* The list has as many rows as there are threads, up to 256 (ADR-0020), and
+ * the text has PB_SIZE bytes.  So what is there goes up to the reader before
+ * a row that may not fit, as /proc/tcp and /proc/streams send it.  A row is
+ * shorter than PS_ROW_MAX bytes: its columns, and a name of at most 31.
+ * Until this was so, the list ended after about 90 threads. */
+#define PS_ROW_MAX	128
 
 static struct procbuf ps_pb;
 
@@ -170,16 +207,18 @@ static int proc_ps_qopen(queue_t *q)
 	    "the illusion they all run at once.\n"
 	    "  TID   = a unique number naming each thread\n"
 	    "  STATE = RUN (on a CPU now), READY (waiting its turn),\n"
-	    "          BLOCK (asleep until something it needs happens)\n"
+	    "          BLOCK (asleep until something it needs happens),\n"
+	    "          STOP (stopped with Ctrl-Z; fg or bg lets it go on)\n"
 	    "  PRI   = priority: higher numbers get picked first\n"
-	    "  CL    = class: SYS = kernel's own threads, TS = your programs");
-	pb_str(&ps_pb, "  TID  STATE  PRI  CL   NAME\n");
-	for (unsigned tid = 0; tid < kthread_max_tid(); tid++) {
-		struct kthread *t = kthread_at(tid);
-		if (!t) continue;
+	    "  CL    = class: SYS = kernel's own threads, TS = your programs\n"
+	    "  TIME  = how many seconds a CPU has worked for it");
+	pb_str(&ps_pb, "  TID  STATE  PRI  CL       TIME  NAME\n");
+	for (struct kthread *t = kthread_next(-1); t; t = kthread_next((long)t->tid)) {
+		if (ps_pb.len + PS_ROW_MAX > PB_SIZE)
+			pb_send(&ps_pb, q);
 		pb_pad_dec(&ps_pb, t->tid, 5);
 		pb_str(&ps_pb, "  ");
-		pb_pad_str(&ps_pb, kthread_state_name(t->state), 6);
+		pb_pad_str(&ps_pb, kthread_state_name(t), 6);
 		/* Priority: idle threads carry KSCHED_PRI_IDLE = -1; show
 		 * those as " - " so the column stays 3 wide without leaking
 		 * a minus that looks like an unsigned underflow. */
@@ -191,7 +230,9 @@ static int proc_ps_qopen(queue_t *q)
 		}
 		pb_str(&ps_pb, "  ");
 		pb_pad_str(&ps_pb, sclass[t->t_cid]->name, 4);
-		pb_str(&ps_pb, " ");
+		if (t->t_pri == KSCHED_PRI_IDLE) pb_str(&ps_pb, "      -");
+		else pb_seconds(&ps_pb, kthread_cpu_ms(t), 7);
+		pb_str(&ps_pb, "  ");
 		pb_str(&ps_pb, t->name ? t->name : "?");
 		pb_putc(&ps_pb, '\n');
 	}
@@ -213,13 +254,21 @@ static int proc_mem_qopen(queue_t *q)
 	    "called 'pages'.  'free' pages are unused and available.\n"
 	    "The 'slab' numbers track a finer allocator the kernel uses\n"
 	    "for many small objects so it doesn't waste a whole page on\n"
-	    "each.  Watch these across a workload to spot memory leaks.");
+	    "each.  Watch these across a workload to spot memory leaks.\n"
+	    "'model' is a language model that all programs share through\n"
+	    "/dev/weights; 0 means this version comes without one.");
 
+	pb_str(&mem_pb, "ram_total_KiB:   ");
+	pb_pad_dec(&mem_pb, ram_bytes / 1024, 8); pb_putc(&mem_pb, '\n');
 	size_t free_pages = pmm_free_count();
 	pb_str(&mem_pb, "pmm_free_pages:  ");
 	pb_pad_dec(&mem_pb, free_pages, 8); pb_putc(&mem_pb, '\n');
 	pb_str(&mem_pb, "pmm_free_KiB:    ");
 	pb_pad_dec(&mem_pb, free_pages * 4, 8); pb_putc(&mem_pb, '\n');
+
+	/* A language model is outside of what pmm counts. */
+	pb_str(&mem_pb, "model_KiB:       ");
+	pb_pad_dec(&mem_pb, model_bytes() / 1024, 8); pb_putc(&mem_pb, '\n');
 
 	unsigned nc = kmem_num_size_caches();
 	unsigned long total_free = 0, total_used = 0, total_bytes = 0;
@@ -286,30 +335,65 @@ static int proc_slab_qopen(queue_t *q)
 
 static struct procbuf stream_pb;
 
+/* The lists of /proc/streams have no fixed length, the one of the open
+ * streams least of all, and a row of that one has none either: a stream
+ * can have any number of modules.  The text has PB_SIZE bytes.  So what
+ * is there goes up to the reader before a piece that may not fit, as
+ * /proc/tcp sends it before a row.  A piece is a name with what stands
+ * around it, at most STREAM_PIECE_MAX bytes.  Until this was so, the
+ * text ended after some 46 open streams, and the oldest were left out. */
+#define STREAM_PIECE_MAX	128
+static queue_t *stream_rows_q;
+
+static void stream_room(void)
+{
+	if (stream_pb.len + STREAM_PIECE_MAX > PB_SIZE)
+		pb_send(&stream_pb, stream_rows_q);
+}
+
 static void stream_one_registered(const char *name, struct streamtab *st,
 				   void *arg)
 {
 	(void)arg; (void)st;
+	stream_room();
 	pb_str(&stream_pb, "  ");
 	pb_str(&stream_pb, name);
 	pb_putc(&stream_pb, '\n');
 }
 
-/* A lower stream I_LINKed under a multiplexor has its driver-side
- * read queue rewired away from its own head and into the mux's
- * driver rq.  Resolve which open stream owns that queue so the
- * listing can say "[linked under ip_ctl]" instead of leaving the
- * lower looking like a free-standing stream. */
-struct mux_owner_find {
-	queue_t    *target;
-	const char *name;
-};
+/* The tables by number, cdevsw and bdevsw of Research Unix, three drivers to a line.  They say what the first number of a file in /dev means, which
+ * `ll` shows.  Digital UNIX printed such a table with `strsetup -c`; Solaris keeps it in
+ * /etc/name_to_major.  Only the first CPU runs this, so the place in the line can be
+ * static. */
+static int stream_col, stream_pad;
 
-static void mux_owner_cb(struct stdata *sd, void *arg)
+static void stream_numbers_end(void)
 {
-	struct mux_owner_find *f = arg;
-	if (!f->name && sd->sd_drv_rq == f->target)
-		f->name = sd->sd_name ? sd->sd_name : "?";
+	if (stream_col) pb_putc(&stream_pb, '\n');
+	stream_col = 0;
+}
+
+static void stream_one_number(unsigned major, const char *name)
+{
+	if (!stream_col) {
+		stream_room();
+		pb_str(&stream_pb, "  ");
+	} else {
+		while (stream_pad-- > 0) pb_putc(&stream_pb, ' ');
+	}
+	pb_pad_dec(&stream_pb, major, 2);
+	pb_putc(&stream_pb, ' ');
+	pb_str(&stream_pb, name);
+	stream_pad = 13 - (int)kstrlen(name);
+	if (stream_pad < 1) stream_pad = 1;
+	if (++stream_col == 3) stream_numbers_end();
+}
+
+static int stream_one_disk(unsigned major, struct bdev_entry *e, void *arg)
+{
+	(void)arg;
+	stream_one_number(major, e->name);
+	return 0;
 }
 
 /* Walk one open stream's write-side queue stack from the head down,
@@ -319,6 +403,7 @@ static void stream_one_open(struct stdata *sd, void *arg)
 {
 	(void)arg;
 	const char *name = sd->sd_name ? sd->sd_name : "?";
+	stream_room();
 	pb_str(&stream_pb, "  ");
 	pb_pad_str(&stream_pb, name, 10);
 	pb_str(&stream_pb, " refs=");
@@ -337,31 +422,24 @@ static void stream_one_open(struct stdata *sd, void *arg)
 	     q = (sd->sd_drv_wq && q == sd->sd_drv_wq) ? NULL : q->q_next) {
 		const char *mn = (q->q_qinfo && q->q_qinfo->qi_minfo)
 				 ? q->q_qinfo->qi_minfo->mi_idname : "?";
+		stream_room();
 		pb_str(&stream_pb, " ");
 		pb_str(&stream_pb, mn);
 		if (q->q_next && (!sd->sd_drv_wq || q != sd->sd_drv_wq))
 			pb_str(&stream_pb, " ->");
 	}
+	stream_room();
 	if (sd->sd_flags & SD_EOF) pb_str(&stream_pb, "  [EOF]");
 	if (sd->sd_peer)           pb_str(&stream_pb, "  [pipe]");
-	/* I_LINKed lower: the read chain from the driver rq no longer
-	 * reaches this stream's own head (modules in between are fine
-	 * -- the chain still terminates at sd_rq for a normal stream). */
-	if (sd->sd_drv_rq && sd->sd_rq) {
-		queue_t *q = sd->sd_drv_rq;
-		int hops = 0;
-		while (q && q != sd->sd_rq && hops++ < 8)
-			q = q->q_next;
-		if (q != sd->sd_rq && sd->sd_drv_rq->q_next) {
-			struct mux_owner_find f = {
-				.target = sd->sd_drv_rq->q_next,
-				.name   = NULL,
-			};
-			streams_for_each_open(mux_owner_cb, &f);
-			pb_str(&stream_pb, "  [linked under ");
-			pb_str(&stream_pb, f.name ? f.name : "mux");
-			pb_putc(&stream_pb, ']');
-		}
+	/* A stream that is linked under a multiplexor with I_LINK: which
+	 * one, by the table of links.  (Until this was so, the read queues
+	 * were followed from the driver up for eight steps, and a stream
+	 * with more modules than that was called linked.) */
+	struct stdata *upper = stream_linked_under(sd);
+	if (upper) {
+		pb_str(&stream_pb, "  [linked under ");
+		pb_str(&stream_pb, upper->sd_name ? upper->sd_name : "mux");
+		pb_putc(&stream_pb, ']');
 	}
 	pb_putc(&stream_pb, '\n');
 }
@@ -374,11 +452,27 @@ static int proc_stream_qopen(queue_t *q)
 	    "Every keystroke, network packet, or file byte travels through\n"
 	    "a 'stream': a stack of small processing stages plugged\n"
 	    "together like pipe segments (this is the classic Unix STREAMS\n"
-	    "design).  The first list is the stages available to plug in;\n"
-	    "the second is every stream currently open, shown top (nearest\n"
-	    "the program) to bottom (nearest the device).");
+	    "design).  The first list is the stages available to plug in.\n"
+	    "Then come the drivers by number: a file in /dev or /proc has\n"
+	    "the number of its driver, as ll shows.  Number 30 is the\n"
+	    "driver clone: such a file has the real driver as its second\n"
+	    "number, and every open gets a stream of its own.  The last\n"
+	    "list is every stream currently open, shown top (nearest the\n"
+	    "program) to bottom (nearest the device).");
+	_Static_assert(CDEV_MAJ_CLONE == 30, "the text above says 30");
+	stream_rows_q = q;
 	pb_str(&stream_pb, "registered modules/drivers:\n");
 	streams_for_each(stream_one_registered, NULL);
+	pb_str(&stream_pb, "\ndrivers by number:\n");
+	for (unsigned major = 0; major < CDEV_MAX; major++) {
+		struct cdev_entry *e = cdev_lookup(major);
+		if (e) stream_one_number(major, e->name);
+	}
+	stream_numbers_end();
+	pb_str(&stream_pb, "\ndisk drivers by number:\n");
+	bdev_for_each(stream_one_disk, NULL);
+	stream_numbers_end();
+	stream_room();
 	pb_str(&stream_pb, "\nopen streams:\n");
 	streams_for_each_open(stream_one_open, NULL);
 	pb_flush_to_q(&stream_pb, q);
@@ -390,11 +484,17 @@ static int proc_stream_qopen(queue_t *q)
 /*
  * One row per CPU: id, idle/busy, current dispatch-queue depth, and
  * the name of the thread that CPU is currently running.  Useful for
- * observing the push-side load balancer (`sched_get_cpu_info` in
- * kernel/sched.c) and noticing if one CPU is doing all the work.
+ * seeing what each CPU does (`sched_get_cpu_info` in
+ * uts/os/proc/sched.c) and noticing if one CPU is doing all the work.
+ * The reader itself is not in the rows: sched_get_cpu_info says why.
  *
  * Snapshots are unlocked single-word reads -- a sample may be stale
  * by one instruction, which is fine for a diagnostic dump.
+ *
+ * Under the rows: what all CPUs together have counted since the start, and
+ * the load average (sched_get_counts).  System V shows such counts with sar,
+ * BSD with vmstat, and the load average with uptime.  Two readings of a
+ * count give how many there were between them.
  */
 static struct procbuf cpu_pb;
 
@@ -406,25 +506,33 @@ static int proc_cpu_qopen(queue_t *q)
 	    "A modern chip has several independent 'cores', each able to\n"
 	    "run one thread at a time.  IDLE means a core has no work and\n"
 	    "is resting; BUSY means it is running the thread named under\n"
-	    "CURRENT.  DISPQ is how many ready threads are queued waiting\n"
-	    "for that core -- a high number on one core means work isn't\n"
-	    "spread evenly.");
-	/* State the online-vs-hardware split up front: kappara runs
-	 * single-core on the virt/AWS build (SMP secondary bring-up is
-	 * compiled out), so a machine the firmware reports as N cores
-	 * shows only the 1 core kappara is actually scheduling on.  This
-	 * line makes that a stated fact rather than a mystery. */
+	    "CURRENT.  The first core runs the kernel; the others only run\n"
+	    "programs that calculate.  Reading this file is work for the\n"
+	    "first core as well: its row leaves the reader out and names\n"
+	    "the thread that is next there.  DISPQ is how many ready\n"
+	    "threads wait: all wait in the queue of the first core, and a\n"
+	    "core that has nothing to do takes one from there.  TIME is how\n"
+	    "many seconds the core has worked so far.  The vector width is\n"
+	    "how much one instruction can calculate with; wide vectors make\n"
+	    "the AI model faster.\n"
+	    "Under the table are counts since kappara started: how often a\n"
+	    "core went from one thread to another, how many system calls\n"
+	    "programs made, and how many interrupts came.  The load average\n"
+	    "is how many threads ran or waited for a core, on average over\n"
+	    "the last 1, 5 and 15 minutes.");
 	unsigned online = sched_ncpu();
 	pb_str(&cpu_pb, "cores online: ");
 	pb_pad_dec(&cpu_pb, online, 0);
-	if (acpi_present && acpi_nr_cpus) {
-		pb_str(&cpu_pb, "  (hardware reports ");
+	if (acpi_present && acpi_nr_cpus > online) {
+		pb_str(&cpu_pb, "  (the hardware has ");
 		pb_pad_dec(&cpu_pb, acpi_nr_cpus, 0);
-		pb_str(&cpu_pb, "; kappara schedules on one)");
+		pb_str(&cpu_pb, ")");
 	}
-	pb_str(&cpu_pb, "\n\n");
+	pb_str(&cpu_pb, "\nvector width: ");
+	pb_pad_dec(&cpu_pb, sve_vector_bytes() * 8, 0);
+	pb_str(&cpu_pb, " bits\n\n");
 
-	pb_str(&cpu_pb, "CPU  STATE  DISPQ  CURRENT\n");
+	pb_str(&cpu_pb, "CPU  STATE  DISPQ     TIME  CURRENT\n");
 	for (unsigned i = 0; i < online; i++) {
 		struct sched_cpu_info info;
 		sched_get_cpu_info(i, &info);
@@ -434,9 +542,26 @@ static int proc_cpu_qopen(queue_t *q)
 		pb_str(&cpu_pb, "  ");
 		pb_pad_dec(&cpu_pb, info.dispq_len, 5);
 		pb_str(&cpu_pb, "  ");
+		pb_seconds(&cpu_pb, info.busy_ms, 7);
+		pb_str(&cpu_pb, "  ");
 		pb_str(&cpu_pb, info.cur_name);
 		pb_putc(&cpu_pb, '\n');
 	}
+
+	struct sched_counts n;
+	sched_get_counts(&n);
+	pb_str(&cpu_pb, "\nthread switches: ");
+	pb_pad_dec(&cpu_pb, n.pswitch, 0);
+	pb_str(&cpu_pb, "\nsystem calls: ");
+	pb_pad_dec(&cpu_pb, n.syscall, 0);
+	pb_str(&cpu_pb, "\ninterrupts: ");
+	pb_pad_dec(&cpu_pb, n.intr, 0);
+	pb_str(&cpu_pb, "\nload average:");
+	for (int i = 0; i < 3; i++) {
+		pb_putc(&cpu_pb, ' ');
+		pb_hundredths(&cpu_pb, n.loadavg[i]);
+	}
+	pb_putc(&cpu_pb, '\n');
 	pb_flush_to_q(&cpu_pb, q);
 	return 0;
 }
@@ -482,6 +607,34 @@ static int netif_one_row(struct netif *nif, void *arg)
 	return 0;
 }
 
+static int netif_traffic(struct netif *nif, void *arg)
+{
+	struct procbuf *b = arg;
+	pb_pad_str(b, nif->name, 8);
+	pb_pad_dec(b, nif->ipackets, 10);
+	pb_pad_dec(b, nif->rbytes,   12);
+	pb_pad_dec(b, nif->opackets, 13);
+	pb_pad_dec(b, nif->obytes,   12);
+	pb_putc(b, '\n');
+	return 0;
+}
+
+static int netif_beyond(struct netif *nif, void *arg)
+{
+	struct procbuf *b = arg;
+	if (nif->gateway) {
+		pb_str(b, "\ngateway:  ");
+		pb_dotted_quad(b, nif->gateway);
+		pb_putc(b, '\n');
+	}
+	if (nif->dns) {
+		pb_str(b, "dns:      ");
+		pb_dotted_quad(b, nif->dns);
+		pb_putc(b, '\n');
+	}
+	return 0;
+}
+
 static int proc_netif_qopen(queue_t *q)
 {
 	pb_reset(&netif_pb);
@@ -493,10 +646,18 @@ static int proc_netif_qopen(queue_t *q)
 	    "'eth0' is the real network card.  The IP address is this\n"
 	    "machine's identity on the network; the netmask says which\n"
 	    "other addresses count as 'local' neighbours; MTU is the\n"
-	    "biggest chunk of data it will send in one piece.");
+	    "biggest chunk of data it will send in one piece.\n"
+	    "The second table counts the traffic since the start: packets\n"
+	    "and bytes that came in and went out.  The gateway (router)\n"
+	    "passes on what is for the rest of the world, and dns is the\n"
+	    "machine that knows the addresses of names.");
 	pb_str(&netif_pb,
 	       "NAME    FLAGS  MTU     IP              NETMASK\n");
 	netif_for_each(netif_one_row, &netif_pb);
+	pb_str(&netif_pb,
+	       "\nNAME    PACKETS IN    BYTES IN  PACKETS OUT   BYTES OUT\n");
+	netif_for_each(netif_traffic, &netif_pb);
+	netif_for_each(netif_beyond, &netif_pb);
 	pb_flush_to_q(&netif_pb, q);
 	return 0;
 }
@@ -559,9 +720,17 @@ static int proc_arp_qopen(queue_t *q)
 
 static struct procbuf tcp_pb;
 
+/* TCP's list has no fixed length (ADR-0022) and the text has PB_SIZE
+ * bytes: what is there goes up to the reader before a row that may not
+ * fit.  A row has at most TCP_ROW_MAX bytes. */
+#define TCP_ROW_MAX	256
+static queue_t *tcp_rows_q;
+
 static void tcp_one_row(const struct tcp_tcb_view *v, void *arg)
 {
 	struct procbuf *b = arg;
+	if (b->len + TCP_ROW_MAX > PB_SIZE)
+		pb_send(b, tcp_rows_q);
 	pb_pad_str(b, v->state_name, 14);
 	pb_pad_dec(b, v->local_port, 6);
 	pb_str(b, "  ");
@@ -622,15 +791,32 @@ static int proc_tcp_qopen(queue_t *q)
 	    "conversation.  LISTEN means a program is waiting for callers\n"
 	    "on that port number (a port is like a numbered mailbox);\n"
 	    "ESTABLISHED is a live connection.  The other states are steps\n"
-	    "in politely opening or closing a connection.");
+	    "in politely opening or closing a connection.\n"
+	    "Under the rows, 'segments' counts TCP's packets since kappara\n"
+	    "started: those that came in, those that went out, and those\n"
+	    "that had to be sent again because no answer came.");
 	pb_str(&tcp_pb, "STATE         LPORT  PEER             EXTRAS\n");
+	tcp_rows_q = q;
 	tcp_for_each_tcb(tcp_one_row, &tcp_pb);
+	if (tcp_pb.len + TCP_ROW_MAX > PB_SIZE)
+		pb_send(&tcp_pb, q);	/* room for what follows */
+
+	/* Segments of all connections together, since the start. */
+	pb_str(&tcp_pb, "\nsegments:  in=");
+	pb_pad_dec(&tcp_pb, tcp_seg_counts.in, 0);
+	pb_str(&tcp_pb, " out=");
+	pb_pad_dec(&tcp_pb, tcp_seg_counts.out, 0);
+	pb_str(&tcp_pb, " again=");
+	pb_pad_dec(&tcp_pb, tcp_seg_counts.again, 0);
+	pb_putc(&tcp_pb, '\n');
+	if (tcp_pb.len + TCP_ROW_MAX > PB_SIZE)
+		pb_send(&tcp_pb, q);
 
 	/* RX drop tallies.  A public interface is scanned constantly, so
 	 * a steady trickle here is normal internet background noise, not
 	 * a bug -- these packets are silently dropped (the kernel counts
 	 * rather than logging each one, which would flood the console). */
-	pb_str(&tcp_pb, "\nrx drops:  ip_runt=");
+	pb_str(&tcp_pb, "rx drops:  ip_runt=");
 	pb_pad_dec(&tcp_pb, net_drop_counts.ip_runt, 0);
 	pb_str(&tcp_pb, " ip_badver=");
 	pb_pad_dec(&tcp_pb, net_drop_counts.ip_badver, 0);
@@ -985,7 +1171,29 @@ static int mount_row(struct block_device *bd, struct dentry *mp, void *arg)
 	pb_str(b, bd->bd_name ? bd->bd_name : "?");
 	pb_str(b, "  on  ");
 	pb_dentry_path(b, mp);
-	pb_str(b, "  type kfs\n");
+	pb_str(b, "  type kfs  ");
+	uint64_t total, unused;
+	if (kfs_space(bd, &total, &unused) == 0) {
+		pb_pad_dec(b, total, 0);
+		pb_str(b, " KB, ");
+		pb_pad_dec(b, unused, 0);
+		pb_str(b, " KB free");
+	}
+	pb_putc(b, '\n');
+	return 0;
+}
+
+/* What the disk under a mount has read and written (buf_io_counts). */
+static int mount_io_row(struct block_device *bd, struct dentry *mp, void *arg)
+{
+	struct procbuf *b = arg;
+	unsigned long reads, writes;
+	(void)mp;
+	buf_io_counts(bd->bd_dev, &reads, &writes);
+	pb_pad_str(b, bd->bd_name ? bd->bd_name : "?", 9);
+	pb_pad_dec(b, reads, 13);
+	pb_pad_dec(b, writes, 9);
+	pb_putc(b, '\n');
 	return 0;
 }
 
@@ -998,9 +1206,16 @@ static int proc_mounts_qopen(queue_t *q)
 	    "at '/'.  A physical disk or in-memory area is 'mounted' onto\n"
 	    "a folder, so its files appear there.  Each row says which\n"
 	    "device is attached at which folder, and what format\n"
-	    "(filesystem) its data is stored in.");
-	pb_str(&mounts_pb, "DEVICE     MOUNTPOINT     FSTYPE\n");
+	    "(filesystem) its data is stored in, and how much space it\n"
+	    "has: disk space in all, and what is still free.\n"
+	    "The second table counts, for each of these disks, the blocks\n"
+	    "of 4096 bytes that were read from it and written to it since\n"
+	    "kappara started.  A block that the kernel still had in memory\n"
+	    "is not read again, and so not counted.");
+	pb_str(&mounts_pb, "DEVICE     MOUNTPOINT     FSTYPE  SPACE\n");
 	kfs_for_each_mount(mount_row, &mounts_pb);
+	pb_str(&mounts_pb, "\nDISK       BLOCKS READ  WRITTEN\n");
+	kfs_for_each_mount(mount_io_row, &mounts_pb);
 	pb_flush_to_q(&mounts_pb, q);
 	return 0;
 }
@@ -1126,23 +1341,103 @@ static struct streamtab ftrace_streamtab = {
 	.st_wrinit = &ftrace_winit,
 };
 
+/* ---- /proc/tellme --------------------------------------------------- */
+
+/*
+ * What became of the questions that tellme was asked, since the start.  Only tellme knows
+ * that, so it writes one word here for each question, as the shell writes "off" to
+ * /proc/ftrace.  The kernel only counts.  The dashboard of the iPhone app reads this file
+ * (ios/app/status.c), so the names before the colons are not to be changed lightly.
+ *
+ * Plain counters: only the first CPU runs kernel code (uts/os/proc/sched.c).
+ */
+enum { TOLD_MODEL, TOLD_LEARNED, TOLD_WITHOUT, TOLD_ALONE, TOLD_KINDS };
+static const char *const told_word[TOLD_KINDS] = { "model", "learned", "without", "alone" };
+static unsigned long told[TOLD_KINDS];
+
+static struct procbuf tellme_pb;
+
+static void told_row(const char *name, unsigned long n)
+{
+	pb_pad_str(&tellme_pb, name, 26);
+	pb_pad_dec(&tellme_pb, n, 8);
+	pb_putc(&tellme_pb, '\n');
+}
+
+static int proc_tellme_qopen(queue_t *q)
+{
+	pb_reset(&tellme_pb);
+	pb_about(&tellme_pb,
+	    "tellme -- what became of the questions that tellme was asked\n"
+	    "since kappara started.  The language model answers every\n"
+	    "question (ADR-0028).  'by the model, with texts' means that it\n"
+	    "found pieces of kappara's texts that help, and answered from\n"
+	    "them.  'by the model, learned' means that it said that none of\n"
+	    "the pieces helps, and answered from what it learned when it\n"
+	    "was trained.  'without a model' means that this kappara has\n"
+	    "no language model, and tellme said so.  'model alone' counts\n"
+	    "tellme -m, which is not among the questions above it.");
+
+	told_row("questions:", told[TOLD_MODEL] + told[TOLD_LEARNED] + told[TOLD_WITHOUT]);
+	told_row("by the model, with texts:", told[TOLD_MODEL]);
+	told_row("by the model, learned:", told[TOLD_LEARNED]);
+	told_row("without a model:", told[TOLD_WITHOUT]);
+	pb_putc(&tellme_pb, '\n');
+	told_row("model alone:", told[TOLD_ALONE]);
+
+	pb_flush_to_q(&tellme_pb, q);
+	return 0;
+}
+
+/* One word for one question.  Anything else is dropped without an error, as in /proc/ftrace. */
+static int proc_tellme_wq_putp(queue_t *q, mblk_t *mp)
+{
+	(void)q;
+	if (mp && mp->b_datap && mp->b_datap->db_type == M_DATA) {
+		const char *buf = (const char *)mp->b_rptr;
+		size_t      n   = (size_t)(mp->b_wptr - mp->b_rptr);
+		for (int i = 0; i < TOLD_KINDS; i++)
+			if (ftrace_match(buf, n, told_word[i])) {
+				told[i]++;
+				break;
+			}
+	}
+	freemsg(mp);
+	return 0;
+}
+
+static struct qinit tellme_rinit = {
+	.qi_putp  = proc_rq_putp,
+	.qi_qopen = proc_tellme_qopen,
+	.qi_minfo = &proc_minfo,
+};
+static struct qinit tellme_winit = {
+	.qi_putp  = proc_tellme_wq_putp,
+	.qi_minfo = &proc_minfo,
+};
+static struct streamtab tellme_streamtab = {
+	.st_rdinit = &tellme_rinit,
+	.st_wrinit = &tellme_winit,
+};
+
 void proc_init(void)
 {
-	cdev_register(CDEV_MAJ_PROC_PS,     "proc-ps",     &ps_streamtab);
-	cdev_register(CDEV_MAJ_PROC_MEM,    "proc-mem",    &mem_streamtab);
-	cdev_register(CDEV_MAJ_PROC_SLAB,   "proc-slab",   &slab_streamtab);
-	cdev_register(CDEV_MAJ_PROC_STREAM, "proc-stream", &stream_streamtab);
-	cdev_register(CDEV_MAJ_PROC_FTRACE, "proc-ftrace", &ftrace_streamtab);
-	cdev_register(CDEV_MAJ_PROC_CPU,    "proc-cpu",    &cpu_streamtab);
-	cdev_register(CDEV_MAJ_PROC_NETIF,  "proc-netif",  &netif_streamtab);
-	cdev_register(CDEV_MAJ_PROC_SLIP,   "proc-slip",   &procslip_streamtab);
-	cdev_register(CDEV_MAJ_PROC_TCP,    "proc-tcp",    &proctcp_streamtab);
-	cdev_register(CDEV_MAJ_PROC_ACPI,   "proc-acpi",   &procacpi_streamtab);
-	cdev_register(CDEV_MAJ_PROC_PCI,    "proc-pci",    &procpci_streamtab);
-	cdev_register(CDEV_MAJ_PROC_EFI,    "proc-efi",    &procefi_streamtab);
-	cdev_register(CDEV_MAJ_PROC_NVME,   "proc-nvme",   &procnvme_streamtab);
-	cdev_register(CDEV_MAJ_PROC_MOUNTS, "proc-mounts", &procmounts_streamtab);
-	cdev_register(CDEV_MAJ_PROC_ARP,    "proc-arp",    &procarp_streamtab);
+	cdev_register(CDEV_MAJ_PROC_PS,     "proc-ps",     &ps_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_MEM,    "proc-mem",    &mem_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_SLAB,   "proc-slab",   &slab_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_STREAM, "proc-stream", &stream_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_FTRACE, "proc-ftrace", &ftrace_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_CPU,    "proc-cpu",    &cpu_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_NETIF,  "proc-netif",  &netif_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_SLIP,   "proc-slip",   &procslip_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_TCP,    "proc-tcp",    &proctcp_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_ACPI,   "proc-acpi",   &procacpi_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_PCI,    "proc-pci",    &procpci_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_EFI,    "proc-efi",    &procefi_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_NVME,   "proc-nvme",   &procnvme_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_MOUNTS, "proc-mounts", &procmounts_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_ARP,    "proc-arp",    &procarp_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_TELLME, "proc-tellme", &tellme_streamtab, CDEV_CLONE);
 
 	struct dentry *proc = vfs_mkdir(vfs_root(), "proc");
 	vfs_mknod_chrdev(proc, "ps",        MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_PS));
@@ -1160,4 +1455,5 @@ void proc_init(void)
 	vfs_mknod_chrdev(proc, "nvme",      MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_NVME));
 	vfs_mknod_chrdev(proc, "mounts",    MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_MOUNTS));
 	vfs_mknod_chrdev(proc, "arp",       MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_ARP));
+	vfs_mknod_chrdev(proc, "tellme",    MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_TELLME));
 }

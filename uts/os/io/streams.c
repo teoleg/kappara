@@ -1,5 +1,5 @@
 /*
- * kernel/streams.c -- SVR4 STREAMS framework, core
+ * uts/os/io/streams.c -- SVR4 STREAMS framework, core
  * ================================================
  *
  * What this file is
@@ -16,29 +16,28 @@
  *   freeb              drop one mblk's ref to the dblk; free if last
  *   freemsg            walk b_cont, freeb everything
  *   msgdsize           total size of an mblk chain
- *   queue_init_pair    initialise a paired (read, write) queue
+ *   allocq / freeq     a pair of queues from the queue cache, and back
+ *   queue_init_pair    set up a pair: the read queue, the write queue behind it
  *   putq               append mp to q's deferred message list
  *   getq               pop the head of q's deferred message list
+ *   flushq             free all of that list
  *   putnext            call q->q_next's put procedure
+ *   backq              the queue that passes its messages on to q
+ *   dupb / dupmsg      a second message for the same data, without a copy
+ *   qenable            put q on the CPU's list of service procedures to run
+ *   streams_run        run the service procedures on that list
+ *   remove_runlist     take q off that list, before it is freed
  *
- * What's NOT in here yet
- * ----------------------
- *   * Service procedures (qenable / runqueues): putq currently never
- *     defers; the upstream module's putp is expected to call its
- *     downstream module's putp directly via putnext.  When we add
- *     real flow control and async drain we'll grow a tiny scheduler
- *     here.
- *   * dupb / dupmsg (cheap message copying via dblk refcount).  The
- *     ref-counting machinery is in place; just no wrapper yet.
- *   * pullupmsg / linkb / unlinkb -- the message-mutation helpers.
- *   * Stream head, open/close, I_PUSH/I_POP.  Higher-level work that
- *     sits on top of these primitives.
+ * The stream head, open/close and I_PUSH/I_POP sit on top of these, in
+ * stream_head.c: qattach and qdetach there put a module or driver on a
+ * stream and take it off.  pullupmsg / linkb / unlinkb do not exist.
  *
  * Why three slab caches
  * ---------------------
  *   mblk_cache    fixed-size mblk_t (very high churn -- one per msg)
  *   dblk_cache    fixed-size dblk_t (one per buffer, may be shared)
- *   queue_cache   queue_t (one per module pair direction)
+ *   queue_cache   a pair of queue_t, the read queue first: one for
+ *                 each head, module and driver on a stream
  *
  * The data buffer attached to each dblk is plain kmalloc'd, so its
  * size can be anything up to the kmalloc cap (2048 bytes today).
@@ -50,7 +49,7 @@
  *                free the mblk.
  *   freemsg      walk b_cont, freeb each link.
  *
- * Eventually a `dupb(mblk)` will return a NEW mblk pointing at the
+ * dupb(mblk) returns a NEW mblk pointing at the
  * SAME dblk (incrementing db_ref).  Two views of the same payload,
  * one buffer.  This is the SVR4 "message duplication is cheap"
  * property and it's what makes STREAMS' fan-out reasonable.
@@ -74,12 +73,12 @@ void streams_init(void)
 {
 	kmem_cache_init(&mblk_cache,  "mblk",  sizeof(mblk_t));
 	kmem_cache_init(&dblk_cache,  "dblk",  sizeof(dblk_t));
-	kmem_cache_init(&queue_cache, "queue", sizeof(queue_t));
+	kmem_cache_init(&queue_cache, "queue", 2 * sizeof(queue_t));
 
 	kprintf("streams: caches up  mblk=%lu  dblk=%lu  queue=%lu  bytes\n",
 		(unsigned long)sizeof(mblk_t),
 		(unsigned long)sizeof(dblk_t),
-		(unsigned long)sizeof(queue_t));
+		(unsigned long)(2 * sizeof(queue_t)));
 }
 
 /* ---- Message allocation ------------------------------------------------- */
@@ -211,17 +210,44 @@ mblk_t *dupmsg(mblk_t *mp)
 
 /* ---- Queue plumbing ----------------------------------------------------- */
 
-void queue_init_pair(queue_t *rq, queue_t *wq,
+/*
+ * allocq - a new pair of queues, set up for a module, a driver or the head:
+ * System V's allocq and setq in one.  The pair is one object of the queue
+ * cache.  Its read queue comes back, and the write queue lies behind it.
+ * NULL when memory is missing.
+ */
+queue_t *allocq(struct qinit *rinit, struct qinit *winit)
+{
+	queue_t *rq = kmem_cache_alloc(&queue_cache);
+
+	if (rq)
+		queue_init_pair(rq, rinit, winit);
+	return rq;
+}
+
+/* freeq - give a pair back to the cache.  rq is its read queue.  Only
+ * qdetach calls it (ADR-0023). */
+void freeq(queue_t *rq)
+{
+	kmem_cache_free(&queue_cache, rq);
+}
+
+/* Set up the pair that starts at rq: the read queue, and the write queue
+ * behind it.  The cache hands out memory that was used before, so both are
+ * cleared here. */
+void queue_init_pair(queue_t *rq,
 		     struct qinit *rinit, struct qinit *winit)
 {
-	kmemset(rq, 0, sizeof(*rq));
-	kmemset(wq, 0, sizeof(*wq));
+	queue_t *wq = rq + 1;
+
+	kmemset(rq, 0, 2 * sizeof(*rq));
 
 	rq->q_qinfo = rinit;
 	wq->q_qinfo = winit;
 
-	rq->q_link = wq;
-	wq->q_link = rq;
+	/* System V: which of the two it is.  WR, RD and OTHERQ go by it,
+	 * so nothing may clear it. */
+	rq->q_flag = QREADR;
 
 	if (rinit && rinit->qi_minfo) {
 		rq->q_minpsz = rinit->qi_minfo->mi_minpsz;
@@ -286,6 +312,11 @@ mblk_t *getq(queue_t *q)
 	return mp;
 }
 
+void flushq(queue_t *q)
+{
+	for (mblk_t *mp; (mp = getq(q)); ) freemsg(mp);
+}
+
 int putnext(queue_t *q, mblk_t *mp)
 {
 	queue_t *next = q->q_next;
@@ -311,6 +342,20 @@ int put(queue_t *q, mblk_t *mp)
 		return -1;
 	}
 	return q->q_qinfo->qi_putp(q, mp);
+}
+
+/* SVR4 backq(): the queue behind q, the one whose q_next is q.  It is the
+ * partner of the queue that q's partner passes on to.  For the read queue of
+ * a module that is the read queue of what lies below it; for its write queue,
+ * the write queue of what lies above.  NULL at an end of the stream. */
+queue_t *backq(queue_t *q)
+{
+	q = OTHERQ(q);
+	if (q->q_next) {
+		q = q->q_next;
+		return OTHERQ(q);
+	}
+	return NULL;
 }
 
 /* ---- Service procedure scheduling -------------------------------------- */
@@ -339,7 +384,10 @@ void qenable(queue_t *q)
 		return;
 	struct cpu *c = curcpu();
 	unsigned long f = spin_lock_irq_save(&c->cpu_srvq_lock);
-	if (q->q_flag & QENAB) {
+	/* Not when it is on the list already, and not when it is being
+	 * closed: qdetach frees it, and a freed queue must not be on the
+	 * list (ADR-0023).  Solaris has the same test and the same flag. */
+	if (q->q_flag & (QWCLOSE | QENAB)) {
 		spin_unlock_irq_restore(&c->cpu_srvq_lock, f);
 		return;
 	}
@@ -390,10 +438,50 @@ void streams_run(void)
 		 * runqueue.  That's the whole point of having a
 		 * worklist: those appends get picked up by the next
 		 * iteration.  Call srvp with NO locks held.
+		 *
+		 * Not for a queue that is being closed (QWCLOSE).  This
+		 * tick can have come while its close routine runs, and
+		 * what the service routine works with may be gone.
 		 */
-		if (q->q_qinfo->qi_srvp)
+		if (q->q_qinfo->qi_srvp && !(q->q_flag & QWCLOSE))
 			q->q_qinfo->qi_srvp(q);
 	}
 
 	streams_running[c->cpu_id] = 0;
+}
+
+/*
+ * Take q off the list of service procedures, if it is on it.  Solaris
+ * has the name.  qdetach calls this for both queues of a pair before it
+ * frees them: a queue that stayed on the list was read, written and
+ * called through at the next tick, after its memory had gone to
+ * somebody else (ADR-0023).
+ *
+ * The list is searched, whatever QENAB says, so a flag that is wrong
+ * cannot leave the queue on it.  Only the first CPU runs kernel code
+ * and takes the interrupts of devices (ADR-0006), so every qenable
+ * happened on the CPU that this runs on, and its list is the only one
+ * a queue can be on.
+ */
+void remove_runlist(queue_t *q)
+{
+	struct cpu *c = curcpu();
+	unsigned long f = spin_lock_irq_save(&c->cpu_srvq_lock);
+	queue_t *prev = NULL, *p = c->cpu_srvq_head;
+
+	while (p && p != q) {
+		prev = p;
+		p = p->q_runlink;
+	}
+	if (p) {
+		if (prev)
+			prev->q_runlink = q->q_runlink;
+		else
+			c->cpu_srvq_head = q->q_runlink;
+		if (c->cpu_srvq_tail == q)
+			c->cpu_srvq_tail = prev;
+		q->q_runlink = NULL;
+	}
+	q->q_flag &= ~QENAB;
+	spin_unlock_irq_restore(&c->cpu_srvq_lock, f);
 }

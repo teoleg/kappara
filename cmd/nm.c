@@ -10,6 +10,9 @@
  *
  * Doesn't cover .symtab (stripped libraries hide it); .dynsym is enough
  * for inspecting our /lib shared objects.
+ *
+ * Only the first 64 KB of the file are read, and nothing outside them is
+ * looked at: a file from elsewhere must not make nm fault.
  */
 
 #include <stdint.h>
@@ -20,7 +23,7 @@
 
 #include "kappara/abi/elf.h"
 
-static unsigned char buf[64 * 1024];
+static unsigned char buf[64 * 1024 + 1];	/* and a 0 after the last name */
 
 static void dump(const char *path)
 {
@@ -29,11 +32,13 @@ static void dump(const char *path)
 
 	ssize_t total = 0;
 	for (;;) {
-		ssize_t n = read(fd, buf + total, sizeof(buf) - (size_t)total);
+		ssize_t n = read(fd, buf + total, sizeof(buf) - 1 - (size_t)total);
 		if (n <= 0) break;
 		total += n;
 	}
 	close(fd);
+	buf[total] = 0;
+	const uint64_t size = (uint64_t)total;
 
 	if ((size_t)total < sizeof(Elf64_Ehdr)) {
 		printf("nm: '%s' too small\n", path);
@@ -44,6 +49,12 @@ static void dump(const char *path)
 	if (eh->e_ident[0] != 0x7f || eh->e_ident[1] != 'E' ||
 	    eh->e_ident[2] != 'L'  || eh->e_ident[3] != 'F') {
 		printf("nm: '%s' not an ELF\n", path);
+		return;
+	}
+
+	if (eh->e_phentsize < sizeof(Elf64_Phdr) ||
+	    eh->e_phoff + (uint64_t)eh->e_phnum * eh->e_phentsize > size) {
+		printf("nm: '%s': the program headers are not in the first 64 KB\n", path);
 		return;
 	}
 
@@ -60,6 +71,10 @@ static void dump(const char *path)
 	}
 	if (!dyn_off) {
 		printf("nm: '%s' has no PT_DYNAMIC\n", path);
+		return;
+	}
+	if (dyn_off + dyn_size > size) {
+		printf("nm: '%s': the symbols are not in the first 64 KB\n", path);
 		return;
 	}
 
@@ -92,21 +107,31 @@ static void dump(const char *path)
 		printf("nm: '%s' missing dynsym/dynstr\n", path);
 		return;
 	}
-
-	unsigned nsyms = 0;
-	if (hash_off) {
-		uint32_t *h = (uint32_t *)(buf + hash_off);
-		nsyms = h[1];	/* nchain */
-	} else {
-		nsyms = 64;	/* defensive cap when no DT_HASH */
+	if (symtab_off >= size) {
+		printf("nm: '%s': the symbols are not in the first 64 KB\n", path);
+		return;
 	}
 
-	Elf64_Sym *symtab = (Elf64_Sym *)(buf + symtab_off);
+	/* DT_HASH says how many symbols there are.  A file with only DT_GNU_HASH,
+	 * which gcc writes when nobody asks for both, does not: there the table
+	 * ends where the names begin, as user/prog_linker.ld and ld's own scripts
+	 * put them. */
+	uint64_t nsyms = 0;
+	if (hash_off && hash_off + 8 <= size) {
+		const uint32_t *h = (const uint32_t *)(buf + hash_off);
+		nsyms = h[1];	/* nchain */
+	} else if (strtab_off > symtab_off) {
+		nsyms = (strtab_off - symtab_off) / sizeof(Elf64_Sym);
+	}
+	if (nsyms > (size - symtab_off) / sizeof(Elf64_Sym))
+		nsyms = (size - symtab_off) / sizeof(Elf64_Sym);
+
+	const Elf64_Sym *symtab = (const Elf64_Sym *)(buf + symtab_off);
 	const char *strtab = (const char *)(buf + strtab_off);
 
-	for (unsigned i = 0; i < nsyms; i++) {
-		Elf64_Sym *s = &symtab[i];
-		if (s->st_name == 0) continue;
+	for (uint64_t i = 0; i < nsyms; i++) {
+		const Elf64_Sym *s = &symtab[i];
+		if (s->st_name == 0 || strtab_off + s->st_name >= size) continue;
 		unsigned type = s->st_info & 0xf;
 		unsigned bind = s->st_info >> 4;
 		char t = '?';

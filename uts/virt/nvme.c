@@ -16,7 +16,7 @@
  *   7. Identify Controller (CNS=1).
  *   8. Identify Namespace (CNS=0, NSID=1).
  *   9. Create I/O CQ (admin opc 0x05), Create I/O SQ (admin opc 0x01).
- *  10. Register a struct block_device whose bd_read/bd_write submit
+ *  10. Register a block device whose d_strategy (nvme_strategy) submits
  *      NVM Read (0x02) / Write (0x01) and poll.
  *
  * QEMU testing:  -device nvme,drive=hd,serial=foo -drive id=hd,...
@@ -26,7 +26,7 @@
  * on -- not the vendor ID.
  *
  * Limitations on purpose (Stage F scope):
- *   - PRP1 only.  bd_read/write transfer 512 B, well under 4 KB, so
+ *   - PRP1 only.  Transfers are 512 B, well under 4 KB, so
  *     the buffer never straddles a page boundary -> PRP2 unused.
  *   - LBA size is read from the namespace but the block_device
  *     adapter only exposes 512 B.  If the namespace is 4 KB
@@ -306,11 +306,8 @@ static int nvme_io_submit_and_wait(struct nvme_dev *d,
  * translate B_READ/B_WRITE into NVM opc 0x02/0x01, submit, poll
  * the CQ via nvme_io_submit_and_wait, then biodone.
  *
- * One LBA per request -- matches the buffer-cache slot size of
- * BLK_SIZE / BUF_BLOCK_SIZE = 512.  Multi-block transfers would
- * need to walk the buf's b_addr through PRP1/PRP2 chains; the
- * fs+buffer-cache layer keeps requests at a single sector for
- * now so we never see one.
+ * One block of 4 KB per request, which is one page, so PRP1 is enough.
+ * Longer transfers would need a second pointer or a list.
  */
 static void nvme_strategy(unsigned minor, struct buf *bp)
 {
@@ -330,14 +327,14 @@ static void nvme_strategy(unsigned minor, struct buf *bp)
 		return;
 	}
 
-	uint64_t lba = (uint64_t)bp->b_blkno + lba_offset;
+	uint64_t lba = (uint64_t)bp->b_blkno * SECTORS_PER_BLK + lba_offset;
 	struct nvme_sqe cmd = { 0 };
 	cmd.opc   = (bp->b_flags & B_READ) ? 0x02 : 0x01;
 	cmd.nsid  = d->nsid;
 	cmd.prp1  = (uint64_t)(uintptr_t)bp->b_addr;
 	cmd.cdw10 = (uint32_t)lba;
 	cmd.cdw11 = (uint32_t)(lba >> 32);
-	cmd.cdw12 = 0;	/* NLB = 0 (=> 1 LBA) */
+	cmd.cdw12 = SECTORS_PER_BLK - 1;	/* one less than the number of LBAs */
 
 	if (nvme_io_submit_and_wait(d, &cmd) < 0) {
 		bp->b_flags |= B_ERROR;
@@ -349,8 +346,19 @@ static void nvme_strategy(unsigned minor, struct buf *bp)
 	biodone(bp);
 }
 
+/* d_open: 0 is the whole disk, 1 the part for /home when the disk has
+ * room for it.  Any other number would read the whole disk under a
+ * second name in the buffer cache. */
+static int nvme_open(unsigned minor)
+{
+	struct nvme_dev *d = &nvme_singleton;
+	if (!nvme_singleton_init) return -1;
+	return minor == 0 || (minor == 1 && d->bd_home.bd_nblocks) ? 0 : -1;
+}
+
 static struct bdev_entry nvme_bdev_entry = {
 	.name       = "nvme",
+	.d_open     = nvme_open,
 	.d_strategy = nvme_strategy,
 	.block_size = BLK_SIZE,
 };
@@ -596,21 +604,21 @@ void nvme_init(void)
 	if (nvme_identify(d)             < 0) return;
 	if (nvme_create_io_queues(d)     < 0) return;
 
-	if (d->lba_bytes != BLK_SIZE) {
+	if (d->lba_bytes != SECTOR_SIZE) {
 		kprintf("nvme: namespace LBA size %u != %u, "
 			"skipping block_device wire-up\n",
-			d->lba_bytes, (unsigned)BLK_SIZE);
+			d->lba_bytes, (unsigned)SECTOR_SIZE);
 		return;
 	}
 
 	d->bd.bd_name    = "nvme0n1";
-	d->bd.bd_nblocks = (uint32_t)d->nsze;	/* truncated for now */
+	d->bd.bd_nblocks = (uint32_t)(d->nsze / SECTORS_PER_BLK);
 	d->bd.bd_dev     = MKDEV(BDEV_MAJ_NVME, 0);
 
 	/* Home partition: starts at NVME_HOME_FIRST_LBA so KFS never
 	 * overwrites the PE32+ kernel image stored at LBA 0. */
 	uint32_t home_nblocks = (d->nsze > NVME_HOME_FIRST_LBA)
-				? (uint32_t)(d->nsze - NVME_HOME_FIRST_LBA)
+				? (uint32_t)((d->nsze - NVME_HOME_FIRST_LBA) / SECTORS_PER_BLK)
 				: 0;
 	d->bd_home.bd_name    = "nvme0n1p1";
 	d->bd_home.bd_nblocks = home_nblocks;
@@ -626,9 +634,8 @@ void nvme_init(void)
 		}
 	}
 	kprintf("nvme: home partition nvme0n1p1 = %u blocks"
-		" (LBA %u..%u)\n",
-		home_nblocks, NVME_HOME_FIRST_LBA,
-		NVME_HOME_FIRST_LBA + home_nblocks - 1);
+		" from LBA %u on\n",
+		home_nblocks, NVME_HOME_FIRST_LBA);
 
 	nvme_singleton_init = 1;
 	nvme_singleton_info.present = 1;
@@ -648,7 +655,7 @@ void nvme_init(void)
 	 * byte-identical across boots. */
 	void *buf  = pmm_alloc();
 	void *save = pmm_alloc();
-	uint32_t test_lba = d->bd.bd_nblocks - 1;
+	uint32_t test_lba = (uint32_t)d->nsze - 1;
 	if (buf && save) {
 		int ok = 0;
 		uint8_t *p = buf;
@@ -659,17 +666,17 @@ void nvme_init(void)
 		if (nvme_test_io(0, test_lba, save) < 0) {
 			kprintf("nvme: selftest pre-read FAIL\n");
 		} else {
-			for (int i = 0; i < BLK_SIZE; i++)
+			for (int i = 0; i < SECTOR_SIZE; i++)
 				p[i] = (uint8_t)(0xA5 ^ i);
 			if (nvme_test_io(1, test_lba, buf) < 0) {
 				kprintf("nvme: selftest write FAIL\n");
 			} else {
-				kmemset(buf, 0, BLK_SIZE);
+				kmemset(buf, 0, SECTOR_SIZE);
 				if (nvme_test_io(0, test_lba, buf) < 0) {
 					kprintf("nvme: selftest read FAIL\n");
 				} else {
 					ok = 1;
-					for (int i = 0; i < BLK_SIZE; i++) {
+					for (int i = 0; i < SECTOR_SIZE; i++) {
 						if (p[i] != (uint8_t)(0xA5 ^ i)) {
 							ok = 0; break;
 						}

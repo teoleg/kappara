@@ -13,7 +13,7 @@ A sequenced gate. Each step's failure is terminal — stop and report, don't aut
    `git status` + `git diff --stat`. If the working tree is empty, stop with "nothing to ship".
 
 2. **Build clean.**
-   Invoke the `build` skill (default ARCH=aarch64). If it fails, stop and surface the error verbatim.
+   Invoke the `build` skill. If it fails, stop and surface the error verbatim.
 
 3. **Boot test.**
    Invoke the `test` skill with no args. Must reach `kappara:/# ` prompt with no panic, no character interleaving, all expected idle threads visible. If it fails, stop.

@@ -9,6 +9,8 @@ the developer's host into a running kappara instance.  The end goal:
     kappara:/# /home/foo
     hello from foo!
 
+Steps 1 to 4 are done and this works; go to "Operating recipe" to use it.
+
 It is **not** a finished design doc; it is a roadmap that gets
 checked off as each step lands.  When a step is complete, its
 status line flips from `[ ]` to `[x]` and a one-line summary plus
@@ -59,6 +61,7 @@ These were decided up front to avoid backtracking:
   lookup once we have a user/group concept at all.
 
 ## What needs to be in place before ftpd can work
+<!-- tellme: history -->
 
 These are prerequisites, in dependency order:
 
@@ -122,12 +125,8 @@ Verified end-to-end:
   tty4.  `ls /` shows `home/` alongside `usr/`, `bin/`, etc.
 
 Carry-overs for step 3:
-- `kfs_dir_creat` allocates a fixed `KFS_BLOCKS_PER_FILE = 64`
-  slot per file (32 KB cap).  Plenty for `cmd/*` ELFs (current
-  largest is ~50 KB and that's `cmd/test.c` with every selftest
-  inside) but may bite if anyone STORs a multi-MB blob.  Track
-  this when ftpd starts seeing real uploads.
-- `regfile_write` appends sequentially; there's no truncate-
+- (Then; ADR-0003 ended this.)  Every file got a fixed 32 KB.
+- (Then; `O_TRUNC` works by now.)  `regfile_write` appends sequentially; there's no truncate-
   on-open in kfs yet.  STOR over an existing file would tail
   with stale bytes from the previous version.  Either drop in
   `unlink` first (cheap) or wire `O_TRUNC` through to a real
@@ -154,7 +153,7 @@ What landed:
   before entering the shell loop, so ftpd comes up as a sibling
   process and the shell keeps working.  Only fires for `my_tty==0`
   so we don't spawn five copies.
-- `Makefile`: ARCH=virt QEMU_ARGS grew `hostfwd=tcp::2121-:21`
+- `Makefile`: QEMU_ARGS grew `hostfwd=tcp::2121-:21`
   plus `hostfwd=tcp::3000N-:3000N` for N=0..7.
 
 Bugs flushed by writing this:
@@ -186,7 +185,7 @@ Verified on virt:
   reads the bytes back identical to host source.
 
 Carry-overs:
-- Throughput cliff fixed.  Files up to 32 KB now upload at
+- Throughput cliff fixed.  Files up to 32 KB (the limit then) upload at
   4-8 MiB/s and download byte-identical at 2-3 MiB/s.  Real
   ELFs uploaded over FTP run cleanly: `exec /home/foo` after
   STOR'ing `build/cmd/ifconfig.elf` prints the eth0 / lo0 dump
@@ -208,13 +207,25 @@ Carry-overs:
     and IP dropped them, stalling the transfer at exactly the
     first ~4 segments.  Split into `data_accept` + `data_done`
     so the listener stays alive until after the data fd is
-    `do_close`'d.
+    `do_close`'d.  (Since ADR-0022 an accepted connection stands on
+    its own, and the listener could go at once; `ftpd` still keeps
+    it until the transfer is done.)
   - New `sd_on_drain`/`sd_on_drain_arg` fields in struct stdata
     weren't initialised in `stream_build` / `pipe_end`; slab
     returned recycled memory and `stream_read` then BLR'd
     through a garbage function pointer (canonical CLAUDE.md
     "slab returns recycled memory, not zero pages" trap).
     Explicit NULL-init in both build paths.
+- Files above about 30 KB can be fetched too (`/bin/tellme`, 92 KB, is part
+  of `make smoke-ftp`).  Before, `putmsg` failed for the 4 KB blocks
+  that ftpd reads, or TCP gave up when 64 KB were waiting, and ftpd said
+  "Transfer complete" to an empty file.  Now it says 451 when sending
+  failed, and 452 when an upload does not fit on the disk.
+- After a download ftpd waits ten seconds for the client's FIN.  When that comes later, because it got
+  lost, ftpd says 426 although the client has the whole file.
+- A client that hangs up without QUIT no longer leaves ftpd waiting
+  forever: `do_close` (`cmd/tpi.h`, shared with `modeld`) waits at most
+  10 seconds for the other side.
 - `do_close` on the data channel during STOR does the polite
   ORDREL roundtrip; we could shortcut on the data fd since
   the file is already on disk, but leave it for now -- it's
@@ -226,11 +237,11 @@ Carry-overs:
 Status: `[x]` -- shipped.
 
 What landed:
-- `make ARCH=virt run-ftp`: boots virt headless in the background,
+- `make run-ftp`: boots virt headless in the background,
   waits for `ftpd: listening`, then drops you into `ftp -p 127.0.0.1
   2121` with USER/PASS/cd/put hints printed.  Ctrl-C tears the
   background QEMU down via the trap on EXIT.
-- `make ARCH=virt smoke-ftp`: scripted gate.  Boots virt, STORs a
+- `make smoke-ftp`: scripted gate.  Boots virt, STORs a
   small text file, RETRs it back, byte-compares, then STORs
   `build/cmd/ifconfig.elf` and verifies `exec /home/foo` over
   telnet prints the expected `eth0` line.  Exits non-zero on any
@@ -259,8 +270,8 @@ Status: `[ ]`
 Once steps 1-4 are green, the natural extensions:
 - Real auth (USER lookup against an etc/passwd, even fake one).
 - `chmod`/permission concept so STOR'd files start non-executable.
-- Persist `/home` across reboot (needs real storage -- SD/EMMC
-  driver on raspi3b, virtio-blk on virt).
+- Persist `/home` across reboot.  Done where there is an NVMe disk
+  (`AWS.md` stage F.1); elsewhere it is in memory.
 - `ls` over LIST -- proper "drwxr-xr-x  ..."  output instead of
   bare names.
 - TLS (FTPS) -- well, no.  This is a learning kernel.
@@ -274,10 +285,10 @@ Host packages needed once:
 End-to-end push-and-run:
 
     # Build everything (kernel + userland + ftpd ELF embedded in /usr/bin)
-    make ARCH=virt -j$(nproc)
+    make -j$(nproc)
 
     # Terminal A: boot kappara + drop into ftp(1)
-    make ARCH=virt run-ftp
+    make run-ftp
     ftp> user anonymous any
     ftp> binary
     ftp> cd /home
@@ -290,7 +301,7 @@ End-to-end push-and-run:
 
 Scripted gate (CI / pre-commit):
 
-    make ARCH=virt smoke-ftp        # exits 0 on PASS, non-zero on any step's failure
+    make smoke-ftp        # exits 0 on PASS, non-zero on any step's failure
 
 If `run-ftp` says `ftpd did not come up`, tail
 `/tmp/kappara-virt.log` -- that's where the headless QEMU's
@@ -305,6 +316,7 @@ service if you punch holes for ports 2121 + 30000..30007.  Edit
 want loopback-only.
 
 ## Open questions to revisit later
+<!-- tellme: history -->
 
 - Should ftpd be supervised?  If it crashes, init has no
   respawn loop today.  This is the first non-shell EL0 service;

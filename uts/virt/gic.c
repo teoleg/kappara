@@ -182,13 +182,13 @@ void gic_cpu_init(void)
 {
 	unsigned cpu = this_cpu_id();
 
-	kprintf("gic: cpu_init cpu=%u redist_base=0x%lx\n",
+	if (cpu == 0) kprintf("gic: cpu_init cpu=%u redist_base=0x%lx\n",
 		cpu, (unsigned long)(gic_redist_base + (uintptr_t)cpu * PLAT_GIC_REDIST_STRIDE));
 
 	/* Wake the per-CPU redistributor: clear ProcessorSleep, then
 	 * spin until the GIC clears ChildrenAsleep. */
 	uint32_t waker = r_read(cpu, GICR_WAKER);
-	kprintf("gic: GICR_WAKER initial=0x%x\n", waker);
+	if (cpu == 0) kprintf("gic: GICR_WAKER initial=0x%x\n", waker);
 	waker &= ~GICR_WAKER_PS;
 	r_write(cpu, GICR_WAKER, waker);
 	{
@@ -207,14 +207,27 @@ void gic_cpu_init(void)
 			}
 		}
 	}
-	kprintf("gic: GICR_WAKER woken\n");
+	if (cpu == 0) kprintf("gic: GICR_WAKER woken\n");
 
-	if (!acpi_present) {
-		/* QEMU -kernel: redistributor is in reset state, configure
-		 * from scratch.  On UEFI/Graviton, UEFI already set all
-		 * redistributor group/enable/priority registers; Nitro
-		 * treats NS EL1 writes to these registers as a security
-		 * violation and silently resets the guest. */
+	/* QEMU -kernel: the redistributor is in reset state, configure it
+	 * from scratch.
+	 *
+	 * Started by UEFI, the firmware has set the group, enable and
+	 * priority registers, but only for the CPU that it ran on.  AAVMF
+	 * leaves the other CPUs as they are after a reset, with every
+	 * interrupt in group 0: neither the timer nor the wake-up call of
+	 * another CPU (SGI 0) arrives there, and the CPU never runs a
+	 * program (make smoke-ami, "cpus: two threads do not run
+	 * together").  So a CPU whose registers nobody prepared, which is
+	 * seen by its group register, sets them itself.
+	 *
+	 * The first CPU never does under UEFI: on EC2 these writes were
+	 * seen to reset the machine.  Whether EC2 prepares the other CPUs
+	 * was never looked at.  If it does, nothing is written here for
+	 * them either. */
+	int prepared = acpi_present &&
+	               (cpu == 0 || r_read(cpu, GICR_IGROUPR0) == 0xffffffffu);
+	if (!prepared) {
 		r_write(cpu, GICR_IGROUPR0,   0xffffffffu);
 		r_write(cpu, GICR_ICENABLER0, 0xffffffffu);
 		for (unsigned n = 0; n < 8; n++)
@@ -302,8 +315,8 @@ void gic_eoi(uint32_t iar)
 void gic_send_sgi(unsigned target_cpu, unsigned sgi)
 {
 	/* ICC_SGI1R_EL1 layout for targeting a single CPU's aff0:
-	 *   bits 23:16  TargetList (1 << aff0)
-	 *   bits  3:0   INTID
+	 *   bits 15:0   TargetList (1 << aff0)
+	 *   bits 27:24  INTID
 	 * Other affinity / cluster bits = 0 for single-cluster systems. */
 	uint64_t v = ((uint64_t)(1u << (target_cpu & 0xf)) << 0)
 	           | ((uint64_t)(sgi & 0xf) << 24);

@@ -1,5 +1,5 @@
 /*
- * kernel/ldterm.c -- SVR4 line discipline (ldterm STREAMS module)
+ * uts/os/io/ldterm.c -- SVR4 line discipline (ldterm STREAMS module)
  *
  * Pushed onto a tty stream stack via I_PUSH "ldterm".  Below the
  * stream head, above the tty driver.  Handles the four pieces of
@@ -21,16 +21,14 @@
  *     line endings on the tty.
  *
  * Per-instance state (struct ldterm) lives in q_ptr of both the
- * read and write queues (q_link wires them together).  Allocated
+ * read and write queues of the pair.  Allocated
  * at qi_qopen time, freed at qi_qclose.
  *
  * What's NOT here yet:
- *   - TCGETA / TCSETA ioctls (need M_IOCTL flow through the stream
- *     stack -- audit gap #5).  For now the default termios is the
- *     only setting.
  *   - VMIN / VTIME (non-canonical mode timeouts).
  *   - IXON / IXOFF flow control.
- *   - Job control SIGTTIN / SIGTTOU (no sessions yet -- phase 5).
+ * A program in the background is stopped before it gets here: tty_access
+ * in tty.c, which the stream head calls.
  */
 
 #include <stdint.h>
@@ -62,11 +60,10 @@ static void ldterm_set_default_termios(struct termios *t)
 	t->c_oflag = OPOST  | ONLCR;
 	t->c_cflag = CS8    | CREAD | CLOCAL;
 	/* Default to RAW + ISIG: signals on Ctrl-C / Ctrl-\, but no
-	 * line buffering, no echo.  The existing kappara shell does
-	 * its own per-byte read + arrow-key handling + echo, so
-	 * canonical mode would double-cook.  Programs that want
-	 * line-buffered input can flip ICANON+ECHO via TCSETA once
-	 * M_IOCTL flow lands. */
+	 * line buffering, no echo.  The kappara shell does its own
+	 * per-byte read + arrow-key handling + echo, so canonical
+	 * mode would double-cook.  The shell turns on ICANON+ECHO
+	 * while a program runs: tty_for_program() in user/init.c. */
 	t->c_lflag = ISIG;
 	t->c_cc[VINTR]  = CTRL('C');	/* 0x03 -- ^C SIGINT  */
 	t->c_cc[VQUIT]  = CTRL('\\');	/* 0x1c -- ^\ SIGQUIT */
@@ -74,6 +71,7 @@ static void ldterm_set_default_termios(struct termios *t)
 	t->c_cc[VKILL]  = CTRL('U');	/* 0x15 -- ^U         */
 	t->c_cc[VEOF]   = CTRL('D');	/* 0x04 -- ^D EOF     */
 	t->c_cc[VEOL]   = 0;		/* unset              */
+	t->c_cc[VSUSP]  = CTRL('Z');	/* 0x1a -- ^Z SIGTSTP */
 }
 
 /* ---- helpers ------------------------------------------------------------- */
@@ -83,8 +81,7 @@ static void ldterm_set_default_termios(struct termios *t)
  * and by the OPOST output path. */
 static void ldterm_putdown_byte(queue_t *rq, uint8_t b)
 {
-	queue_t *wq = rq->q_link;
-	if (!wq) return;
+	queue_t *wq = WR(rq);
 	mblk_t *mp = allocb(1, 0);
 	if (!mp) return;
 	*mp->b_wptr++ = b;
@@ -100,25 +97,24 @@ static void ldterm_putdown_byte(queue_t *rq, uint8_t b)
 
 static void ldterm_echo(queue_t *rq, struct ldterm *ld, uint8_t b)
 {
-	if (!(ld->termios.c_lflag & ECHO))
+	if ((ld->termios.c_lflag & (ECHO | EXTPROC)) != ECHO)
 		return;
 	/* ECHOCTL would render control chars as "^X"; we keep it
-	 * simple for phase 2 -- the common case is just NL and
-	 * printable bytes. */
-	ldterm_putdown_byte(rq, b);
+	 * simple -- the common case is just NL and printable bytes. */
 	if (b == '\n' && (ld->termios.c_oflag & ONLCR)) {
 		/* When ONLCR fires on the write side it adds the CR;
 		 * but the echo of a literal NL goes through THIS path,
-		 * not OPOST -- so we tack the CR on here too so the
-		 * user sees the cursor return.  ECHONL would force
-		 * echo even when ECHO is off; we don't model it. */
+		 * not OPOST -- so we put the CR first here too.  ECHONL
+		 * would force echo even when ECHO is off; we don't
+		 * model it. */
 		ldterm_putdown_byte(rq, '\r');
 	}
+	ldterm_putdown_byte(rq, b);
 }
 
 static void ldterm_echo_erase(queue_t *rq, struct ldterm *ld)
 {
-	if (!(ld->termios.c_lflag & ECHO))
+	if ((ld->termios.c_lflag & (ECHO | EXTPROC)) != ECHO)
 		return;
 	if (ld->termios.c_lflag & ECHOE) {
 		/* Visually erase: backspace, space (overwrites the
@@ -152,8 +148,18 @@ static void ldterm_deliver_line(queue_t *rq, struct ldterm *ld,
 	putnext(rq, mp);
 }
 
-static void ldterm_signal_reader(queue_t *rq, unsigned sig)
+static void ldterm_signal_reader(queue_t *rq, struct ldterm *ld, uint8_t key, unsigned sig)
 {
+	/* What was typed of a line is gone, unless NOFLSH.  Where keys are
+	 * shown, this one is too, as ^C.  System V Release 4 does it with
+	 * ECHOCTL and leaves the cursor there; here the next output, of the
+	 * program or the shell, begins on a line of its own. */
+	if (!(ld->termios.c_lflag & NOFLSH))
+		ld->canon_len = 0;
+	ldterm_echo(rq, ld, '^');
+	ldterm_echo(rq, ld, key ^ 0x40);
+	ldterm_echo(rq, ld, '\n');
+
 	/* SVR4: signal goes to the controlling tty's foreground
 	 * process group.  Phase 5 wires it via tty_signal_fg_pgrp,
 	 * which itself falls back to sd_last_reader when no fg_pgrp
@@ -185,6 +191,17 @@ static int ldterm_rq_putp(queue_t *q, mblk_t *mp)
 		return 0;
 	}
 
+	if (mp->b_datap->db_type == M_CTL && mp->b_wptr - mp->b_rptr == 2
+	    && mp->b_rptr[0] == TTY_CTL_EXTPROC) {
+		if (mp->b_rptr[1]) ld->termios.c_lflag |= EXTPROC;
+		else               ld->termios.c_lflag &= ~(uint32_t)EXTPROC;
+		freemsg(mp);
+		return 0;
+	}
+
+	if (mp->b_datap->db_type == M_FLUSH && (*mp->b_rptr & FLUSHR))
+		ld->canon_len = 0;
+
 	/* Non-M_DATA control messages (M_HANGUP, M_FLUSH, ...) are
 	 * forwarded unchanged.  Only M_DATA is cooked. */
 	if (mp->b_datap->db_type != M_DATA) {
@@ -206,22 +223,16 @@ static int ldterm_rq_putp(queue_t *q, mblk_t *mp)
 			b = '\r';
 		}
 
-		/* ISIG: VINTR / VQUIT generate signals and consume the
-		 * byte.  Do this BEFORE ICANON so they fire even when
+		/* ISIG: VINTR / VQUIT / VSUSP generate signals and consume
+		 * the byte.  Do this BEFORE ICANON so they fire even when
 		 * the line buffer has pending data. */
-		if (lflag & ISIG) {
-			if (b == ld->termios.c_cc[VINTR]) {
-				/* Optional: flush the line buf unless
-				 * NOFLSH.  Without sessions, just drop. */
-				if (!(lflag & NOFLSH))
-					ld->canon_len = 0;
-				ldterm_signal_reader(q, SIGINT);
-				continue;
-			}
-			if (b == ld->termios.c_cc[VQUIT]) {
-				if (!(lflag & NOFLSH))
-					ld->canon_len = 0;
-				ldterm_signal_reader(q, SIGQUIT);
+		if ((lflag & ISIG) && b) {
+			const uint8_t *cc = ld->termios.c_cc;
+			unsigned sig = b == cc[VINTR] ? SIGINT  :
+				       b == cc[VQUIT] ? SIGQUIT :
+				       b == cc[VSUSP] ? SIGTSTP : 0;
+			if (sig) {
+				ldterm_signal_reader(q, ld, b, sig);
 				continue;
 			}
 		}
@@ -312,11 +323,7 @@ static void ldterm_ioc_ack(queue_t *wq, mblk_t *mp, int err,
 	}
 
 	/* Send back UP via the read-side queue paired with this wq. */
-	queue_t *rq = wq->q_link;
-	if (rq)
-		putnext(rq, mp);
-	else
-		freemsg(mp);
+	putnext(RD(wq), mp);
 }
 
 static int ldterm_handle_ioctl(queue_t *q, struct ldterm *ld, mblk_t *mp)
@@ -337,8 +344,16 @@ static int ldterm_handle_ioctl(queue_t *q, struct ldterm *ld, mblk_t *mp)
 		if (mp->b_cont
 		    && (size_t)(mp->b_cont->b_wptr - mp->b_cont->b_rptr)
 		           >= sizeof(struct termios)) {
+			/* EXTPROC belongs to the driver, not to programs. */
+			uint32_t ext = ld->termios.c_lflag & EXTPROC;
 			kmemcpy(&ld->termios, mp->b_cont->b_rptr,
 			        sizeof(ld->termios));
+			ld->termios.c_lflag &= ~(uint32_t)EXTPROC;
+			ld->termios.c_lflag |= ext;
+			/* Leaving canonical mode: a line that was begun goes
+			 * up as it is, so that no key gets lost. */
+			if (!(ld->termios.c_lflag & ICANON) && ld->canon_len > 0)
+				ldterm_deliver_line(RD(q), ld, 0);
 			ldterm_ioc_ack(q, mp, 0, NULL, 0);
 		} else {
 			ldterm_ioc_ack(q, mp, -1, NULL, 0);
@@ -424,8 +439,7 @@ static int ldterm_qopen(queue_t *q)
 	kmemset(ld, 0, sizeof(*ld));
 	ldterm_set_default_termios(&ld->termios);
 	q->q_ptr = ld;
-	if (q->q_link)
-		q->q_link->q_ptr = ld;
+	WR(q)->q_ptr = ld;
 	return 0;
 }
 
@@ -434,7 +448,7 @@ static int ldterm_qclose(queue_t *q)
 	if (q->q_ptr) {
 		kfree(q->q_ptr);
 		q->q_ptr = 0;
-		if (q->q_link) q->q_link->q_ptr = 0;
+		WR(q)->q_ptr = 0;
 	}
 	return 0;
 }
@@ -538,21 +552,23 @@ void ldterm_selftest(void)
 {
 	/* Build a tiny stream: synthetic head (up) --- ldterm --- synthetic
 	 * driver (down).  ldterm's rq->q_next = head's rq; ldterm's
-	 * wq->q_next = driver's wq.  q_link inside ldterm pairs the two. */
-	queue_t head_rq, head_wq;
-	queue_t ld_rq, ld_wq;
-	queue_t drv_rq, drv_wq;
-	queue_init_pair(&head_rq, &head_wq, &st_up_qinit_r,   &st_up_qinit_w);
-	queue_init_pair(&ld_rq,   &ld_wq,   &ldterm_rinit,    &ldterm_winit);
-	queue_init_pair(&drv_rq,  &drv_wq,  &st_down_qinit_r, &st_down_qinit_w);
+	 * wq->q_next = driver's wq.  Each pair is two queues side by side,
+	 * the read queue first, as the queue cache hands them out. */
+	queue_t head_q[2], ld_q[2], drv_q[2];
+	queue_t *head_rq = &head_q[0];
+	queue_t *ld_rq   = &ld_q[0],  *ld_wq  = &ld_q[1];
+	queue_t *drv_wq  = &drv_q[1];
+	queue_init_pair(head_q, &st_up_qinit_r,   &st_up_qinit_w);
+	queue_init_pair(ld_q,   &ldterm_rinit,    &ldterm_winit);
+	queue_init_pair(drv_q,  &st_down_qinit_r, &st_down_qinit_w);
 
 	/* Wire neighbours: upstream of ldterm's rq is head_rq; upstream
 	 * of ldterm's wq is drv_wq (the "down" direction from head's
 	 * POV is going further away from the user). */
-	ld_rq.q_next = &head_rq;
-	ld_wq.q_next = &drv_wq;
+	ld_rq->q_next = head_rq;
+	ld_wq->q_next = drv_wq;
 
-	if (ldterm_qopen(&ld_rq) != 0) {
+	if (ldterm_qopen(ld_rq) != 0) {
 		kprintf("ldterm: SELFTEST FAIL qopen\n");
 		return;
 	}
@@ -560,7 +576,7 @@ void ldterm_selftest(void)
 	/* The selftest exercises canonical-mode behaviour; override the
 	 * (now raw-by-default) termios that qopen installed. */
 	{
-		struct ldterm *ld = ld_rq.q_ptr;
+		struct ldterm *ld = ld_rq->q_ptr;
 		ld->termios.c_lflag |= ICANON | ECHO | ECHOE | ECHOK;
 	}
 
@@ -568,10 +584,10 @@ void ldterm_selftest(void)
 
 	/* (1) Canonical mode: type "hi\n"; head should get "hi\n",
 	 *     driver should see the echo of all three bytes (h, i,
-	 *     and the NL with CR appended). */
+	 *     and the NL with CR before it). */
 	ldterm_st_up_sink.len = 0;
 	ldterm_st_down_sink.len = 0;
-	ldterm_st_feed(&ld_rq, "hi\n", 3);
+	ldterm_st_feed(ld_rq, "hi\n", 3);
 	if (ldterm_st_up_sink.len != 3
 	    || ldterm_st_up_sink.buf[0] != 'h'
 	    || ldterm_st_up_sink.buf[1] != 'i'
@@ -580,22 +596,22 @@ void ldterm_selftest(void)
 			ldterm_st_up_sink.len);
 		ok = 0;
 	}
-	/* Echo: h, i, \n, \r (ECHO + ONLCR-on-echo). */
+	/* Echo: h, i, \r, \n (ECHO + ONLCR-on-echo). */
 	if (ldterm_st_down_sink.len != 4
 	    || ldterm_st_down_sink.buf[0] != 'h'
 	    || ldterm_st_down_sink.buf[1] != 'i'
-	    || ldterm_st_down_sink.buf[2] != '\n'
-	    || ldterm_st_down_sink.buf[3] != '\r') {
+	    || ldterm_st_down_sink.buf[2] != '\r'
+	    || ldterm_st_down_sink.buf[3] != '\n') {
 		kprintf("ldterm: SELFTEST FAIL canon-echo len=%d\n",
 			ldterm_st_down_sink.len);
 		ok = 0;
 	}
 
 	/* (2) Erase: type "ax", DEL, "\n" -> head gets "a\n", driver
-	 *     sees echo 'a','x', then BS-SP-BS for erase, then '\n','\r'. */
+	 *     sees echo 'a','x', then BS-SP-BS for erase, then '\r','\n'. */
 	ldterm_st_up_sink.len = 0;
 	ldterm_st_down_sink.len = 0;
-	ldterm_st_feed(&ld_rq, "ax\x7f\n", 4);
+	ldterm_st_feed(ld_rq, "ax\x7f\n", 4);
 	if (ldterm_st_up_sink.len != 2
 	    || ldterm_st_up_sink.buf[0] != 'a'
 	    || ldterm_st_up_sink.buf[1] != '\n') {
@@ -608,7 +624,7 @@ void ldterm_selftest(void)
 	 *     and shouldn't deliver the partial line (NOFLSH off). */
 	ldterm_st_up_sink.len = 0;
 	ldterm_st_down_sink.len = 0;
-	ldterm_st_feed(&ld_rq, "partial\x03", 8);
+	ldterm_st_feed(ld_rq, "partial\x03", 8);
 	if (ldterm_st_up_sink.len != 0) {
 		kprintf("ldterm: SELFTEST FAIL intr-consumed got=%d\n",
 			ldterm_st_up_sink.len);
@@ -622,7 +638,7 @@ void ldterm_selftest(void)
 	{
 		mblk_t *out = allocb(3, 0);
 		*out->b_wptr++ = 'h'; *out->b_wptr++ = 'i'; *out->b_wptr++ = '\n';
-		ldterm_wq_putp(&ld_wq, out);
+		ldterm_wq_putp(ld_wq, out);
 	}
 	if (ldterm_st_down_sink.len != 4
 	    || ldterm_st_down_sink.buf[0] != 'h'
@@ -634,7 +650,7 @@ void ldterm_selftest(void)
 		ok = 0;
 	}
 
-	ldterm_qclose(&ld_rq);
+	ldterm_qclose(ld_rq);
 
 	if (ok)
 		kprintf("ldterm: selftest PASS\n");

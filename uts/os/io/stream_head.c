@@ -1,5 +1,5 @@
 /*
- * kernel/stream_head.c -- STREAMS stream head, modules, drivers
+ * uts/os/io/stream_head.c -- STREAMS stream head, modules, drivers
  * =============================================================
  *
  * What's in here
@@ -13,7 +13,7 @@
  *     the inode's dev_t to look up cdevsw[MAJOR(rdev)], finds the
  *     driver's streamtab there, and builds a head + driver queue
  *     stack -- pure SVR4 cdevsw, not Linux's "f_ops on every inode."
- *     The VFS (kernel/vfs.c) owns the fd table; this file owns the
+ *     The VFS (uts/os/fs/vfs.c) owns the fd table; this file owns the
  *     per-stream state under file->f_private.
  *
  *   * streams_head_init: at boot, register the demo modules/drivers
@@ -40,8 +40,9 @@
  *                           v
  *                       driver (loop / future PL011 / ...)
  *
- * Pointer rewiring for I_PUSH / I_POP -- see do_ipush / do_ipop at
- * the bottom of this file.
+ * A module or driver is put on a stream by qattach and taken off by
+ * qdetach, as in System V.  The open, I_PUSH, I_POP and the close all go
+ * through the two, and nothing else makes or frees a queue (ADR-0023).
  */
 
 #include <stddef.h>
@@ -52,6 +53,7 @@
 #include "kappara/core/kallsyms.h"
 #include "kappara/core/klog.h"
 #include "kappara/core/kmem.h"
+#include "kappara/io/modeldev.h"
 #include "kappara/net/icmp.h"
 #include "kappara/net/ip.h"
 #include "kappara/net/pktfilter.h"
@@ -85,7 +87,7 @@ struct stmod_entry {
 static struct stmod_entry *registry;
 
 /* Head of the singly linked list of every live stdata.  stream_build
- * and pipe_end push here; stream_close removes.  /proc/streams walks
+ * and pipe_end push here; stream_destroy removes.  /proc/streams walks
  * it to show what's currently open. */
 static struct stdata *all_open_streams;
 
@@ -164,6 +166,26 @@ static int sh_rq_putp(queue_t *q, mblk_t *mp)
 		return 0;
 	}
 
+	/* M_IOCTL -- an ioctl on the other end of a pipe.  No module or
+	 * driver knew it, so refuse it, as the SVR4 stream head does;
+	 * otherwise the caller would wait forever.  A program can ask
+	 * this way whether its output is a terminal. */
+	if (sd && mp->b_datap->db_type == M_IOCTL) {
+		mp->b_datap->db_type = M_IOCNAK;
+		if (sd->sd_wq->q_next) putnext(sd->sd_wq, mp);
+		else freemsg(mp);
+		return 0;
+	}
+
+	/* M_FLUSH -- nobody is to read what waits here. */
+	if (sd && mp->b_datap->db_type == M_FLUSH) {
+		unsigned long f = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
+		if (*mp->b_rptr & FLUSHR) flushq(q);
+		spin_unlock_irq_restore(&sd->sd_readwait.sq_lock, f);
+		freemsg(mp);
+		return 0;
+	}
+
 	if (mp->b_datap->db_type == M_HANGUP) {
 		freemsg(mp);
 		if (sd) {
@@ -222,9 +244,7 @@ static struct qinit sh_winit = {
  * out via uart_putc.  Bytes you `write` to /dev/console end up on the
  * serial port for real -- not echoed by ksh, not loopback'd.
  *
- * RX still goes via uart_getc_nonblock in ksh; threading the receive
- * path through STREAMS too needs a uart-rx kthread (or PL011 RX IRQ)
- * that allocb's mblks and putnext's them up.  Future commit.
+ * RX comes from the kernel thread uart_rx below, which putnext's mblks up.
  */
 
 static int console_wq_putp(queue_t *q, mblk_t *mp)
@@ -275,8 +295,8 @@ static struct streamtab console_streamtab = {
 };
 
 /*
- * uart_rx_main: PL011 RX -> /dev/console feeder
- * ---------------------------------------------
+ * uart_rx_main: PL011 RX -> the terminal in front, else /dev/console
+ * ------------------------------------------------------------------
  * Without this, RX bytes only reach the kernel via direct
  * uart_getc_nonblock calls (what ksh used to do).  This kthread
  * threads them through STREAMS instead so sys_read on /dev/console
@@ -299,7 +319,7 @@ static queue_t *bottom_driver_rq(struct stdata *sd)
 	queue_t *wq = sd->sd_wq;
 	while (wq->q_next)
 		wq = wq->q_next;
-	return wq->q_link;
+	return RD(wq);
 }
 
 void uart_rx_main(void *arg)
@@ -348,9 +368,9 @@ void uart_rx_main(void *arg)
 				continue;
 			}
 			/* Not a digit -- silently drop both the held
-			 * Ctrl-A and the trailing byte.  The user typed
+			 * Ctrl-X and the trailing byte.  The user typed
 			 * a stale prefix; losing one byte beats injecting
-			 * a Ctrl-A into the data stream. */
+			 * a Ctrl-X into the data stream. */
 			continue;
 		}
 
@@ -366,14 +386,11 @@ void uart_rx_main(void *arg)
 		if (!drq && console_active)
 			drq = bottom_driver_rq(console_active);
 
-		if (c == 0x03) {
-			/* Ctrl-C delivery: route via the tty's fg_pgrp
-			 * (phase 5) when we're on a /dev/tty<N>; fall
-			 * back to console_active's sd_last_reader for
-			 * the legacy path. */
-			if (tty_drv_rq(tty_active())) {
-				tty_signal_fg_pgrp(tty_active(), SIGINT);
-			} else if (console_active) {
+		if (c == 0x03 && !tty_drv_rq(tty_active())) {
+			/* Ctrl-C.  Above a /dev/tty<N> is ldterm, which
+			 * makes a signal of it, as of Ctrl-Z.  Without a
+			 * tty the last reader of the console gets it. */
+			if (console_active) {
 				struct stdata *sd = console_active;
 				struct kthread *t = sd->sd_readwait.head;
 				if (!t && sd->sd_last_reader)
@@ -560,55 +577,219 @@ static struct streamtab upper_streamtab = {
 	.st_wrinit = &upper_winit,
 };
 
-/* ---- I_PUSH / I_POP pointer-splice helpers ---------------------------- */
+/* ---- qattach / qdetach: a module or driver goes on a stream and off ---- */
+
+/*
+ * System V puts a module or driver on a stream with one function, qattach,
+ * and takes it off with one other, qdetach.  Here the open, I_PUSH, I_POP
+ * and the close all go through the two, and nothing else makes or frees a
+ * queue (ADR-0023).  Before, four places did it by hand and each left
+ * something out:
+ *
+ *   - close and I_POP freed a queue that was still on the list of service
+ *     procedures.  The next clock tick read it, wrote into it and called a
+ *     function through it, when its memory was somebody else's already.
+ *   - I_POP called no close routine and left the module's messages.
+ *   - I_PUSH did not look at what the module's open routine answered.
+ *   - the other end of a pipe went on pointing at the queues of an end
+ *     that was closed, and the next write called a function through them.
+ */
+
+/* What System V does at splstr: no interrupt comes between while a pair of
+ * queues goes away.  An interrupt that brings a packet calls put routines,
+ * and the clock tick calls service procedures. */
+static spinlock_t str_lock = SPINLOCK_INIT;
+
+/* Free every message that waits on `q`.  Safe on NULL. */
+static void drain_q(queue_t *q)
+{
+	if (!q) return;
+	mblk_t *mp;
+	while ((mp = getq(q)) != NULL)
+		freemsg(mp);
+}
+
+/*
+ * qdetach - take a module or driver off its stream.  rq is its read queue.
+ * clmode 1: it was opened, so its close routine is called.  clmode 0: its
+ * open was refused or never happened, and the close routine is not called.
+ * The head's own pair goes the same way, with clmode 0.
+ *
+ * In this order:
+ *   1. the close routine;
+ *   2. both queues leave the list of service procedures;
+ *   3. the messages that still wait on them are freed;
+ *   4. the two neighbours are pointed at each other, and the pair is freed.
+ *
+ * From the first line on, no service procedure of the pair is called any
+ * more (QWCLOSE, the flag Solaris has for it).  A clock tick can come while
+ * the close routine runs, and what the service procedure works with may be
+ * gone by then.  Steps 2 to 4 are one piece for interrupts: nothing puts a
+ * queue back on the list, or a message on a queue, between the moment it is
+ * emptied and the moment it is freed.
+ *
+ * The neighbours: backq(rq) is the read queue below, or for a head the write
+ * queue of a pipe's other end; backq(wq) is the write queue above.  One is
+ * changed only when it does point at this pair.  The top read queue of a
+ * stream that is linked under a multiplexor points at the multiplexor, and
+ * backq then names a queue of the multiplexor.
+ */
+static void qdetach(queue_t *rq, int clmode)
+{
+	queue_t *wq = WR(rq), *q;
+	unsigned long f;
+
+	f = spin_lock_irq_save(&str_lock);
+	rq->q_flag |= QWCLOSE;
+	wq->q_flag |= QWCLOSE;
+	spin_unlock_irq_restore(&str_lock, f);
+
+	/* SVR4 convention: the close routine is on the READ-side qinit. */
+	if (clmode && rq->q_qinfo && rq->q_qinfo->qi_qclose)
+		rq->q_qinfo->qi_qclose(rq);
+
+	f = spin_lock_irq_save(&str_lock);
+	remove_runlist(rq);
+	remove_runlist(wq);
+	drain_q(rq);
+	drain_q(wq);
+	if ((q = backq(rq)) != NULL && q->q_next == rq)
+		q->q_next = rq->q_next;
+	if ((q = backq(wq)) != NULL && q->q_next == wq)
+		q->q_next = wq->q_next;
+	freeq(rq);		/* both queues: the pair is one object */
+	spin_unlock_irq_restore(&str_lock, f);
+}
+
+/*
+ * qattach - put a module or driver on a stream.  qp is the read queue of the
+ * stream head.  The new pair goes in right below the head: the new read
+ * queue passes on to qp, and qp's write queue to the new write queue.  Then
+ * the open routine is called.  When it answers below zero, or memory is
+ * missing, the pair is taken off again without a call of the close routine,
+ * nothing that was taken is kept, and -1 comes back.
+ *
+ * drv is the stream when this is its driver, and NULL for a module.  A
+ * driver's open routine finds the stream in q_ptr and reads its device
+ * number there (tty, dl); it then puts its own state in q_ptr.  System V
+ * hands the device number to the open routine itself.
+ */
+static int qattach(queue_t *qp, struct streamtab *st, struct stdata *drv)
+{
+	queue_t *rq = allocq(st->st_rdinit, st->st_wrinit);
+	queue_t *wq, *below;
+
+	if (!rq)
+		return -1;
+	wq = WR(rq);
+	if (drv) {
+		rq->q_ptr = drv;
+		wq->q_ptr = drv;
+		drv->sd_drv_rq = rq;
+		drv->sd_drv_wq = wq;
+	}
+
+	/* The pair's own two pointers first, then its two neighbours: a
+	 * message that an interrupt brings meanwhile finds a whole chain.
+	 * What lay below the head is another pair's write queue, or for a
+	 * pipe the read queue of its other end; OTHERQ is right for both. */
+	below = WR(qp)->q_next;
+	rq->q_next = qp;
+	wq->q_next = below;
+	if (below)
+		OTHERQ(below)->q_next = rq;
+	WR(qp)->q_next = wq;
+
+	/* SVR4: the open routine is on the read side.  ldterm makes its
+	 * state there, tcp its connection block, klog and the /proc files
+	 * their text.  A no counts: the terminal driver has no terminal 9,
+	 * dl no such interface, a module no memory (ADR-0018, ADR-0023). */
+	if (st->st_rdinit && st->st_rdinit->qi_qopen
+	    && st->st_rdinit->qi_qopen(rq) < 0) {
+		if (drv) {
+			drv->sd_drv_rq = NULL;
+			drv->sd_drv_wq = NULL;
+		}
+		qdetach(rq, 0);
+		return -1;
+	}
+	return 0;
+}
+
+/*
+ * Take off the pair right below the head: the module on top, or the driver
+ * when no module is left.  The caller has seen that there is one
+ * (SAMESTR).
+ *
+ * I_LINK points the top read queue of the lower stream at the multiplexor
+ * (stream_ilink below).  qdetach finds a pair's neighbours through the
+ * queues' own pointers, as System V's does, so that one pointer is put back
+ * to the stream's own head first.  What becomes of the link when its lower
+ * stream is popped or closed is not settled here.
+ */
+static void detach_top(struct stdata *sd)
+{
+	queue_t *rq = RD(sd->sd_wq->q_next);
+
+	rq->q_next = sd->sd_rq;
+	if (rq == sd->sd_drv_rq) {
+		sd->sd_drv_rq = NULL;
+		sd->sd_drv_wq = NULL;
+	}
+	qdetach(rq, 1);
+}
+
+/* ---- I_PUSH / I_POP ---------------------------------------------------- */
 
 static int do_ipush(struct stdata *sd, const char *modname)
 {
 	struct streamtab *st = streams_lookup(modname);
 	if (!st)
 		return -1;
+	return qattach(sd->sd_rq, st, NULL);
+}
 
-	queue_t *m_rq = kmalloc(sizeof(*m_rq));
-	queue_t *m_wq = kmalloc(sizeof(*m_wq));
-	if (!m_rq || !m_wq)
+/* The module on top goes.  Never the driver.  And on a pipe never what
+ * the other end pushed: that comes after this end's own modules, and
+ * SAMESTR says no there. */
+static int do_ipop(struct stdata *sd)
+{
+	if (!SAMESTR(sd->sd_wq) || sd->sd_wq->q_next == sd->sd_drv_wq)
 		return -1;
-	queue_init_pair(m_rq, m_wq, st->st_rdinit, st->st_wrinit);
-
-	queue_t *old_top_wq = sd->sd_wq->q_next;
-	queue_t *old_top_rq = old_top_wq->q_link;
-
-	m_wq->q_next       = old_top_wq;
-	sd->sd_wq->q_next  = m_wq;
-	old_top_rq->q_next = m_rq;
-	m_rq->q_next       = sd->sd_rq;
-
-	/* SVR4: call the module's read-side qi_qopen at push time so
-	 * per-instance state (ldterm's struct ldterm + termios, etc.)
-	 * gets allocated.  Phase 4: previously skipped, which meant
-	 * a user-space I_PUSH of any stateful module left q_ptr NULL
-	 * and the first putp dereferenced through it.  Same shape
-	 * stream_build uses on the driver. */
-	if (st->st_rdinit && st->st_rdinit->qi_qopen)
-		st->st_rdinit->qi_qopen(m_rq);
+	detach_top(sd);
 	return 0;
 }
 
-static int do_ipop(struct stdata *sd)
+/*
+ * Take a whole stream apart: the modules from the top, as I_POP takes them,
+ * then the driver, then the head's own pair and the stream itself.  The
+ * close of the last file, the end of a stream that the kernel made for
+ * itself, and an open that failed half-way all come here.
+ */
+static void stream_destroy(struct stdata *sd)
 {
-	queue_t *m_wq = sd->sd_wq->q_next;
-	if (!m_wq || !m_wq->q_next)
-		return -1;
+	/* Don't leave uart_rx pointing at a stream that goes.  In practice
+	 * init never closes /dev/console. */
+	if (console_active == sd)
+		console_active = NULL;
 
-	queue_t *m_rq    = m_wq->q_link;
-	queue_t *next_wq = m_wq->q_next;
-	queue_t *next_rq = next_wq->q_link;
+	/* Off the list of open streams first, so that /proc/streams never
+	 * walks a stream that is half apart. */
+	struct stdata **link = &all_open_streams;
+	while (*link && *link != sd) link = &(*link)->sd_all_next;
+	if (*link == sd) *link = sd->sd_all_next;
 
-	sd->sd_wq->q_next = next_wq;
-	next_rq->q_next   = sd->sd_rq;
+	/* System V's strclose: as long as something of this stream lies
+	 * below the head, the top of it goes.  The driver is the last.  A
+	 * pipe has no driver, and what follows its own modules belongs to
+	 * its other end. */
+	while (SAMESTR(sd->sd_wq))
+		detach_top(sd);
 
-	kfree(m_wq);
-	kfree(m_rq);
-	return 0;
+	/* The head has no open or close routine.  For a pipe this is where
+	 * the other end stops pointing at us: its next write answers -1. */
+	qdetach(sd->sd_rq, 0);
+	kfree(sd);
 }
 
 /* ---- I_LINK / I_UNLINK -- STREAMS multiplexor linking ------------------ */
@@ -779,6 +960,16 @@ long stream_iunlink(struct stdata *upper, int muxid)
 	return 0;
 }
 
+/* The stream that `lower` is linked under, or NULL.  The table of links
+ * says it, however many modules the lower stream has (/proc/streams). */
+struct stdata *stream_linked_under(const struct stdata *lower)
+{
+	for (int i = 0; i < MUX_MAX; i++)
+		if (muxtab[i].muxid && muxtab[i].lower == lower)
+			return muxtab[i].upper;
+	return NULL;
+}
+
 /* User-side wrappers: resolve fds and call the stdata-level API. */
 static long do_ilink(struct stdata *upper, int lower_fd)
 {
@@ -801,24 +992,22 @@ struct stdata *stream_build_kernel(struct streamtab *drv_st,
 static struct stdata *stream_build(struct streamtab *drv_st, const char *name,
 				   unsigned minor)
 {
+	/* The stream and the head's pair of queues.  The driver's pair comes
+	 * below with qattach, as in System V's stropen.  Nothing of a
+	 * stream that cannot be made is kept. */
 	struct stdata *sd = kmalloc(sizeof(*sd));
-	queue_t *head_rq = kmalloc(sizeof(*head_rq));
-	queue_t *head_wq = kmalloc(sizeof(*head_wq));
-	queue_t *drv_rq  = kmalloc(sizeof(*drv_rq));
-	queue_t *drv_wq  = kmalloc(sizeof(*drv_wq));
-	if (!sd || !head_rq || !head_wq || !drv_rq || !drv_wq)
+	queue_t *head_rq = allocq(&sh_rinit, &sh_winit);
+	if (!sd || !head_rq) {
+		if (sd) kfree(sd);
+		if (head_rq) qdetach(head_rq, 0);
 		return NULL;
-
-	queue_init_pair(head_rq, head_wq, &sh_rinit,        &sh_winit);
-	queue_init_pair(drv_rq,  drv_wq,  drv_st->st_rdinit, drv_st->st_wrinit);
-
-	head_wq->q_next = drv_wq;	/* writes go down: head -> drv */
-	drv_rq->q_next  = head_rq;	/* reads go up:    drv -> head */
+	}
+	queue_t *head_wq = WR(head_rq);
 
 	sd->sd_rq     = head_rq;
 	sd->sd_wq     = head_wq;
-	sd->sd_drv_rq = drv_rq;
-	sd->sd_drv_wq = drv_wq;
+	sd->sd_drv_rq = NULL;	/* qattach fills the two in */
+	sd->sd_drv_wq = NULL;
 	sd->sd_refs   = 1;
 	sd->sd_name   = name;
 	sd->sd_flags  = 0;
@@ -854,21 +1043,28 @@ static struct stdata *stream_build(struct streamtab *drv_st, const char *name,
 	sd->sd_all_next = all_open_streams;
 	all_open_streams = sd;
 
-	/* Hand the stdata backref to the driver's qi_qopen via the
-	 * read-queue's q_ptr.  Phase 3 multi-minor drivers (tty) use
-	 * this to look up sd_minor; the qopen typically overwrites
-	 * q_ptr with its own per-instance state pointer right after,
-	 * so single-minor drivers that don't read q_ptr (klog, proc-*)
-	 * are unaffected.  Both read AND write driver queues get the
-	 * backref so any qopen-time wiring is unambiguous. */
-	drv_rq->q_ptr = sd;
-	drv_wq->q_ptr = sd;
-
-	/* SVR4 streams call the driver's qi_qopen on the read side at
+	/* The driver goes on: writes go down from the head to it, reads
+	 * come up from it to the head.  qattach hands the stream to the
+	 * driver's open routine in q_ptr.  Multi-minor drivers (tty) look
+	 * up sd_minor there; the open routine typically overwrites q_ptr
+	 * with its own per-instance state right after, so single-minor
+	 * drivers that don't read q_ptr (klog, proc-*) are unaffected.
+	 *
+	 * SVR4 streams call the driver's qi_qopen on the read side at
 	 * open time.  klog uses this to prime the queue with the ring
-	 * buffer contents; most drivers leave it NULL. */
-	if (drv_st->st_rdinit && drv_st->st_rdinit->qi_qopen)
-		drv_st->st_rdinit->qi_qopen(drv_rq);
+	 * buffer contents; most drivers leave it NULL.
+	 *
+	 * A driver that answers below zero refuses the open, and then
+	 * there is no stream (ADR-0018).  The terminal driver refuses a
+	 * terminal that it does not have, dl an interface.  Before, the
+	 * open went on with q_ptr still pointing at `sd`, which the
+	 * driver then took for its own state: a write and a close on
+	 * /dev/tty9 stopped the kernel.  The driver's close routine is not
+	 * called, since its open did not happen. */
+	if (qattach(head_rq, drv_st, sd) < 0) {
+		stream_destroy(sd);
+		return NULL;
+	}
 
 	return sd;
 }
@@ -890,7 +1086,12 @@ static int stream_open(struct file *f)
 	 * makes init's three opens of /dev/ttyN one stream, generalized
 	 * from the old tty-only special case.  CDEV_OPEN_EXCL opts a
 	 * driver out (dl: the node names the device, so per-open fresh
-	 * streams stand in for DL_ATTACH). */
+	 * streams stand in for DL_ATTACH).
+	 *
+	 * A device file can have any numbers, since mknod makes it
+	 * (ADR-0018).  So the open fails when no driver has the number,
+	 * when a clone file names a driver that does not take clone
+	 * opens (CDEV_CLONE), and when the driver refuses the device. */
 	unsigned major = MAJOR(f->f_inode->i_rdev);
 	unsigned minor = MINOR(f->f_inode->i_rdev);
 	int      cloned = 0;
@@ -903,6 +1104,10 @@ static int stream_open(struct file *f)
 	struct cdev_entry *cdev = cdev_lookup(major);
 	if (!cdev || !cdev->streamtab) {
 		kprintf("stream_open: no driver at major %u\n", major);
+		return -1;
+	}
+	if (cloned && !(cdev->flags & CDEV_CLONE)) {
+		kprintf("stream_open: %s takes no clone opens\n", cdev->name);
 		return -1;
 	}
 
@@ -930,33 +1135,32 @@ static int stream_open(struct file *f)
 	struct stdata *sd = stream_build(cdev->streamtab, cdev->name, minor);
 	if (!sd) {
 		if (cloned) cdev_minor_free(major, minor);
+		kprintf("stream_open: %s does not open device %u\n",
+			cdev->name, minor);
 		return -1;
 	}
 	sd->sd_major  = major;
 	sd->sd_cloned = cloned;
 
 	/* Auto-push per resolved driver -- kappara's hardcoded stand-in
-	 * for the Solaris autopush database (sad(7D)). */
-	if (major == CDEV_MAJ_TTY)
-		(void)do_ipush(sd, "ldterm");
-	if (major == CDEV_MAJ_ICMP)
-		(void)do_ipush(sd, "icmp");
-	if (major == CDEV_MAJ_UDP)
-		(void)do_ipush(sd, "udp");
-	if (major == CDEV_MAJ_TCP)
-		(void)do_ipush(sd, "tcp");
+	 * for the Solaris autopush database (sad(7D)).  When the module
+	 * cannot be put on, there is no stream and the open fails
+	 * (ADR-0023).  Before, the open went on without the module: a
+	 * /dev/tcp without tcp, a terminal without its line discipline. */
+	const char *mod = major == CDEV_MAJ_TTY   ? "ldterm"
+			: major == CDEV_MAJ_ICMP  ? "icmp"
+			: major == CDEV_MAJ_UDP   ? "udp"
+			: major == CDEV_MAJ_TCP   ? "tcp"
+			: major == CDEV_MAJ_MODEL ? "model" : NULL;
+	if (mod && do_ipush(sd, mod) < 0) {
+		kprintf("stream_open: %s cannot be put on %s\n", mod, cdev->name);
+		stream_destroy(sd);
+		if (cloned) cdev_minor_free(major, minor);
+		return -1;
+	}
 
 	f->f_private = sd;
 	return 0;
-}
-
-/* Drain every mblk queued on `q` and free them.  Safe on NULL. */
-static void drain_q(queue_t *q)
-{
-	if (!q) return;
-	mblk_t *mp;
-	while ((mp = getq(q)) != NULL)
-		freemsg(mp);
 }
 
 static int stream_close(struct file *f)
@@ -992,72 +1196,9 @@ static int stream_close(struct file *f)
 	if (sd->sd_cloned)
 		cdev_minor_free(sd->sd_major, sd->sd_minor);
 
-	/* Don't leave uart_rx pointing at a stream we're about to
-	 * free.  In practice init never closes /dev/console, so this
-	 * branch is defensive. */
-	if (console_active == sd)
-		console_active = NULL;
-
-	/* Last reference: free the queue stack + stdata.  Order:
-	 *   1. drain any queued mblks so the buffers go back to slab
-	 *   2. walk head_wq down via q_next freeing each module pair
-	 *      until we hit the driver pair (recorded separately)
-	 *      or NULL (pipe case: the chain points at the peer, not
-	 *      our own queues, so we stop at the head pair)
-	 *   3. free the driver pair (NULL for pipes)
-	 *   4. free stdata itself
-	 *
-	 * Pipe special-case: sd_wq->q_next was set to the peer's rq
-	 * for cross-wiring; we must NOT walk past our own head pair
-	 * in that case.  Detect by sd_drv_wq == NULL. */
-	drain_q(sd->sd_rq);
-	drain_q(sd->sd_wq);
-
-	if (sd->sd_drv_wq) {
-		/* Walk the pushed-module pairs.  For each pair: invoke its
-		 * qi_qclose (so the module can free per-instance state +
-		 * clear any backrefs from upper modules to its q_ptr),
-		 * then drain + free both queues. */
-		queue_t *q = sd->sd_wq->q_next;
-		while (q && q != sd->sd_drv_wq) {
-			queue_t *next = q->q_next;
-			queue_t *peer_q = q->q_link;
-			/* SVR4 convention: qclose is on the READ-side
-			 * qinit (rinit), not the write side.  Callers like
-			 * ldterm and the new icmp module follow this
-			 * convention -- check peer_q (which is the read
-			 * queue when walking write-side downward).  Mirror
-			 * the same shape used below for the driver pair. */
-			if (peer_q->q_qinfo && peer_q->q_qinfo->qi_qclose)
-				peer_q->q_qinfo->qi_qclose(peer_q);
-			drain_q(q);
-			drain_q(peer_q);
-			kfree(q);
-			kfree(peer_q);
-			q = next;
-		}
-		/* Now the driver pair.  qi_qclose on the read side gives
-		 * multi-minor drivers (tty) a chance to null out the
-		 * per-minor sd backref so the next open of the same minor
-		 * doesn't latch onto a freed stdata. */
-		if (sd->sd_drv_rq->q_qinfo
-		    && sd->sd_drv_rq->q_qinfo->qi_qclose)
-			sd->sd_drv_rq->q_qinfo->qi_qclose(sd->sd_drv_rq);
-		drain_q(sd->sd_drv_rq);
-		drain_q(sd->sd_drv_wq);
-		kfree(sd->sd_drv_rq);
-		kfree(sd->sd_drv_wq);
-	}
-
-	/* Splice out of the global open-streams list before freeing
-	 * so /proc/streams can never dereference a stale pointer. */
-	struct stdata **link = &all_open_streams;
-	while (*link && *link != sd) link = &(*link)->sd_all_next;
-	if (*link == sd) *link = sd->sd_all_next;
-
-	kfree(sd->sd_rq);
-	kfree(sd->sd_wq);
-	kfree(sd);
+	/* Last reference: the modules, the driver and the head go, and the
+	 * stream with them. */
+	stream_destroy(sd);
 	return 0;
 }
 
@@ -1082,6 +1223,12 @@ static int stream_close(struct file *f)
  * are separate read paths.  write, on the other hand, IS just a
  * putmsg with ctl=NULL/data=buf -- see stream_write below.
  */
+/* Is the driver at the end of this stream a terminal, with job control? */
+static int is_tty(const struct stdata *sd)
+{
+	return sd->sd_major == CDEV_MAJ_TTY;
+}
+
 static long stream_read(struct file *f, void *buf, size_t len)
 {
 	struct stdata *sd = f->f_private;
@@ -1119,18 +1266,25 @@ static long stream_read(struct file *f, void *buf, size_t len)
 	}
 	unsigned long flags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
 	for (;;) {
+		/* Each time, as System V Release 4 does it: a program that
+		 * sleeps here may have been put into the background. */
+		if (is_tty(sd) && tty_in_background((int)sd->sd_minor)) {
+			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock, flags);
+			if (tty_access((int)sd->sd_minor, SIGTTIN) < 0) return -1;
+			flags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
+		}
 		mp = getq(sd->sd_rq);
 		if (mp) break;
 		if (sd->sd_flags & SD_EOF) {
 			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock, flags);
 			return 0;	/* EOF -- no more writers */
 		}
-		/* A pending fatal signal short-circuits the read so the
-		 * thread can exit cleanly in check_signals on the way
-		 * back out of the syscall.  Mirrors EINTR on real Unix
-		 * (we don't surface errno yet). */
+		/* A signal that ends the program or has a handler
+		 * short-circuits the read, so that check_signals deals
+		 * with it on the way back out of the syscall.  Mirrors
+		 * EINTR on real Unix (we don't surface errno yet). */
 		{ struct kthread *me = curthread;
-		  if (me && (me->sig_pending & SIG_FATAL_MASK)) {
+		  if (me && signal_interrupts(me)) {
 			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock,
 					        flags);
 			return -1;
@@ -1153,10 +1307,10 @@ static long stream_read(struct file *f, void *buf, size_t len)
 			}
 			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock,
 			                        flags);
-			kthread_sleep_on(&sched_tick_wq);
+			kthread_sleep_sig_tick();
 			flags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
 		} else {
-			kthread_sleep_on_locked(&sd->sd_readwait, flags);
+			kthread_sleep_sig(&sd->sd_readwait, flags);
 			/* sleep_on_locked releases sq_lock as part of
 			 * ctx_switch save and restores our caller's IRQ
 			 * state at the tail.  Re-acquire for the next loop
@@ -1164,7 +1318,7 @@ static long stream_read(struct file *f, void *buf, size_t len)
 			flags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
 		}
 		{ struct kthread *me = curthread;
-		  if (me && (me->sig_pending & SIG_FATAL_MASK)) {
+		  if (me && signal_interrupts(me)) {
 			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock,
 					        flags);
 			return -1;
@@ -1186,12 +1340,16 @@ static long stream_read(struct file *f, void *buf, size_t len)
 	 */
 	unsigned char *out = buf;
 	size_t copied = 0;
+	int bad = 0;
 	mblk_t *cur = mp;
 	while (cur && copied < len) {
 		size_t avail = (size_t)(cur->b_wptr - cur->b_rptr);
 		size_t room  = len - copied;
 		size_t n     = (avail < room) ? avail : room;
-		kmemcpy(out + copied, cur->b_rptr, n);
+		if (copy_to_caller(out + copied, cur->b_rptr, n) < 0) {
+			if (!copied) bad = 1;	/* the message stays */
+			break;
+		}
 		copied      += n;
 		cur->b_rptr += n;
 		if (cur->b_rptr == cur->b_wptr) {
@@ -1233,7 +1391,7 @@ static long stream_read(struct file *f, void *buf, size_t len)
 	 * has materially re-opened. */
 	if (copied > 0 && sd->sd_on_drain)
 		sd->sd_on_drain(sd, sd->sd_on_drain_arg);
-	return (long)copied;
+	return bad ? -1 : (long)copied;
 }
 
 static long stream_putmsg(struct file *f, const struct strbuf *ctl,
@@ -1274,7 +1432,11 @@ static int strioctl_payload_size(int cmd)
 	case TCSETAW:
 	case TCSETAF:
 		return (int)sizeof(struct termios);
+	case TIOCGWINSZ:
+	case TIOCSWINSZ:
+		return (int)sizeof(struct winsize);
 	case TCFLSH:
+	case TIOCCDTR:
 		return 0;
 	case SIOCSIFADDR:
 	case SIOCGIFADDR:
@@ -1300,6 +1462,7 @@ static int strioctl_copies_in(int cmd)
 	case TCSETA:
 	case TCSETAW:
 	case TCSETAF:
+	case TIOCSWINSZ:
 	case SIOCSIFADDR:
 	case SIOCGIFADDR:
 	case SIOCSIFNETMASK:
@@ -1320,6 +1483,7 @@ static int strioctl_copies_out(int cmd)
 {
 	switch (cmd) {
 	case TCGETA:
+	case TIOCGWINSZ:
 	case SIOCGIFADDR:
 	case SIOCGIFNETMASK:
 	case SIOCGIFGW:
@@ -1365,18 +1529,12 @@ static long strioctl(struct stdata *sd, int cmd, long arg)
 		 * Pure-OUT commands get their payload filled by the
 		 * module on the way back. */
 		if (strioctl_copies_in(cmd)) {
-			if (syscall_from_user) {
-				if (copy_from_user(data->b_wptr,
-				                   (const void *)(uintptr_t)arg,
-				                   (size_t)payload) < 0) {
-					freemsg(iocmp);
-					freemsg(data);
-					return -1;
-				}
-			} else {
-				kmemcpy(data->b_wptr,
-				        (const void *)(uintptr_t)arg,
-				        (size_t)payload);
+			if (copy_from_caller(data->b_wptr,
+			                     (const void *)(uintptr_t)arg,
+			                     (size_t)payload) < 0) {
+				freemsg(iocmp);
+				freemsg(data);
+				return -1;
 			}
 		}
 		data->b_wptr += payload;
@@ -1412,13 +1570,8 @@ static long strioctl(struct stdata *sd, int cmd, long arg)
 			mblk_t *rdata = resp->b_cont;
 			size_t n = (size_t)(rdata->b_wptr - rdata->b_rptr);
 			if (n > (size_t)payload) n = (size_t)payload;
-			if (syscall_from_user) {
-				if (copy_to_user((void *)(uintptr_t)arg,
-				                 rdata->b_rptr, n) < 0)
-					ret = -1;
-			} else {
-				kmemcpy((void *)(uintptr_t)arg, rdata->b_rptr, n);
-			}
+			if (copy_to_caller((void *)(uintptr_t)arg, rdata->b_rptr, n) < 0)
+				ret = -1;
 		}
 	}
 	freemsg(resp);
@@ -1430,6 +1583,13 @@ static long stream_ioctl(struct file *f, int cmd, long arg)
 	struct stdata *sd = f->f_private;
 	if (!sd)
 		return -1;
+	/* Whoever changes the terminal has to be in front (ADR-0030). */
+	switch (cmd) {
+	case TCSETA: case TCSETAW: case TCSETAF: case TCFLSH: case TIOCSWINSZ: case TIOCCDTR:
+	case I_PUSH: case I_POP:
+		if (is_tty(sd) && tty_access((int)sd->sd_minor, SIGTTOU) < 0)
+			return -1;
+	}
 	switch (cmd) {
 	case I_PUSH:
 		return do_ipush(sd, (const char *)(uintptr_t)arg);
@@ -1455,6 +1615,27 @@ static long stream_ioctl(struct file *f, int cmd, long arg)
 	}
 }
 
+/* Longer data goes in blocks of this size: one chain below its M_PROTO, or a
+ * message each when there is none, as SVR4's write does it.  Half of what
+ * kmalloc has at most, because ldterm makes two characters of a newline. */
+#define STR_BLOCK	1024
+
+/*
+ * SVR4 canputnext(): data waits while the module below has QFULL on its write
+ * queue.  It clears that by itself, and we look once a tick, so there is no
+ * wake-up to miss.  Pipes are left out: their other end does not tell when it
+ * goes, and it has never limited the writer.
+ */
+static int wait_for_room(struct stdata *sd)
+{
+	while (sd->sd_drv_wq && (*(volatile unsigned *)&sd->sd_wq->q_next->q_flag & QFULL)) {
+		if (curthread && (curthread->sig_pending & SIG_FATAL_MASK))
+			return -1;
+		kthread_sleep_sig_tick();
+	}
+	return 0;
+}
+
 static long stream_putmsg(struct file *f, const struct strbuf *ctl,
 			  const struct strbuf *data, int flags)
 {
@@ -1462,6 +1643,8 @@ static long stream_putmsg(struct file *f, const struct strbuf *ctl,
 	if (!sd || !sd->sd_wq->q_next)
 		return -1;
 	(void)flags;
+	if (data && data->len > 0 && wait_for_room(sd) < 0)
+		return -1;
 
 	mblk_t *ctlmp = NULL, *datamp = NULL;
 
@@ -1470,28 +1653,38 @@ static long stream_putmsg(struct file *f, const struct strbuf *ctl,
 		if (!ctlmp)
 			return -1;
 		ctlmp->b_datap->db_type = M_PROTO;
-		kmemcpy(ctlmp->b_wptr, ctl->buf, (size_t)ctl->len);
+		if (copy_from_caller(ctlmp->b_wptr, ctl->buf, (size_t)ctl->len) < 0) {
+			freemsg(ctlmp);
+			return -1;
+		}
 		ctlmp->b_wptr += ctl->len;
 	}
 	if (data && data->len > 0 && data->buf) {
-		datamp = allocb((size_t)data->len, 0);
-		if (!datamp) {
-			if (ctlmp) freemsg(ctlmp);
-			return -1;
+		mblk_t **end = &datamp;
+		for (int at = 0; at < data->len; end = &(*end)->b_cont) {
+			int n = data->len - at < STR_BLOCK ? data->len - at : STR_BLOCK;
+			if (!(*end = allocb((size_t)n, 0)) ||
+			    copy_from_caller((*end)->b_wptr, (char *)data->buf + at, (size_t)n) < 0) {
+				freemsg(datamp);
+				freemsg(ctlmp);
+				return -1;
+			}
+			(*end)->b_wptr += n;
+			at += n;
 		}
-		kmemcpy(datamp->b_wptr, data->buf, (size_t)data->len);
-		datamp->b_wptr += data->len;
 	}
 
-	mblk_t *head = ctlmp;
-	if (head)
-		head->b_cont = datamp;
-	else
-		head = datamp;
-	if (!head)
+	if (ctlmp) {
+		ctlmp->b_cont = datamp;
+		putnext(sd->sd_wq, ctlmp);
 		return 0;
-
-	putnext(sd->sd_wq, head);
+	}
+	while (datamp) {
+		mblk_t *next = datamp->b_cont;
+		datamp->b_cont = NULL;
+		putnext(sd->sd_wq, datamp);
+		datamp = next;
+	}
 	return 0;
 }
 
@@ -1524,6 +1717,11 @@ static long stream_getmsg(struct file *f, struct strbuf *ctl,
 	}
 	unsigned long wflags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
 	for (;;) {
+		if (is_tty(sd) && tty_in_background((int)sd->sd_minor)) {
+			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock, wflags);
+			if (tty_access((int)sd->sd_minor, SIGTTIN) < 0) return -1;
+			wflags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
+		}
 		mp = getq(sd->sd_rq);
 		if (mp) break;
 		if (sd->sd_flags & SD_EOF) {
@@ -1549,10 +1747,10 @@ static long stream_getmsg(struct file *f, struct strbuf *ctl,
 			}
 			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock,
 			                        wflags);
-			kthread_sleep_on(&sched_tick_wq);
+			kthread_sleep_sig_tick();
 			wflags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
 		} else {
-			kthread_sleep_on_locked(&sd->sd_readwait, wflags);
+			kthread_sleep_sig(&sd->sd_readwait, wflags);
 			wflags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
 		}
 	}
@@ -1570,8 +1768,8 @@ static long stream_getmsg(struct file *f, struct strbuf *ctl,
 	if (ctl) {
 		if (cptr) {
 			size_t n = (size_t)(cptr->b_wptr - cptr->b_rptr);
-			if ((int)n > ctl->maxlen) n = (size_t)ctl->maxlen;
-			kmemcpy(ctl->buf, cptr->b_rptr, n);
+			if ((int)n > ctl->maxlen) n = ctl->maxlen > 0 ? (size_t)ctl->maxlen : 0;
+			if (copy_to_caller(ctl->buf, cptr->b_rptr, n) < 0) goto bad;
 			ctl->len = (int)n;
 		} else {
 			ctl->len = -1;
@@ -1580,8 +1778,8 @@ static long stream_getmsg(struct file *f, struct strbuf *ctl,
 	if (data) {
 		if (dptr) {
 			size_t n = (size_t)(dptr->b_wptr - dptr->b_rptr);
-			if ((int)n > data->maxlen) n = (size_t)data->maxlen;
-			kmemcpy(data->buf, dptr->b_rptr, n);
+			if ((int)n > data->maxlen) n = data->maxlen > 0 ? (size_t)data->maxlen : 0;
+			if (copy_to_caller(data->buf, dptr->b_rptr, n) < 0) goto bad;
 			data->len  = (int)n;
 			dptr->b_rptr += n;
 		} else {
@@ -1648,6 +1846,12 @@ static long stream_getmsg(struct file *f, struct strbuf *ctl,
 			sd->sd_on_drain(sd, sd->sd_on_drain_arg);
 	}
 	return 0;
+
+bad:	/* the message stays, as if nobody had asked */
+	wflags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
+	putbq(sd->sd_rq, mp);
+	spin_unlock_irq_restore(&sd->sd_readwait.sq_lock, wflags);
+	return -1;
 }
 
 struct file_ops stream_fops = {
@@ -1677,11 +1881,13 @@ struct file_ops stream_fops = {
 static struct stdata *pipe_end(const char *name)
 {
 	struct stdata *sd = kmalloc(sizeof(*sd));
-	queue_t *rq = kmalloc(sizeof(*rq));
-	queue_t *wq = kmalloc(sizeof(*wq));
-	if (!sd || !rq || !wq)
+	queue_t *rq = allocq(&sh_rinit, &sh_winit);
+	if (!sd || !rq) {
+		if (sd) kfree(sd);
+		if (rq) qdetach(rq, 0);
 		return NULL;
-	queue_init_pair(rq, wq, &sh_rinit, &sh_winit);
+	}
+	queue_t *wq = WR(rq);
 	sd->sd_rq     = rq;
 	sd->sd_wq     = wq;
 	sd->sd_drv_rq = NULL;	/* no driver for pipes */
@@ -1710,8 +1916,11 @@ long sys_pipe_impl(int fds[2])
 {
 	struct stdata *a = pipe_end("pipe-a");
 	struct stdata *b = pipe_end("pipe-b");
-	if (!a || !b)
+	if (!a || !b) {
+		if (a) stream_destroy(a);
+		if (b) stream_destroy(b);
 		return -1;
+	}
 
 	/* Cross-wire: writes on A land on B's rq, and vice versa. */
 	a->sd_wq->q_next = b->sd_rq;
@@ -1938,7 +2147,7 @@ static struct streamtab klog_streamtab = {
 
 /* ---- Boot-time registration ------------------------------------------ */
 
-/* Defined in arch/aarch64/fbcon.c; not present on ARMv7 (no framebuffer yet).
+/* Defined in uts/virt/fbcon.c; not present on ARMv7 (no framebuffer yet).
  * Conditional on __aarch64__ so the ARMv7 build links cleanly. */
 #ifdef __aarch64__
 extern struct streamtab fbcon_streamtab;
@@ -1962,46 +2171,12 @@ int stream_push_kernel(struct stdata *sd, const char *modname)
 
 void stream_destroy_kernel(struct stdata *sd)
 {
-	if (!sd) return;
-	/* Mirror stream_close's tear-down: drain queued mblks, walk
-	 * any pushed modules (qclose -> drain -> free), then the driver
-	 * pair, then the head pair, then stdata.  Selftests + future
-	 * built-in muxes that build kernel-side streams may have pushed
-	 * modules above the driver (e.g., the icmp selftest pushes
-	 * "icmp" on top of an ip_streamtab stream).  Without the module
-	 * walk, their qclose never fires and per-instance state like
-	 * IP upper-bindings leak. */
-	drain_q(sd->sd_rq);
-	drain_q(sd->sd_wq);
-
-	struct stdata **p = &all_open_streams;
-	while (*p && *p != sd) p = &(*p)->sd_all_next;
-	if (*p == sd) *p = sd->sd_all_next;
-
-	if (sd->sd_drv_wq) {
-		queue_t *q = sd->sd_wq->q_next;
-		while (q && q != sd->sd_drv_wq) {
-			queue_t *next = q->q_next;
-			queue_t *peer_q = q->q_link;
-			if (peer_q->q_qinfo && peer_q->q_qinfo->qi_qclose)
-				peer_q->q_qinfo->qi_qclose(peer_q);
-			drain_q(q);
-			drain_q(peer_q);
-			kfree(q);
-			kfree(peer_q);
-			q = next;
-		}
-		if (sd->sd_drv_rq->q_qinfo
-		    && sd->sd_drv_rq->q_qinfo->qi_qclose)
-			sd->sd_drv_rq->q_qinfo->qi_qclose(sd->sd_drv_rq);
-		drain_q(sd->sd_drv_rq);
-		drain_q(sd->sd_drv_wq);
-		kfree(sd->sd_drv_rq);
-		kfree(sd->sd_drv_wq);
-	}
-	kfree(sd->sd_rq);
-	kfree(sd->sd_wq);
-	kfree(sd);
+	/* The same way as the close of a file's stream: the pushed modules
+	 * (the icmp selftest pushes "icmp" on an ip_streamtab stream) get
+	 * their close routine, so per-instance state like IP's upper
+	 * bindings does not stay behind. */
+	if (sd)
+		stream_destroy(sd);
 }
 
 /* ---- mux_demo driver: a tiny upper-side multiplexor for mux_selftest.
@@ -2212,28 +2387,32 @@ void streams_head_init(void)
 	/* SVR4 cdevsw: each openable STREAMS driver claims a major
 	 * number.  Modules (upper, delay) are pushed onto an already-
 	 * open stream and don't need a major; we register them here
-	 * anyway so /dev/upper and /dev/delay are openable too -- handy
-	 * for testing the module logic in isolation. */
+	 * anyway, but there are no nodes for them in /dev. */
 	/* The clone driver's slot exists so vfs_mknod_chrdev accepts
 	 * clone nodes; its streamtab is never opened -- stream_open
 	 * resolves the target major before touching it.  null's table
-	 * is the placeholder. */
-	cdev_register(CDEV_MAJ_CLONE,   "clone",   &null_streamtab);
-	cdev_register(CDEV_MAJ_LOOP,    "loop",    &loop_streamtab);
-	cdev_register(CDEV_MAJ_NULL,    "null",    &null_streamtab);
-	cdev_register(CDEV_MAJ_CONSOLE, "console", &console_streamtab);
-	cdev_register(CDEV_MAJ_KLOG,    "klog",    &klog_streamtab);
-	cdev_register(CDEV_MAJ_KSYMS,   "ksyms",   &ksyms_streamtab);
-	cdev_register(CDEV_MAJ_UPPER,   "upper",   &upper_streamtab);
-	cdev_register(CDEV_MAJ_DELAY,   "delay",   &delay_streamtab);
+	 * is the placeholder.
+	 *
+	 * The last word says whether the driver takes clone opens
+	 * (ADR-0018).  loop, klog and ksyms give every open a stream of
+	 * its own; null, the console and the frame buffer are one device
+	 * each, and a clone file for them is refused at the open. */
+	cdev_register(CDEV_MAJ_CLONE,   "clone",   &null_streamtab,    0);
+	cdev_register(CDEV_MAJ_LOOP,    "loop",    &loop_streamtab,    CDEV_CLONE);
+	cdev_register(CDEV_MAJ_NULL,    "null",    &null_streamtab,    0);
+	cdev_register(CDEV_MAJ_CONSOLE, "console", &console_streamtab, 0);
+	cdev_register(CDEV_MAJ_KLOG,    "klog",    &klog_streamtab,    CDEV_CLONE);
+	cdev_register(CDEV_MAJ_KSYMS,   "ksyms",   &ksyms_streamtab,   CDEV_CLONE);
+	cdev_register(CDEV_MAJ_UPPER,   "upper",   &upper_streamtab,   0);
+	cdev_register(CDEV_MAJ_DELAY,   "delay",   &delay_streamtab,   0);
 #ifdef __aarch64__
-	cdev_register(CDEV_MAJ_FBCON,   "fbcon",   &fbcon_streamtab);
+	cdev_register(CDEV_MAJ_FBCON,   "fbcon",   &fbcon_streamtab,   0);
 #endif
 
 	/* Publish under /dev with their dev_t.  The VFS open path
 	 * looks up cdevsw[MAJOR(rdev)] to find the streamtab; the
 	 * inode no longer holds the driver pointer directly. */
-	struct dentry *dev = vfs_mkdir(vfs_root(), "dev");
+	struct dentry *dev = vfs_mkdevdir();
 	vfs_mknod_chrdev(dev, "loop",    MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_LOOP));
 	vfs_mknod_chrdev(dev, "null",    MKDEV(CDEV_MAJ_NULL,    0));
 	vfs_mknod_chrdev(dev, "console", MKDEV(CDEV_MAJ_CONSOLE, 0));
@@ -2251,12 +2430,15 @@ void streams_head_init(void)
 	vfs_mknod_chrdev(dev, "tty1", MKDEV(CDEV_MAJ_TTY, 1));
 	vfs_mknod_chrdev(dev, "tty2", MKDEV(CDEV_MAJ_TTY, 2));
 	vfs_mknod_chrdev(dev, "tty3", MKDEV(CDEV_MAJ_TTY, 3));
-	/* tty4: the "remote console".  No keyboard switcher routes to
-	 * it (Ctrl-X N is clamped to NTTY_VISIBLE), and uart_rx_main
-	 * never feeds it; it's owned by telnetd, which installs an
+	/* tty4..tty7: the remote consoles.  No keyboard switcher routes
+	 * to them (Ctrl-X N is clamped to NTTY_VISIBLE), and uart_rx_main
+	 * never feeds them; they are owned by telnetd, which installs an
 	 * output_hook + tty_remote_feed_byte's bytes from the TCP
 	 * peer to drive a per-connection user-mode shell. */
 	vfs_mknod_chrdev(dev, "tty4", MKDEV(CDEV_MAJ_TTY, 4));
+	vfs_mknod_chrdev(dev, "tty5", MKDEV(CDEV_MAJ_TTY, 5));
+	vfs_mknod_chrdev(dev, "tty6", MKDEV(CDEV_MAJ_TTY, 6));
+	vfs_mknod_chrdev(dev, "tty7", MKDEV(CDEV_MAJ_TTY, 7));
 
 	/* Networking: register the icmp + udp STREAMS modules (so
 	 * I_PUSH "icmp" / "udp" and the corresponding /dev autopush
@@ -2278,6 +2460,10 @@ void streams_head_init(void)
 	 * stream to IP.  slip_init (in main.c, after ip_init) builds
 	 * the actual stream and I_LINKs it under IP. */
 	slip_module_init();
+	/* model is what a program may say to a machine that computes the
+	 * language model.  stream_open pushes it on /dev/model, which the
+	 * machine's driver makes when it finds its device (ADR-0019). */
+	model_module_init();
 	/* Clone nodes (SVR4 clone(7)): minor = target major; every
 	 * open mints a fresh stream + minor on the target driver. */
 	vfs_mknod_chrdev(dev, "icmp", MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_ICMP));

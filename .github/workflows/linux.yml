@@ -1,0 +1,237 @@
+# kappara in QEMU on a Linux PC: the build and all of `make test`, the smoke suite under QEMU and
+# the self-tests (`cmd/test all`), on x86 GitHub runners.  What `make test` has is listed in the
+# Makefile and in docs/BUILDING.md, not here: this file changes only when what GitHub does
+# changes.
+#
+# There is one workflow for each place where kappara runs, each with a badge on README.md, so
+# that the result for the kernel does not wait for the iPhone app (docs/BUILDING.md, "What a
+# push starts at GitHub"):
+#
+#   linux.yml    Linux QEMU   this file
+#   aws.yml      AWS image    the image for EC2, started by UEFI with /home on NVMe
+#   iphone.yml   iPhone app   the app's emulator on ARM, the app on a Mac, TestFlight
+#
+# None of them runs on `main`, which gets only what has passed on the branch.  So the badges,
+# which name no branch, show the branch.
+#
+# What a push starts depends on what it changed.  The job `changed` decides (tools/ci-changed.sh):
+#   - only documents: the short test, a few minutes: the build, which checks the manual pages,
+#     and `make smoke-tellme`.
+#   - code: all of `make test`.  About 8 minutes.
+#
+# A newer push to a branch stops the test job of the run before it.  The jobs that publish
+# (big, phone) are never stopped in the middle.
+#
+# When the tests pass on the development branch, the `phone` job
+# publishes the iPhone bundle at a fixed URL (docs/PHONE.md).
+#
+# The model (ADR-0014) takes about two hours to make and is a download of 3 GB.  So it is only
+# made and published, together with the bundle, when the number in models/gemma4/release is not
+# the one that was published last.
+#
+# Sending the image to Amazon is deploy.yml, and runs only when somebody starts it.
+
+name: Linux QEMU
+
+on:
+  push:
+    branches-ignore: [main]
+  workflow_dispatch:
+
+jobs:
+  # Code, or only documents?  Compared with the commit of the last run of this workflow that
+  # passed.  The job after it asks for `!= 'no'`: without an answer every test runs.
+  changed:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      code: ${{ steps.what.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the commit of the last run that passed has to be there
+
+      - name: Code, or only documents?
+        id: what
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tools/ci-changed.sh >> "$GITHUB_OUTPUT"
+
+  build-and-test:
+    needs: changed
+    if: ${{ !cancelled() }}   # also when `changed` failed
+    runs-on: ubuntu-latest
+    concurrency:              # a newer push to the branch stops this job of the run before it
+      group: pc-${{ github.ref }}
+      cancel-in-progress: true
+    outputs:
+      big: ${{ steps.big.outputs.wanted }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the version is the commit count
+
+      - name: Install build + test deps
+        timeout-minutes: 12
+        run: |
+          pkgs="gcc-aarch64-linux-gnu qemu-system-arm qemu-efi-aarch64
+                parted dosfstools mtools ftp python3 clang"
+          # A package mirror can hang for good.  Only the downloads are cut
+          # off and tried again, never an installation.
+          for try in 1 2 3; do
+            sudo timeout 60 apt-get update &&
+            sudo timeout 150 apt-get install -y -d --no-install-recommends $pkgs && break
+            echo "download failed or hung, try $try"
+          done
+          sudo apt-get install -y --no-install-recommends $pkgs
+
+      - name: Build
+        run: tools/ci-run.sh make -j$(nproc)
+
+      # The smoke suite and the self-tests.
+      - name: Test
+        if: needs.changed.outputs.code != 'no'
+        run: tools/ci-run.sh make test
+
+      # Only documents changed.  The build above has checked the pages (tools/check-pages.py)
+      # and put them into the kernel file; here man, status and teach work with them.
+      - name: Test of the documents
+        if: needs.changed.outputs.code == 'no'
+        run: tools/ci-run.sh make smoke-tellme
+
+      - name: Pack the phone test
+        run: tools/ci-run.sh make phonetest
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phone
+          path: |
+            build/phonetest.utm.zip
+          if-no-files-found: error
+
+      - name: Is a new phone bundle wanted?
+        id: big
+        run: |
+          last=$(curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/phone/release.txt" || true)
+          [ "$last" = "$(cat models/gemma4/release)" ] || echo "wanted=yes" >> "$GITHUB_OUTPUT"
+
+  # The model from Google's weights (ADR-0005, point 5), tested in kappara in QEMU, and the bundle
+  # for UTM, which has no model (ADR-0014, point 8).
+  big:
+    needs: build-and-test
+    if: >-
+      needs.build-and-test.outputs.big == 'yes' &&
+      github.ref_name == 'claude/custom-os-build-kUWVJ'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install build + test deps
+        timeout-minutes: 12
+        run: |
+          pkgs="gcc-aarch64-linux-gnu qemu-system-arm python3 python3-venv"
+          for try in 1 2 3; do
+            sudo timeout 60 apt-get update &&
+            sudo timeout 150 apt-get install -y -d --no-install-recommends $pkgs && break
+            echo "download failed or hung, try $try"
+          done
+          sudo apt-get install -y --no-install-recommends $pkgs
+
+      # The original is 10 GB and the model 3 GB, once as a file and once in the kernel file.
+      - name: Room on the disk
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h . | tail -1
+
+      # The converted model.  Everything that goes into it is in the key.  It is kept as soon
+      # as it is made, also when a later step fails.
+      - uses: actions/cache/restore@v4
+        id: kept
+        with:
+          path: build/gemma4.model
+          key: gemma4-${{ hashFiles('tools/convert-model.py', 'tools/get-model.sh', 'models/gemma4/calibration') }}
+
+      - name: The model
+        if: steps.kept.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p build
+          python3 -m venv build/venv
+          build/venv/bin/pip install --quiet "numpy==$(sed -n "s/^NUMPY = '\(.*\)'.*/\1/p" tools/convert-model.py)"
+          grep -m1 'model name' /proc/cpuinfo; nproc; free -g | sed -n 2p
+          build/venv/bin/python tools/convert-model.py probe
+          PATH=$PWD/build/venv/bin:$PATH make model
+          rm -rf build/gemma4
+
+      - uses: actions/cache/save@v4
+        if: steps.kept.outputs.cache-hit != 'true'
+        with:
+          path: build/gemma4.model
+          key: ${{ steps.kept.outputs.cache-primary-key }}
+
+      # With the model here the build lets it read every piece of kappara's texts that has no
+      # entry in the index (ADR-0028).  The index that the iPhone workflow keeps at the release
+      # has them, but for those of a new model: these are read here, about half an hour.
+      - name: Build
+        run: |
+          touch build/gemma4.model    # from the cache it is older than the files it was made from
+          make fetch-index || true
+          make -j$(nproc) build/kernel.img
+          make phone build/ask-model
+
+      - name: What was made
+        run: |
+          tools/model-parts.sh sums build/gemma4.model
+          build/ask-model -c build/gemma4.model
+
+      # In kappara first: that takes long, and says more than the comparison of the sums.
+      - name: Test
+        run: tools/ci-run.sh make smoke-big model-check
+
+      - name: Note what was made
+        run: |
+          tools/model-parts.sh split build/gemma4.model build/out
+          cp models/gemma4/sha256 build/out/gemma4.sha256
+          cp models/gemma4/LICENSE build/out/gemma4.LICENSE
+          cp models/gemma4/release build/out/release.txt
+          cp build/kappara.utm.zip build/out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phone-big
+          path: build/out
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  # Replace the bundle and the model on the rolling `phone` pre-release.  A separate job,
+  # so the token that can write to the repo never runs code from it.  The number goes
+  # last: it says that the rest is there.
+  phone:
+    needs: big
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: phone-release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: phone*
+          merge-multiple: true
+
+      - name: Publish
+        run: |
+          gh release view phone > /dev/null 2>&1 ||
+            gh release create phone --prerelease --target "$GITHUB_SHA" \
+              --title "kappara for iPhone (latest build)" --notes ""
+          gh release upload phone kappara.utm.zip phonetest.utm.zip --clobber
+          gh release upload phone gemma4.model.2 gemma4.model gemma4.LICENSE --clobber
+          gh release upload phone gemma4.sha256 --clobber
+          gh release edit phone --notes "Built from $GITHUB_SHA. Install steps: docs/PHONE.md"
+          gh release upload phone release.txt --clobber

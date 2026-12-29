@@ -1,9 +1,18 @@
 # Running Linux binaries on kappara
 
-This is the roadmap for getting kappara from "binaries built
-against our libc.so" to "any aarch64 Linux binary just runs."
+kappara is not Linux, but it runs a simple program made for Linux: a static-pie
+file for 64-bit ARM that asks the kernel for no more than reading, writing and
+memory.  kappara understands 13 of Linux's system calls for that.  Stages 1 to 3
+below did it.  Stages 4 to 7, programs with Linux's shared libraries, are not done,
+and a program built with a C library of Linux has not been tested.
 
-Goal: zero SDK.  An external developer does
+The way to write a program for kappara is its own C library and SDK:
+[`DEVELOP.md`](DEVELOP.md).
+
+## The plan
+<!-- tellme: history -->
+
+The goal is that nobody needs an SDK.  An external developer does
 
     aarch64-linux-musl-gcc hello.c -o hello
 
@@ -18,6 +27,11 @@ Linux-personality path.
 
 ## Why musl, not glibc
 
+The plan for running programs made for Linux chose musl as their C library, and not glibc,
+because musl is about 30 times smaller, can be linked statically, and looks at nothing like
+`/proc`, `/sys`, NSS or locales when a program starts.  A static program built with musl is one
+file that needs no other.  The same reasons, one by one:
+
 - musl is ~30× smaller than glibc and statically-linkable.
 - musl makes no assumptions about `/proc`, `/sys`, NSS, locales,
   or any of the dozen surfaces glibc consults at startup.
@@ -30,6 +44,7 @@ glibc compat is theoretically possible but is a much bigger
 investment for no real win at kappara's scale.
 
 ## Stages
+<!-- tellme: history -->
 
 ### Stage 1 -- Run a Linux-ABI static-pie binary
 
@@ -100,7 +115,7 @@ What landed:
   for musl's startup printf path.
 - `tools/sdk-test/linux-hello.c` -- proof binary using raw
   Linux syscall numbers via `svc #0`.  No libc, no SDK.
-- `make ARCH=virt smoke-linux` -- end-to-end test: builds
+- `make smoke-linux` -- end-to-end test: builds
   the binary with `aarch64-linux-gnu-gcc -static-pie`, FTP-
   uploads, exec's via telnet, greps for the expected message.
 
@@ -117,7 +132,7 @@ Limitations:
 - mprotect is a no-op.  RELRO is silently un-enforced.  Real
   W^X requires page-table flag flips.
 - We don't yet handle Linux auxv conventions (AT_RANDOM,
-  AT_PAGESZ, etc.).  Plain static-pie binaries don't read them;
+  AT_PAGESZ, etc.), except `AT_HWCAP`, `AT_HWCAP2` and `AT_ENTRY`.  Plain static-pie binaries don't read them;
   musl-linked ones will once stages 4-6 land.
 
 ### Stage 2 -- Bigger / flexible exec window
@@ -184,7 +199,7 @@ What landed:
 - `tools/sdk-test/linux-mmap.c` -- proof: SYS_mmap then write a
   magic string then SYS_write the string back via the new page
   then SYS_munmap then SYS_exit.  Verified by
-  `make ARCH=virt smoke-linux-mmap`.
+  `make smoke-linux-mmap`.
 
 Verified: smoke-linux PASS, smoke-linux-mmap PASS, cmd/test all
 14/14, smoke-ftp 3/3.
@@ -253,6 +268,7 @@ At each step: build the program on host with
 breaks.
 
 ## What this is NOT
+<!-- tellme: history -->
 
 - A goal to run glibc binaries.  Musl-only.
 - A goal to run x86_64 binaries.  Aarch64-only.
@@ -264,9 +280,7 @@ breaks.
 
 ## What about the SDK?
 
-Stage 1 of the previous INDIE plan shipped a working SDK +
-`kappara-cc`.  That still exists -- the build targets (`make
-sdk`, `make sdk-tarball`, `make ARCH=virt smoke-sdk`) stay in
-the Makefile and the tarball still ships.  It's just no longer
-*the* path -- it's the fallback for "I specifically want to
-build against kappara, not against Linux."
+The SDK with `kappara-cc` is how a program for kappara is written today:
+[`DEVELOP.md`](DEVELOP.md).  A program built with it has kappara's whole C
+library, with files, devices, signals and the network.  A program made for
+Linux has the 13 system calls above.

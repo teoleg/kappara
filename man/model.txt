@@ -1,0 +1,56 @@
+model - the language model in the system
+
+There is one language model, Gemma 4 E2B, which Google made. Programs reach it through
+/dev/weights and /dev/model, and tellme and modeld use it. It takes 1.2 GB, outside the
+memory that programs get, and a table of 1.8 GB that stays on storage. The phone app
+fetches both once, 3 GB over Wi-Fi. Without the model tellme cannot answer, and says so.
+
+How it works
+
+In the phone app the phone's own chip computes the model. A program sends a request to
+/dev/model as a message, such as read these words, and gets the answer as a message:
+which word is likely next. The kernel passes both to the app like a disk request.
+
+/dev/model is a stream of two pieces, and cat /proc/streams shows them while a program
+asks. The module model lets one request of a program through at a time, and answers what
+is no request with an error. The driver below it gives the request to the app. The app
+takes 32 requests at a time, and one more waits in the driver.
+
+In QEMU with the big kernel file there is no /dev/model. There the program maps the
+model from /dev/weights into its memory and computes itself, on all cores. That needs
+3 GB of memory for the model, more than a phone gives UTM, so the version for UTM has no
+model. In the phone app a program maps only the list of tokens from /dev/weights.
+
+The model writes one token at a time, a short word or a part of one. For each it goes
+through all its 35 layers once. A token that it only reads goes through the first 15, so
+reading is several times as fast. The speed is given in tokens per second.
+
+tellme uses this one model for everything: it made the index of kappara's texts, it
+finds the texts for a question with it, and it writes the answer (man tellme).
+
+cat /proc/tellme shows how many questions the model answered since kappara started: with
+kappara's texts, and from what it learned alone.
+
+Why it is made this way
+
+The model is a device, like a printer or a disk, so that any program can use it. In the
+phone app the requests are answered one after the other. Computing it inside the kernel
+would stop everything else for seconds.
+
+Asking goes through a stream with messages because that is how System V speaks to a
+device that takes requests: a driver that knows the device, a module on top that knows
+the programs, and messages between them. TCP in kappara is built the same way, and a
+module can be pushed on the stream of the model as on any other.
+
+In the phone app several programs can ask at the same moment, for example tellme on two
+terminals. Each one has a text of its own. The machine computes for one text at a time, and
+stays with it while its program keeps asking. The other program waits for its turn, shows
+nothing new meanwhile, and gets its answer after that.
+
+In the source
+
+/dev/weights and the module model are in uts/os/io/modeldev.c, and the driver for the
+phone app is uts/virt/virtio_model.c. The calculation is cmd/bigmodel.h, and
+cmd/devmodel.h talks to the devices. The decisions are docs/adr/0005, docs/adr/0007,
+docs/adr/0014, docs/adr/0015 and docs/adr/0019. docs/ARCHITECTURE.md shows all of it in
+its last part, with drawings and the code at each step.

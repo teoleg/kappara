@@ -1,5 +1,5 @@
 /*
- * include/kappara/ftrace.h -- per-CPU function tracer
+ * include/kappara/core/ftrace.h -- per-CPU function tracer
  *
  * What this is
  * ------------

@@ -1,25 +1,12 @@
 /*
- * kernel/main.c -- AArch64 kmain orchestration
+ * uts/os/main.c -- AArch64 kmain orchestration
  * ============================================
  *
  * The "top-level" of the kernel after boot.S has done its part.
- * Brings each subsystem up in dependency order, then drops into a
- * round-robin yield loop with the timer driving preemption.
- *
- *   uart_init    -- earliest, so subsequent kprintf() works
- *   trap_init    -- install VBAR_EL1 so faults dump instead of looping
- *   mmu_init     -- identity-map the address space, turn on caches
- *   pmm_init     -- enrol the free RAM range with the page allocator
- *   kmem_init    -- prepare the size-caches for kmalloc()
- *   sched_init   -- make this code path tid 0 ("main")
- *   timer_init   -- arm the generic timer at 100 Hz
- *   create demo threads
- *   msr daifclr, #2  -- finally unmask IRQs; the timer now preempts us
- *
- * Two demo threads (alpha and beta) and kmain itself loop printing
- * a counter with a busy spin in between.  Because the spin takes
- * roughly 1 ms and the tick is 10 ms, each thread runs ~7 iterations
- * per slice and the output cycles main / alpha / beta / main / ...
+ * Brings each subsystem up in dependency order: serial console, trap
+ * vectors, page tables, page allocator, slab allocator, block cache and
+ * file systems, STREAMS, scheduler, timer, the network, the shells, and at
+ * last the other CPUs.  Then kmain itself becomes the first CPU's idle loop.
  */
 
 #include <stdint.h>
@@ -28,12 +15,16 @@
 #include "kappara/arch/acpi.h"
 #include "kappara/arch/framebuffer.h"
 #include "kappara/arch/gic.h"
-#include "kappara/arch/ipi.h"
+#include "kappara/arch/psci.h"
 #include "kappara/arch/ena.h"
 #include "kappara/arch/mmu.h"
 #include "kappara/arch/nvme.h"
+#include "kappara/arch/virtio_blk.h"
+#include "kappara/arch/virtio_console.h"
+#include "kappara/arch/virtio_model.h"
 #include "kappara/arch/pcie.h"
 #include "kappara/arch/timer.h"
+#include "kappara/arch/fdt.h"
 #include "kappara/arch/trap.h"
 #include "kappara/arch/uart.h"
 #include "kappara/core/ftrace.h"
@@ -48,6 +39,7 @@
 #include "kappara/fs/proc.h"
 #include "kappara/fs/vfs.h"
 #include "kappara/io/fbcon.h"
+#include "kappara/io/modeldev.h"
 #include "kappara/io/stream_head.h"
 #include "kappara/io/streams.h"
 #include "kappara/io/tty.h"
@@ -60,6 +52,7 @@
 #include "kappara/proc/sched.h"
 #include "kappara/proc/user.h"
 #include "platform.h"
+#include "version.h"
 
 extern char __kernel_end[];
 
@@ -81,9 +74,8 @@ extern char __kernel_end[];
  * QEMU's raspi3b honours the same mailbox protocol and returns a PA
  * inside the modelled RAM (typically 0x3c100000 for a 1024x768 FB),
  * so the same code path exercises the carve in the emulator. */
-static uintptr_t discover_gpu_reserve(void)
+static uintptr_t discover_gpu_reserve(uintptr_t end)
 {
-	uintptr_t end = AARCH64_RAM_END;
 	if (framebuffer_init(1024, 768) == 0) {
 		const struct framebuffer *fb = framebuffer_get();
 		uintptr_t fb_pa = (uintptr_t)fb->fb;
@@ -113,7 +105,7 @@ static unsigned current_el(void)
 
 /*
  * The original kernel-mode SVC demo and the alpha/beta busy-printer
- * threads were dropped in favour of the interactive ksh shell.
+ * threads were dropped in favour of the interactive shell (user/init.c).
  * Everything they exercised (svc dispatch, fd table, /dev/loop, I_PUSH,
  * delay-srvp, putmsg/getmsg) is now reachable by typing commands at
  * the kappara# prompt.
@@ -224,107 +216,48 @@ static void syscall_demo(void)
 }
 #endif
 
-/* ---- SMP foundation -------------------------------------------------
+/* ---- the other CPUs ----
  *
- * boot.S puts secondary cores in a spin-table loop on smp_release[N];
- * writing a non-zero entry + DSB + SEV wakes core N and makes it jump
- * to that address with sp=smp_stacks[N].  For this commit "wake" just
- * means "boot the secondary into a hello-then-idle C function" --
- * full SMP scheduling (per-CPU cur, ready-queue lock, IPI) is the
- * follow-up.
- *
- * The spin-table entries are accessed by the secondary core with its
- * MMU OFF, so writes from core 0 (cached) need an explicit dc cvac +
- * dsb sy to be visible.  Once each secondary has its MMU on, this
- * goes away.
- */
+ * "Several CPUs" in uts/os/proc/sched.c says what they do. */
 
-extern uint64_t smp_release[4];
-extern uint64_t smp_stacks[4];
-extern void     secondary_start(void);	/* boot.S */
+extern void secondary_start(void);	/* uts/virt/boot.S */
 
-/*
- * Per-secondary-CPU C entry.  Called from secondary_start (boot.S)
- * at EL1 with DAIF all masked; cpu is the MPIDR Aff0 field (1..3).
- *
- * Bring-up order mirrors kmain for core 0:
- *   1. MMU + caches on  (same tables core 0 built; just enable for us)
- *   2. VBAR_EL1 installed so our exceptions land on the right vectors
- *   3. Per-CPU scheduler state: struct cpu, idle kthread, TPIDR_EL1
- *   4. Unmask IRQs -- timer ticks may now preempt us
- *   5. Idle loop: yield (giving the scheduler a steal opportunity)
- *      then WFI when there is nothing to run
- */
-#if !defined(PLATFORM_VIRT)
+/* First C code of another CPU, from secondary_start: EL1, MMU off. */
 void secondary_main(unsigned cpu)
 {
 	mmu_enable_this_cpu();
 	trap_init();
-	sched_secondary_init(cpu);
-	timer_init_this_cpu();	/* arm CNTPNSIRQ + route to this core's IRQ */
-	ipi_init_this_cpu();	/* enable mailbox 0 -> IRQ */
-	__asm__ volatile ("msr daifclr, #2");
-	kprintf("smp: cpu %u entering scheduler\n", cpu);
-	for (;;) {
-		kthread_yield();
-		__asm__ volatile ("wfi");
-	}
+	sched_cpu_start(cpu);
+	sched_idle_loop();
 }
-#endif
 
-#if !defined(PLATFORM_VIRT)
-static void smp_dc_cvac(void *p)
+/* Switch them on, one after the other.  The new CPU uses its stack before its
+ * MMU and caches are on, so no line of it may be left in ours. */
+static void smp_start_cpus(void)
 {
-	uintptr_t a = (uintptr_t)p & ~63UL;
-	__asm__ volatile ("dc cvac, %0" :: "r"(a) : "memory");
-}
-
-/* Standard ARM spin-table addresses for raspi3b in QEMU (also the
- * BCM2837 convention).  Each core polls its slot at the listed PA;
- * writing a non-zero address there + DSB + SEV releases it.
- *
- *   PA 0xE0 -- core 1 release address
- *   PA 0xE8 -- core 2 release address
- *   PA 0xF0 -- core 3 release address
- *
- * Our boot.S also has its own .Lpark spin-table (used in case a
- * secondary core ever DOES reach our code -- e.g. a future PSCI
- * boot path), but on QEMU the cores never get there; they wait at
- * the QEMU spin-table from reset.  We write both for robustness. */
-#define SMP_SPINTABLE_BASE	0xE0UL
-
-/* Wake one secondary core.  Allocates a kernel stack for it,
- * writes the per-core release address + stack-top into both our
- * own spin-table and QEMU's, flushes the lines so the secondary
- * (MMU/cache off) sees them, then DSB SY + SEV. */
-void smp_wake_secondary(unsigned cpu)
-{
-	if (cpu == 0 || cpu >= 4) return;
-	void *stack = pmm_alloc();
-	if (!stack) {
-		kprintf("smp: pmm_alloc failed for cpu %u\n", cpu);
-		return;
+	for (unsigned cpu = 1; cpu < KSCHED_NCPU && psci_cpu_exists(cpu); cpu++) {
+		char *stack = kstack_alloc();
+		if (!stack || sched_cpu_prepare(cpu) != 0)
+			break;
+		for (unsigned i = 0; i < KSTACK_SIZE; i += 16)
+			__asm__ volatile ("dc civac, %0" :: "r"(stack + i) : "memory");
+		__asm__ volatile ("dsb sy" ::: "memory");
+		if (psci_cpu_on(cpu, (uintptr_t)secondary_start,
+				(uintptr_t)stack + KSTACK_SIZE) != 0)
+			break;
+		uint64_t start, now, hz;
+		__asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(hz));
+		__asm__ volatile ("isb; mrs %0, cntpct_el0" : "=r"(start));
+		do {
+			__asm__ volatile ("isb; mrs %0, cntpct_el0" : "=r"(now));
+		} while (sched_ncpu() <= cpu && now - start < hz);
+		if (sched_ncpu() <= cpu) {
+			kprintf("smp: cpu %u does not answer\n", cpu);
+			break;
+		}
 	}
-	uint64_t entry = (uintptr_t)secondary_start;
-	uint64_t top   = (uintptr_t)stack + PAGE_SIZE;
-
-	/* Our own spin-table (boot.S .Lpark reads from this).  Harmless
-	 * on QEMU since secondaries don't reach it. */
-	smp_stacks[cpu]  = top;
-	smp_release[cpu] = entry;
-	smp_dc_cvac(&smp_release[cpu]);
-	smp_dc_cvac(&smp_stacks[cpu]);
-
-	/* QEMU/BCM2837 spin-table at PA 0xE0 + (cpu-1)*8.  This is
-	 * where the cores are actually waiting. */
-	volatile uint64_t *qemu_slot =
-		(volatile uint64_t *)(SMP_SPINTABLE_BASE + (cpu - 1) * 8);
-	*qemu_slot = entry;
-	smp_dc_cvac((void *)qemu_slot);
-
-	__asm__ volatile ("dsb sy; sev" ::: "memory");
+	kprintf("smp: %u CPUs\n", sched_ncpu());
 }
-#endif	/* !PLATFORM_VIRT */
 
 void kmain(void)
 {
@@ -338,7 +271,7 @@ void kmain(void)
 	 * apart from zeroing four small ring buffers. */
 	ftrace_init();
 
-	kprintf("\nkappara: hello from aarch64\n");
+	kprintf("\nkappara " KAPPARA_VERSION ": hello from aarch64\n");
 	kprintf("        no soup for you, only streams\n");
 	kprintf("        running at EL%u on %s\n",
 		current_el(), PLAT_NAME);
@@ -357,16 +290,20 @@ void kmain(void)
 	/* framebuffer_init must run before pmm_init so we can exclude
 	 * the GPU's reserved region from the freelist.  See the comment
 	 * on discover_gpu_reserve(). */
-	uintptr_t pmm_end = discover_gpu_reserve();
+	/* A model may be in memory, and then what follows it is not ours.
+	 * The kernel's own map reaches to 0x80000000. */
+	uintptr_t pmm_end = fdt_ram_end();
+	ram_bytes = pmm_end - PLAT_RAM_BASE;
+	pmm_end = model_find(pmm_end);
+	if (pmm_end > 0x80000000UL) pmm_end = 0x80000000UL;
+	pmm_end = discover_gpu_reserve(pmm_end);
 	/*
 	 * Carve the user-mapped VA windows out of the PMM.
 	 *
-	 * The kernel runs identity-mapped (VA == PA).  user_init() and
-	 * exec_space_init() later call mmu_map_user_2mb() to remap four
-	 * L2 entries so that the EL0-accessible 2 MB blocks at
-	 * 0x10000000, 0x20000000, 0x20200000, and 0x20400000 point at
-	 * dedicated BSS storage (user_storage / exec_storage /
-	 * exec_stack_storage / exec_heap_storage).
+	 * The kernel runs identity-mapped (VA == PA).  user_init()
+	 * later calls mmu_map_user_2mb() to remap the L2 entry of the
+	 * shells' 2 MB block at 0x10000000 to its own storage
+	 * (user_storage).
 	 *
 	 * If we let PMM hand out a 4 KB page whose PA falls inside one of
 	 * those windows, the kernel's own access through the identity VA
@@ -387,7 +324,7 @@ void kmain(void)
 	uintptr_t k_end = (uintptr_t)__kernel_end;
 #if defined(PLATFORM_VIRT)
 	/* virt: usable RAM lives entirely above kernel BSS (kernel is
-	 * loaded at 0x40080000, RAM ends at PLAT_RAM_END).  The Pi's
+	 * loaded at 0x40200000, RAM ends where fdt_ram_end() says).  The Pi's
 	 * user/exec VA windows (0x10000000, 0x20000000) aren't part of
 	 * our backing RAM at all -- they get remapped to BSS-allocated
 	 * storage when user_init / exec_space_init runs, and the BSS
@@ -424,6 +361,7 @@ void kmain(void)
 	vfs_init();
 	streams_head_init();
 	proc_init();
+	model_init();
 	user_init();
 	/* ramdisk_init zeroes the backing storage and must run BEFORE
 	 * exec_space_init, which calls kfs_mkimage to populate /usr/bin.
@@ -437,6 +375,12 @@ void kmain(void)
 	 * `-device nvme`).  Runs after kmem_init because the driver
 	 * pmm_alloc()s queue pages from a primed PMM. */
 	nvme_init();
+	/* The disk of the iPhone bundle.  Not on Graviton, where nothing
+	 * answers at the virtio-mmio addresses. */
+	if (!ena_present()) {
+		virtio_blk_init();
+		virtio_model_init();
+	}
 	/* ENA hardware probe moved: ena_init() now runs after ip_init() so
 	 * that ip_ctl_sd is live when wire_ena_into_ip calls ip_attach_stream.
 	 * ena_present() still works here (pure PCI scan, no side effects). */
@@ -497,6 +441,7 @@ void kmain(void)
 
 	kprintf("\n");
 	vfs_dump_tree(vfs_root());
+	usr_src_init();		/* now, so that its hundreds of files are not printed */
 
 	/* R1: stamp init_vm_map.l0_phys from the live MMU table before
 	 * any thread is created.  process_init must run after mmu_init
@@ -529,6 +474,9 @@ void kmain(void)
 		kprintf("udp: SELFTEST FAIL\n");
 	else
 		kprintf("udp: selftest PASS\n");
+	/* TCP takes what comes in from IP in one place (ADR-0022).  The
+	 * self-test already needs it. */
+	tcp_input_start();
 	if (tcp_selftest_run() < 0)
 		kprintf("tcp: SELFTEST FAIL\n");
 	else
@@ -549,14 +497,15 @@ void kmain(void)
 	{
 		extern void virtio_net_init(void);
 		extern void telnetd_init(void);
-		if (!ena_present())
+		if (!ena_present()) {
 			virtio_net_init();
-		else
+			virtio_console_init();
+		} else {
 			ena_init();
+		}
 		telnetd_init();
 	}
 #endif
-	ipi_init_this_cpu();	/* enable mailbox 0 -> IRQ on core 0 */
 
 	/* Smoke-test the kallsyms table by walking our own frame chain
 	 * once -- proves the post-build symbol table is wired up and
@@ -565,8 +514,8 @@ void kmain(void)
 	kernel_backtrace();
 
 	/* Console RX feeder: polls PL011 RX FIFO and putnext's received
-	 * bytes into /dev/console's read chain.  Spawned before ksh so
-	 * the feeder thread is in the ready queue when ksh issues its
+	 * bytes up the stream of the terminal in front.  Spawned before the shells
+	 * so the feeder thread is in the ready queue when one issues its
 	 * first SYS_read. */
 	kthread_create("uart_rx", uart_rx_main, NULL);
 
@@ -575,25 +524,10 @@ void kmain(void)
 	 * runs the shell entirely in userspace from there on. */
 	user_spawn();
 
-#if !defined(PLATFORM_VIRT)
-	/* SMP foundation: wake cores 1..3 into a per-core "hello +
-	 * idle" entry.  They stay at EL2 with MMU off for now; the
-	 * actual EL drop + MMU setup + scheduler participation is the
-	 * follow-up.  This commit just proves we can light them up.
-	 *
-	 * On virt secondaries are PSCI-parked (no spin-table); wiring
-	 * a CPU_ON HVC from kernel context is a follow-up.  For phase
-	 * 2 we run single-core. */
-	for (unsigned cpu = 1; cpu < 4; cpu++)
-		smp_wake_secondary(cpu);
-#endif
+	smp_start_cpus();
 
 	__asm__ volatile ("msr daifclr, #2");
 
-	/* Main becomes the idle thread: yield forever so the timer/ksh
-	 * get all the CPU they want. */
-	for (;;) {
-		kthread_yield();
-		__asm__ volatile ("wfi");
-	}
+	/* Main becomes the idle thread of the first CPU. */
+	sched_idle_loop();
 }

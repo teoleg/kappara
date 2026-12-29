@@ -1,0 +1,19 @@
+exec, hello, spawn - start a program
+
+To start a program, type its name. exec runs one by its path: exec /home/hello.
+
+The shell waits until the program ends, and takes the next command only then. With & at
+the end of the line it does not wait (man jobs). Ctrl-C ends the program that runs, and
+Ctrl-Z stops it for a while.
+
+ls /usr/bin and ls /bin list the programs that are installed.
+
+There is no package manager or app store. New programs come with a new version of
+kappara, or over FTP into /home. man develop tells how to write one.
+
+kappara is not Linux. A simple program made for Linux still runs if it is for 64-bit
+ARM, built as static-pie, and only reads, writes and uses memory. Windows, Mac and
+iPhone apps do not run.
+
+hello is a small example program, and spawn starts a thread that counts for a while.
+Both are for testing.

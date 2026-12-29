@@ -1,0 +1,9 @@
+rm - delete a file
+
+rm deletes (removes) a file: rm notes.
+
+A deleted file is gone. There is no undo, no trash and no way to recover it.
+
+rm /dev/udp removes a device file, which is only a name for a device. A program that has
+the device open goes on with it, and no program can open it by that name any more.
+strsetup -i makes the device files of the kernel again, and mknod makes any device file.

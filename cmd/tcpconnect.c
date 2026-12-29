@@ -1,7 +1,7 @@
 /*
  * cmd/tcpconnect.c -- userland TCP dial-out via SVR4 STREAMS / TPI
  *
- * Usage:  tcpconnect <ip> <port>
+ * Usage:  tcpconnect <host> <port>
  *
  * Proves that EL0 can drive the full TPI dial-out sequence -- it's
  * the EL0 mirror of what telnetd does in-kernel.  Step 1 of the
@@ -36,6 +36,7 @@
  *          HI                  <- guest prints
  */
 
+#include <netdb.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,25 +47,6 @@
 #include "kappara/net/tcp.h"
 
 #define BUF_SZ	256
-
-static int parse_ipv4(const char *s, uint32_t *out)
-{
-	uint32_t ip = 0;
-	for (int i = 3; i >= 0; i--) {
-		if (*s < '0' || *s > '9') return -1;
-		unsigned octet = 0;
-		while (*s >= '0' && *s <= '9')
-			octet = octet * 10 + (unsigned)(*s++ - '0');
-		if (octet > 255) return -1;
-		ip |= ((uint32_t)octet << (i * 8));
-		if (i > 0) {
-			if (*s != '.') return -1;
-			s++;
-		}
-	}
-	*out = ip;
-	return 0;
-}
 
 static int parse_port(const char *s, uint16_t *out)
 {
@@ -103,7 +85,7 @@ static int get_msg(int fd,
 }
 
 /* Spin getmsg until we see the wanted primitive.  Treat
- * T_TCP_DISCON_IND as a permanent failure. */
+ * T_TCP_DISCON_IND as a permanent failure: minus its reason. */
 static int wait_prim(int fd, uint8_t want)
 {
 	for (;;) {
@@ -115,7 +97,8 @@ static int wait_prim(int fd, uint8_t want)
 			return -1;
 		uint8_t prim = clen > 0 ? ctl[0] : 0;
 		if (prim == want)               return 0;
-		if (prim == T_TCP_DISCON_IND)   return -1;
+		if (prim == T_TCP_DISCON_IND)
+			return -(int)((struct t_tcp_discon_ind *)ctl)->reason;
 		/* Unexpected primitives are noise -- skip and keep
 		 * waiting.  Real code would log them. */
 	}
@@ -133,13 +116,14 @@ static int send_data(int fd, const void *buf, int blen)
 int main(int argc, char **argv)
 {
 	if (argc < 3) {
-		puts("usage: tcpconnect <ip> <port>");
+		puts("usage: tcpconnect <host> <port>");
 		return 1;
 	}
 	uint32_t dst_ip;
 	uint16_t dst_port;
-	if (parse_ipv4(argv[1], &dst_ip) < 0) {
-		puts("tcpconnect: bad ip");
+	const char *err;
+	if (host_to_ip(argv[1], &dst_ip, &err) < 0) {
+		printf("tcpconnect: %s: %s\n", argv[1], err);
 		return 1;
 	}
 	if (parse_port(argv[2], &dst_port) < 0) {
@@ -163,9 +147,12 @@ int main(int argc, char **argv)
 		.dst_ip   = dst_ip,
 		.dst_port = dst_port,
 	};
-	if (put_prim(fd, &cr, sizeof(cr)) < 0
-	 || wait_prim(fd, T_TCP_CONN_CON) < 0) {
-		puts("tcpconnect: connect failed");
+	int r = put_prim(fd, &cr, sizeof(cr));
+	if (r == 0) r = wait_prim(fd, T_TCP_CONN_CON);
+	if (r < 0) {
+		puts(r == -TCP_DISCON_REASON_REFUSED ? "tcpconnect: refused: nobody listens there"
+		   : r == -TCP_DISCON_REASON_TIMEOUT ? "tcpconnect: no answer"
+		   : "tcpconnect: connect failed");
 		close(fd);
 		return 1;
 	}

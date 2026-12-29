@@ -1,0 +1,4 @@
+users - no accounts
+
+There are no users, accounts, logins or passwords, and no root or sudo.
+Everybody who gets in can do everything.

@@ -1,0 +1,66 @@
+/*
+ * ios/app/Parts.h -- what the screens of the dashboard are built from: texts, cards, rows, tables
+ *
+ * Every text here is as big as the keys A- and A+ under the terminal made it (Charts.h).
+ */
+#import <UIKit/UIKit.h>
+
+/* One line, in smaller letters if it must be. */
+UILabel *label(CGFloat size, UIFontWeight weight, UIColor *colour);
+/* Several lines.  Only for a text that has the whole width of its card: a text of several lines
+ * wants another width after each change of its width, and two beside each other may never agree. */
+UILabel *words(CGFloat size, UIColor *colour);
+UILabel *note(NSString *text);			/* such a text, small and quiet */
+UILabel *title(NSString *text);			/* the name of a card */
+
+UIStackView *stack(UILayoutConstraintAxis axis, CGFloat spacing, NSArray<UIView *> *views);
+UIStackView *across(NSArray<UIView *> *views);
+UIStackView *down(CGFloat spacing, NSArray<UIView *> *views);
+UIStackView *tiles(NSArray<UIView *> *views);	/* beside each other, each as wide as the others */
+UIStackView *line(UILabel *left, UILabel *right);	/* a name on the left, a value on the right */
+UIStackView *line_to(UILabel *left, UILabel *right);	/* the same for a card that leads on: with a mark */
+UIView *card(NSArray<UIView *> *views);		/* its parts under each other, on a ground of its own */
+UIView *small_card(NSArray<UIView *> *views);	/* for two beside each other: less room inside */
+UIView *divider(void);				/* between two things that do not belong together */
+UIView *rule(void);				/* a fainter one, between two parts of one thing */
+
+/* What a stack hides it makes 0 points high.  A part with a height of its own, or one that is a
+ * stack with room between its parts, cannot be that: iOS then writes into its log that rules fight,
+ * and drops one of them, which one it does not say.  So such a part goes into a plain view, to which
+ * its lower edge is tied by a rule that gives way, and that view is what is hidden.  A card is made
+ * like this already, and a rule has a height that gives way.  A text alone needs none of it, nor
+ * does a row of fill(). */
+UIView *hideable(UIView *part);
+
+/* A number with what it is above it; tile_of has a dot in the colour that the number has in the
+ * picture next to it. */
+UIView *tile(NSString *what, UILabel *value);
+UIView *tile_of(NSString *what, UIColor *colour, UILabel *value);
+
+/* What a colour stands for, as a text for a label: a dot in the colour, the name, and a value or
+ * nil.  A hollow dot is for what has no colour in the picture: the part that is left over. */
+NSAttributedString *legend(UIColor *colour, BOOL hollow, NSString *name, NSString *value);
+/* The same with a square of a colour that fills boxes in a drawing. */
+UIView *swatch(UIColor *fill, NSString *name);
+
+UIButton *button(NSString *text, id target, SEL does);
+void name_button(UIButton *b, NSString *text);
+
+NSString *size(long kb);			/* 512 KB, 2.5 MB, 12 MB, 2.8 GB */
+NSString *bytes(double n);			/* the same from bytes: 380 B */
+NSString *count(double n);			/* a whole number: 21406 */
+
+/* A row of two texts, and a third one in small letters under them when there is one. */
+@interface DashboardRow : UIStackView
+@property (nonatomic, readonly) UILabel *left, *right, *under;
+@end
+
+/* Rows of two or three texts, as many as there are now.  Rows that are too many stay, hidden. */
+void fill(UIStackView *rows, NSArray<NSArray<NSString *> *> *texts);
+
+/* The same as a table: the first text of a row takes the room that is left, and each other one
+ * has the width given for its column and stands at the right end of it.  cell() is one of its
+ * texts, for a colour of its own. */
+void fill_table(UIStackView *rows, NSArray<NSNumber *> *widths, NSArray<NSArray<NSString *> *> *texts);
+UILabel *cell(UIStackView *rows, NSUInteger row, NSUInteger column);
+UIStackView *table_head(NSArray<NSNumber *> *widths, NSArray<NSString *> *names);

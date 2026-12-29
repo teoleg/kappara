@@ -17,7 +17,7 @@
  * needed.  Stage F's NVMe driver and stage E's ENA driver will
  * also live within this range on QEMU virt; AWS Graviton ECAM
  * sits at a similar low-ish address, similarly captured by our
- * Device-mapped identity map (Stage A's ImageBase=0x40080000
+ * Device-mapped identity map (Stage A's ImageBase=0x40200000
  * keeps the kernel RAM strictly above the Device window).
  *
  * One PCIe quirk we DO handle: a 64-bit BAR is encoded as TWO

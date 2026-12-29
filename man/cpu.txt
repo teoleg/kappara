@@ -1,0 +1,34 @@
+cpu - the processor
+
+Not counting the program that shows this, $busy of the $cores CPU cores are busy now.
+cat /proc/cpuload shows how busy the CPU is and what each core is doing. The program that
+reads it runs on the first core meanwhile, and the row of that core leaves it out: it names
+the thread that gets the core next, or main when the core has nothing to do.
+
+The number of CPU cores in use is $cores.
+
+kappara uses up to four CPU cores. The first one runs the kernel, the others only do
+calculations. See man scheduler. A core that has nothing to do sleeps.
+
+One instruction can calculate with vectors as wide as cat /proc/cpuload says. Wide
+vectors (SVE) make the AI model behind tellme faster.
+
+Under its table cat /proc/cpuload counts three things since kappara started: how often a
+core went from one thread to another, how many system calls programs made, and how many
+interrupts came. Two readings give how many there were between them.
+
+The load average, in cat /proc/cpuload and in uptime, says how many threads ran or waited
+for a core, on average over the last 1, 5 and 15 minutes. A load average of 1 means that
+one thread had work all the time. The kernel counts the threads every five seconds.
+
+kappara runs on 64-bit ARM processors (AArch64), not on Intel or AMD.
+
+In the source
+
+Starting the other cores is smp_start_cpus in uts/os/main.c, and what they run is
+decided in uts/os/proc/sched.c. The registers for calculating with vectors are saved in
+uts/aarch64/fpsimd.c.
+
+The counts of cat /proc/cpuload are kept for each core in struct cpu, in
+include/kappara/proc/sched.h, and added up by sched_get_counts in uts/os/proc/sched.c.
+The load average is worked out by loadav in the same file.

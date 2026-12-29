@@ -1,0 +1,1 @@
+../../docs/adr/0014-the-model-answers-in-its-own-words.md

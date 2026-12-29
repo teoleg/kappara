@@ -1,5 +1,5 @@
 /*
- * arch/aarch64/platform.h -- per-board MMIO map + clocks
+ * uts/aarch64/platform.h -- per-board MMIO map + clocks
  *
  * Selects a platform-specific header at compile time.  Today the only
  * supported platform is QEMU `virt`, which is also our path to AWS

@@ -1,0 +1,1 @@
+../../docs/adr/0019-the-models-device-is-a-stream.md

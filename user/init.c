@@ -8,20 +8,19 @@
  *
  * Boot flow
  * ---------
- *   user_spawn() (kernel/user.c) creates a kthread whose first run
+ *   user_spawn() (uts/os/user/user.c) creates a kthread whose first run
  *   eret's into EL0 at USER_VA (= 0x10000000), which is _start
  *   below (forced first by user/linker.ld).  _start opens
- *   /dev/console, prints a welcome line, and falls into the
+ *   its terminal, /dev/ttyN, prints a welcome line, and falls into the
  *   read-line / parse / dispatch loop.
  *
  * I/O model
  * ---------
  *   The shell holds two file descriptors throughout its life:
- *     fd_console -- opened on /dev/console; used for input and
- *                   echoing typed characters back, and for any
- *                   command output.  The first open of /dev/console
- *                   becomes console_active in the kernel, so the
- *                   uart_rx kthread feeds bytes into our read queue.
+ *     fd_console -- opened on /dev/ttyN, the terminal of this shell;
+ *                   used for input and echoing typed characters
+ *                   back, and for any command output.  The uart_rx
+ *                   kthread feeds keys to the terminal on screen.
  *     fd_user    -- a "current" fd updated by `open`; commands like
  *                   `read`, `write`, `push`, `pop`, `close` operate
  *                   on this one.
@@ -32,12 +31,14 @@
  *
  * Commands
  * --------
- *   help / pid / ls / open / close / read / write / push / pop
- *   (No `tree` -- the kernel-only vfs_dump_tree isn't exposed via
- *   syscall yet.)
+ *   commands[] at the end of this file has the list.  Any other name
+ *   is a program in /usr/bin or /bin, and runs in a job of its own:
+ *   see "jobs" below.
  */
 
 #include "syscall.h"
+#include "version.h"
+#include "kappara/io/termios.h"
 
 /* -------- tiny libc-substitute -------- */
 
@@ -80,16 +81,47 @@ static long uparse_long(const char *s)
 
 /* -------- shell state -------- */
 
-static int  fd_console = -1;
-static int  fd_user    = -1;
-static char cwd[128]   = "/";
+static int  fd_console = -1;	/* the same number in every shell */
 
 #define LINE_MAX	128
-#define TOK_MAX		8
+#define TOK_MAX		32	/* as many as execve takes */
 #define HIST_MAX	8	/* recent command lines kept for arrow-up */
 
-static char hist[HIST_MAX][LINE_MAX];
-static int  hist_count;	/* 0..HIST_MAX -- how many slots are filled */
+/* All shells run in one address space, so what belongs to one of them is here.
+ * A shell finds its own by its stack: the kernel puts them 64 KB apart, from the
+ * top of init's memory down (user_spawn in uts/os/user/user.c).  What kc keeps is
+ * not here: it is for one shell at a time. */
+#define SHELLS		32	/* the stacks that fit into 2 MB, workers too */
+#define STACKS_TOP	0x10200000UL
+#define STACK_EACH	0x10000UL
+
+static struct shell {
+	char cwd[128];
+	int  fd_user;
+	char hist[HIST_MAX][LINE_MAX];
+	int  hist_count;	/* 0..HIST_MAX -- how many slots are filled */
+	volatile int  sigint_pending;
+	volatile int  hung_up;		/* the line of the terminal is gone */
+	volatile int  starting;		/* it starts a job, and is in its group; */
+#define CTRL_C	2			/* Ctrl-C came meanwhile */
+	struct jobs  *jobs;
+	int  leaving;		/* the last command was exit, and jobs are stopped */
+	int  arrows;		/* pressed in vain: 1: say so, 2: said (whole_lines) */
+} shells[SHELLS];
+
+static struct shell *me(void)
+{
+	unsigned long sp;
+	__asm__ volatile ("mov %0, sp" : "=r"(sp));
+	return &shells[(STACKS_TOP - sp) / STACK_EACH % SHELLS];
+}
+
+#define cwd			(me()->cwd)
+#define fd_user			(me()->fd_user)
+#define hist			(me()->hist)
+#define hist_count		(me()->hist_count)
+#define sigint_pending		(me()->sigint_pending)
+#define hung_up			(me()->hung_up)
 
 /* Combine cwd + arg into out so commands accept relative paths.
  * Absolute paths (start with '/') pass through. */
@@ -180,9 +212,24 @@ static void cprint_long(long v)
 
 /* -------- line input via sys_read on fd_console -------- */
 
+/* How big the window is, in letters; 0 when nobody has told the kernel. */
+static struct winsize window(void)
+{
+	struct winsize w = { 0, 0, 0, 0 };
+	(void)sys_ioctl(fd_console, TIOCGWINSZ, (long)(unsigned long)&w);
+	return w;
+}
+
+static size_t prompt_letters(void)
+{
+	return ustrlen("kappara:# ") + ustrlen(cwd);
+}
+
 static void prompt(void)
 {
-	cwrite("kappara:"); cwrite(cwd); cwrite("# ");
+	const size_t cols = window().ws_col;
+	cwrite("kappara:"); cwrite(cwd);
+	cwrite(cols && prompt_letters() % cols == 0 ? "#  \r" : "# ");	/* see line_show */
 }
 
 static int read_one(void)
@@ -192,6 +239,92 @@ static int read_one(void)
 	if (n != 1)
 		return -1;
 	return (unsigned char)c;
+}
+
+/* Whether what is typed has to be shown here.  Not with nc on another computer:
+ * its terminal has shown the line already, and telnetd sets EXTPROC. */
+static int must_echo(void)
+{
+	struct termios t;
+	return sys_ioctl(fd_console, TCGETA, (long)(unsigned long)&t) < 0
+	       || !(t.c_lflag & EXTPROC);
+}
+
+/* To somebody whose terminal keeps each line until Enter, as with a plain nc (must_echo). */
+static void whole_lines(void)
+{
+	cwrite("Your terminal sends whole lines, so arrow keys, vi and kc do not work here.\r\n"
+	       "Press Ctrl-C and type:  stty raw -echo; nc ADDRESS PORT; stty sane\r\n");
+}
+
+/* What read_key gives: a letter as it is, and one of these for the other keys. */
+#define KEY_NONE     0		/* a signal has ended the read() */
+#define KEY_UP      -1
+#define KEY_DOWN    -2
+#define KEY_LEFT    -3
+#define KEY_RIGHT   -4
+#define KEY_PGUP    -5
+#define KEY_PGDN    -6
+#define KEY_HOME    -7
+#define KEY_END     -8
+#define KEY_DELETE  -9
+#define KEY_F1      -11		/* and so on down to F10 */
+#define KEY_F2      -12
+#define KEY_F3      -13
+#define KEY_F4      -14
+#define KEY_F5      -15
+#define KEY_F6      -16
+#define KEY_F7      -17
+#define KEY_F8      -18
+#define KEY_F9      -19
+#define KEY_F10     -20
+
+/*
+ * The next key.  The keys that are no letter come as several bytes:
+ *
+ *   ESC [ A/B/C/D  ESC O A/B/C/D     -> arrows
+ *   ESC [ H / F    ESC [ 1 ~ / 4 ~   -> Home / End
+ *   ESC [ 3 ~                        -> Delete
+ *   ESC [ 5 ~  / 6 ~                 -> PgUp / PgDn
+ *   ESC O P/Q/R/S                    -> F1..F4 (VT100)
+ *   ESC [ 1 1 ~ ... 2 1 ~            -> F1..F10 (xterm)
+ *
+ * With Shift or Ctrl held down there is a second number: ESC [ 1 ; 2 C.  Anything else
+ * after ESC is ESC itself.
+ */
+static int read_key(void)
+{
+	int c = read_one();
+	if (c != 0x1B) return c < 0 ? KEY_NONE : c;
+
+	const int lead = read_one();
+	if (lead != '[' && lead != 'O') return 0x1B;
+	int num = 0, second = 0;
+	while (((c = read_one()) >= '0' && c <= '9') || c == ';') {
+		if (c == ';') second = 1;
+		if (!second)  num = num * 10 + c - '0';
+	}
+	switch (c) {
+	case 'A': return KEY_UP;
+	case 'B': return KEY_DOWN;
+	case 'C': return KEY_RIGHT;
+	case 'D': return KEY_LEFT;
+	case 'H': return KEY_HOME;
+	case 'F': return KEY_END;
+	case 'P': case 'Q': case 'R': case 'S':
+		return KEY_F1 - (c - 'P');
+	case '~':
+		switch (num) {
+		case 1: return KEY_HOME;
+		case 3: return KEY_DELETE;
+		case 4: return KEY_END;
+		case 5: return KEY_PGUP;
+		case 6: return KEY_PGDN;
+		}
+		if (num >= 11 && num <= 15) return KEY_F1 - (num - 11);
+		if (num >= 17 && num <= 21) return KEY_F6 - (num - 17);	/* there is no 16 */
+	}
+	return 0x1B;
 }
 
 /* Push line onto the history ring (hist[0] = most recent).  No-op on
@@ -211,140 +344,250 @@ static void history_add(const char *line)
 	if (hist_count < HIST_MAX) hist_count++;
 }
 
-/* Replace the displayed line with `new_line` -- ANSI CR + clear-EOL,
- * redraw the prompt, then write the new bytes.  Updates *i_inout to
- * reflect the new content length. */
-static void replace_line(char *buf, size_t *i_inout, const char *new_line)
+/* The line at the prompt while it is typed.  When it is wider than the window it goes on in the
+ * next row.  Letters are counted from the beginning of the prompt, so letter n is in row n / cols. */
+struct line {
+	char  *text;
+	size_t len, at;		/* bytes in it, and the one where the cursor is */
+	size_t cols;		/* how many letters fit into a row, 0: nobody knows */
+	int    echo;		/* 0: the other side shows the line, see must_echo */
+};
+
+/* A letter outside of ASCII has more than one byte (UTF-8).  Is this one of the others? */
+static int further(char c) { return (c & 0xc0) == 0x80; }
+
+/* How many letters stand before byte n of the line, with the prompt. */
+static size_t line_letters(const struct line *l, size_t n)
 {
-	cwrite("\r\033[K");
-	prompt();
-	size_t j = 0;
-	while (new_line[j] && j < LINE_MAX - 1) {
-		buf[j] = new_line[j];
-		cputc(new_line[j]);
-		j++;
-	}
-	buf[j] = '\0';
-	*i_inout = j;
+	size_t k = prompt_letters();
+	for (size_t i = 0; i < n; i++) k += !further(l->text[i]);
+	return k;
 }
 
-/*
- * Line input with VT100 cursor-key support.  After reading a byte
- * we feed it through a tiny state machine:
- *   ESC               -> set in_esc
- *   in_esc and '['    -> set in_csi (CSI = Control Sequence Introducer)
- *   in_csi and 'A'    -> up arrow  -> previous history entry
- *   in_csi and 'B'    -> down arrow -> next entry / blank
- * All other bytes go through the normal echo+buffer path.
- */
+/* Write into p what brings the cursor from letter `from` to letter `to`. */
+static char *cursor_to(char *p, size_t from, size_t to, size_t cols)
+{
+	const size_t row = cols ? from / cols : 0, wanted = cols ? to / cols : 0;
+	if (from == to) return p;
+	if (row != wanted) {
+		*p++ = '\033'; *p++ = '[';
+		p = udec(p, (long)(row > wanted ? row - wanted : wanted - row));
+		*p++ = row > wanted ? 'A' : 'B';
+	}
+	*p++ = '\033'; *p++ = '[';
+	p = udec(p, (long)(cols ? to % cols + 1 : to > from ? to - from : from - to));
+	*p++ = cols ? 'G' : to > from ? 'C' : 'D';
+	return p;
+}
+
+/* The line has changed from byte `from` on, and the cursor is still at letter `now`.  `shorter`:
+ * something behind its end is to go. */
+static void line_show(const struct line *l, size_t from, size_t now, int shorter)
+{
+	char out[4 * LINE_MAX], *p = out;
+	size_t n = line_letters(l, from);
+	if (!l->echo) return;
+	if (!l->cols && !from && now != n) {	/* it may have more rows, and nobody knows */
+		cputc('\r');
+		prompt();
+		now = n;
+	}
+	p = cursor_to(p, now, n, l->cols);
+	for (size_t i = from; i < l->len; i++) {
+		*p++ = l->text[i];
+		if (i + 1 < l->len && further(l->text[i + 1])) continue;
+		/* After a letter in the last column the cursor would stay there until the next
+		 * one comes.  It is sent on at once, so that its place is always known. */
+		n++;
+		if (l->cols && n % l->cols == 0) { *p++ = ' '; *p++ = '\r'; }
+	}
+	if (shorter) { *p++ = '\033'; *p++ = '['; *p++ = 'J'; }
+	p = cursor_to(p, n, line_letters(l, l->at), l->cols);
+	cwriten(out, (size_t)(p - out));
+}
+
+/* The cursor goes to byte `at` of the line. */
+static void line_go(struct line *l, size_t at)
+{
+	char out[32];
+	const size_t now = line_letters(l, l->at);
+	l->at = at;
+	if (l->echo) cwriten(out, (size_t)(cursor_to(out, now, line_letters(l, at), l->cols) - out));
+}
+
+/* One letter to the left or to the right, or stay at the end. */
+static size_t line_left(const struct line *l)
+{
+	size_t at = l->at;
+	if (at > 0) do at--; while (at > 0 && further(l->text[at]));
+	return at;
+}
+
+static size_t line_right(const struct line *l)
+{
+	size_t at = l->at;
+	if (at < l->len) do at++; while (at < l->len && further(l->text[at]));
+	return at;
+}
+
+static void line_insert(struct line *l, const char *letter, size_t bytes)
+{
+	const size_t now = line_letters(l, l->at), from = l->at;
+	for (size_t i = l->len; i > from; i--) l->text[i - 1 + bytes] = l->text[i - 1];
+	for (size_t i = 0; i < bytes; i++) l->text[from + i] = letter[i];
+	l->len += bytes;
+	l->at  += bytes;
+	line_show(l, from, now, 0);
+}
+
+/* The bytes from `from` up to `to` go, and the cursor stands where they were. */
+static void line_cut(struct line *l, size_t from, size_t to)
+{
+	const size_t now = line_letters(l, l->at);
+	if (from == to) return;
+	for (size_t i = to; i < l->len; i++) l->text[from + i - to] = l->text[i];
+	l->len -= to - from;
+	l->at   = from;
+	line_show(l, from, now, 1);
+}
+
+/* Another line in its place, out of the history. */
+static void line_set(struct line *l, const char *text)
+{
+	const size_t now = line_letters(l, l->at);
+	for (l->len = 0; text[l->len]; l->len++) l->text[l->len] = text[l->len];
+	l->at = l->len;
+	line_show(l, 0, now, 1);
+}
+
 /*
  * Set by the SIGINT handler (installed in _start) when the user hits
  * Ctrl-C.  read_line checks it on every loop iteration, clears the
  * partial input, and re-prompts -- so the shell feels like bash:
  * type "ec" Ctrl-C, line gone, fresh prompt.
  */
-static volatile int sigint_pending;
-
-/* tid of the child currently sitting in sys_wait below us; 0 when
- * the shell is just at its prompt.  Tracked so the SIGINT handler
- * can forward the interrupt -- ldterm signals the foreground tty
- * reader (the shell), but our running command (e.g. a hung `host`
- * waiting on a UDP reply) needs to die too. */
-static volatile long sigint_child_tid;
+/* A program that runs gets its Ctrl-C itself: it is in front then,
+ * and the shell is not.  Both are for the moment of its start. */
 
 __attribute__((used))
 static void sigint_handler(int sig)
 {
 	(void)sig;
+	if (me()->starting) { me()->starting = CTRL_C; return; }
 	cwrite("^C\r\n");
 	sigint_pending = 1;
-	long t = sigint_child_tid;
-	if (t > 0)
-		(void)sys_kill((int)t, SIGINT);
+}
+
+/* SIGHUP: a telnet connection has ended.  The signal ends the read()
+ * that waits for a key, and read_line does the rest. */
+__attribute__((used))
+static void sighup_handler(int sig)
+{
+	(void)sig;
+	hung_up = 1;
+}
+
+/* The window has another size, so kc has to draw again.  It looks at this before it waits for
+ * a key; while it waits, the signal ends the read(). */
+static volatile int window_new;
+
+__attribute__((used))
+static void sigwinch_handler(int sig)
+{
+	(void)sig;
+	window_new = 1;
 }
 
 /*
- * Editors (ked / vi / kc) share the shell's address space, so the
- * shell's SIGINT handler would draw "^C" over their display if the
- * user hits Ctrl-C mid-edit.  These helpers install SIG_IGN for the
- * duration of an edit and put the original handler back afterwards.
- * sigint_pending is also cleared on enter (in case the shell saw a
- * Ctrl-C that hadn't been observed yet) and on exit (any Ctrl-Cs that
- * landed during the edit are intentionally swallowed -- the editor
- * runs to its own quit command).
+ * kc runs in the shell, so the shell's SIGINT handler would draw "^C" over
+ * its panels.  These helpers install SIG_IGN while kc has the screen and put
+ * the shell's handler back afterwards.  sigint_pending is also cleared on
+ * enter (in case the shell saw a Ctrl-C that hadn't been observed yet) and on
+ * exit.  save[1] is for SIGWINCH.
  */
-static void editor_suspend_sigint(struct sigaction *save)
+static void kc_signals(struct sigaction save[2])
 {
-	struct sigaction ign;
-	ign.sa_handler = SIG_IGN_PTR;
-	ign.sa_mask    = 0;
-	ign.sa_flags   = 0;
-	sys_sigaction(SIGINT, &ign, save);
+	const struct sigaction ign   = { .sa_handler = SIG_IGN_PTR };
+	const struct sigaction winch = { .sa_handler = sigwinch_handler };
+	sys_sigaction(SIGINT, &ign, &save[0]);
+	sys_sigaction(SIGWINCH, &winch, &save[1]);
 	sigint_pending = 0;
 }
 
-static void editor_restore_sigint(const struct sigaction *save)
+static void kc_signals_back(const struct sigaction save[2])
 {
-	sys_sigaction(SIGINT, save, 0);
+	sys_sigaction(SIGINT, &save[0], 0);
+	sys_sigaction(SIGWINCH, &save[1], 0);
 	sigint_pending = 0;
 }
 
-static void read_line(char *buf, size_t cap)
+static void jobs_tell(void);
+static void jobs_hang_up(void);
+
+/* One line, into a buffer of LINE_MAX.  The keys are those of the terminals that everybody has: the
+ * arrows, Home and End, or Ctrl-A and Ctrl-E as in Emacs and ksh, Delete and Backspace.  Ctrl-U
+ * throws away what stands before the cursor, and Ctrl-D in an empty line is exit. */
+static void read_line(char *buf)
 {
-	size_t i = 0;
+	struct line l = { .text = buf, .echo = 1 };
 	int hist_pos = -1;	/* -1 = currently editing a fresh line */
-	int in_esc = 0;
-	int in_csi = 0;
+	int special = 0;	/* such a key was pressed */
+	int k;
 
-	for (;;) {
-		if (sigint_pending) {
-			sigint_pending = 0;
-			i = 0;
+	do {
+		if (sigint_pending || hung_up) {
+			if (hung_up) { jobs_hang_up(); me()->arrows = 0; }
+			hung_up = sigint_pending = 0;
+			l.len = l.at = 0;
 			hist_pos = -1;
+			cwrite("\033[J");	/* the line may have had more rows */
+			jobs_tell();
 			prompt();
 		}
-		int c = read_one();
-		if (c < 0) { sys_yield(); continue; }
+		k = read_key();
+		if (k == KEY_NONE) { sys_yield(); continue; }
+		if (!l.len) l.echo = must_echo();
+		l.cols = window().ws_col;	/* a phone may have been turned */
+		special |= k < 0;
 
-		if (in_csi) {
-			in_csi = 0;
-			if (c == 'A') {		/* up */
-				if (hist_pos + 1 < hist_count) {
-					hist_pos++;
-					replace_line(buf, &i, hist[hist_pos]);
-				}
-			} else if (c == 'B') {	/* down */
-				if (hist_pos > 0) {
-					hist_pos--;
-					replace_line(buf, &i, hist[hist_pos]);
-				} else if (hist_pos == 0) {
-					hist_pos = -1;
-					replace_line(buf, &i, "");
-				}
-			}
-			continue;
-		}
-		if (in_esc) {
-			in_esc = 0;
-			if (c == '[') { in_csi = 1; continue; }
-			continue;
-		}
-		if (c == 0x1B) { in_esc = 1; continue; }
-
-		if (c == '\r' || c == '\n') {
-			cwrite("\r\n");
+		switch (k) {
+		case KEY_UP:
+			if (hist_pos + 1 < hist_count) line_set(&l, hist[++hist_pos]);
 			break;
+		case KEY_DOWN:
+			if (hist_pos > 0)       line_set(&l, hist[--hist_pos]);
+			else if (hist_pos == 0) { hist_pos = -1; line_set(&l, ""); }
+			break;
+		case KEY_LEFT:   line_go(&l, line_left(&l));  break;
+		case KEY_RIGHT:  line_go(&l, line_right(&l)); break;
+		case KEY_HOME: case CTRL('A'): line_go(&l, 0);     break;
+		case KEY_END:  case CTRL('E'): line_go(&l, l.len); break;
+		case KEY_DELETE: line_cut(&l, l.at, line_right(&l)); break;
+		case 0x08: case 0x7F: line_cut(&l, line_left(&l), l.at); break;
+		case CTRL('U'):  line_cut(&l, 0, l.at); break;
+		case CTRL('D'):
+			if (!l.len) { line_set(&l, "exit"); k = '\r'; }
+			break;
+		case '\t': k = ' ';
+			/* fall through */
+		default:
+			if (k >= ' ' && !further((char)k)) {
+				char letter[4] = { (char)k };
+				size_t n = 1, all = k >= 0xf0 ? 4 : k >= 0xe0 ? 3 : k >= 0xc0 ? 2 : 1;
+				while (n < all && further((char)(k = read_one()))) letter[n++] = (char)k;
+				if (n == all && l.len + n < LINE_MAX) line_insert(&l, letter, n);
+			}
 		}
-		if (c == 0x08 || c == 0x7F) {
-			if (i > 0) { i--; cwrite("\b \b"); }
-			continue;
-		}
-		if (i + 1 < cap) {
-			buf[i++] = (char)c;
-			cputc((char)c);
-		}
+	} while (k != '\r' && k != '\n');
+
+	line_go(&l, l.len);		/* what comes now begins below the whole line */
+	if (l.echo) cwrite("\r\n");
+	buf[l.len] = '\0';
+	/* Their terminal has shown the keys and not what became of them. */
+	if (special && !l.echo) {
+		prompt(); cwrite(buf); cwrite("\r\n");
+		if (!me()->arrows) me()->arrows = 1;
 	}
-	buf[i] = '\0';
 	history_add(buf);
 }
 
@@ -366,74 +609,82 @@ static int tokenize(char *line, char *argv[], int max)
 
 /* -------- command implementations -------- */
 
-static void cmd_help(void)
+/* No line is wider than 45 columns: that is what a phone shows.  In several writes, because one
+ * of more than 2 KB prints nothing: allocb gets no more from kmalloc. */
+static void cmd_help(int argc, char *argv[])
 {
+	(void)argc; (void)argv;
 	cwrite(
-	"kappara -- a small SVR4-flavored Unix-like OS for AArch64.\r\n"
+	"kappara, a small Unix-like system for ARM\r\n"
 	"\r\n"
-	"Built for fun and for the education of future software\r\n"
-	"engineers: one readable code base pulling the best ideas from\r\n"
-	"the UNIX family tree -- SVR4/Solaris STREAMS and clone devices,\r\n"
-	"BSD reliable signals and the ARP hold queue, classic vnodes,\r\n"
-	"POSIX numbering -- built from scratch, no borrowed code.\r\n"
-	"Develops on QEMU virt; runs on real AWS Graviton (UEFI + ENA\r\n"
-	"+ NVMe).  Docs live in docs/ -- start with ARCHITECTURE.md.\r\n"
-	"\r\n");
-	/* Split into multiple writes: a single cwrite of the whole text
-	 * exceeds allocb's 2 KB kmalloc cap and prints nothing. */
-	cwrite(
-	"shell builtins:\r\n"
-	"  help                   this text\r\n"
-	"  pid                    sys_getpid\r\n"
-	"  pwd / cd [path]        show / change current directory\r\n"
-	"  ls | ll [path]         list a directory (ll = type + size)\r\n"
-	"  cat <path>             dump file to console\r\n"
-	"  echo <path> <text>     write text to file (overwrite)\r\n"
-	"  append <path> <text>   append text + newline to file\r\n"
-	"  touch / mkdir <path>   create empty file / directory (kfs)\r\n"
-	"  rm / rmdir <path>      remove file / empty directory\r\n"
-	"  ked | vi <path>        line editor / vi-lite full-screen editor\r\n"
-	"  kc                     two-panel file manager (Norton style)\r\n"
-	"  more <path>            page through a file\r\n"
-	"  open <path>            open and remember as $fd\r\n"
-	"  close / read / write   drive $fd by hand\r\n"
-	"  push <mod> / pop       STREAMS I_PUSH / I_POP on $fd\r\n"
-	"  spawn [arg]            sys_spawn a worker thread\r\n"
-	"  kill <tid> [sig]       POSIX signals (default SIGTERM=15)\r\n"
-	"  exec <path>            load & run an ELF\r\n"
-	"  ftrace [on|off|reset|dump]  per-CPU function tracer\r\n"
-	"  halt                   ask QEMU to exit (semihosting)\r\n"
+	"Ask in your own words:\r\n"
+	"  tellme how much memory is free\r\n"
+	"Read the manual page of a command:\r\n"
+	"  man ls       (man alone lists the pages)\r\n"
+	"\r\n"
+	"files\r\n"
+	"  ls, ll       list a folder, ll with sizes\r\n"
+	"  cd, pwd      go to a folder, where am I\r\n"
+	"  cat, more    show a file, page by page\r\n"
+	"  head, tail   the start or end of a file\r\n"
+	"  grep, wc     search in it, count\r\n"
+	"  vi, ked      edit a file\r\n"
+	"  kc           file manager\r\n"
+	"  cp, mv, rm   copy, move or rename, remove\r\n"
+	"  touch, echo  make an empty file, write one\r\n"
+	"  append       add a line to a file\r\n"
+	"  mkdir, rmdir make or remove a folder\r\n"
+	"  mount, mkfs  file systems and disks\r\n"
 	"\r\n");
 	cwrite(
-	"networking (STREAMS mux; drivers are DLPI datalinks):\r\n"
-	"  ifconfig [if [ip netmask m gw g]]  show / plumb interfaces\r\n"
-	"  ping [ip] [count]      ICMP echo via /dev/icmp\r\n"
-	"  host <name>            DNS A lookup (server from DHCP opt 6)\r\n"
-	"  netstat                socket / connection summary\r\n"
-	"  tcpconnect <ip> <port> raw TCP client via /dev/tcp\r\n"
-	"  dhcpagent [if]         userland DHCP over /dev/eth0 (runs at boot)\r\n"
-	"  daemons: telnetd :23 -> shell on tty4, ftpd :21 -> /home\r\n"
+	"programs\r\n"
+	"  ps           what is running\r\n"
+	"  status       what the system is doing now\r\n"
+	"  kill         end one, by its number\r\n"
+	"  load cpu &   run it in the background\r\n"
+	"  jobs         what runs there or is stopped\r\n"
+	"  fg, bg       go on with one, in front or not\r\n"
+	"  exec, spawn  run a file, start a thread\r\n"
+	"  uptime, pid  since when, the shell's number\r\n"
+	"  nm, ldd      look into a program,\r\n"
+	"  objdump      its libraries and its code\r\n"
+	"  test all     check the kernel\r\n"
+	"  load all     put the system under load\r\n"
+	"  ftrace       which kernel functions run\r\n"
 	"\r\n"
-	"introspection under /proc (cat any of them):\r\n"
-	"  ps meminfo slabinfo streams arp netif tcp cpuload mounts\r\n"
-	"  ftrace acpi pci efi nvme slip\r\n"
+	"network\r\n"
+	"  ifconfig     addresses\r\n"
+	"  netstat      connections and traffic\r\n"
+	"  ping, host   is it there, its address\r\n"
+	"  tcpconnect   talk to a server\r\n"
+	"  dhcpagent    get an address; runs at boot\r\n"
+	"  modeld       offer the model over HTTP\r\n"
+	"  telnet and FTP into kappara always work\r\n"
+	"  exit         end a telnet connection\r\n"
 	"\r\n"
-	"devices: /dev/tcp udp icmp are clone devices (fresh stream per\r\n"
-	"open); /dev/eth0 is the raw datalink (mini-DLPI); /dev/nvme0n1\r\n"
-	"backs the persistent /home; tty0-4, console, klog, ksyms, loop.\r\n"
+	"the rest\r\n"
+	"  teach        teach tellme something new\r\n"
+	"  stty         how big is this window\r\n"
+	"  vc           go to another terminal\r\n"
+	"  mknod        make a device file\r\n"
+	"  strsetup -c  show the STREAMS drivers\r\n"
+	"  open, read, write, close, push, pop\r\n"
+	"               try a device by hand\r\n"
+	"  halt         switch the machine off\r\n"
 	"\r\n"
-	"  <name>                 anything else runs /usr/bin/<name>\r\n"
-	"                         (ps uptime wc grep head tail cp mv\r\n"
-	"                          nm ldd objdump mount test <x>|all)\r\n");
+	"The system shows itself in /proc, its\r\n"
+	"devices are in /dev. Files you want to keep\r\n"
+	"belong in /home.\r\n");
 }
 
-static void cmd_pid(void)
+static void cmd_pid(int argc, char *argv[])
 {
+	(void)argc; (void)argv;
 	cprint_long(sys_getpid());
 	cwrite("\r\n");
 }
 
-/* cmd_ls and cmd_ll moved to standalone /usr/bin/ls and (TODO)
+/* cmd_ls and cmd_ll moved to standalone /usr/bin/ls and
  * /usr/bin/ll.  The shell dispatcher's default branch executes
  * them via execve once they're not matched by a builtin name. */
 
@@ -455,8 +706,9 @@ static void cmd_cd(int argc, char *argv[])
 	cwd[i] = '\0';
 }
 
-static void cmd_pwd(void)
+static void cmd_pwd(int argc, char *argv[])
 {
+	(void)argc; (void)argv;
 	cwrite(cwd); cwrite("\r\n");
 }
 
@@ -535,8 +787,9 @@ static void cmd_open(int argc, char *argv[])
 	cwrite("fd="); cprint_long(fd); cwrite("\r\n");
 }
 
-static void cmd_close(void)
+static void cmd_close(int argc, char *argv[])
 {
+	(void)argc; (void)argv;
 	if (fd_user < 0) { cwrite("no open fd\r\n"); return; }
 	sys_close(fd_user);
 	fd_user = -1;
@@ -589,8 +842,9 @@ static void cmd_push(int argc, char *argv[])
 	cwrite("push: "); cprint_long(r); cwrite("\r\n");
 }
 
-static void cmd_pop(void)
+static void cmd_pop(int argc, char *argv[])
 {
+	(void)argc; (void)argv;
 	if (fd_user < 0) { cwrite("no open fd\r\n"); return; }
 	long r = sys_ioctl(fd_user, I_POP, 0);
 	cwrite("pop: "); cprint_long(r); cwrite("\r\n");
@@ -618,7 +872,7 @@ static void cmd_cat(int argc, char *argv[])
 /* vc <n> <text...>  -- write text to /dev/tty<n> without doing the
  * resolve_path / open dance the echo command does.  Lets you put
  * something into an INACTIVE tty's cell buffer; the bytes show up
- * when you switch to that tty via Ctrl-A N. */
+ * when you switch to that tty via Ctrl-X N. */
 static void cmd_vc(int argc, char *argv[])
 {
 	if (argc < 3) {
@@ -680,733 +934,9 @@ static void cmd_echo(int argc, char *argv[])
 	sys_close((int)fd);
 }
 
-/* -------- ked: a tiny ed-like line editor -------- */
-
-/*
- * ked: tiny line editor in the spirit of Unix ed(1).
- *
- * The buffer is a fixed 2-D char array (no malloc in userland).  Line
- * numbers are 1-based; line 0 means "before the first line" -- used
- * by `0a` to append at the very top.  `$` and `.` are addresses for
- * "last line" and "current line" respectively, the same ed shorthand.
- *
- * Commands (only what's actually useful)
- * --------------------------------------
- *   <addr>            move to addr and print that line
- *   p, <range>p       print line(s); `,p` is `1,$p`
- *   a, <addr>a        append after addr (or current); end with a "." line
- *   i, <addr>i        insert before addr
- *   d, <range>d       delete line(s)
- *   w                 write back to the file
- *   q                 quit (refuses if dirty)
- *   q!                force quit
- *   empty             advance one line and print
- *
- * The split between command-mode read (one line at the ed prompt) and
- * insert-mode read (text lines until ".") both use simple_read_line --
- * no history, no arrow keys -- because that's what ed feels like and
- * we don't want stray VT100 escapes ending up in the file.
- */
-
-#define KED_MAX_LINES	64
-#define KED_MAX_LINE	120
-
-static struct {
-	char	path[64];
-	char	lines[KED_MAX_LINES][KED_MAX_LINE];
-	int	nlines;
-	int	cur;	/* 1..nlines; 0 means "no current line" (empty buf) */
-	int	dirty;
-} ked;
-
-/* Bare-bones line read: backspace works, no history, no escape parsing.
- * Suitable for ed insert mode where stray VT100 sequences would land
- * in the file, and for the ed command line itself. */
-static void simple_read_line(char *buf, size_t cap)
-{
-	size_t i = 0;
-	for (;;) {
-		int c = read_one();
-		if (c < 0) { sys_yield(); continue; }
-		if (c == '\r' || c == '\n') { cwrite("\r\n"); break; }
-		if (c == 0x08 || c == 0x7F) {
-			if (i > 0) { i--; cwrite("\b \b"); }
-			continue;
-		}
-		if (i + 1 < cap) {
-			buf[i++] = (char)c;
-			cputc((char)c);
-		}
-	}
-	buf[i] = '\0';
-}
-
-static void ked_copy_str(char *dst, const char *src, size_t cap)
-{
-	size_t i = 0;
-	for (; src[i] && i < cap - 1; i++) dst[i] = src[i];
-	dst[i] = '\0';
-}
-
-static int ked_load(const char *path)
-{
-	ked.nlines = 0;
-	ked.cur    = 0;
-	ked.dirty  = 0;
-	ked_copy_str(ked.path, path, sizeof(ked.path));
-
-	long fd = sys_open(path, 0);
-	if (fd < 0) {
-		/* Treat as a new file -- empty buffer is fine. */
-		return 0;
-	}
-	char buf[256];
-	int  line_idx = 0;
-	int  col      = 0;
-	long n;
-	while ((n = sys_read((int)fd, buf, sizeof(buf))) > 0) {
-		for (long i = 0; i < n; i++) {
-			char c = buf[i];
-			if (c == '\n') {
-				if (line_idx < KED_MAX_LINES) {
-					ked.lines[line_idx][col] = '\0';
-					line_idx++;
-				}
-				col = 0;
-			} else if (col < KED_MAX_LINE - 1
-				   && line_idx < KED_MAX_LINES) {
-				ked.lines[line_idx][col++] = c;
-			}
-		}
-	}
-	/* File without trailing newline -- keep the last partial line. */
-	if (col > 0 && line_idx < KED_MAX_LINES) {
-		ked.lines[line_idx][col] = '\0';
-		line_idx++;
-	}
-	sys_close((int)fd);
-	ked.nlines = line_idx;
-	ked.cur    = ked.nlines;	/* ed: addr after load = last line */
-	return 0;
-}
-
-static int ked_save(void)
-{
-	long fd = sys_open(ked.path, O_TRUNC);
-	if (fd < 0) {
-		/* File didn't exist -- create it then reopen with TRUNC. */
-		if (sys_creat(ked.path) < 0) {
-			cwrite("ked: cannot create '");
-			cwrite(ked.path); cwrite("'\r\n");
-			return -1;
-		}
-		fd = sys_open(ked.path, O_TRUNC);
-		if (fd < 0) return -1;
-	}
-	long total = 0;
-	for (int i = 0; i < ked.nlines; i++) {
-		size_t len = ustrlen(ked.lines[i]);
-		sys_write((int)fd, ked.lines[i], len);
-		sys_write((int)fd, "\n", 1);
-		total += (long)len + 1;
-	}
-	sys_close((int)fd);
-	ked.dirty = 0;
-	cprint_long(total); cwrite(" bytes\r\n");
-	return 0;
-}
-
-static void ked_print_range(int from, int to)
-{
-	if (from < 1) from = 1;
-	if (to > ked.nlines) to = ked.nlines;
-	for (int i = from; i <= to; i++) {
-		cprint_long(i); cwrite(": ");
-		cwrite(ked.lines[i - 1]);
-		cwrite("\r\n");
-	}
-	if (to >= from) ked.cur = to;
-}
-
-/* Read insert-mode lines until a lone "." and splice them in after
- * the given address (0 = at the very top). */
-static void ked_insert_after(int after)
-{
-	for (;;) {
-		char line[KED_MAX_LINE];
-		simple_read_line(line, sizeof(line));
-		if (line[0] == '.' && line[1] == '\0') break;
-		if (ked.nlines >= KED_MAX_LINES) {
-			cwrite("ked: buffer full\r\n"); break;
-		}
-		for (int i = ked.nlines; i > after; i--)
-			ked_copy_str(ked.lines[i], ked.lines[i - 1],
-				     KED_MAX_LINE);
-		ked_copy_str(ked.lines[after], line, KED_MAX_LINE);
-		ked.nlines++;
-		after++;
-		ked.cur   = after;
-		ked.dirty = 1;
-	}
-}
-
-static void ked_delete_line(int n)
-{
-	if (n < 1 || n > ked.nlines) return;
-	for (int i = n - 1; i < ked.nlines - 1; i++)
-		ked_copy_str(ked.lines[i], ked.lines[i + 1], KED_MAX_LINE);
-	ked.nlines--;
-	ked.dirty = 1;
-	if (ked.cur > ked.nlines) ked.cur = ked.nlines;
-}
-
-/* Parse a single ed address from *p (numeric, '.', '$').  Returns the
- * resolved line number, or -1 if no address was present.  Advances *p
- * past whatever it consumed. */
-static int ked_parse_addr(const char **p)
-{
-	if (**p == '.') { (*p)++; return ked.cur; }
-	if (**p == '$') { (*p)++; return ked.nlines; }
-	int n = 0, has = 0;
-	while (**p >= '0' && **p <= '9') {
-		n = n * 10 + (**p - '0');
-		(*p)++;
-		has = 1;
-	}
-	return has ? n : -1;
-}
-
-/* Returns 1 if the command was `q` or `q!` and we should exit ked. */
-static int ked_dispatch(const char *line)
-{
-	const char *p = line;
-	int from = ked_parse_addr(&p);
-	int to   = from;
-	if (*p == ',') {
-		p++;
-		int t = ked_parse_addr(&p);
-		to   = (t   < 0) ? ked.nlines : t;
-		if (from < 0) from = 1;
-	}
-	char cmd = *p ? *p++ : '\0';
-	int force = 0;
-	if (*p == '!') { force = 1; p++; }
-
-	if (cmd == '\0') {
-		/* Empty input + no address -> advance one line. */
-		int n = (from > 0) ? from : ked.cur + 1;
-		if (n < 1 || n > ked.nlines) { cwrite("?\r\n"); return 0; }
-		ked.cur = n;
-		ked_print_range(n, n);
-		return 0;
-	}
-
-	switch (cmd) {
-	case 'p':
-		if (from < 0) from = ked.cur;
-		if (to   < 0) to   = from;
-		if (from < 1 || from > ked.nlines) { cwrite("?\r\n"); break; }
-		ked_print_range(from, to);
-		break;
-	case 'a':
-		ked_insert_after(from > 0 ? from : ked.cur);
-		break;
-	case 'i': {
-		int at = (from > 0) ? from : ked.cur;
-		if (at > 0) at--;
-		ked_insert_after(at);
-		break;
-	}
-	case 'd':
-		if (from < 0) from = ked.cur;
-		if (to   < 0) to   = from;
-		if (from < 1 || from > ked.nlines) { cwrite("?\r\n"); break; }
-		for (int i = to; i >= from; i--) ked_delete_line(i);
-		break;
-	case 'w':
-		ked_save();
-		break;
-	case 'q':
-		if (ked.dirty && !force) {
-			cwrite("ked: unsaved changes (use q!)\r\n");
-			return 0;
-		}
-		return 1;
-	default:
-		cwrite("?\r\n");
-		break;
-	}
-	return 0;
-}
-
-static void cmd_ked(int argc, char *argv[])
-{
-	if (argc < 2) { cwrite("usage: ked <path>\r\n"); return; }
-	char path[128];
-	resolve_path(argv[1], path, sizeof(path));
-	if (ked_load(path) < 0) { cwrite("ked: load failed\r\n"); return; }
-	cwrite("ked: "); cwrite(path); cwrite(" (");
-	cprint_long(ked.nlines); cwrite(" lines)\r\n");
-
-	struct sigaction saved_sigint;
-	editor_suspend_sigint(&saved_sigint);
-	for (;;) {
-		cwrite("* ");
-		char cmd[80];
-		simple_read_line(cmd, sizeof(cmd));
-		if (ked_dispatch(cmd)) break;
-	}
-	editor_restore_sigint(&saved_sigint);
-}
-
-/* -------- vi: tiny modal editor -------- */
-
-/*
- * vi is a stripped-down modal editor in the spirit of vi(1).  Three
- * modes (NORMAL / INSERT / COMMAND), a fixed line buffer (same shape
- * as ked), a VT100 status bar at the bottom of the screen.
- *
- *   NORMAL  -- hjkl + arrows move; 0/$ jump; gg/G jump file edges;
- *              i/a/I/A open INSERT at various positions; o/O open a
- *              line; x deletes the char under the cursor; dd deletes
- *              the line; : opens COMMAND mode.
- *   INSERT  -- printable chars typed in at the cursor; backspace
- *              eats one; ESC returns to NORMAL.
- *   COMMAND -- after `:`, type `w` to save, `q`/`q!` to quit,
- *              `wq` (or `x`) to save and quit; ESC or Enter on an
- *              empty line cancels.
- *
- * Display assumes a 24x80 VT100-style terminal -- it doesn't query
- * the actual size, just clears the screen and positions glyphs by
- * row/column with `ESC [ row ; col H`.  Status bar pinned at row 24.
- *
- * No undo, no search, no yank/paste, no movement repeats (3w etc).
- * Plenty of headroom for follow-ups.
- */
-
-#define VI_MAX_LINES	64
-#define VI_MAX_LINE	120
-#define VI_ROWS		23	/* content rows; row 24 is the status bar */
-#define VI_COLS		80
-
-enum vi_mode { VI_NORMAL, VI_INSERT, VI_COMMAND };
-
-static struct {
-	char	path[64];
-	char	lines[VI_MAX_LINES][VI_MAX_LINE];
-	int	nlines;
-	int	cy;		/* cursor line, 0-based */
-	int	cx;		/* cursor column, 0-based */
-	int	top;		/* topmost visible line index */
-	int	dirty;
-	enum vi_mode mode;
-	char	cmdbuf[40];	/* COMMAND-mode line being typed */
-	int	cmdlen;
-	char	status[80];	/* one-shot status message */
-} vi;
-
-/* VT100 helpers.  Direct UART path -- we don't want history or echo
- * interfering. */
-static void vt_clear_screen(void) { cwrite("\033[2J\033[H"); }
-static void vt_move(int row, int col)
-{
-	/* row/col are 1-based here. */
-	cwrite("\033[");
-	cprint_long(row);
-	cputc(';');
-	cprint_long(col);
-	cputc('H');
-}
-static void vt_clear_eol(void) { cwrite("\033[K"); }
-static void vt_invert_on(void)  { cwrite("\033[7m"); }
-static void vt_invert_off(void) { cwrite("\033[0m"); }
-
-static void vi_copy_str(char *dst, const char *src, size_t cap)
-{
-	size_t i = 0;
-	for (; src[i] && i < cap - 1; i++) dst[i] = src[i];
-	dst[i] = '\0';
-}
-
-/* Same load path as ked. */
-static int vi_load(const char *path)
-{
-	vi.nlines = 0; vi.cy = vi.cx = vi.top = 0; vi.dirty = 0;
-	vi.mode = VI_NORMAL; vi.cmdlen = 0; vi.status[0] = '\0';
-	vi_copy_str(vi.path, path, sizeof(vi.path));
-
-	long fd = sys_open(path, 0);
-	if (fd < 0) return 0;	/* new file is fine */
-	char buf[256];
-	int  li = 0, col = 0;
-	long n;
-	while ((n = sys_read((int)fd, buf, sizeof(buf))) > 0) {
-		for (long i = 0; i < n; i++) {
-			char c = buf[i];
-			if (c == '\n') {
-				if (li < VI_MAX_LINES) {
-					vi.lines[li][col] = '\0';
-					li++;
-				}
-				col = 0;
-			} else if (col < VI_MAX_LINE - 1
-				   && li < VI_MAX_LINES) {
-				vi.lines[li][col++] = c;
-			}
-		}
-	}
-	if (col > 0 && li < VI_MAX_LINES) {
-		vi.lines[li][col] = '\0';
-		li++;
-	}
-	sys_close((int)fd);
-	vi.nlines = li;
-	if (vi.nlines == 0) {
-		vi.lines[0][0] = '\0';
-		vi.nlines = 1;
-	}
-	return 0;
-}
-
-static int vi_save(void)
-{
-	long fd = sys_open(vi.path, O_TRUNC);
-	if (fd < 0) {
-		if (sys_creat(vi.path) < 0) return -1;
-		fd = sys_open(vi.path, O_TRUNC);
-		if (fd < 0) return -1;
-	}
-	long total = 0;
-	for (int i = 0; i < vi.nlines; i++) {
-		size_t l = ustrlen(vi.lines[i]);
-		sys_write((int)fd, vi.lines[i], l);
-		sys_write((int)fd, "\n", 1);
-		total += (long)l + 1;
-	}
-	sys_close((int)fd);
-	vi.dirty = 0;
-	/* Format a status: "saved N bytes". */
-	char *p = vi.status;
-	const char *s = "saved ";
-	while (*s) *p++ = *s++;
-	p = udec(p, total);
-	*p++ = ' '; *p++ = 'b'; *p++ = 'y'; *p++ = 't'; *p++ = 'e'; *p++ = 's';
-	*p = '\0';
-	return 0;
-}
-
-/* Adjust top so the cursor is visible on screen. */
-static void vi_scroll_into_view(void)
-{
-	if (vi.cy < vi.top) vi.top = vi.cy;
-	if (vi.cy >= vi.top + VI_ROWS) vi.top = vi.cy - VI_ROWS + 1;
-}
-
-static void vi_draw(void)
-{
-	vt_clear_screen();
-	for (int r = 0; r < VI_ROWS; r++) {
-		int li = vi.top + r;
-		vt_move(r + 1, 1);
-		if (li < vi.nlines) {
-			cwrite(vi.lines[li]);
-		} else {
-			cputc('~');	/* vi's empty-buffer marker */
-		}
-		vt_clear_eol();
-	}
-	/* Status bar at row 24 in reverse video. */
-	vt_move(24, 1);
-	vt_invert_on();
-	const char *m = vi.mode == VI_NORMAL  ? "-- NORMAL --"
-		      : vi.mode == VI_INSERT  ? "-- INSERT --"
-		      :                         "-- COMMAND --";
-	cwrite(m);
-	cputc(' ');
-	cwrite(vi.path);
-	if (vi.dirty) cwrite(" [+]");
-	/* line:col on the right side -- approximate at row 24 */
-	cputc(' ');
-	cputc(' ');
-	cprint_long(vi.cy + 1);
-	cputc(':');
-	cprint_long(vi.cx + 1);
-	if (vi.status[0]) { cputc(' '); cputc(' '); cwrite(vi.status); }
-	vt_clear_eol();
-	vt_invert_off();
-	if (vi.mode == VI_COMMAND) {
-		vt_move(24, VI_COLS - vi.cmdlen - 2);
-		cputc(':');
-		for (int i = 0; i < vi.cmdlen; i++) cputc(vi.cmdbuf[i]);
-	} else {
-		/* Position the on-screen cursor over the buffer cursor.
-		 * Clamp x to the line length to avoid wandering past
-		 * trailing whitespace. */
-		int len = (int)ustrlen(vi.lines[vi.cy]);
-		int cx  = vi.cx > len ? len : vi.cx;
-		vt_move((vi.cy - vi.top) + 1, cx + 1);
-	}
-}
-
-/* ---- key handling ---- */
-
-static void vi_clamp_cx(void)
-{
-	int len = (int)ustrlen(vi.lines[vi.cy]);
-	if (vi.cx > len) vi.cx = len;
-	if (vi.cx < 0)   vi.cx = 0;
-}
-
-static void vi_move_left(void)  { if (vi.cx > 0) vi.cx--; }
-static void vi_move_right(void) { vi.cx++; vi_clamp_cx(); }
-static void vi_move_up(void)
-{
-	if (vi.cy > 0) { vi.cy--; vi_clamp_cx(); }
-}
-static void vi_move_down(void)
-{
-	if (vi.cy + 1 < vi.nlines) { vi.cy++; vi_clamp_cx(); }
-}
-
-static void vi_insert_char(char c)
-{
-	char *ln = vi.lines[vi.cy];
-	int len = (int)ustrlen(ln);
-	if (len + 1 >= VI_MAX_LINE) return;
-	for (int i = len + 1; i > vi.cx; i--) ln[i] = ln[i - 1];
-	ln[vi.cx] = c;
-	vi.cx++;
-	vi.dirty = 1;
-}
-
-static void vi_backspace(void)
-{
-	if (vi.cx == 0) return;
-	char *ln = vi.lines[vi.cy];
-	int len = (int)ustrlen(ln);
-	for (int i = vi.cx - 1; i < len; i++) ln[i] = ln[i + 1];
-	vi.cx--;
-	vi.dirty = 1;
-}
-
-static void vi_delete_char(void)
-{
-	char *ln = vi.lines[vi.cy];
-	int len = (int)ustrlen(ln);
-	if (vi.cx >= len) return;
-	for (int i = vi.cx; i < len; i++) ln[i] = ln[i + 1];
-	vi.dirty = 1;
-}
-
-static void vi_delete_line(void)
-{
-	if (vi.nlines == 1) { vi.lines[0][0] = '\0'; vi.cx = 0; vi.dirty = 1; return; }
-	for (int i = vi.cy; i < vi.nlines - 1; i++)
-		vi_copy_str(vi.lines[i], vi.lines[i + 1], VI_MAX_LINE);
-	vi.nlines--;
-	if (vi.cy >= vi.nlines) vi.cy = vi.nlines - 1;
-	vi_clamp_cx();
-	vi.dirty = 1;
-}
-
-static void vi_open_line_below(void)
-{
-	if (vi.nlines >= VI_MAX_LINES) return;
-	for (int i = vi.nlines; i > vi.cy + 1; i--)
-		vi_copy_str(vi.lines[i], vi.lines[i - 1], VI_MAX_LINE);
-	vi.nlines++;
-	vi.cy++;
-	vi.lines[vi.cy][0] = '\0';
-	vi.cx = 0;
-	vi.dirty = 1;
-	vi.mode = VI_INSERT;
-}
-
-static void vi_open_line_above(void)
-{
-	if (vi.nlines >= VI_MAX_LINES) return;
-	for (int i = vi.nlines; i > vi.cy; i--)
-		vi_copy_str(vi.lines[i], vi.lines[i - 1], VI_MAX_LINE);
-	vi.nlines++;
-	vi.lines[vi.cy][0] = '\0';
-	vi.cx = 0;
-	vi.dirty = 1;
-	vi.mode = VI_INSERT;
-}
-
-/* Returns 1 to quit ("q" / "q!" / "wq" / "x"), 0 to stay. */
-static int vi_run_command(const char *cmd)
-{
-	if (cmd[0] == '\0') return 0;
-	if (!ustrcmp(cmd, "w"))   { vi_save(); return 0; }
-	if (!ustrcmp(cmd, "wq") || !ustrcmp(cmd, "x")) { vi_save(); return 1; }
-	if (!ustrcmp(cmd, "q!"))  { return 1; }
-	if (!ustrcmp(cmd, "q")) {
-		if (vi.dirty) {
-			vi_copy_str(vi.status,
-				    "unsaved changes (use q!)",
-				    sizeof(vi.status));
-			return 0;
-		}
-		return 1;
-	}
-	vi_copy_str(vi.status, "?", sizeof(vi.status));
-	return 0;
-}
-
-static int vi_normal_key(int c, int prev_g)
-{
-	vi.status[0] = '\0';	/* clear stale status on next key */
-	switch (c) {
-	case 'h': vi_move_left(); break;
-	case 'l': vi_move_right(); break;
-	case 'k': vi_move_up(); break;
-	case 'j': vi_move_down(); break;
-	case '0': vi.cx = 0; break;
-	case '$':
-		vi.cx = (int)ustrlen(vi.lines[vi.cy]);
-		if (vi.cx > 0) vi.cx--;
-		break;
-	case 'G': vi.cy = vi.nlines - 1; vi_clamp_cx(); break;
-	case 'g':
-		if (prev_g) { vi.cy = 0; vi_clamp_cx(); }
-		return 'g';	/* tell caller we saw the first g */
-	case 'i': vi.mode = VI_INSERT; break;
-	case 'a': if (vi.cx < (int)ustrlen(vi.lines[vi.cy])) vi.cx++;
-		  vi.mode = VI_INSERT; break;
-	case 'I': vi.cx = 0; vi.mode = VI_INSERT; break;
-	case 'A': vi.cx = (int)ustrlen(vi.lines[vi.cy]);
-		  vi.mode = VI_INSERT; break;
-	case 'o': vi_open_line_below(); break;
-	case 'O': vi_open_line_above(); break;
-	case 'x': vi_delete_char(); break;
-	case 'd':
-		if (prev_g == 'd') vi_delete_line();
-		else               return 'd';
-		break;
-	case ':':
-		vi.mode = VI_COMMAND;
-		vi.cmdlen = 0;
-		break;
-	default: break;
-	}
-	return 0;
-}
-
-static void cmd_vi(int argc, char *argv[])
-{
-	if (argc < 2) { cwrite("usage: vi <path>\r\n"); return; }
-	char path[128];
-	resolve_path(argv[1], path, sizeof(path));
-	if (vi_load(path) < 0) { cwrite("vi: load failed\r\n"); return; }
-
-	struct sigaction saved_sigint;
-	editor_suspend_sigint(&saved_sigint);
-
-	int prev_g = 0;
-	int in_esc = 0, in_csi = 0;
-	for (;;) {
-		vi_scroll_into_view();
-		vi_draw();
-
-		int c = read_one();
-		if (c < 0) { sys_yield(); continue; }
-
-		if (in_csi) {
-			in_csi = 0;
-			/* Arrow keys translate to hjkl */
-			if (vi.mode != VI_INSERT) {
-				if      (c == 'A') vi_move_up();
-				else if (c == 'B') vi_move_down();
-				else if (c == 'C') vi_move_right();
-				else if (c == 'D') vi_move_left();
-			}
-			prev_g = 0;
-			continue;
-		}
-		if (in_esc) {
-			in_esc = 0;
-			if (c == '[') { in_csi = 1; continue; }
-			/*
-			 * Lone ESC: the prior byte was the user asking to
-			 * return to NORMAL.  Switch mode -- then FALL THROUGH
-			 * so c is dispatched as a fresh keypress.  Without
-			 * the fall-through (older code did `continue;` here)
-			 * the byte after ESC was silently swallowed -- so
-			 * ESC':' looked like a no-op instead of entering
-			 * COMMAND mode.
-			 */
-			vi.mode = VI_NORMAL;
-			vi.cmdlen = 0;
-			prev_g = 0;
-			/* fall through to the dispatch below */
-		}
-		if (c == 0x1B) {	/* ESC */
-			if (vi.mode == VI_COMMAND) {
-				vi.mode = VI_NORMAL;
-				vi.cmdlen = 0;
-				continue;
-			}
-			in_esc = 1;
-			continue;
-		}
-
-		if (vi.mode == VI_INSERT) {
-			if (c == '\r' || c == '\n') {
-				/* Split the line at cx. */
-				if (vi.nlines >= VI_MAX_LINES) continue;
-				char *ln = vi.lines[vi.cy];
-				char tail[VI_MAX_LINE];
-				vi_copy_str(tail, ln + vi.cx, sizeof(tail));
-				ln[vi.cx] = '\0';
-				for (int i = vi.nlines; i > vi.cy + 1; i--)
-					vi_copy_str(vi.lines[i],
-						    vi.lines[i - 1],
-						    VI_MAX_LINE);
-				vi.nlines++;
-				vi.cy++;
-				vi_copy_str(vi.lines[vi.cy], tail, VI_MAX_LINE);
-				vi.cx = 0;
-				vi.dirty = 1;
-				continue;
-			}
-			if (c == 0x08 || c == 0x7F) {
-				vi_backspace();
-				continue;
-			}
-			if (c >= 0x20 && c < 0x7F) vi_insert_char((char)c);
-			continue;
-		}
-
-		if (vi.mode == VI_COMMAND) {
-			if (c == '\r' || c == '\n') {
-				vi.cmdbuf[vi.cmdlen] = '\0';
-				int quit = vi_run_command(vi.cmdbuf);
-				vi.cmdlen = 0;
-				vi.mode = VI_NORMAL;
-				if (quit) break;
-				continue;
-			}
-			if (c == 0x08 || c == 0x7F) {
-				if (vi.cmdlen > 0) vi.cmdlen--;
-				continue;
-			}
-			if (c >= 0x20 && c < 0x7F
-			    && vi.cmdlen + 1 < (int)sizeof(vi.cmdbuf)) {
-				vi.cmdbuf[vi.cmdlen++] = (char)c;
-			}
-			continue;
-		}
-
-		/* NORMAL mode */
-		prev_g = vi_normal_key(c, prev_g);
-	}
-	/* Restore the terminal -- clear and put the cursor below. */
-	vt_clear_screen();
-	vt_move(1, 1);
-
-	editor_restore_sigint(&saved_sigint);
-}
+/* A program that has the whole screen tells the terminal so: what it draws is no text to keep. */
+static void vt_whole_screen(void) { cwrite("\033[?1049h\033[2J\033[H"); }
+static void vt_end_screen(void)   { cwrite("\033[2J\033[H\033[?1049l"); }
 
 /*
  * Spawnable worker.  cmd_spawn hands sys_spawn a function pointer to
@@ -1454,36 +984,414 @@ static void cmd_spawn(int argc, char *argv[])
 	cwrite("\r\n");
 }
 
-/* halt -- ask QEMU to exit via ARM semihosting.  Only does anything
- * useful when QEMU was started with -semihosting-config enable=on;
- * make run-thrifty / run-gui pass that flag.  Otherwise the host
- * sees an illegal-instruction trap from EL1, which still terminates
- * the run, just less tidily. */
+/* stty                        how big the window is
+ * stty rows 40 columns 100    set it.  The iPhone app tells by itself, but a serial line,
+ *                             telnet and nc cannot. */
+static void cmd_stty(int argc, char *argv[])
+{
+	struct winsize w = window();
+	if (argc < 2) {
+		if (!w.ws_row && !w.ws_col) {
+			cwrite("The size of this window is not known. Set it:\r\n"
+			       "stty rows 24 columns 80\r\n");
+			return;
+		}
+		cwrite("rows ");      cprint_long(w.ws_row);
+		cwrite("; columns "); cprint_long(w.ws_col);
+		cwrite("\r\n");
+		return;
+	}
+	for (int i = 1; i < argc; i += 2) {
+		long n = i + 1 < argc ? uparse_long(argv[i + 1]) : 0;
+		if (n > 0 && n < 1000 && !ustrcmp(argv[i], "rows")) {
+			w.ws_row = (uint16_t)n;
+		} else if (n > 0 && n < 1000 && !ustrcmp(argv[i], "columns")) {
+			w.ws_col = (uint16_t)n;
+		} else {
+			cwrite("usage: stty [rows N] [columns N]\r\n");
+			return;
+		}
+	}
+	if (sys_ioctl(fd_console, TIOCSWINSZ, (long)(unsigned long)&w) < 0)
+		cwrite("stty: failed\r\n");
+}
+
+/* halt -- switch the machine off. */
 static void cmd_halt(int argc, char *argv[])
 {
 	(void)argc; (void)argv;
-	cwrite("halt: requesting QEMU exit...\r\n");
 	sys_halt();
 }
 
-/* exec <path> [args] -- load and run an ELF from /bin (or any path).
- * Spawns a new thread for the ELF, inherits fds, then blocks until
- * the process exits.  Like a real shell's fork+exec+wait but without
- * the fork (single address space for now). */
+/* -------- jobs (ADR-0030) --------
+ *
+ * What one line starts is a job: a program, or the two of a pipe.  A job is a process group,
+ * and the terminal belongs to one group at a time, the one in front: the shell itself, or the
+ * job that it waits for.  Ctrl-C and Ctrl-Z reach that group and no other, and a job in the
+ * background that wants to read a key is stopped (tty_access in uts/os/io/tty.c).
+ *
+ * The shell does not hear when something happens to a job in the background.  It asks for each
+ * one before it prompts. */
+
+#define JOBS_MAX	64	/* for each terminal */
+#define STOPPED		256	/* see job_run */
+
+struct job {
+	int  pgrp;		/* the group: see job_group.  0: a free place */
+	int  tid[2];		/* the programs.  0: ended, or there is none */
+	int  stopped[2];
+	int  status;		/* what the last program ended with, as waitpid says it */
+	int  news;		/* the user has not been told yet */
+	int  turn;		/* fg and bg take the highest */
+	int  has_keys;		/* it was stopped, and had set the terminal like this */
+	struct termios keys;
+	char line[LINE_MAX];
+};
+
+/* On the stack of its shell: 12 KB each. */
+struct jobs {
+	struct job     job[JOBS_MAX];
+	int            turns;
+	unsigned       started;	/* so many until now */
+	int            group;	/* the shell's own */
+	struct termios mine;	/* the terminal as the shell wants it: see tty_line */
+};
+
+/* The shell edits its line itself, so its terminal passes on each key and shows
+ * nothing.  A program expects what Unix gives it: the terminal shows what is
+ * typed, Backspace works, and read() returns a line. */
+static struct termios tty_line(void)
+{
+	struct termios t = me()->jobs->mine;
+	t.c_lflag |= ICANON | ECHO | ECHOE | ECHOK;
+	return t;
+}
+
+/* EXTPROC is not the shell's and not a program's: telnetd sets it for nc. */
+static void tty_set(struct termios t)
+{
+	struct termios is;
+	if (sys_ioctl(fd_console, TCGETA, (long)(unsigned long)&is) < 0) return;
+	t.c_lflag = (t.c_lflag & ~(unsigned)EXTPROC) | (is.c_lflag & EXTPROC);
+	(void)sys_ioctl(fd_console, TCSETA, (long)(unsigned long)&t);
+}
+
+static int job_ended(const struct job *j)
+{
+	return !j->tid[0] && !j->tid[1];
+}
+
+/* As in all Unix shells: none of its programs runs. */
+static int job_stopped(const struct job *j)
+{
+	return !job_ended(j) && (!j->tid[0] || j->stopped[0]) && (!j->tid[1] || j->stopped[1]);
+}
+
+/* Ask the kernel about a program of the job.  1: there was news. */
+static int job_ask(struct job *j, int i, int options)
+{
+	int  how = 0;
+	long r = sys_waitpid(j->tid[i], &how, options);
+	if (r == 0 || r == -EINTR) return 0;
+	if (r > 0 && (how & 0xff) == 0177) {
+		j->stopped[i] = 1;
+	} else if (r > 0 && how == 0177777) {
+		j->stopped[i] = 0;
+	} else {
+		if (i || !j->tid[1]) j->status = r > 0 ? how : 0;
+		j->tid[i] = 0;
+	}
+	j->news = 1;
+	return 1;
+}
+
+/* [2] Stopped   vi notes.txt */
+static void job_show(struct job *j)
+{
+	char text[32], *p = text;
+	const int code = j->status >> 8 & 0xff, sig = j->status & 0x7f;
+	const char *word = !job_ended(j) ? job_stopped(j) ? "Stopped" : "Running"
+			 : sig ? "Signal " : code ? "Exit " : "Done";
+	*p++ = '[';
+	p = udec(p, j - me()->jobs->job + 1);
+	*p++ = ']';
+	*p++ = ' ';
+	char *const start = p;
+	while (*word) *p++ = *word++;
+	if (job_ended(j) && (sig || code)) p = udec(p, sig ? sig : code);
+	do *p++ = ' '; while (p < start + 10);
+	*p = '\0';
+	cwrite(text); cwrite(j->line); cwrite("\r\n");
+	j->news = 0;
+	if (job_ended(j)) j->pgrp = 0;
+}
+
+/* What has happened since the last prompt. */
+static void jobs_look(void)
+{
+	for (struct job *j = me()->jobs->job; j < me()->jobs->job + JOBS_MAX; j++)
+		for (int i = 0; j->pgrp && i < 2; i++)
+			while (j->tid[i] && job_ask(j, i, WNOHANG | WUNTRACED | WCONTINUED)) ;
+}
+
+static void jobs_tell(void)
+{
+	jobs_look();
+	for (struct job *j = me()->jobs->job; j < me()->jobs->job + JOBS_MAX; j++)
+		if (j->pgrp && j->news && (job_ended(j) || job_stopped(j))) job_show(j);
+}
+
+/* The line of the terminal is gone.  The kernel has told the job in front already.  The stopped
+ * ones could never be asked for again, so they end too.  What runs in the background goes on, and
+ * the next one who comes to this terminal finds it with jobs. */
+static void jobs_hang_up(void)
+{
+	jobs_look();
+	for (struct job *j = me()->jobs->job; j < me()->jobs->job + JOBS_MAX; j++)
+		if (j->pgrp && job_stopped(j)) {
+			(void)sys_kill(-j->pgrp, SIGHUP);
+			(void)sys_kill(-j->pgrp, SIGCONT);
+		}
+}
+
+static int jobs_stopped(void)
+{
+	int n = 0;
+	jobs_look();
+	for (struct job *j = me()->jobs->job; j < me()->jobs->job + JOBS_MAX; j++)
+		n += j->pgrp && job_stopped(j);
+	return n;
+}
+
+/* The job has the terminal.  Wait until it ends or stops, and take the terminal back. */
+static void job_front(struct job *j)
+{
+	j->stopped[0] = j->stopped[1] = 0;
+	for (int i = 0; i < 2; i++)
+		while (j->tid[i] && !j->stopped[i])
+			(void)job_ask(j, i, WUNTRACED);
+	(void)sys_tcsetpgrp(fd_console, me()->jobs->group);
+
+	const int sig = j->status & 0x7f;
+	if (job_ended(j)) {
+		/* Whoever pressed Ctrl-C knows why it ended. */
+		if (sig && sig != SIGINT && sig != SIGPIPE) job_show(j);
+		j->pgrp = 0;
+	} else {
+		j->has_keys = sys_ioctl(fd_console, TCGETA, (long)(unsigned long)&j->keys) >= 0;
+		j->turn = ++me()->jobs->turns;
+		if (!(j->keys.c_lflag & ECHO)) cwrite("\r\n");	/* else ldterm has done it */
+	}
+	tty_set(me()->jobs->mine);
+}
+
+/* The group for a new job.
+ *
+ * In other Unix systems a group has the number of its first program, which puts itself into it
+ * between fork and exec.  Here execve starts the program at once, so whoever started it could
+ * only move it afterwards.  By then it may have started another one, which would stay behind,
+ * and Ctrl-C may have been pressed.  So the shell goes into the group first, and the programs
+ * are born in it.  Its number is above those of all programs (MAXPID in uts/os/proc/sched.c),
+ * and different for each shell and each job. */
+static int job_group(void)
+{
+	struct jobs *jobs = me()->jobs;
+	int group;
+	do group = (int)(30000 * (1 + jobs->started++ % 60000)) + jobs->group;
+	while (sys_kill(-group, 0) >= 0);	/* a job of long ago still has it */
+	return group;
+}
+
+/* Start one more program in the job.  0: there is no such program. */
+static int job_start(struct job *j, const char *path, char *const *argv)
+{
+	long tid = sys_execve(path, (const char *const *)argv);
+	if (tid < 0) return 0;
+	j->tid[j->tid[0] != 0] = (int)tid;
+	return 1;
+}
+
+/* The line of a job: its words, with one space between them. */
+static size_t job_words(char *line, size_t at, char *const *argv)
+{
+	for (; *argv; argv++) {
+		if (at && at + 1 < LINE_MAX) line[at++] = ' ';
+		for (const char *p = *argv; *p && at + 1 < LINE_MAX; p++) line[at++] = *p;
+	}
+	line[at] = '\0';
+	return at;
+}
+
+/* Run a program, or two with a pipe between them when `right` is not NULL.  They inherit the
+ * shell's fds.  Like a real shell's fork+exec but without the fork: sys_execve makes a new
+ * process here.  argv ends with a NULL, and argv[0] is the name.
+ *
+ * In front, the shell waits.  What the last program ended with, from 0 to 255; STOPPED when it
+ * was stopped, or runs in the background; -1 when one of them cannot be loaded, and then `bad`
+ * says which.
+ *
+ * The pipe is SVR4's pipe(2) + dup2(2) dance.  The shell mutates its OWN fd table around each
+ * sys_execve so the child inherits the right view:
+ *   - left  child: fd 1 (stdout) -> pipe write end
+ *   - right child: fd 0 (stdin)  -> pipe read end
+ * The shell closes the write end before it starts the right child: a child gets a copy of every
+ * fd, and with a write end of its own the right one would wait for itself and never see EOF. */
+static int job_run(const char *lpath, char *const *left, const char *rpath, char *const *right,
+		   int background, const char **bad)
+{
+	struct job *j = me()->jobs->job, *const end = j + JOBS_MAX;
+	while (j < end && j->pgrp) j++;
+	if (j == end) {
+		cwrite("64 jobs are the most for one terminal.\r\nEnd one first: jobs, kill %1\r\n");
+		return STOPPED;
+	}
+	j->tid[0] = j->tid[1] = j->stopped[0] = j->stopped[1] = 0;
+	j->status = j->news = j->has_keys = 0;
+	size_t at = job_words(j->line, 0, left);
+	if (right) {
+		char *const pipe_sign[] = { "|", 0 };
+		at = job_words(j->line, at, pipe_sign);
+		(void)job_words(j->line, at, right);
+	}
+
+	int fds[2], started;
+	if (right && sys_pipe(fds) < 0) {
+		cwrite("pipe: failed\r\n");
+		return STOPPED;
+	}
+	me()->starting = 1;
+	j->pgrp = job_group();
+	(void)sys_setpgid(0, j->pgrp);
+	if (!background) {
+		tty_set(tty_line());
+		(void)sys_tcsetpgrp(fd_console, j->pgrp);
+	}
+	if (!right) {
+		started = job_start(j, lpath, left);
+		if (!started) *bad = left[0];
+	} else {
+		long saved = sys_dup(1);
+		sys_dup2(fds[1], 1);
+		started = job_start(j, lpath, left);
+		if (!started) *bad = left[0];
+		sys_dup2((int)saved, 1);
+		sys_close((int)saved);
+		sys_close(fds[1]);
+		if (started) {
+			saved = sys_dup(0);
+			sys_dup2(fds[0], 0);
+			started = job_start(j, rpath, right);
+			if (!started) *bad = right[0];
+			sys_dup2((int)saved, 0);
+			sys_close((int)saved);
+		}
+		sys_close(fds[0]);
+	}
+	(void)sys_setpgid(0, me()->jobs->group);
+	const int ctrl_c = me()->starting == CTRL_C;
+	me()->starting = 0;
+	if (!started) {
+		(void)sys_kill(-j->pgrp, SIGTERM);
+		(void)sys_kill(-j->pgrp, SIGCONT);	/* it may have been stopped */
+		while (j->tid[0]) (void)job_ask(j, 0, 0);
+		j->pgrp = 0;
+		if (!background) {
+			(void)sys_tcsetpgrp(fd_console, me()->jobs->group);
+			tty_set(me()->jobs->mine);
+		}
+		return -1;
+	}
+	if (background) {
+		j->turn = ++me()->jobs->turns;
+		cputc('['); cprint_long(j - me()->jobs->job + 1); cwrite("] ");
+		cprint_long(j->tid[0]);
+		if (j->tid[1]) { cputc(' '); cprint_long(j->tid[1]); }
+		cwrite("\r\n");
+		return STOPPED;
+	}
+	/* These may have come before the programs were there. */
+	if (ctrl_c)  (void)sys_kill(-j->pgrp, SIGINT);
+	if (hung_up) (void)sys_kill(-j->pgrp, SIGHUP);
+	job_front(j);
+	if (j->pgrp) return STOPPED;
+	return j->status & 0x7f ? 255 : j->status >> 8 & 0xff;
+}
+
+/* One program, in front. */
+static int run_program(const char *path, char *const *argv)
+{
+	const char *bad;
+	return job_run(path, argv, 0, 0, 0, &bad);
+}
+
+/* Which job a command means: "%2" or "2", and without a number the one that was stopped last,
+ * or, if `any`, the one that was started last in the background. */
+static struct job *job_named(const char *command, const char *name, int any)
+{
+	struct job *const jobs = me()->jobs->job, *best = 0;
+	jobs_look();
+	if (name) {
+		long n = uparse_long(name + (*name == '%'));
+		if (n > 0 && n <= JOBS_MAX && jobs[n - 1].pgrp && !job_ended(&jobs[n - 1]))
+			return &jobs[n - 1];
+	} else for (struct job *j = jobs; j < jobs + JOBS_MAX; j++) {
+		if (!j->pgrp || job_ended(j) || (!any && !job_stopped(j))) continue;
+		if (!best || job_stopped(j) > job_stopped(best)
+		    || (job_stopped(j) == job_stopped(best) && j->turn > best->turn)) best = j;
+	}
+	if (!best) { cwrite(command); cwrite(": there is no such job\r\n"); }
+	return best;
+}
+
+/* jobs -- what runs in the background, and what is stopped. */
+static void cmd_jobs(int argc, char *argv[])
+{
+	(void)argc; (void)argv;
+	jobs_look();
+	for (struct job *j = me()->jobs->job; j < me()->jobs->job + JOBS_MAX; j++)
+		if (j->pgrp) job_show(j);
+}
+
+/* fg [%n] -- go on with a job in front. */
+static void cmd_fg(int argc, char *argv[])
+{
+	struct job *j = job_named(argv[0], argc > 1 ? argv[1] : 0, 1);
+	if (!j) return;
+	cwrite(j->line); cwrite("\r\n");
+	j->news = 0;
+	tty_set(j->has_keys ? j->keys : tty_line());
+	(void)sys_tcsetpgrp(fd_console, j->pgrp);
+	(void)sys_kill(-j->pgrp, SIGCONT);
+	job_front(j);
+}
+
+/* bg [%n] -- go on with a stopped job, in the background. */
+static void cmd_bg(int argc, char *argv[])
+{
+	struct job *j = job_named(argv[0], argc > 1 ? argv[1] : 0, 0);
+	if (!j) return;
+	j->turn = ++me()->jobs->turns;
+	(void)sys_kill(-j->pgrp, SIGCONT);
+	jobs_look();
+	job_show(j);
+}
+
+/* exec <path> [args] -- load and run an ELF from /bin (or any path). */
+static void exec_path(char *argv[], int background)
+{
+	if (!argv[1]) { cwrite("usage: exec <path> [args...]\r\n"); return; }
+	char path[128];
+	const char *bad;
+	resolve_path(argv[1], path, sizeof(path));
+	if (job_run(path, argv + 1, 0, 0, background, &bad) < 0) {
+		cwrite("exec: failed to load '"); cwrite(path); cwrite("'\r\n");
+	}
+}
+
 static void cmd_exec(int argc, char *argv[])
 {
-	if (argc < 2) { cwrite("usage: exec <path> [args...]\r\n"); return; }
-	char path[128];
-	resolve_path(argv[1], path, sizeof(path));
-	/* pass argv+1 so child's argv[0] = program name */
-	long tid = sys_execve(path, (const char *const *)(argv + 1));
-	if (tid < 0) {
-		cwrite("exec: failed to load '"); cwrite(path); cwrite("'\r\n");
-		return;
-	}
-	sigint_child_tid = tid;
-	sys_wait((int)tid);
-	sigint_child_tid = 0;
+	(void)argc;
+	exec_path(argv, 0);
 }
 
 /* ftrace <on|off|reset|dump>  -- control the per-CPU function tracer.
@@ -1512,16 +1420,44 @@ static void cmd_ftrace(int argc, char *argv[])
 	cprint_long(w); cwrite("\r\n");
 }
 
-/* kill <tid> [sig]  -- POSIX numbering; default is SIGTERM (15). */
+/* exit -- end the telnet connection of this terminal.  The shell stays, for the next caller.
+ * It hangs up as 4BSD does it with a modem (TIOCCDTR).  A terminal of the screen has no line. */
+static void cmd_exit(int argc, char *argv[])
+{
+	(void)argc; (void)argv;
+	if (jobs_stopped() && !me()->leaving) {		/* as csh and ksh do */
+		cwrite("There are stopped jobs.  They end with the next exit.\r\n");
+		me()->leaving = 1;
+	} else if (sys_ioctl(fd_console, TIOCCDTR, 0) < 0) {
+		cwrite("exit ends a telnet connection, and this terminal has none.\r\n"
+		       "halt switches kappara off.\r\n");
+	} else {
+		while (!hung_up) sys_yield();		/* SIGHUP comes at the end of it */
+	}
+}
+
+/* kill <tid> [sig]  -- POSIX numbering; default is SIGTERM (15).
+ * kill %<job> [sig] -- all programs of a job. */
 static void cmd_kill(int argc, char *argv[])
 {
-	if (argc < 2) { cwrite("usage: kill <tid> [sig]\r\n"); return; }
-	int tid = (int)uparse_long(argv[1]);
+	const int is_job = argc > 1 && argv[1][0] == '%';
+	int tid = argc > 1 ? (int)uparse_long(argv[1] + is_job) : 0;
 	int sig = (argc > 2) ? (int)uparse_long(argv[2]) : SIGTERM;
-	long r  = sys_kill(tid, sig);
-	if (r < 0) { cwrite("kill: failed\r\n"); return; }
+	/* A negative number would be a whole group for the kernel. */
+	if (tid <= 0) { cwrite("usage: kill <tid> [sig], kill %<job> [sig]\r\n"); return; }
+	if (is_job) {
+		struct job *j = job_named(argv[0], argv[1], 1);
+		if (!j) return;
+		if (sys_kill(-j->pgrp, sig) < 0) { cwrite("kill: failed\r\n"); return; }
+		/* A stopped program ends only when it goes on. */
+		if (sig != SIGSTOP && sig != SIGTSTP && sig != SIGTTIN && sig != SIGTTOU)
+			(void)sys_kill(-j->pgrp, SIGCONT);
+	} else if (sys_kill(tid, sig) < 0) {
+		cwrite("kill: failed\r\n");
+		return;
+	}
 	cwrite("kill: sig "); cprint_long(sig);
-	cwrite(" -> tid "); cprint_long(tid); cwrite("\r\n");
+	cwrite(is_job ? " -> job " : " -> tid "); cprint_long(tid); cwrite("\r\n");
 }
 
 /* -------- kc: Norton-Commander-style two-panel file manager --------
@@ -1536,8 +1472,26 @@ static void cmd_kill(int argc, char *argv[])
 
 /* -------- dispatch -------- */
 
+/* Is `name` in /bin?  Reads the listing rather than trying to open the
+ * file, because the kernel logs every failed open. */
+static int in_bin(const char *name)
+{
+	char list[256];
+	long n = sys_ls("/bin", list, sizeof(list) - 1);
+	if (n <= 0) return 0;
+	list[n] = '\0';
+	for (const char *p = list; *p; ) {
+		const char *a = p, *b = name;
+		while (*b && *a == *b) { a++; b++; }
+		if (!*b && (*a == '\n' || *a == '\r' || *a == '\0')) return 1;
+		while (*p && *p != '\n') p++;
+		if (*p) p++;
+	}
+	return 0;
+}
+
 /* Build "/usr/bin/<name>" (or the verbatim path if `name` is
- * absolute) into `out`.  Shared between the default-dispatch
+ * absolute) into `out`; "/bin/<name>" if that exists.  Shared between the default-dispatch
  * path and the pipeline executor. */
 static void resolve_cmd_path(const char *name, char *out, size_t cap)
 {
@@ -1549,80 +1503,38 @@ static void resolve_cmd_path(const char *name, char *out, size_t cap)
 		while (prefix[i] && i + 1 < cap) { out[i] = prefix[i]; i++; }
 		const char *n = name;
 		while (*n && i + 1 < cap) out[i++] = *n++;
+		out[i] = '\0';
+		/* "/usr/bin/x" + 4 is "/bin/x". */
+		if (in_bin(name))
+			for (i = 0; out[i + 4]; i++) out[i] = out[i + 4];
 	}
 	out[i] = '\0';
 }
 
-/* Two-stage pipeline:  <argv_l ...> | <argv_r ...>
- *
- * SVR4 pipe(2) + dup2(2) dance.  Shell mutates its OWN fd table
- * around each sys_execve so the child inherits the right view:
- *   - left  child: fd 1 (stdout) -> pipe write end
- *   - right child: fd 0 (stdin)  -> pipe read end
- * Both children run in parallel.  Shell holds the original
- * stdin/stdout in saved fds and restores them between the two
- * execves.  Both pipe ends are closed in the shell after the
- * spawns so the right child sees EOF when the left one exits.
- *
- * Single pipe only -- `a | b | c` is a future extension; the
- * iterative version of this same dance generalises trivially.
- */
-static void run_pipeline(int argc_l, char **argv_l,
-			 int argc_r, char **argv_r)
+/* What the shell does itself.  The basic file operators (ls, ll, cat, cp, mv, rm) live in
+ * /usr/bin as standalone ELFs now.  Kept here are things that change the shell's own state (cd,
+ * pwd, open/close/read/write around $fd, push/pop, vc, jobs) -- those can't usefully be separate
+ * processes -- and kc.  They cannot run in the background, and not in a pipe. */
+static const struct command {
+	const char *name;
+	void (*run)(int argc, char *argv[]);
+} commands[] = {
+	{ "help",   cmd_help },   { "pid",    cmd_pid },    { "vc",     cmd_vc },
+	{ "pwd",    cmd_pwd },    { "cd",     cmd_cd },     { "open",   cmd_open },
+	{ "close",  cmd_close },  { "read",   cmd_read },   { "write",  cmd_write },
+	{ "push",   cmd_push },   { "pop",    cmd_pop },    { "echo",   cmd_echo },
+	{ "kc",     cmd_kc },     { "touch",  cmd_touch },  { "mkdir",  cmd_mkdir },
+	{ "rmdir",  cmd_rmdir },  { "append", cmd_append }, { "spawn",  cmd_spawn },
+	{ "kill",   cmd_kill },   { "exec",   cmd_exec },   { "stty",   cmd_stty },
+	{ "halt",   cmd_halt },   { "ftrace", cmd_ftrace }, { "jobs",   cmd_jobs },
+	{ "fg",     cmd_fg },     { "bg",     cmd_bg },     { "exit",   cmd_exit },
+};
+
+static const struct command *command_named(const char *name)
 {
-	(void)argc_l; (void)argc_r;	/* argv is NULL-terminated for execve */
-
-	char lpath[128], rpath[128];
-	resolve_cmd_path(argv_l[0], lpath, sizeof(lpath));
-	resolve_cmd_path(argv_r[0], rpath, sizeof(rpath));
-
-	int fds[2];
-	if (sys_pipe(fds) < 0) {
-		cwrite("pipe: failed\r\n");
-		return;
-	}
-
-	/* Stage left: stdout -> pipe write end (fds[1]). */
-	long saved_out = sys_dup(1);
-	sys_dup2(fds[1], 1);
-	long tid_l = sys_execve(lpath, (const char *const *)argv_l);
-	sys_dup2((int)saved_out, 1);
-	sys_close((int)saved_out);
-	if (tid_l < 0) {
-		cwrite(argv_l[0]); cwrite(": command not found\r\n");
-		sys_close(fds[0]); sys_close(fds[1]);
-		return;
-	}
-
-	/* Stage right: stdin -> pipe read end (fds[0]). */
-	long saved_in = sys_dup(0);
-	sys_dup2(fds[0], 0);
-	long tid_r = sys_execve(rpath, (const char *const *)argv_r);
-	sys_dup2((int)saved_in, 0);
-	sys_close((int)saved_in);
-	if (tid_r < 0) {
-		cwrite(argv_r[0]); cwrite(": command not found\r\n");
-		sys_close(fds[0]); sys_close(fds[1]);
-		sys_kill((int)tid_l, SIGTERM);
-		sys_wait((int)tid_l);
-		return;
-	}
-
-	/* Close the shell's copies of the pipe ends.  Critical for
-	 * right-child EOF semantics: with the shell still holding
-	 * fds[1], even after left exits the write side stays open
-	 * and the reader would block forever. */
-	sys_close(fds[0]);
-	sys_close(fds[1]);
-
-	/* Wait for both.  Ctrl-C still forwards to whichever the
-	 * sigint handler last latched (left); right will die when
-	 * left's EOF reaches it.  Good enough. */
-	sigint_child_tid = tid_l;
-	sys_wait((int)tid_l);
-	sigint_child_tid = tid_r;
-	sys_wait((int)tid_r);
-	sigint_child_tid = 0;
+	for (size_t i = 0; i < sizeof(commands) / sizeof(*commands); i++)
+		if (!ustrcmp(name, commands[i].name)) return &commands[i];
+	return 0;
 }
 
 static void dispatch(char *line)
@@ -1631,70 +1543,49 @@ static void dispatch(char *line)
 	 * caller filled TOK_MAX slots; sys_execve walks until NULL. */
 	char *argv[TOK_MAX + 1];
 	int argc = tokenize(line, argv, TOK_MAX);
-	argv[argc] = 0;
-	if (argc == 0) return;
 
-	/* Pipe detection: scan for a "|" token.  Single pipe only --
-	 * splits argv into left ([0..pipe)) and right ((pipe..argc)).
-	 * Hands off to run_pipeline; never touches the builtin
-	 * dispatch below (builtins in pipes wouldn't compose with the
-	 * fd-redirection dance anyway). */
-	for (int i = 1; i < argc - 1; i++) {
-		if (argv[i][0] == '|' && argv[i][1] == '\0') {
-			argv[i] = 0;	/* terminate left stage's argv */
-			run_pipeline(i, argv,
-				     argc - i - 1, &argv[i + 1]);
-			return;
+	/* An & at the end of the line, with or without a space before it. */
+	int background = 0;
+	if (argc > 0) {
+		char *last = argv[argc - 1];
+		size_t n = ustrlen(last);
+		if (last[n - 1] == '&') {
+			background = 1;
+			last[n - 1] = '\0';
+			if (n == 1) argc--;
 		}
 	}
+	argv[argc] = 0;
+	if (argc == 0) return;
+	if (ustrcmp(argv[0], "exit")) me()->leaving = 0;
 
-	/* The basic file operators (ls, ll, cat, cp, mv, rm) live in
-	 * /usr/bin as standalone ELFs now; the dispatcher's default
-	 * branch executes them via execve.  Builtins kept for things
-	 * that mutate shell state (cd, pwd, open/close/read/write
-	 * around $fd, push/pop, vc) or share the editor's display
-	 * (ked/vi/kc) -- those can't usefully be separate processes
-	 * yet. */
-	if      (!ustrcmp(argv[0], "help"))   cmd_help();
-	else if (!ustrcmp(argv[0], "pid"))    cmd_pid();
-	else if (!ustrcmp(argv[0], "vc"))     cmd_vc(argc, argv);
-	else if (!ustrcmp(argv[0], "pwd"))    cmd_pwd();
-	else if (!ustrcmp(argv[0], "cd"))     cmd_cd(argc, argv);
-	else if (!ustrcmp(argv[0], "open"))   cmd_open(argc, argv);
-	else if (!ustrcmp(argv[0], "close"))  cmd_close();
-	else if (!ustrcmp(argv[0], "read"))   cmd_read(argc, argv);
-	else if (!ustrcmp(argv[0], "write"))  cmd_write(argc, argv);
-	else if (!ustrcmp(argv[0], "push"))   cmd_push(argc, argv);
-	else if (!ustrcmp(argv[0], "pop"))    cmd_pop();
-	else if (!ustrcmp(argv[0], "echo"))   cmd_echo(argc, argv);
-	else if (!ustrcmp(argv[0], "ked"))    cmd_ked(argc, argv);
-	else if (!ustrcmp(argv[0], "vi"))     cmd_vi(argc, argv);
-	else if (!ustrcmp(argv[0], "kc"))     cmd_kc(argc, argv);
-	else if (!ustrcmp(argv[0], "touch"))  cmd_touch(argc, argv);
-	else if (!ustrcmp(argv[0], "mkdir"))  cmd_mkdir(argc, argv);
-	else if (!ustrcmp(argv[0], "rmdir"))  cmd_rmdir(argc, argv);
-	else if (!ustrcmp(argv[0], "append")) cmd_append(argc, argv);
-	else if (!ustrcmp(argv[0], "spawn"))  cmd_spawn(argc, argv);
-	else if (!ustrcmp(argv[0], "kill"))   cmd_kill(argc, argv);
-	else if (!ustrcmp(argv[0], "exec"))   cmd_exec(argc, argv);
-	else if (!ustrcmp(argv[0], "halt"))   cmd_halt(argc, argv);
-	else if (!ustrcmp(argv[0], "ftrace")) cmd_ftrace(argc, argv);
-	else {
+	/* Pipe detection: scan for a "|" token.  Single pipe only --
+	 * splits argv into left ([0..pipe)) and right ((pipe..argc)). */
+	char **right = 0;
+	for (int i = 1; i < argc - 1 && !right; i++)
+		if (argv[i][0] == '|' && argv[i][1] == '\0') {
+			argv[i] = 0;	/* terminate left stage's argv */
+			right = &argv[i + 1];
+		}
+
+	const struct command *c = right ? 0 : command_named(argv[0]);
+	if (c && background && c->run == cmd_exec) {
+		exec_path(argv, 1);
+	} else if (c && background) {
+		cwrite(argv[0]);
+		cwrite(": part of the shell, not a program.\r\n"
+		       "It cannot run in the background.\r\n");
+	} else if (c) {
+		c->run(argc, argv);
+	} else {
 		/* Absolute path -> use as-is; bare name -> prepend
-		 * `/usr/bin/`.  Shared with the pipeline executor;
-		 * see resolve_cmd_path above. */
-		char path[128];
-		resolve_cmd_path(argv[0], path, sizeof(path));
-		/* pass argv so child's argv[0] = command name; argv is
-		 * NULL-terminated at the top of dispatch() so the kernel
-		 * doesn't read past the real argument list. */
-		long tid = sys_execve(path, (const char *const *)argv);
-		if (tid < 0) {
-			cwrite(argv[0]); cwrite(": command not found\r\n");
-		} else {
-			sigint_child_tid = tid;
-			sys_wait((int)tid);
-			sigint_child_tid = 0;
+		 * `/usr/bin/`: see resolve_cmd_path above. */
+		char lpath[128], rpath[128];
+		const char *bad;
+		resolve_cmd_path(argv[0], lpath, sizeof(lpath));
+		if (right) resolve_cmd_path(right[0], rpath, sizeof(rpath));
+		if (job_run(lpath, argv, rpath, right, background, &bad) < 0) {
+			cwrite(bad); cwrite(": command not found\r\n");
 		}
 	}
 }
@@ -1704,6 +1595,9 @@ static void dispatch(char *line)
 __attribute__((noreturn, section(".text._start")))
 void _start(long my_tty)
 {
+	cwd[0]  = '/';
+	fd_user = -1;
+
 	/* my_tty came from the kernel via aarch64_enter_userspace's
 	 * 3rd arg (lands in user x0).  Each shell binds to its own
 	 * /dev/tty<my_tty>; only the active tty's bytes are routed by
@@ -1762,23 +1656,43 @@ void _start(long my_tty)
 	sys_open(tty_path, 0);		/* fd 2 = stderr */
 
 	/*
-	 * Catch Ctrl-C.  The console driver intercepts byte 0x03,
-	 * SIGINTs whichever thread is currently parked on its read
-	 * wait queue (that's us, blocked in sys_read).  Without a
+	 * Catch Ctrl-C.  ldterm makes a SIGINT of it, for the process
+	 * group in front (that's us at the prompt).  Without a
 	 * handler installed here, SIGINT's default action is to
 	 * terminate -- which would kill the shell on the first ^C.
+	 *
+	 * The shell itself never stops, and it takes the terminal back
+	 * from a job while it is not in front, so it ignores what would
+	 * stop it.  Ctrl-\ is for programs too.
 	 */
 	{
 		struct sigaction sa;
-		sa.sa_handler = sigint_handler;
 		sa.sa_mask    = 0;
 		sa.sa_flags   = 0;
+		sa.sa_handler = sigint_handler;
 		sys_sigaction(SIGINT, &sa, 0);
+		sa.sa_handler = sighup_handler;
+		sys_sigaction(SIGHUP, &sa, 0);
+		sa.sa_handler = SIG_IGN_PTR;
+		sys_sigaction(SIGQUIT, &sa, 0);
+		sys_sigaction(SIGTSTP, &sa, 0);
+		sys_sigaction(SIGTTIN, &sa, 0);
+		sys_sigaction(SIGTTOU, &sa, 0);
 	}
+
+	/* A session of its own, with this terminal. */
+	struct jobs jobs;
+	for (int i = 0; i < JOBS_MAX; i++) jobs.job[i].pgrp = 0;
+	jobs.turns = 0;
+	jobs.started = 0;
+	jobs.group = (int)sys_setsid();
+	(void)sys_ioctl(fd_console, TCGETA, (long)(unsigned long)&jobs.mine);
+	me()->jobs = &jobs;
+	(void)sys_tcsetpgrp(fd_console, jobs.group);
 
 	{
 		char banner[80];
-		const char *p = "\r\nkappara shell on tty";
+		const char *p = "\r\nkappara " KAPPARA_VERSION " shell on tty";
 		char *q = banner;
 		while (*p) *q++ = *p++;
 		*q++ = (char)('0' + (my_tty & 0xf));
@@ -1798,21 +1712,25 @@ void _start(long my_tty)
 	 * dhcpagent first: it owns bringing eth0 up (raw datalink lease
 	 * exchange + SIOCSIF* plumb -- see docs/DLPI.md).  ftpd/telnetd
 	 * bind 0.0.0.0 and start answering once the address is plumbed,
-	 * so strict ordering isn't required, just polite. */
+	 * so strict ordering isn't required, just polite.
+	 *
+	 * Each in a group of its own: the shell's gets the Ctrl-C that is
+	 * typed at its prompt. */
 	if (my_tty == 0) {
-		const char *dhcp_argv0 = "/usr/bin/dhcpagent";
-		const char *dhcp_argv[] = { dhcp_argv0, 0 };
-		(void)sys_execve(dhcp_argv0, dhcp_argv);
-
-		const char *argv0 = "/usr/bin/ftpd";
-		const char *argv[] = { argv0, 0 };
-		(void)sys_execve(argv0, argv);
+		static const char *const daemons[] = { "/usr/bin/dhcpagent", "/usr/bin/ftpd" };
+		for (int i = 0; i < 2; i++) {
+			const char *argv[] = { daemons[i], 0 };
+			long tid = sys_execve(argv[0], argv);
+			if (tid > 0) (void)sys_setpgid((int)tid, (int)tid);
+		}
 	}
 
 	char line[LINE_MAX];
 	for (;;) {
+		jobs_tell();
+		if (me()->arrows == 1) { whole_lines(); me()->arrows = 2; }
 		prompt();
-		read_line(line, sizeof(line));
+		read_line(line);
 		dispatch(line);
 	}
 }

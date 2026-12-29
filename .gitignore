@@ -1,5 +1,7 @@
 /build/
+/cross/
 *.o
 *.elf
 *.img
 /tmp/
+__pycache__/

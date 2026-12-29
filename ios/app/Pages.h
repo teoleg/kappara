@@ -1,0 +1,54 @@
+/*
+ * ios/app/Pages.h -- the screens of the dashboard, one for each subject
+ *
+ * Each is in a file of its own.  Dashboard.m shows one of them at a time and asks kappara for all.
+ */
+#import <UIKit/UIKit.h>
+
+#import "Machine.h"
+#import "ModelDownload.h"
+
+/* A screen: what it is called, the cards of each of its views, and how it shows kappara. */
+@interface DashboardPage : NSObject
+- (instancetype)initWithMachine:(Machine *)machine;
+@property (nonatomic, readonly) Machine  *machine;
+@property (nonatomic, readonly) NSString *name;		/* on its key at the bottom */
+@property (nonatomic, readonly) NSString *symbol;	/* the picture on that key, one of iOS's */
+@property (nonatomic, readonly) NSString *heading;	/* at the top, in big letters */
+@property (nonatomic, copy)     NSString *sub;		/* under it: how things are, in a few words */
+@property (nonatomic, readonly) NSArray<NSString *> *views;	/* two: there is a switch between them */
+- (NSArray<UIView *> *)cards:(NSUInteger)view;		/* asked once for each view */
+
+/* kappara answered.  `c` is what changed since its answer before, NULL when there was none.
+ * keep: comes every second, for what has a memory, like a graph of the last minute.  show:
+ * comes only while this screen is the one on the display, and after keep:. */
+- (void)keep:(const struct status *)s changed:(const struct status_change *)c;
+- (void)show:(const struct status *)s changed:(const struct status_change *)c;
+- (void)showNothing;					/* kappara is off */
+/* Every second while this screen is on the display, for what does not come from kappara. */
+- (void)tick;
+@end
+
+/* In the order of the keys at the bottom. */
+enum { PAGE_OVERVIEW, PAGE_PROCESSOR, PAGE_MEMORY, PAGE_STREAMS, PAGE_NETWORK, PAGE_MODEL, PAGES };
+
+@interface OverviewPage : DashboardPage
+@property (nonatomic, copy) void (^go)(int page, int view);	/* a tap on a card leads there */
+@end
+
+@interface ProcessorPage : DashboardPage
+@end
+
+@interface MemoryPage : DashboardPage
+@end
+
+@interface StreamsPage : DashboardPage
+@end
+
+@interface NetworkPage : DashboardPage
+@end
+
+@interface ModelPage : DashboardPage
+- (instancetype)initWithMachine:(Machine *)machine model:(ModelDownload *)model;	/* nil: it is here */
+- (void)roomPressed;					/* the key of the memory test */
+@end

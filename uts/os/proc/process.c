@@ -1,5 +1,5 @@
 /*
- * kernel/process.c -- Unix process bookkeeping
+ * uts/os/proc/process.c -- Unix process bookkeeping
  *
  * Phase R1 chunk 1.  See include/kappara/proc/process.h for the bigger
  * picture; this file implements:
@@ -87,6 +87,8 @@ void vm_map_put(struct vm_map *vm)
 #ifdef __aarch64__
 	mmu_vmap_destroy(vm);
 #endif
+	/* The note of which mmap addresses were taken (ADR-0021). */
+	if (vm->anon_map) pmm_free(vm->anon_map);
 	kfree(vm);
 }
 

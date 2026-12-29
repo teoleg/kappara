@@ -1,0 +1,23 @@
+source - the source code of kappara, in /usr/src
+
+The directory /usr/src has the source code and the documents that this very kappara was
+made from. They come with the system, so reading them needs no network. Unix has kept its
+source there since the Seventh Edition of 1979.
+
+ls /usr/src shows the parts. uts is the kernel, cmd the programs, user the shell, lib the
+C library, include the headers, ios the iPhone app, tools what builds and tests kappara,
+man the pages of this manual, and docs the documents.
+
+The easiest way to look around is kc, the file manager. Type cd /usr/src and then kc. The
+arrow keys choose a directory or a file, and the Enter key opens it.
+
+To read one file page by page, type more and its path: more /usr/src/uts/os/main.c. The
+space bar shows the next page, and q ends it. vi opens every one of these files too. In vi
+you can go back, and to a line by its number.
+
+To find a word in a file, type grep, the word and the path of the file:
+grep sched_init /usr/src/uts/os/proc/sched.c
+
+Nobody can change the files in /usr/src. A copy can be changed:
+cp /usr/src/cmd/cat.c /home/cat.c and then vi /home/cat.c. man develop tells how to make a
+program from source code. That is done on another computer: kappara has no compiler.

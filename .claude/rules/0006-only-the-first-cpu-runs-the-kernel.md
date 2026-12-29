@@ -1,0 +1,1 @@
+../../docs/adr/0006-only-the-first-cpu-runs-the-kernel.md

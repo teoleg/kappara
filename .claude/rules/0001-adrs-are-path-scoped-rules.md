@@ -1,0 +1,1 @@
+../../docs/adr/0001-adrs-are-path-scoped-rules.md

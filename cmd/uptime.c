@@ -1,17 +1,49 @@
 /*
- * cmd/uptime.c -- print monotonic seconds since boot.
+ * cmd/uptime.c -- how long kappara has been running, and the load average.
  *
- * Exercises Stage 1's <time.h> + clock_gettime syscall; doubles as
- * a real /usr/bin tool.  No flags; output shape:
+ *     up 42s, load average: 0.00, 0.00, 0.00
+ *     up 1h 03m 12s, load average: 0.52, 0.31, 0.12
  *
- *     up 42s
- *     up 1h 03m 12s
+ * The time is the clock that never goes back (clock_gettime).  The load
+ * average is the kernel's, taken from its line in /proc/cpuload: how many
+ * threads ran or waited for a CPU, on average over the last 1, 5 and 15
+ * minutes.
  *
- * Drops the day field once we have a non-monotonic clock.
+ * uptime is from 3BSD, and SunOS and Solaris kept it.  There the line
+ * begins with the time of day and the number of users, which kappara does
+ * not have.
  */
 
 #include <stdio.h>
+#include <string.h>
 #include <time.h>
+#include <unistd.h>
+
+/* "0.52, 0.31, 0.12" from the kernel's "load average: 0.52 0.31 0.12".
+ * Empty when /proc/cpuload has no such line. */
+static void load_average(char *out, size_t size)
+{
+	static char text[4096];
+	int fd = open("/proc/cpuload", 0), n = 0, r;
+	out[0] = 0;
+	if (fd < 0) return;
+	while (n < (int)sizeof(text) - 1
+	    && (r = (int)read(fd, text + n, sizeof(text) - 1 - (size_t)n)) > 0)
+		n += r;
+	close(fd);
+	text[n] = 0;
+
+	const char *p = strstr(text, "\nload average:");
+	if (!p) return;
+	p += strlen("\nload average:");
+	while (*p == ' ') p++;
+	size_t o = 0;
+	for (; *p && *p != '\n' && o + 2 < size; p++) {
+		if (*p == ' ') out[o++] = ',';
+		out[o++] = *p;
+	}
+	out[o] = 0;
+}
 
 int main(int argc, char **argv)
 {
@@ -29,11 +61,17 @@ int main(int argc, char **argv)
 	long s = secs % 60;
 
 	if (h > 0)
-		printf("up %ldh %02ldm %02lds\n", h, m, s);
+		printf("up %ldh %02ldm %02lds", h, m, s);
 	else if (m > 0)
-		printf("up %ldm %02lds\n", m, s);
+		printf("up %ldm %02lds", m, s);
 	else
-		printf("up %lds\n", s);
+		printf("up %lds", s);
+
+	char load[48];
+	load_average(load, sizeof(load));
+	if (load[0])
+		printf(", load average: %s", load);
+	printf("\n");
 
 	return 0;
 }

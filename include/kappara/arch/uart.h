@@ -1,5 +1,5 @@
 /*
- * include/kappara/uart.h -- early console UART API
+ * include/kappara/arch/uart.h -- early console UART API
  *
  * The contract every arch's uart.c must satisfy.  Used by printk.c
  * (which never speaks to MMIO directly) and by each arch's kmain to

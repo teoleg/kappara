@@ -27,7 +27,9 @@
  *                          Sized to fit in the first 4 KB so
  *                          SizeOfHeaders=0x1000 is valid.
  *   0x1000 .text           Real code (where `-kernel` jumps into
- *                          .text.boot first).
+ *                          .text.boot first), and .rodata.
+ *   __data_start .data     Everything that is written: .data, .bss
+ *                          with the boot stack, .kallsyms.
  *
  * The hairy part: aarch64 UEFI on AAVMF / AWS Nitro hands us off
  * with MMU enabled in identity mode.  Our `.Lreal_start` does
@@ -45,7 +47,7 @@
 _start:
 	add	x13, x18, #0x16		/* code0: "MZ\x00\x91" -- DOS magic */
 	b	.Lreal_start		/* code1: skip past header */
-	.quad	0x80000			/* text_offset = 0x80000 */
+	.quad	0x200000		/* text_offset; see linker.ld */
 	.long	_kernel_image_size_lo32	/* image_size (lo32) */
 	.long	_kernel_image_size_hi32	/* image_size (hi32) */
 	.quad	0x0A			/* flags: 4K pages, anywhere */
@@ -85,20 +87,20 @@ optional_header:
 	.byte	0x02				/* MajorLinkerVersion */
 	.byte	0x14				/* MinorLinkerVersion */
 	.long	_text_section_size_lo32		/* SizeOfCode (= .text size) */
-	.long	0				/* SizeOfInitializedData */
+	.long	_data_section_size_lo32		/* SizeOfInitializedData (= .data size) */
 	.long	0				/* SizeOfUninitializedData */
 	.long	efi_pe_entry - _start		/* AddressOfEntryPoint (RVA) */
 	.long	_text_rva			/* BaseOfCode (RVA of .text) */
 
 extra_header_fields:
-	.quad	0x40080000			/* ImageBase = our linker's fixed
+	.quad	0x40200000			/* ImageBase = our linker's fixed
 						 * load address.  Combined with
 						 * RELOCS_STRIPPED above, EFI must
 						 * load us here verbatim; if firmware
 						 * insists on relocating elsewhere it
 						 * fails the load.  Works on QEMU virt
 						 * and AWS Graviton because RAM there
-						 * starts at 0x40000000 and 0x80000
+						 * starts at 0x40000000 and 0x200000
 						 * is free. */
 	.long	0x1000				/* SectionAlignment (4 KB) */
 	.long	0x0200				/* FileAlignment (512 B) */
@@ -113,7 +115,8 @@ extra_header_fields:
 	.long	_pe_size_of_headers		/* SizeOfHeaders */
 	.long	0				/* CheckSum */
 	.short	0x0A				/* Subsystem: EFI_APPLICATION */
-	.short	0				/* DllCharacteristics */
+	.short	0x0100				/* DllCharacteristics: NX_COMPAT, nothing
+						 * runs from memory that is data */
 	.quad	0x10000				/* SizeOfStackReserve */
 	.quad	0x10000				/* SizeOfStackCommit */
 	.quad	0x10000				/* SizeOfHeapReserve */
@@ -143,18 +146,15 @@ extra_header_fields:
 	.quad	0	/* Reserved */
 
 section_table:
-	/* .text -- covers everything past the PE headers (file offset
-	 * 0x1000 onward).  Pre-0x1000 bytes are the headers themselves,
-	 * which UEFI maps separately via SizeOfHeaders.  Declared RWX,
-	 * not RX: BSS (including stack_top) lives in this single
-	 * section, and efi_pe_entry's `stp x29,x30,[sp,#-..]!` writes
-	 * to stack before mmu_init has rebuilt the page tables.  A
-	 * read-only PE section made that store fault inside EFI's
-	 * mapping (synchronous exception at efi_main+4).  Linux's
-	 * arm64 kernel splits the image into multiple PE sections
-	 * with their own protections; we keep one section for
-	 * simplicity and rely on mmu_init to set the right kernel-
-	 * mode protections in our own tables once we own the MMU. */
+	/* Two sections, each from a page of its own: .text is run and not
+	 * written, .data is written and not run.  The firmware maps the
+	 * image by them, and we live under its map until mmu_init has
+	 * page tables of our own: efi_main writes to the boot stack, which
+	 * is in .bss, and so in .data here.  One section with all three
+	 * rights did on EC2 in July 2026 and with EDK II of 2024.  EDK II
+	 * of November 2025 stops at the first write to such a section.
+	 * The bytes before 0x1000 are the headers, which UEFI maps
+	 * separately via SizeOfHeaders. */
 	.ascii	".text\0\0\0"			/* Name (8 bytes) */
 	.long	_text_section_size_lo32		/* VirtualSize */
 	.long	_text_rva			/* VirtualAddress (= 0x1000) */
@@ -164,16 +164,29 @@ section_table:
 	.long	0				/* PointerToLinenumbers */
 	.short	0				/* NumberOfRelocations */
 	.short	0				/* NumberOfLineNumbers */
-	.long	0xE0000020			/* Characteristics:
+	.long	0x60000020			/* Characteristics:
 						 *   IMAGE_SCN_CNT_CODE (0x00000020)
 						 * + IMAGE_SCN_MEM_EXECUTE (0x20000000)
+						 * + IMAGE_SCN_MEM_READ (0x40000000) */
+
+	.ascii	".data\0\0\0"			/* Name (8 bytes) */
+	.long	_data_section_size_lo32		/* VirtualSize */
+	.long	_data_rva			/* VirtualAddress */
+	.long	_data_section_size_lo32		/* SizeOfRawData: pad_pe.py makes the
+						 * file as long as that */
+	.long	_data_rva			/* PointerToRawData */
+	.long	0				/* PointerToRelocations */
+	.long	0				/* PointerToLinenumbers */
+	.short	0				/* NumberOfRelocations */
+	.short	0				/* NumberOfLineNumbers */
+	.long	0xC0000040			/* Characteristics:
+						 *   IMAGE_SCN_CNT_INITIALIZED_DATA (0x00000040)
 						 * + IMAGE_SCN_MEM_READ (0x40000000)
-						 * + IMAGE_SCN_MEM_WRITE (0x80000000)
-						 * -- BSS lives here, EFI must map RW. */
+						 * + IMAGE_SCN_MEM_WRITE (0x80000000) */
 section_table_end:
 
 	/* The PE header must occupy at most SizeOfHeaders bytes, and the
-	 * single .text section starts at PointerToRawData = SizeOfHeaders.
+	 * .text section starts at PointerToRawData = SizeOfHeaders.
 	 * UEFI requires section.VirtualAddress >= SizeOfHeaders so the
 	 * loader doesn't smear the section over the header region; pad
 	 * to a 4 KB boundary so the section lands at the SectionAlignment
@@ -217,7 +230,7 @@ efi_pe_entry:
 	 * BSS is already zero on entry under EFI because objcopy -O
 	 * binary zero-fills NOBITS and tools/pad_pe.py extends the
 	 * file to SizeOfImage, so EDK II loads zero bytes into the
-	 * BSS portion of our single PE section.  We also know
+	 * BSS part of our PE section .data.  We also know
 	 * UEFI/AArch64 always hands off at EL1, so the EL3/EL2
 	 * lowering dance in .Lreal_start is unnecessary -- the
 	 * sctlr/cnthctl/hcr setup happens later in mmu_init. */
@@ -234,9 +247,44 @@ efi_pe_entry:
 	wfi
 	b	.Lefi_halt
 
+/* What EL2 has to allow EL1, on every CPU.  Changes x0 and x1. */
+.macro EL2_SETUP
+	/* EL1/EL0 can read the physical and virtual counters. */
+	mrs	x0, cnthctl_el2
+	orr	x0, x0, #(1 << 0)	/* EL1PCTEN */
+	orr	x0, x0, #(1 << 1)	/* EL1PCEN  */
+	msr	cnthctl_el2, x0
+	msr	cntvoff_el2, xzr
+
+	/* HCR_EL2.RW = 1: EL1 runs AArch64. */
+	mov	x0, #(1 << 31)
+	msr	hcr_el2, x0
+
+	/* CPTR_EL2: RES1 bits only, so TFP=0 and EL2 doesn't trap FP/SIMD.
+	 * EL0 access is CPACR_EL1's job (uts/aarch64/fpsimd.c). */
+	mov	x0, #0x33ff
+	msr	cptr_el2, x0
+	/* With SVE, bit 8 (TZ) traps it, and ZCR_EL2 limits the vector length. */
+	mrs	x1, id_aa64pfr0_el1
+	ubfx	x1, x1, #32, #4
+	cbz	x1, 1f
+	bic	x0, x0, #(1 << 8)
+	msr	cptr_el2, x0
+	isb
+	mov	x1, #15
+	msr	s3_4_c1_c2_0, x1		/* ZCR_EL2 */
+1:
+	/* SCTLR_EL1: just the RES1 bits, MMU/caches OFF.  mmu_init() in
+	 * C turns them on. */
+	mov	x0, #0x0800
+	movk	x0, #0x30d0, lsl #16
+	msr	sctlr_el1, x0
+.endm
+
 /* ---- existing -kernel boot path ---- */
 
 .Lreal_start:
+	mov	x21, x0			/* for boot_x0, once BSS is clear */
 	/* Only core 0 of cluster 0 proceeds.  Should be the only one
 	 * here on virt since secondaries are PSCI-parked, but defend
 	 * anyway -- a future -bios or fw_cfg boot might start more. */
@@ -246,6 +294,7 @@ efi_pe_entry:
 
 	mrs	x0, CurrentEL
 	lsr	x0, x0, #2
+	mov	x19, x0			/* for boot_el, once BSS is clear */
 	cmp	x0, #3
 	b.eq	.Lfrom_el3
 	cmp	x0, #2
@@ -263,6 +312,7 @@ efi_pe_entry:
 	msr	scr_el3, x0
 	mov	x0, #0x03C9
 	msr	spsr_el3, x0
+	msr	cptr_el3, xzr		/* TFP=0: EL3 doesn't trap FP/SIMD */
 	adr	x0, .Lfrom_el2
 	msr	elr_el3, x0
 	eret
@@ -276,22 +326,7 @@ efi_pe_entry:
 	add	x0, x0, :lo12:stack_top
 	msr	sp_el1, x0
 
-	/* EL1/EL0 can read the physical and virtual counters. */
-	mrs	x0, cnthctl_el2
-	orr	x0, x0, #(1 << 0)	/* EL1PCTEN */
-	orr	x0, x0, #(1 << 1)	/* EL1PCEN  */
-	msr	cnthctl_el2, x0
-	msr	cntvoff_el2, xzr
-
-	/* HCR_EL2.RW = 1: EL1 runs AArch64. */
-	mov	x0, #(1 << 31)
-	msr	hcr_el2, x0
-
-	/* SCTLR_EL1: just the RES1 bits, MMU/caches OFF.  mmu_init() in
-	 * C turns them on. */
-	mov	x0, #0x0800
-	movk	x0, #0x30d0, lsl #16
-	msr	sctlr_el1, x0
+	EL2_SETUP
 
 	/* SPSR_EL2 = EL1h, all DAIF masked.  ERET to .Lin_el1. */
 	mov	x0, #0x03C5
@@ -319,6 +354,10 @@ efi_pe_entry:
 	str	xzr, [x0], #8
 	b	1b
 2:
+	adrp	x0, boot_el
+	str	x19, [x0, :lo12:boot_el]
+	adrp	x0, boot_x0
+	str	x21, [x0, :lo12:boot_x0]
 .Lpost_bss:
 	bl	kmain
 
@@ -326,9 +365,31 @@ efi_pe_entry:
 3:	wfi
 	b	3b
 
+/* ---- the other CPUs ----
+ *
+ * The firmware starts them here when smp_start_cpus (uts/os/main.c) asks for
+ * it: at the level the kernel was entered at, MMU off, x0 = top of the stack.
+ * Nothing touches memory before the MMU is on, in secondary_main. */
+	.global secondary_start
+secondary_start:
+	mov	x20, x0
+	mrs	x0, CurrentEL
+	cmp	x0, #(2 << 2)
+	b.ne	2f
+	EL2_SETUP
+	mov	x0, #0x03C5
+	msr	spsr_el2, x0
+	adr	x0, 2f
+	msr	elr_el2, x0
+	eret
+2:	msr	spsel, #1
+	mov	sp, x20
+	mrs	x0, mpidr_el1
+	and	x0, x0, #0xff
+	b	secondary_main
+
 /* ---- BSS-allocated kernel stack ------------------------------------ */
-/* 64 KB single-core stack -- plenty for early init.  When SMP comes
- * online we'll move to per-CPU stacks just like the raspi3b path. */
+/* 64 KB for the first CPU.  The others get theirs from smp_start_cpus. */
 	.section ".bss"
 	.balign 16
 	.global stack_bottom
@@ -336,3 +397,9 @@ efi_pe_entry:
 stack_bottom:
 	.skip 0x10000
 stack_top:
+
+/* The exception level we were entered at; 0 under UEFI.  See psci.c. */
+	.balign 8
+	.global boot_el
+boot_el:
+	.skip 8

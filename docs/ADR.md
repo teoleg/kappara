@@ -1,0 +1,133 @@
+# Decisions: how kappara uses ADRs
+
+An ADR, an architecture decision record, is a short text about one decision that is expensive to
+undo: what the situation was, what was decided, what follows from it, and what was turned down.
+kappara has them in [`docs/adr/`](adr).
+
+## Why
+
+The code says what the system does.  It does not say why, or what must not be changed without
+thinking again.  Much of kappara is written with Claude Code, which starts each session without a
+memory of the last one.  A decision that is only in a chat is lost.
+
+## The decisions
+
+| | Decision | Status |
+|---|---|---|
+| [0001](adr/0001-adrs-are-path-scoped-rules.md) | An accepted ADR is a rule linked into `.claude/rules` | accepted |
+| [0002](adr/0002-fp-state-allocated-on-first-use.md) | Floating point registers are saved only for threads that use them | accepted |
+| [0003](adr/0003-kfs-v3-extents-and-4k-blocks.md) | A new disk format for bigger files | accepted |
+| [0004](adr/0004-sve-state-allocated-on-first-use.md) | The same as 0002 for the wide vectors of SVE | accepted |
+| [0005](adr/0005-model-in-the-kernel-file.md) | The language model is a part of the kernel file, mapped through `/dev/weights` | accepted |
+| [0006](adr/0006-only-the-first-cpu-runs-the-kernel.md) | Only the first CPU runs the kernel | accepted |
+| [0007](adr/0007-own-emulator-and-ai-device.md) | The iPhone app has an emulator of its own, and the model is a device | accepted |
+| [0008](adr/0008-programs-reach-only-their-own-memory.md) | A program reaches only its own memory, and a bad address never stops the kernel | accepted |
+| [0009](adr/0009-signals-reach-computing-programs.md) | A signal also reaches a program that only computes | accepted |
+| [0010](adr/0010-tcp-answers-every-segment.md) | TCP answers every segment that carries data, and notices a refusal | accepted |
+| [0011](adr/0011-no-command-loses-part-of-a-file.md) | No command loses part of a file without saying so | accepted |
+| [0012](adr/0012-tcp-asks-a-full-receiver.md) | TCP asks a full receiver whether there is room again | accepted |
+| [0013](adr/0013-router-answers-about-room.md) | The app's router answers when it is asked whether it has room again | accepted |
+| [0014](adr/0014-the-model-answers-in-its-own-words.md) | A newer model answers in its own words, when kappara's texts hold the answer | accepted |
+| [0015](adr/0015-each-program-has-its-own-text-at-the-model.md) | Each program at the model device has a text of its own, and a second one waits | accepted |
+| [0016](adr/0016-router-confirms-with-a-number-that-is-accepted.md) | The app's router confirms with a number that the other side accepts | accepted |
+| [0017](adr/0017-every-commit-names-the-owners-yes.md) | Every commit names the owner's yes, and a script checks it | accepted |
+| [0018](adr/0018-device-files-can-be-made-and-removed.md) | Device files can be made and removed: `mknod`, and `strsetup` after Digital UNIX | accepted |
+| [0019](adr/0019-the-models-device-is-a-stream.md) | The model's device is a stream like the others: a driver, a pushed module, messages, a queue | accepted |
+| [0020](adr/0020-a-threads-number-is-used-again.md) | A thread's number is used again, and a thread is found whatever its number | accepted |
+| [0021](adr/0021-a-program-takes-again-what-it-gave-back.md) | A program can take again what it gave back: addresses of `mmap`, stacks of threads | accepted |
+| [0022](adr/0022-tcp-finds-a-connection-by-its-four-numbers.md) | TCP finds a connection by its four numbers, and an accepted connection stands on its own | accepted |
+| [0023](adr/0023-a-module-is-put-on-a-stream-in-one-place.md) | A module or driver is put on a stream and taken off in one place, and a queue that goes is off the list of service routines first | accepted |
+| [0024](adr/0024-streams-takes-its-memory-from-caches-of-its-own.md) | STREAMS takes its memory from caches of its own, a message is one object, and a slab that is not needed goes back | accepted |
+| [0025](adr/0025-a-waiting-thread-gets-the-priority-of-one-that-slept.md) | A thread that has waited a second for a CPU gets the priority of one that slept | accepted |
+| [0026](adr/0026-tcp-counts-data-as-sent-before-it-sends-it.md) | TCP counts data as sent before it sends it, and takes no confirmation of bytes it never sent | accepted |
+| [0027](adr/0027-the-model-answers-every-question.md) | The model answers every question, from kappara's texts and from what it learned | accepted |
+| [0028](adr/0028-the-model-indexes-the-texts-itself.md) | The model indexes kappara's texts, finds them by that index, and says whether they help | accepted |
+| [0029](adr/0029-gemma-learns-kappara-from-its-documents-and-code.md) | Gemma learns kappara from its documents and its code | accepted |
+| [0030](adr/0030-the-shell-runs-jobs-in-the-background.md) | The shell runs jobs in the background, and Ctrl-Z stops one | accepted |
+
+`tools/check-pages.py` ends the build when a file is missing in this table or has another status, so the
+table cannot get old.
+
+## How it works
+
+```
+docs/adr/0006-only-the-first-cpu-runs-the-kernel.md      the decision, with the paths it covers
+.claude/rules/0006-only-the-first-cpu-runs-the-kernel.md a link to it: the decision is in force
+```
+
+Each ADR begins with a few lines for programs: its number, status, date, and `paths`, the files it
+is about.  Claude Code reads the files in `.claude/rules/` by itself, each one only when a file is opened that
+matches its `paths`.  So opening `uts/os/proc/sched.c` brings ADR-0006 with it, and work on the manual does not.
+
+`built: no` in those lines means that the decision is accepted and the code is still to come.  The commit that
+builds it takes the line out.
+
+The link is what counts.  Accepting an ADR adds it, and replacing the ADR removes it.  That is the arrangement of
+`/etc/init.d` and `/etc/rc2.d` in SVR4: the file is the content, and the link turns it on.
+
+## The way of a decision
+
+1. **Proposed.**  Claude reads the code and writes a draft.  It has no link, and nothing is built.
+2. **Accepted.**  Only the owner does that.  The status changes and the link is added.
+3. **Superseded**, when a later ADR replaces it, or **rejected**.  The file stays, because the reasons are
+   worth keeping, and the link goes.
+
+A serious fix gets an ADR as well: it says what was wrong, and which rule keeps it from coming back.  A small
+fix or a new command needs none.  An ADR is also for a choice that spans several files or is hard to take back: which
+registers are saved when, a disk format, the order of locks, an interface that programs use.
+
+## The check at the commit
+
+"Only the owner decides" was a rule in words, and words were not enough (ADR-0017).  So a script reads every
+commit before it is made and again before it is pushed, and refuses it with the reason: `tools/adr-gate.py`.
+
+1. **The last line of the message names the yes that the commit rests on:** an accepted ADR, `ADR: 0016`, or
+   the owner's own words, `Owner-said: "streams yes"`.  So `git log` shows for each commit which yes it rests
+   on.  An ADR that is named must be there and accepted.
+2. **A commit that changes the ABI needs the first form.**  The ABI is: the system call numbers
+   (`include/kappara/abi/`), what a program can call (`lib/libc/include/`), the device numbers
+   (`include/kappara/io/cdevsw.h`, `include/kappara/fs/bdevsw.h`), the format on disk (`include/kappara/fs/kfs.h`),
+   what the kernel and the app's model device say to each other (`include/kappara/io/model_req.h`), and which
+   registers are saved (`uts/aarch64/switch.S`, `uts/aarch64/vectors.S`).  The same holds for how `tellme`
+   answers (ADR-0028): `cmd/tellme.c`, `cmd/wording.h`, `cmd/rules.h`, `cmd/manual.h` and
+   `tools/index-manual.c`.
+3. **A commit that accepts an ADR needs the second form.**  It is one that sets a status to `accepted` or adds a
+   link in `.claude/rules/`.  When it also changes the ABI it is refused: accept in one commit, build in the next.
+
+Claude Code runs the script by itself.  `.claude/settings.json` names it as a hook: a command that the app runs
+before each shell command of Claude, and that can refuse the command.  Tried in a cloud session on 2026-12-27:
+the app ran the hook a few seconds after the file was there, and a commit without the line was refused.
+
+- **A push** is checked on the commits themselves: all that it would send and that GitHub does not have yet.
+  The commits from before that day have no such line, and are not looked at again.
+- **A commit** does not exist yet when the script runs.  It reads the message and what is staged.  That is only
+  right when both are final, so a commit is a call of its own: `git add` in one call, `git commit -F FILE` in
+  the next, `git push` in a third.  A command that it cannot read is refused, with the way to write it.
+
+What the script does not see: a commit that is made on GitHub itself, and a commit or push that another script
+makes.  It runs in the same machine as Claude does, so it stops forgetting and not bad intent.  The owner's hard
+stop is Plan mode in the app.
+
+By hand:
+
+```
+python3 tools/adr-gate.py origin/main..HEAD     the commits that main does not have
+python3 tools/adr-gate.py --staged FILE         what is staged, with the message in FILE
+```
+
+## What tellme does with them
+
+Every ADR file is a document like the others: it is cut into pieces as it stands, and the model finds and
+reads them (ADR-0028).  That holds for a decision that is not built yet and for the alternatives of each.  So
+each paragraph of an ADR should say what it is about.
+
+## In your own project
+
+The method does not depend on kappara.  [claude-adr-rules](https://github.com/teoleg/claude-adr-rules) has it as a plugin
+for Claude Code, with commands to draft, accept, reject, replace and check ADRs:
+
+```
+/plugin marketplace add teoleg/claude-adr-rules
+/plugin install adr@adr-rules
+/adr:init
+```

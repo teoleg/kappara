@@ -1,0 +1,54 @@
+syscalls - how a program asks the kernel
+
+A system call is how a program asks the kernel for something, such as reading a file.
+kappara has 48 of its own, numbered 0 to 47: open, read, write, fork, execve, mmap, kill,
+mknod and others.
+
+How it works
+
+For a system call the program puts the number of the call into register x8 and what
+belongs to it into x0 to x5, and executes the instruction svc. The CPU switches to the
+kernel, which saves all registers, looks up the number in a table and calls that
+function. Its result comes back in x0; -1 means for most calls that it failed.
+
+A program also gives the kernel addresses, for example where to put what it read. The
+kernel never uses one directly. It copies with a few functions that refuse an address
+outside of the program's own memory. When there is no memory behind the address, the copy
+stops and the call returns -1. The kernel and the other programs go on.
+
+System calls of Linux programs have other numbers. A number from 50 up is one of Linux:
+kappara translates a few of them, such as read, write, mmap and exit, so that simple
+Linux programs work.
+
+On a system call the program moves to the first CPU core, because only that one runs the
+kernel. Afterwards any core may go on with it.
+
+fork, execve and the call that starts a thread return the number of what they started,
+between 1 and 29999. wait takes such a number, waits until that program or thread has
+ended, and returns what it ended with. kappara keeps that value until a wait has asked
+for it, so a second wait for the same number returns -1. wait and kill return -1 for a
+number that kappara does not know. waitpid also says which signal ended the program or that
+it was stopped, and it can answer at once instead of waiting.
+
+Why it is made this way
+
+The arguments are in registers and there is one instruction for all calls, because that
+is how ARM processors do it. The numbers are kappara's own, since it began without Linux
+programs in mind.
+
+The copy tries an address and notices the fault, as in Unix SVR4 (copyin and copyout),
+instead of looking into the page table first. Looking first is not safe: another thread
+of the program can give the memory back in between.
+
+The numbers of programs count up and begin again after 29999, and a number that is in
+use is left out, as in Unix since its Seventh Edition. System V Release 4 has the same
+limit of 30000. A program that has ended stays in Unix until its parent has asked for
+its end. kappara keeps only its number and the value, because every program may ask
+for every other.
+
+In the source
+
+The table of system calls is in uts/os/proc/syscall.c, their numbers in
+include/kappara/abi/syscall.h. The entry into the kernel is uts/aarch64/vectors.S and
+uts/aarch64/trap.c, and the safe copying uts/os/core/uaccess.c. The numbers of programs
+and what each ended with are kept in uts/os/proc/sched.c.

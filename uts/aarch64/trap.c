@@ -1,14 +1,15 @@
 /*
- * arch/aarch64/trap.c -- AArch64 exception dispatch
+ * uts/aarch64/trap.c -- AArch64 exception dispatch
  * =================================================
  *
  * What this file is
  * -----------------
- * The C side of the exception path.  arch/aarch64/vectors.S has just
+ * The C side of the exception path.  uts/aarch64/vectors.S has just
  * saved a 288-byte struct trap_frame on the kernel stack and called
  * trap_dispatch(tf, vec_id).  This file decides whether it's an IRQ
  * (route to irq_dispatch in the timer driver) or a synchronous fault
- * (decode ESR_EL1, dump every register, panic).
+ * (decode ESR_EL1, dump every register; SIGSEGV for a program, panic for
+ * the kernel).
  *
  * ESR_EL1 layout (the Exception Syndrome Register)
  * -----------------------------------------------
@@ -49,6 +50,7 @@
 #include "kappara/proc/signal.h"
 #include "kappara/abi/syscall.h"
 #include "kappara/arch/timer.h"
+#include "kappara/arch/fpsimd.h"
 #include "kappara/arch/trap.h"
 #include "kappara/core/uaccess.h"
 #include "kappara/proc/user.h"	/* sys_exit_impl */
@@ -100,13 +102,43 @@ static const char *ec_name(unsigned ec)
 	}
 }
 
+static void trap_sync(struct trap_frame *tf, unsigned vec_id);
+
 void trap_dispatch(struct trap_frame *tf, unsigned vec_id)
 {
 	if (vec_id == VEC_IRQ_SP0 || vec_id == VEC_IRQ_SPX ||
 	    vec_id == VEC_IRQ_LO64 || vec_id == VEC_IRQ_LO32) {
+		/* From user mode the thread may go on on another CPU. */
+		curthread->t_in_user = vec_id == VEC_IRQ_LO64;
+		/* A fault in the interrupt's own code is not the copy's. */
+		uintptr_t lofault = curthread->t_lofault;
+		curthread->t_lofault = 0;
+		curcpu()->cpu_intr++;
 		irq_dispatch();
+		curthread->t_lofault = lofault;
+		curthread->t_in_user = 0;
+		/* A program that never makes a system call gets its signals here
+		 * (ADR-0009).  Only the first CPU may do it, so go there. */
+		if (vec_id == VEC_IRQ_LO64 && signal_waits(curthread)) {
+			sched_enter_kernel();
+			__asm__ volatile ("msr daifclr, #2" ::: "memory");
+			check_signals(tf);
+			__asm__ volatile ("msr daifset, #2" ::: "memory");
+			sched_leave_kernel();
+		}
 		return;
 	}
+	if (vec_id == VEC_SYNC_LO64)
+		sched_enter_kernel();
+	trap_sync(tf, vec_id);
+	if (vec_id == VEC_SYNC_LO64) {
+		__asm__ volatile ("msr daifset, #2" ::: "memory");
+		sched_leave_kernel();
+	}
+}
+
+static void trap_sync(struct trap_frame *tf, unsigned vec_id)
+{
 
 	unsigned ec  = (unsigned)((tf->esr >> 26) & 0x3f);
 	unsigned iss = (unsigned)(tf->esr & 0x1ffffff);
@@ -116,13 +148,15 @@ void trap_dispatch(struct trap_frame *tf, unsigned vec_id)
 	 * AFTER the svc, so no PC adjustment is needed; the result we
 	 * stash in tf->x[0] becomes the return value the user sees in x0.
 	 *
-	 * Unmask IRQs (PSTATE.I=0) before the handler runs so that
-	 * syscalls are preemptible -- otherwise a syscall that calls
+	 * Unmask IRQs (PSTATE.I=0) before the handler runs, so that
+	 * the clock and the devices are served during a syscall (no
+	 * other thread runs until it sleeps or returns) -- otherwise a syscall that calls
 	 * kthread_yield (e.g. sys_yield) would context-switch the next
 	 * thread in with PSTATE.I still set, leaving it unable to be
 	 * preempted by the timer and starving other threads.
 	 */
 	if (ec == 0x15) {
+		curcpu()->cpu_syscall++;	/* IRQs are still masked */
 		/* SPSR.M[3:0]: 0 = EL0t, 5 = EL1h.  Anything other than 5
 		 * means the caller was at EL0 and the pointers it gave us
 		 * are USER pointers that need bounds checking. */
@@ -170,6 +204,23 @@ void trap_dispatch(struct trap_frame *tf, unsigned vec_id)
 		 * into the handler instead of back to the syscall site.
 		 */
 		check_signals(tf);
+		return;
+	}
+
+	/* First FP/SIMD instruction in this thread.  ELR still points at
+	 * it, so returning retries it with access on.  IRQs stay masked:
+	 * see uts/aarch64/fpsimd.c.  On failure fall through and treat it
+	 * like any other EL0 fault. */
+	if (ec == 0x07 && vec_id == VEC_SYNC_LO64 && fpsimd_first_use() == 0)
+		return;
+	if (ec == 0x19 && vec_id == VEC_SYNC_LO64 && sve_first_use() == 0)
+		return;
+
+	/* A copy from or to a program met an address without memory: go on where
+	 * uaccess.c said, and the system call returns -1. */
+	if (ec == 0x25 && vec_id == VEC_SYNC_SPX && curthread->t_lofault) {
+		tf->elr = curthread->t_lofault;
+		curthread->t_lofault = 0;
 		return;
 	}
 

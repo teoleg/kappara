@@ -5,12 +5,22 @@
 - Cross toolchain and QEMU:
 
   ```
-  sudo apt-get install gcc-aarch64-linux-gnu qemu-system-aarch64
+  sudo apt-get install gcc gcc-aarch64-linux-gnu qemu-system-aarch64 python3
   ```
 
   Tested with Debian 12 toolchain (gcc-12).
 
-- `make` (GNU make 4.x).
+  Where no package has the cross compiler, `make cross` fetches one into `cross/`: gcc 15.2.1
+  for `aarch64-none-elf`, a download of 150 MB.  `make` uses it from then on, and all of
+  `make test` passes with a kernel built by it.  A Mac builds the SDK that way
+  ([`DEVELOP.md`](DEVELOP.md), "On a Mac").
+
+- `make` (GNU make 4.x; `make cross` and `make sdk` alone also work with 3.81, the `make`
+  of a Mac) and a C compiler for the build machine itself (`cc`; another
+  one with `make HOSTCC=...`).  It builds `tools/index-manual.c`, which packs the manual pages, the
+  documents and the source code and makes the index of them ("The index of the texts" below).
+  The build fails when a command has no manual page, or when `tools/check-pages.py` finds that a page names
+  a file or function that does not exist, or that [`ADR.md`](ADR.md) and the ADRs disagree.
 
 ## Build
 
@@ -21,21 +31,65 @@ make clean
 ```
 
 Single-arch since the raspi3b retirement -- Pi-specific drivers live
-in `attic/raspi3b/`.  The kernel image targets QEMU `virt` today and
-boots on AWS EC2 Graviton once `docs/AWS.md` stages A-G land.
+in `attic/raspi3b/`.  The same image boots in QEMU `virt`, on an iPhone in
+UTM (`docs/PHONE.md`) and on AWS EC2 Graviton (`docs/AWS.md`).
+
+### The index of the texts
+
+`tellme` finds kappara's texts by an index that the language model makes of them
+([`TELLME.md`](TELLME.md)).  The build keeps it in `build/kappara.index` and packs it into the
+kernel file.  It is not in the repository.
+
+| What is there | What `make` does |
+|---|---|
+| Nothing more | It builds.  The pieces have no entries, and `build/kappara.index.missing` says how many.  `tellme` cannot answer without a model anyway, and `make test` needs neither |
+| GitHub's index, from `make fetch-index` | It takes every entry of `build/kappara.index.fetched` that fits today's texts.  About 4 MB |
+| The model, from `make fetch-model` | The model reads each piece that still has no entry: about 1.3 seconds a piece on 4 CPUs.  That is an hour and a half for all 4300 pieces, and seconds or a few minutes after a change of a file.  GitHub's ARM server took 78 minutes for the 3231 pieces of the source code |
+
+The source code is among the texts, so with the model file in `build/` every `make` after a
+change of the code lets the model read again what comes after the change in that file.
+`make MODEL=none` builds without waiting for that, and `tellme` does not find those pieces.
+
+An entry fits while the piece's text, the model file (`models/gemma4/sha256`) and the words that
+the model is asked with (`cmd/rules.h`) are the same.  The file has the entries of today's
+pieces and no others, in the order of their checksums.  Two machines do not make quite the
+same file ([`BENCHMARK.md`](BENCHMARK.md#the-same-numbers-on-every-machine)).
+
+GitHub keeps the index at the release `phone`, beside the model.  The job that builds the kernel
+for the iPhone app fetches it, lets the model read what is missing, and puts it back
+(`.github/workflows/iphone.yml`).
+
+### The source in the image
+
+Every kernel shows under `/usr/src` what it was made from: the source code, the `Makefile`,
+`tools/`, `man/` and the documents, byte for byte.  `USR_SRC` in the `Makefile` lists the files,
+by kind (`SRC_KINDS`), and `tools/make-src.py` writes a table of them that the kernel puts into
+its file tree when it starts (`usr_src_init` in `uts/os/user/user.c`).  The table is made again when one of the files
+changes, is new or is gone, so a kernel cannot show another version than its own.
+`make smoke-files` reads every file from the running system and compares it, and it fails when a
+source file in git is of a kind that is not on the list.
+
+Most of these texts are in the kernel anyway, for `man` and `tellme`.  The table points to them
+there, so only the others are added: about 340 KB.
+
+Left out is what belongs to Claude or to git (the owner, 2026-12-28): `.claude`, `CLAUDE.md`,
+`.github`, `.gitignore`, `tools/adr-gate.py`, `tools/ci-changed.sh`, `tools/ci-run.sh`,
+`docs/releases`, and ADR-0001 and ADR-0017, which are about nothing else.  Left out too:
+pictures, and `attic/` and `models/`, from which no kernel is made.
 
 ### `TRACE=1` — function tracing
 
 Passing `TRACE=1` turns on gcc's `-finstrument-functions` for the
 whole kernel except a handful of TUs that sit on the tracer's own
-path (`uts/os/ftrace.c`, `uts/os/printk.c`, `uts/aarch64/uart.c`,
-`uts/os/string.c`, `uts/os/kallsyms.c`).  Each instrumented function
+path (`uts/aarch64/uart.c` and `ftrace.c`, `printk.c`, `string.c` and
+`kallsyms.c` in `uts/os/core/`).  Each instrumented function
 entry and exit becomes an event in a per-CPU ring buffer; `cat
 /proc/ftrace` formats the buffer with symbol names + offsets.
 
 This is a debug build — instrumentation forces de-inlining of
 `static inline` helpers, slows the kernel materially, and is not
-intended for the default build.  See `docs/FTRACE.md`.
+intended for the default build.  Run `make clean` when switching it on or
+off: `make` does not notice the changed flag.  See `docs/FTRACE.md`.
 
 The AArch64 build does a **two-pass link** to populate the symbol
 table for backtraces — first link produces a temp ELF, `tools/gen_kallsyms.sh`
@@ -50,25 +104,185 @@ the Makefile.  Touching a header forces a rebuild of every `.o` that
 includes it — no more silent ABI mismatches across stale .o files
 (the bug from commit `3c2189b`).
 
+## Version
+
+The version is `0.<number of commits>`, printed at boot and by each shell,
+and used in the iPhone VM's name.  `make` writes it to `build/version.h`.
+A shallow clone cannot count commits and gives `0.0`; run
+`git fetch --unshallow` to fix that.
+
 ## Run
 
 | Target          | Behavior                                                      |
 |-----------------|---------------------------------------------------------------|
-| `make run`      | Boots `build/kernel.img` in QEMU `virt`, networking forwarded (FTP 2121, telnet 2323, FTP-PASV 30000-30007) |
-| `make test`     | Full health check: smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + `cmd/test all 14/14` |
+| `make run`      | Boots `build/kernel.img` in QEMU `virt`, networking forwarded (FTP 2121, telnet 2323, FTP-PASV 30000-30007).  4 CPUs; `SMP=1` gives it one, for the tests too |
+| `make test`     | Full health check: smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-telnet + smoke-loss + smoke-tellme + smoke-disk + smoke-files + smoke-load + smoke-model + smoke-jobs + smoke-emu + `cmd/test all 31/31` |
+| `make smoke-ftp` | One smoke test alone; also `smoke-sdk`, `smoke-linux`, `smoke-linux-mmap`, `smoke-tcp`, `smoke-telnet`, `smoke-loss`, `smoke-tellme`, `smoke-disk`, `smoke-files`, `smoke-load`, `smoke-model`, `smoke-jobs`, `smoke-emu` |
+| `make smoke-load` | `load all` (`man load`) on a fresh disk: every scenario has to pass, and a scenario that cannot work has to say WRONG |
+| `make smoke-jobs` | `&`, Ctrl-Z, `jobs`, `fg` and `bg` (`tools/test-jobs.py`), at the same time in QEMU, over telnet and in the app's emulator |
+| `make check-text` | The text that `vi` and `ked` work on (`cmd/text.h`), on the PC: the biggest one that is allowed, one that is bigger by a byte, and random changes.  Part of `smoke-files` |
+| `make check-kfs` | The filesystem alone, on the PC: random changes, a disk that stops after every write, conversion of old disks, damaged disks.  Part of `smoke-disk` |
+| `make run-emu`  | Boots `build/kernel.elf` in our own emulator, `build/emu` (`make emu`, `docs/APP.md`), with a network; with `-open` telnet and FTP into it work from this PC, on ports 2323 and 2121 of 127.0.0.1.  Ctrl-A x quits, Ctrl-A r restarts, Ctrl-A s shows what the app's dashboard asks for.  Needs clang |
+| `make smoke-emu` | Compares that emulator with QEMU, instruction by instruction (`tools/test-emulator.py`), then runs `test all` in it, with 1 and 4 CPUs, and tries disk and network.  `tools/test-window.py` gives it a window of 46 columns, as on the phone, and looks at the shell, `vi`, `kc` and the tables there, also while the size changes.  The biggest file of `/usr/src` goes through `vi` and `more` page by page, and no row may be missing |
+| `make smoke-net` | The network of that emulator (`ios/emu/net.c`) against Linux's TCP; part of `smoke-emu`.  Needs root or `sudo` without a password |
+| `make check-vt` | The terminal of the iPhone app (`ios/app/vt.c`), on a PC; part of `smoke-emu` |
+| `make check-memtest` | The app's test whether a bigger model fits into the phone's memory (`ios/app/memtest.c`), with small sizes on a PC; part of `smoke-emu` |
+| `make check-status` | Does the app's dashboard understand kappara's `/proc`?  Also switches kappara off and on; part of `smoke-emu` |
+| `make smoke-emu-model` | The language model as a device in that emulator (ADR-0007): a question, two more typed ahead, one that is stopped, and `test all` after it.  Then two programs at the same moment (ADR-0015): two questions from two terminals, which the model must both answer in about the time of the two in a row, and `test all` on the other terminal while the model computes.  Last, `/proc/streams` must show the two pieces of the model's stream while `tellme` asks (ADR-0019).  Needs the model, `build/gemma4.model` |
+| `make check-loops`, `make model-check` | Does this machine compute the model exactly like others, and how fast?  The second needs the model, and also checks that it is the published one (`models/gemma4/sha256`) |
+| `make emu-speed` | The same small programs in both, with times |
+| `make sdk`      | Headers, `libc.so` and the `kappara-cc` wrapper, for building programs outside this tree ([`DEVELOP.md`](DEVELOP.md)); `make sdk-tarball` packs them for another computer |
+| `make cross`    | Fetches a cross compiler into `cross/`, for a computer that has none, such as a Mac: gcc 15.2.1 for `aarch64-none-elf` as the xPack project builds it, 150 MB, checked against its SHA-256.  When it is there, `make` uses it |
 | `make ami`      | Build a GPT+ESP raw disk image at `build/kappara-ami.img` (AWS.md stage G) -- requires `parted`, `dosfstools`, `mtools` |
 | `make ami-run`  | Smoke-boot that image under QEMU + AAVMF -- requires `qemu-efi-aarch64` |
+| `make smoke-ami` | Test that image: it is started twice under QEMU + AAVMF, as EC2 starts it.  The firmware has to load the kernel, `/home` on an NVMe disk has to keep a file from the first start to the second, and `test all` has to pass.  Not part of `make test`; the workflow "AWS image" runs it |
+| `make smoke-boot` | The shortest test: kappara starts in QEMU and passes `test all`.  It needs QEMU and a shell and nothing else.  Not part of `make test`, which starts kappara many times |
+| `make phone`    | Pack the kernel as a ready-made UTM virtual machine for iPhone, `build/kappara.utm.zip` (see `docs/PHONE.md`).  It has no language model (ADR-0014) |
+| `make model`    | Make the language model of `tellme`, `build/gemma4.model`, from Google's weights (`models/gemma4/README.md`).  Not part of `make`: it downloads 10 GB once, needs python3 with NumPy 2.5.5 and 16 GB of memory, and takes an hour and a half on 4 CPUs |
+| `make fetch-index` | Take the index of kappara's texts that GitHub keeps, for the next `make` ("The index of the texts" above) |
+| `make fetch-model` | Take the published model instead: two files, 3 GB, checked against `models/gemma4/sha256`.  When they are not that model, it says which release is published and which one this source wants: after a change of the model CI publishes the new one at the end of its run |
+| `make phone-run`, `make run-big` | Boot that bundle with the arguments UTM would use; or boot the kernel with the model behind it, `build/kappara-big.elf`, with networking forwarded and 3584 MB of memory |
+| `make smoke-big` | Ask the model something there, with `tellme` and over the network with `modeld`, and compare every score of one request with what this machine computes (`tools/test-big.py`, `tools/test-modeld.py`); QEMU computes the model slowly, so this is not part of `make test` |
+| `make build/serve-model` | The server of `modeld` for the PC, for benchmarks: `build/serve-model build/gemma4.model 8099` (`docs/BENCHMARK.md`) |
+| `make phonetest`, `make phonetest-run` | The same for the phone test, which measures speed and memory, `build/phonetest.utm.zip` |
 | `make stop`     | `pkill` any running QEMU                                      |
-| `make run-telnet` | Boot headless + drive a foreground `nc localhost 2323` |
+| `make run-telnet` | Boot headless + a shell over telnet in front, with `nc`; `exit` ends both |
 | `make run-ftp`  | Boot headless + an interactive `ftp 127.0.0.1 2121` session |
+
+The last step of `make test` runs `test all` in two QEMUs at one time: one as `make run` starts
+it, and one with QEMU's newest processor (`-cpu max`), which has SVE.  The step gives them no
+fixed time.  It waits for the result line of each and ends that QEMU then, and without a result
+line it gives up after two minutes.  On a PC with 4 CPUs it takes about 25 seconds.
+
+### What a push starts at GitHub
+
+Every push to a branch starts three workflows, one for each place where kappara runs.  None waits
+for another, so the result for the kernel does not wait for the iPhone app, and each has a badge
+at the top of [`README.md`](../README.md).
+
+A badge names no branch.  GitHub then shows the last run on `main`, and when there is none, the
+last run on any branch.  So these three do not run on `main`, and the badges show the branch that
+is worked on.  `main` gets only what has passed there: GitHub merges a pull request when
+`build-and-test` has passed for its last commit and the branch has everything that `main` has.
+A pull request starts no run of its own.
+
+| Workflow | File in `.github/workflows` | What it shows |
+|----------|------|---------------|
+| Linux QEMU | `linux.yml` | kappara builds on a Linux PC and passes `make test` in QEMU |
+| AWS image | `aws.yml` | The image for EC2 starts by UEFI and keeps `/home` on NVMe (`make smoke-ami`) |
+| iPhone app | `iphone.yml` | The app's emulator on an ARM server, the app in the simulated iPhone, and TestFlight |
+
+Two more run only when they are wanted, and test nothing.  `release.yml` makes the page of a
+release ([`APP.md`](APP.md), "A release").  `deploy.yml`, "AMI deploy", sends the image to Amazon
+when somebody starts it ([`AWS.md`](AWS.md), "Pushing to AWS").
+
+The first job of each, `changed`, says what the push changed (`tools/ci-changed.sh`), and the
+other jobs start by that:
+
+| Workflow | Job | What it does | Minutes | Starts |
+|----------|-----|--------------|---------|--------|
+| each | `changed` | Code, or only documents?  Did the app change, and what fetches the model? | under 1 | always |
+| Linux QEMU | `build-and-test` | Builds on a PC and runs `make test` | 9 | always; for documents it runs the short test |
+| Linux QEMU | `big`, `phone` | Make the model and publish it with the bundle | hours | when the number in `models/gemma4/release` is new |
+| AWS image | `image` | Builds on a PC, makes the image and runs `make smoke-ami` | | not for documents |
+| iPhone app | `emulator-on-arm` | The app's emulator and the model's numbers on an ARM server | 6 | not for documents |
+| iPhone app | `app-on-mac` | The app in the simulated iPhone, with pictures; waits for no other test | 23 | only when the app changed |
+| iPhone app | `kernel-tests` | Waits for Linux QEMU of the same commit | 3 | when there is something to send |
+| iPhone app | `testflight` | Sends the app to TestFlight; after the three before | 2 | when the number in `ios/release` is new (`docs/APP.md`) |
+
+The minutes are those of the run for the commit `140c163`, version 0.21 of the app, in which
+`image` did not pass.  The result for the kernel is there after about 9 minutes.  No test waits
+for another test: the Mac starts together with the ARM server and waits only for the kernel file,
+which that server hands over before its own tests, 2 and a half minutes after the push.  Before,
+the Mac came after the tests of the ARM server, 7 minutes later: version 0.21 was sent 36 minutes
+after its push, and version 0.22 after 30.  A job for a Mac also waits until GitHub has a Mac
+free, which took 5 to 10 minutes for three of the four such jobs of the push for version 0.21, and
+2 minutes for version 0.22.
+
+**What the AWS image does not show.**  QEMU has no ENA card, the network card of EC2, and no
+Graviton chip, so "AWS image" says that the image is made and starts as EC2 would start it, not
+that it runs on EC2.
+
+**A push that changes only documents gets the short test.**  A document is a file under `docs/`
+or `.claude/`, a manual page (`man/*.txt`), and every file whose name ends in `.md`.  Manual
+pages and documents are in the kernel file, as the manual and as what the model reads for
+`tellme`.  So the short test still builds, which checks the pages (`tools/check-pages.py`), and
+then runs `make smoke-tellme`: `man`, `status` and `teach` work with them.  The other two
+workflows run nothing: not the image for AWS, not the emulator and the app.  What that
+leaves out: the ARM server asks the model questions too (`tools/test-emu-model.py`).  When a
+changed page changes one of those answers, that shows at the next push with code.
+
+**The simulated iPhone, `app-on-mac`, runs only when the app changed.**  For version 0.20 it
+took 31 minutes: 2 to build the app, 12 until the simulated iPhone had started and the app had
+fetched the model, 3 GB, 9 for three questions to the model, which is slow there, and 8 for
+the other starts of the app.  Since then curl puts the published model into the app's folder.
+The app fetches the model itself, as on a phone, only when the push changed what does that
+(`changed`, fetch): `ios/app/ModelDownload.m` and its header, the project file
+`ios/kappara.xcodeproj`, or the sums of the model in `models/gemma4/sha256`.
+
+For version 0.21 the job took 23 minutes, not the 31 of before: 1 to build the app, 10 until
+curl had fetched the two parts of the model and their sums were checked, 3 for the one question,
+and 8 for the other starts of the app.  So the starts of the app are 11 minutes now and were 17.
+Those 10 minutes for the model were spent at every run of the job, although the model is the same
+file each time.  Now GitHub keeps the two parts for this job (`actions/cache`,
+under the sums in `models/gemma4/sha256`), and curl fetches them only when they are not kept:
+the first time, after a new model, and after a week in which the job did not run.  With the
+kept model the job took 18 minutes for version 0.22: 2 until GitHub had brought the two parts
+back, 2 to build the app, 5 until the simulated iPhone had started, and 9 for the starts of the
+app, 3 of them for the eleven views of the dashboard.  The simulated iPhone starts after the
+app is built and not beside it: started first, it took the Mac's processors, and the two
+builds then needed 12 minutes (`tools/test-app.sh`).
+
+**The build that is published asks Gemma nothing.**  In the simulated iPhone one question took 9
+of the 31 minutes that `app-on-mac` needed for version 0.25.  So the job now only looks whether
+kappara got the model from the app, which takes a second.  On a Mac `tools/test-app.sh OUT MODEL
+ask` asks one: the key `tellme`, a question, the answer, and the dashboard that counts it.  What
+that leaves out: when something between the key `tellme`, the model and the dashboard breaks in
+the app, GitHub does not show it.  The phone does.
+
+The app is the code under `ios/` and the three files from
+outside that it is compiled with: `cmd/bigmodel.h`, `cmd/maths.h` and
+`include/kappara/io/model_req.h`.  The job also runs when one of its own files changed:
+`tools/test-app.sh`, `tools/send-app.sh`, `tools/model-parts.sh`, `tools/echo-server.py`,
+`models/gemma4/sha256`, and its workflow, `iphone.yml`.  The number in `ios/release` is under
+`ios/`, so the job always runs before a version goes to TestFlight, and `testflight` starts only
+when it passed.  What that leaves out: the kernel file is in the app, and a push that
+changes only the kernel is tested in the app's emulator on the ARM server, not in the app.  When
+such a change breaks what only the app shows, for example the dashboard, which reads files of
+`/proc`, that shows at the next push that changes the app, at the latest before TestFlight, and
+then nothing is sent.
+
+**A newer push stops the tests of the older one.**  `build-and-test`, `image`,
+`emulator-on-arm` and `app-on-mac` are each in a group for the branch (`concurrency` in the
+workflows).  When the job of a newer run starts, the same job of an older run is cancelled, and
+that run ends as cancelled.  The newer commit has the older one in it, and `changed` compares
+with the last run that passed, so nothing stays untested.  `testflight`, `big` and `phone` are
+in no such group: a job that sends or publishes is not stopped in the middle.
+
+**What is compared** is the commit of the last run of the same workflow that passed on the
+branch, not the push before.  A run that failed has shown nothing, so a push with only a
+document after it runs every test of that workflow again, and only of that one: the workflows
+that passed stay as they are.  The file of a workflow is code for that workflow alone: a push
+that changes only `aws.yml` starts the test of the AWS image, and is to the other workflows what
+a push without a change is.  Whenever the script cannot tell (a run started by hand, a branch
+without a run that passed), every test runs, `app-on-mac` too.
+`tools/ci-changed.sh OLD NEW WORKFLOW.yml` says the same for two commits on a PC, with the
+reason.
+
+### When a job at GitHub fails
+
+The one-line steps of the workflows run through `tools/ci-run.sh`.  When such a
+step fails, the script writes the lines that name what failed and the last 22 lines of the step's
+output as a note on the job (GitHub calls it an annotation).  The note is on the page of the run,
+and `gh api repos/OWNER/REPO/check-runs/JOB/annotations` prints it.  So the reason of a failure
+can be read where the job's log cannot be fetched.
 
 ### Exercising the UEFI / AWS path
 
 The same `build/kernel.img` is a PE32+ EFI Application (AWS.md
 stages A-D); to actually take that path under QEMU you need
 AAVMF as the firmware and an ESP partition holding the kernel
-as `\EFI\BOOT\BOOTAA64.EFI`.  The scratch-pad script the agent
-runs is the canonical recipe.  Once you're under AAVMF, drop in
+as `\EFI\BOOT\BOOTAA64.EFI`.  `make ami-run` does all of that.  Once you're under AAVMF, drop in
 extra PCIe devices to exercise stage D-F:
 
 ```
@@ -77,8 +291,9 @@ extra PCIe devices to exercise stage D-F:
 ```
 
 `nvme.img` can be any pre-created raw disk file; the driver
-self-test in `nvme_init` writes a known pattern to LBA 0 and
-reads it back, leaving the pattern persisted on the host file.
+self-test in `nvme_init` writes a pattern to the last block, reads it
+back and restores the block.  kappara formats the disk for `/home`,
+starting 32 MB in, so make the file larger than that.
 
 ## Quitting QEMU
 
@@ -87,52 +302,21 @@ multiplexes monitor + serial onto stdio:
 
 | What you type                | What happens                                |
 |------------------------------|---------------------------------------------|
+| `halt` in kappara's shell    | Switches the machine off, and QEMU exits    |
 | `Ctrl-A x`                   | QEMU `-nographic` escape -- exits cleanly   |
 | `make stop` (other terminal) | `pkill -x` any running QEMU                 |
 
-Note: `Ctrl-C` is interpreted by the kernel's tty as a SIGINT to
-the foreground shell process (kappara's `init`), NOT as a quit
-signal to QEMU.  If you really want a hard QEMU kill, use
-`make stop` from another window.
+`Ctrl-C` goes to kappara, where it interrupts the running command.  It does
+not quit QEMU.
 
-### What changed from earlier versions
-
-The original `-serial mon:stdio` mode reserved `Ctrl-A` for QEMU
-monitor escapes (`Ctrl-A x` to quit, `Ctrl-A c` to enter the
-monitor).  In `screen` and `tmux` Ctrl-A is normally the prefix
-key, so it gets eaten before QEMU sees it, and the only way out was
-killing QEMU from another window.  Dropping `mon:` removes monitor
-access but gives us the much friendlier `Ctrl-C` exit and lets
-`halt` work too.
-
-## QEMU on a Raspberry Pi host
-
-If you're running QEMU on a Pi 4 / 5 (aarch64 host emulating aarch64
-guest), two things to know:
-
-1. **Display window may segfault QEMU** (Mesa / GTK issue on
-   Debian-on-Pi).  Use `-display none` — `make run-thrifty` does this.
-
-2. **Host CPU spin**: QEMU TCG's WFI-thread-sleep doesn't always idle
-   the per-vCPU host threads on the raspi3b machine.  The guest is
-   doing the right thing (parked cores execute `wfi`), but QEMU
-   itself keeps the host thread warm.  `-accel tcg,thread=single`
-   collapses all 4 vCPUs to one host thread — `make run-thrifty`
-   already passes this.  Add `taskset -c 0` if you want to cap the
-   one remaining core too:
-
-   ```
-   taskset -c 0 make run-thrifty
-   ```
-
-   The proper fix is `-accel kvm` on a Pi 4 with kvm-arm enabled,
-   which sidesteps TCG entirely.  That's an OS-install thing, not a
-   kappara thing.
+In `screen` and `tmux`, `Ctrl-A` is normally the prefix key, so QEMU never
+sees it; type `Ctrl-A a x` in `screen`.  The shell's `halt` command
+switches the machine off, which ends QEMU too.
 
 ## Reading the boot log
 
-Early boot prints over UART (PL011 on Pi 3 at 0x3F201000, captured by
-QEMU's `-serial mon:stdio`).  Once the shell is up, kernel diagnostics
+Early boot prints over UART (a PL011 at 0x09000000, which `-nographic`
+connects to your terminal).  Once the shell is up, kernel diagnostics
 keep going to UART; the in-RAM ring buffer (`/dev/klog`) keeps a copy.
 
 ```
@@ -147,7 +331,7 @@ Edit `Makefile`:
 ```
 KERNEL_OBJS := \
     ...
-    $(BUILD)/uts/os/your_new_file.o \
+    $(BUILD)/uts/os/core/your_new_file.o \
     ...
 ```
 
@@ -156,10 +340,16 @@ That's it — `-MMD -MP` picks up the header deps automatically.
 ## Adding a /usr/bin command
 
 1. Create `cmd/<name>.c`.  It may include kernel ABI headers from
-   `include/kappara/` (e.g., `icmp.h` for the `struct icmp_ping_req`
+   `include/kappara/` (e.g., `net/icmp.h` for the `struct icmp_ping_req`
    layout) — `CMD_CFLAGS` already carries `-Iinclude`.
 2. Add `<name>` to `CMD_NAMES` in `Makefile`.
 3. Add an `.incbin` stanza to `uts/aarch64/usrblobs.S`.
 4. Add `extern char <name>_blob_start/end[]` and a `PAY(...)` entry
    to `exec_space_init()` in `uts/os/user/user.c`.
 5. Update `docs/SHELL.md` (the /usr/bin table).
+
+`/usr/bin` is a ramdisk of 512 KB (`RAMDISK0_BLOCKS` in `uts/os/fs/ramdisk.c`); the console says
+"no room for" a program that does not fit.  Big programs go in `/bin`, which reads
+them from the kernel file: follow `tellme` through the `Makefile`, `usrblobs.S` and
+`exec_space_init()`.  A new self-test needs no program of its own; add it to the registry in
+`cmd/test.c`.

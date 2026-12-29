@@ -1,8 +1,7 @@
 # vi — kappara modal editor (lite)
 
-A stripped-down vi-like editor for kappara.  Same line-buffer
-backing store as `ked` but with full-screen VT100 rendering and
-modal editing.
+A small `vi` for kappara.  It shows the text in the whole window, and it has
+modes: in one of them keys are commands, in another one they are text.
 
 ```
 kappara:/etc# vi motd
@@ -12,13 +11,17 @@ kappara:/etc# vi motd
 
 | Mode      | Status bar shows | What you can do                                |
 |-----------|------------------|------------------------------------------------|
-| **NORMAL** (default) | `-- NORMAL --` | Move, delete, switch to insert / command |
-| **INSERT**           | `-- INSERT --` | Type characters in; backspace eats one  |
-| **COMMAND**          | `-- COMMAND --` | Save / quit (`:w`, `:q`, ...)           |
+| **NORMAL** (default) | `NORMAL`      | Move, delete, switch to insert / command |
+| **INSERT**           | `INSERT`      | Type characters in; backspace eats one   |
+| **COMMAND**          | `:` and what you type | Save, quit, go to a line (`:w`, `:q`, `:120`) |
 
 ESC always returns to NORMAL.  The status bar at the bottom row of
 the screen also shows the filename, a `[+]` flag if the buffer has
-unsaved changes, and `line:col`.
+unsaved changes, `line:col`, and what to press next (`i=write :wq=save+quit`,
+or `Esc=stop writing`).
+
+A file that does not exist is made by the first `:w`.  The arrow keys also
+move while you are in INSERT, and writing goes on after them.
 
 ## Normal-mode keys
 
@@ -28,10 +31,12 @@ unsaved changes, and `line:col`.
 | `l` / right     | cursor right                                          |
 | `k` / up        | line up                                               |
 | `j` / down      | line down                                             |
-| `0`             | jump to start of line                                 |
-| `$`             | jump to end of line                                   |
 | `gg`            | top of file                                           |
 | `G`             | bottom of file                                        |
+| Ctrl-F / PgDn   | a page on                                             |
+| Ctrl-B / PgUp   | a page back                                           |
+| `0` / Home      | jump to start of line                                 |
+| `$` / End       | jump to end of line                                   |
 | `i`             | INSERT at cursor                                      |
 | `a`             | INSERT one column past the cursor                     |
 | `I`             | INSERT at start of line                               |
@@ -42,9 +47,12 @@ unsaved changes, and `line:col`.
 | `dd`            | delete the current line                               |
 | `:`             | enter COMMAND mode                                    |
 
+Ctrl-Z, in every mode, stops vi and brings the shell back; `fg` goes on with vi
+([`SHELL.md`](SHELL.md), "Jobs").
+
 ## Command mode
 
-After typing `:`, your input shows in the status bar.  Hit Enter to
+After typing `:`, your input shows at the left of the bottom row, over the status bar.  Hit Enter to
 execute, ESC or Enter on an empty line to cancel.
 
 The byte following ESC is re-dispatched as a fresh keypress -- so
@@ -61,16 +69,29 @@ ESCs in a row is a workaround.
 | `q!`    | force-quit, discard changes                    |
 | `wq`    | write + quit                                   |
 | `x`     | same as `wq`                                   |
+| `120`   | go to line 120                                 |
 
 ## Limits
 
-- Buffer is **64 lines x 120 chars** (same as `ked`).
-- Display assumes a **24x80 VT100-style terminal**; we don't query
-  the actual size, just clear the screen and position glyphs at
-  `(row, col)` with `ESC [ R ; C H`.  Wider/taller terminals show
-  extra empty space; narrower ones wrap visually.
+- A text has **2 MB** at most, more than ten times the biggest file of `/usr/src`.  How many lines that
+  makes, and how long they are, does not matter.  `vi` refuses a bigger file, and one that is not text,
+  because saving it would throw the rest away (ADR-0011).  When there is no room for another letter,
+  the status line says so.
+- When saving fails, for example on a full disk, `:wq` and `:x` stay in the editor and say `NOT saved`.
+- A line that is wider than the window goes on in the next row.  A tab goes to the next eighth column,
+  and a control character is shown as `^A`.  How `vi` learns the size of the window: [SHELL.md](SHELL.md).
 - No undo, no `/` search, no yank/paste, no movement repeats (no
   `3w`, `10dd`, etc.).  Plenty of follow-ups.
+
+## How it keeps the text
+
+`vi` and `ked` are programs of their own, `cmd/vi.c` and `cmd/ked.c`.  Each takes the memory for its text
+when it starts and gives it back at the end, so several can run at the same time, one on each terminal.
+
+The text is the same for both (`cmd/text.h`): one block of memory with a gap in it, at the place of the last
+change.  A letter that is typed goes into the gap, and one that is deleted makes it wider.  Only a change at
+another place moves letters, those that lie between the two places.  So typing takes the same time in a text
+of 150 KB as in one of ten lines, and there is no table of lines that could be full.
 
 ## When to use `vi` vs `ked`
 

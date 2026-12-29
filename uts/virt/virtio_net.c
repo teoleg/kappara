@@ -4,11 +4,9 @@
  * Phase 2 of the road to telnet-from-anywhere: bring up eth0 on the
  * QEMU virt machine so IP has an interface other than lo0.
  *
- * This commit lands the virtio-mmio probe + ring bring-up + RX/TX
- * plumbing.  The IP integration (ip_attach_stream'ing eth0 under
- * /dev/ip so packets actually route) is the next commit -- once the
- * MMIO + ring path is proven solid against QEMU's virtio-net model,
- * the streamtab/I_LINK wiring follows the slip0 shape exactly.
+ * It finds the card on the virtio-mmio bus, sets up the receive and
+ * transmit rings, and links eth0 under IP (wire_eth0_into_ip), so that
+ * packets are routed to it.
  *
  * Layout (virtio v1.1 + virtio-mmio v2):
  *
@@ -50,41 +48,7 @@
 #include "kappara/net/netif.h"
 #include "kappara/proc/sched.h"
 #include "platform.h"
-
-/* ---- MMIO register offsets -------------------------------------- */
-
-#define VMMIO_MAGIC		0x000
-#define VMMIO_VERSION		0x004
-#define VMMIO_DEVICE_ID		0x008
-#define VMMIO_VENDOR_ID		0x00C
-#define VMMIO_DEV_FEAT		0x010
-#define VMMIO_DEV_FEAT_SEL	0x014
-#define VMMIO_DRV_FEAT		0x020
-#define VMMIO_DRV_FEAT_SEL	0x024
-#define VMMIO_QSEL		0x030
-#define VMMIO_QNUM_MAX		0x034
-#define VMMIO_QNUM		0x038
-#define VMMIO_QREADY		0x044
-#define VMMIO_QNOTIFY		0x050
-#define VMMIO_INT_STATUS	0x060
-#define VMMIO_INT_ACK		0x064
-#define VMMIO_STATUS		0x070
-#define VMMIO_QDESC_LO		0x080
-#define VMMIO_QDESC_HI		0x084
-#define VMMIO_QDRV_LO		0x090
-#define VMMIO_QDRV_HI		0x094
-#define VMMIO_QDEV_LO		0x0A0
-#define VMMIO_QDEV_HI		0x0A4
-#define VMMIO_CONFIG		0x100
-
-#define VIRTIO_MAGIC		0x74726976
-#define VIRTIO_DEV_NET		1
-
-#define VS_ACKNOWLEDGE		1
-#define VS_DRIVER		2
-#define VS_DRIVER_OK		4
-#define VS_FEATURES_OK		8
-#define VS_FAILED		0x80
+#include "virtio_mmio.h"
 
 #define VNET_F_MAC		(1u << 5)
 #define VNET_F_STATUS		(1u << 16)
@@ -120,35 +84,6 @@ static struct dlif *eth0_dl;
 
 /* ---- Virtqueue rings ------------------------------------------- */
 
-#define VQ_NUM	64
-
-struct vring_desc {
-	uint64_t addr;
-	uint32_t len;
-	uint16_t flags;
-	uint16_t next;
-};
-#define VDESC_NEXT	(1u << 0)
-#define VDESC_WRITE	(1u << 1)
-
-struct vring_avail {
-	uint16_t flags;
-	uint16_t idx;
-	uint16_t ring[VQ_NUM];
-	uint16_t used_event;
-} __attribute__((packed));
-
-struct vring_used_elem {
-	uint32_t id;
-	uint32_t len;
-};
-struct vring_used {
-	uint16_t flags;
-	uint16_t idx;
-	struct vring_used_elem ring[VQ_NUM];
-	uint16_t avail_event;
-} __attribute__((packed));
-
 struct vqueue {
 	struct vring_desc  *desc;
 	struct vring_avail *avail;
@@ -172,6 +107,7 @@ static struct {
 	struct netif  nif;
 	void         *rx_bufs[VQ_NUM];
 	void         *tx_hdrs[VQ_NUM];
+	void         *tx_bufs[VQ_NUM];	/* one for each header slot */
 	int           ready;
 } g_eth0;
 
@@ -261,23 +197,53 @@ static int tx_prepare(void)
 		if (!g_eth0.tx_hdrs[i]) return -1;
 		kmemset(g_eth0.tx_hdrs[i], 0, VNET_HDR_LEN);
 	}
+	for (unsigned i = 0; i < g_eth0.tx.num; i += 2)
+		if (!(g_eth0.tx_bufs[i] = pmm_alloc())) return -1;
 	return 0;
+}
+
+/* How far the card has got in a ring.  The barriers: after a write to a
+ * register before it, and before the entries that it covers. */
+static uint16_t used_idx(const struct vqueue *q)
+{
+	__asm__ volatile ("dsb sy" ::: "memory");
+	uint16_t idx = *(const volatile uint16_t *)&q->used->idx;
+	__asm__ volatile ("dmb sy" ::: "memory");
+	return idx;
 }
 
 /* TX: build a 2-desc chain (header + payload), kick.  Caller passes
  * a flat buffer + length already containing the full Ethernet frame
- * (Ethernet header + payload). */
+ * (Ethernet header + payload).
+ *
+ * A thread sends, and so does the interrupt handler when it answers a packet,
+ * hence IRQs are masked.  The slots are used in turn, and the card sends them in
+ * that order.  If it has not got round to the next one yet, wait a little; then
+ * the packet is lost, as on any network. */
+#define TX_WAIT_US	10000
+
 int virtio_net_tx_bytes(const void *buf, unsigned len)
 {
 	if (!g_eth0.ready || len == 0 || len > PAGE_SIZE) return -1;
 
-	void *payload = pmm_alloc();
-	if (!payload) return -1;
-	kmemcpy(payload, buf, len);
+	unsigned long irq;
+	__asm__ volatile ("mrs %0, daif\n msr daifset, #2" : "=r"(irq) :: "memory");
+
+	uint64_t hz, start, now;
+	__asm__ volatile ("mrs %0, cntfrq_el0\n mrs %1, cntpct_el0" : "=r"(hz), "=r"(start));
+	while ((uint16_t)(g_eth0.tx.avail->idx - used_idx(&g_eth0.tx)) >= g_eth0.tx.num / 2) {
+		__asm__ volatile ("isb\n mrs %0, cntpct_el0" : "=r"(now));
+		if (now - start > hz / 1000000 * TX_WAIT_US) {
+			__asm__ volatile ("msr daif, %0" :: "r"(irq) : "memory");
+			return -1;
+		}
+	}
 
 	uint16_t hslot = g_eth0.tx.free_head;
 	uint16_t pslot = (uint16_t)((hslot + 1) % g_eth0.tx.num);
 	g_eth0.tx.free_head = (uint16_t)((hslot + 2) % g_eth0.tx.num);
+	void *payload = g_eth0.tx_bufs[hslot];
+	kmemcpy(payload, buf, len);
 
 	struct vring_desc *h = &g_eth0.tx.desc[hslot];
 	h->addr  = (uint64_t)(uintptr_t)g_eth0.tx_hdrs[hslot];
@@ -297,6 +263,9 @@ int virtio_net_tx_bytes(const void *buf, unsigned len)
 	g_eth0.tx.avail->idx = idx + 1;
 	__asm__ volatile ("dmb sy" ::: "memory");
 	mw32(VMMIO_QNOTIFY, TXQ);
+	eth0_nif.opackets++;
+	eth0_nif.obytes += len;
+	__asm__ volatile ("msr daif, %0" :: "r"(irq) : "memory");
 	return 0;
 }
 
@@ -313,6 +282,8 @@ static struct stdata *eth0_sd;
 static void rx_dispatch(const uint8_t *frame, unsigned len)
 {
 	if (len < ETH_HDR_LEN) return;
+	eth0_nif.ipackets++;
+	eth0_nif.rbytes += len;
 	const struct ether_hdr *eh = (const struct ether_hdr *)frame;
 	uint16_t et = (uint16_t)(((eh->ethertype & 0xff) << 8)
 	                         | ((eh->ethertype >> 8) & 0xff));
@@ -345,7 +316,8 @@ static void rx_dispatch(const uint8_t *frame, unsigned len)
 	}
 }
 
-/* IRQ entry: drain used rings. */
+/* IRQ entry: drain used rings.  Acknowledge first and look then: a packet that
+ * comes after the look raises the interrupt again. */
 void virtio_net_irq(void)
 {
 	if (!g_eth0.ready) return;
@@ -353,7 +325,7 @@ void virtio_net_irq(void)
 	uint32_t status = mr32(VMMIO_INT_STATUS);
 	mw32(VMMIO_INT_ACK, status);
 
-	while (g_eth0.rx.last_used != g_eth0.rx.used->idx) {
+	while (g_eth0.rx.last_used != used_idx(&g_eth0.rx)) {
 		struct vring_used_elem e;
 		kmemcpy(&e,
 		    &g_eth0.rx.used->ring[g_eth0.rx.last_used % g_eth0.rx.num],
@@ -374,7 +346,7 @@ void virtio_net_irq(void)
 /* ---- eth0 streamtab + ip_attach_stream -------------------------- */
 /*
  * Write side: IP wput sends an mblk containing a raw IP datagram.
- * We prepend an Ethernet header (dst = cached gateway MAC, src = our
+ * We prepend an Ethernet header (dst = the next hop's MAC from ARP, src = our
  * MAC, ethertype = IPv4) and TX through virtio.
  */
 static int eth0_wq_putp(queue_t *q, mblk_t *mp)

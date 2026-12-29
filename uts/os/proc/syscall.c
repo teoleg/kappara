@@ -1,11 +1,11 @@
 /*
- * kernel/syscall.c -- syscall table + dispatcher
+ * uts/os/proc/syscall.c -- syscall table + dispatcher
  * ==============================================
  *
  * What this file is
  * -----------------
  * The portable middle of the syscall path.  Architecture-specific
- * trap dispatchers (arch/aarch64/trap.c, arch/arm/trap.c) decode
+ * trap dispatchers (uts/aarch64/trap.c, uts/aarch64/trap.c) decode
  * their saved trap frame, pull the syscall number and arguments
  * out of the right registers, and call syscall_dispatch().  This
  * file owns the table that maps numbers to handler functions and
@@ -26,12 +26,11 @@
  *
  * What the handlers can assume
  * ----------------------------
- *   * IRQs are masked on entry (the exception entry sets DAIF on
- *     AArch64, CPSR.I on ARMv7).  Handlers that want to be
- *     preemptible can re-enable them; today none do.
- *   * Pointer args point to KERNEL memory.  Once EL0/USR exists,
- *     this contract changes: pointer args will be USER addresses
- *     and the handlers will go through copy_from_user / copy_to_user.
+ *   * IRQs are on: trap_dispatch unmasks them before the call.  No other
+ *     thread runs in the kernel until this one sleeps or returns.
+ *   * Pointer args are USER addresses and must go through
+ *     copy_from_user / copy_to_user, and so must every pointer inside
+ *     what they point to (ADR-0008).
  *   * Returning -1 signals an error to the caller.  Once we have an
  *     errno-style channel that will be more interesting.
  *
@@ -44,6 +43,7 @@
 
 #include <stdint.h>
 
+#include "kappara/arch/psci.h"
 #include "kappara/core/printk.h"
 #include "kappara/core/string.h"
 #include "kappara/proc/sched.h"
@@ -175,6 +175,13 @@ static long sys_exit(long a0, long a1, long a2, long a3, long a4, long a5)
 	return 0;	/* unreachable */
 }
 
+static long sys_mknod(long a0, long a1, long a2, long a3, long a4, long a5)
+{
+	(void)a3; (void)a4; (void)a5;
+	return (long)sys_mknod_impl((const char *)(uintptr_t)a0, (unsigned)a1,
+				    (uint32_t)a2);
+}
+
 static long sys_unlink(long a0, long a1, long a2, long a3, long a4, long a5)
 {
 	(void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
@@ -194,29 +201,23 @@ static long sys_kill(long a0, long a1, long a2, long a3, long a4, long a5)
 }
 
 /*
- * sys_halt -- ARM semihosting SYS_EXIT.
- *
- * On QEMU run with `-semihosting-config enable=on,target=native`, an
- * `hlt #0xf000` trap at EL1 with x0=0x18 (SYS_EXIT) makes QEMU exit
- * cleanly.  Lets the user kill QEMU from inside the shell when the
- * stdio Ctrl-C path isn't available (terminal multiplexer ate it).
- *
- * If semihosting isn't enabled on the host QEMU, the HLT instruction
- * generates a normal SIGILL / trap from EL1 that hits trap_dispatch
- * and panics -- which still ends the run, just less tidily.
+ * Switch the machine off, like uadmin(A_SHUTDOWN, AD_POWEROFF).
+ * File systems write through, so there is nothing to flush first.
  */
+void machine_off(void)
+{
+	kprintf("halt: switching off\n");
+	psci_system_off();
+	kprintf("halt: no power control here; it is safe to stop the machine\n");
+	__asm__ volatile ("msr daifset, #0xf");
+	for (;;) __asm__ volatile ("wfi");
+}
+
 __attribute__((noreturn))
 static long sys_halt(long a0, long a1, long a2, long a3, long a4, long a5)
 {
 	(void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
-	kprintf("halt: requesting QEMU exit via semihosting\n");
-	register long x0 __asm__("x0") = 0x18;      /* SYS_EXIT          */
-	register long x1 __asm__("x1") = 0x20026;   /* ApplicationExit   */
-	__asm__ volatile ("hlt #0xf000"
-			  : : "r"(x0), "r"(x1) : "memory");
-	/* Should not return.  If semihosting is disabled the HLT
-	 * triggers an exception; either way we stop here. */
-	for (;;) __asm__ volatile ("wfi");
+	machine_off();
 }
 
 static long sys_ll(long a0, long a1, long a2, long a3, long a4, long a5)
@@ -350,8 +351,11 @@ static long sys_pipe(long a0, long a1, long a2, long a3, long a4, long a5)
 
 	int *udst = (int *)(uintptr_t)a0;
 	if (syscall_from_user) {
-		if (copy_to_user(udst, kfds, sizeof(kfds)) < 0)
+		if (copy_to_user(udst, kfds, sizeof(kfds)) < 0) {
+			sys_close_impl(kfds[0]);
+			sys_close_impl(kfds[1]);
 			return -1;
+		}
 	} else {
 		udst[0] = kfds[0];
 		udst[1] = kfds[1];
@@ -473,6 +477,12 @@ static long sys_wait(long a0, long a1, long a2, long a3, long a4, long a5)
 	return sys_wait_impl((int)a0);
 }
 
+static long sys_waitpid(long a0, long a1, long a2, long a3, long a4, long a5)
+{
+	(void)a3; (void)a4; (void)a5;
+	return sys_waitpid_impl((int)a0, (int *)(uintptr_t)a1, (int)a2);
+}
+
 #define EXEC_MAX_ARGS    32
 #define EXEC_MAX_ARGLEN  128
 
@@ -517,7 +527,7 @@ static long sys_execve(long a0, long a1, long a2, long a3, long a4, long a5)
 
 /*
  * SYS_sigreturn is intentionally NOT in this table.  It needs to
- * mutate the trap frame in place, so arch/aarch64/trap.c special-
+ * mutate the trap frame in place, so uts/aarch64/trap.c special-
  * cases it before reaching the generic dispatch path.  Putting a
  * stub here would silently shadow the real handler.
  */
@@ -677,6 +687,8 @@ static const syscall_fn syscall_table[SYS_MAX] = {
 	[SYS_dup2]        = sys_dup2,
 	[SYS_mmap]        = sys_mmap,
 	[SYS_munmap]      = sys_munmap,
+	[SYS_mknod]       = sys_mknod,
+	[SYS_waitpid]     = sys_waitpid,
 };
 
 /* INDIE.md Path B: Linux syscall translation.
@@ -684,7 +696,7 @@ static const syscall_fn syscall_table[SYS_MAX] = {
  * Maps Linux aarch64 syscall numbers (asm-generic/unistd.h) to our
  * native handlers when the calling binary uses the Linux ABI.  Today
  * we route any `x8 >= 50` through the Linux table -- our native
- * syscalls all sit below 42 and the Linux numbers we care about for
+ * syscalls all sit below 46 and the Linux numbers we care about for
  * static-musl programs (write=64, exit=93, brk=214, mmap=222,
  * mprotect=226, exit_group=94, writev=66) all start at 50+.
  *
@@ -754,16 +766,18 @@ static long linux_sys_writev(long a0, long a1, long a2, long a3, long a4, long a
 	 * iovecs in practice. */
 	(void)a3; (void)a4; (void)a5;
 	int fd = (int)a0;
-	const long *iov = (const long *)(uintptr_t)a1;
+	const struct iovec { long base, len; } *uiov = (const void *)(uintptr_t)a1;
 	int niov = (int)a2;
-	if (!iov || niov <= 0) return 0;
+	if (!uiov || niov <= 0) return 0;
 	long total = 0;
 	for (int i = 0; i < niov; i++) {
-		long base = iov[i * 2];
-		long len  = iov[i * 2 + 1];
+		struct iovec v;
+		if (copy_from_caller(&v, &uiov[i], sizeof(v)) < 0)
+			return total ? total : -1;
+		long len = v.len;
 		if (len == 0) continue;
-		long w = syscall_table[SYS_write](fd, base, len, 0, 0, 0);
-		if (w < 0) return w;
+		long w = syscall_table[SYS_write](fd, v.base, len, 0, 0, 0);
+		if (w < 0) return total ? total : w;
 		total += w;
 		if (w < len) break;
 	}

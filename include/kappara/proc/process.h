@@ -52,10 +52,15 @@ struct vm_map {
 	 * installing 4 KB mappings via mmu_vmap_map_user_4k.  Init
 	 * shells (boot vm_map) carry heap_brk=0 and reject brk. */
 	uint64_t  heap_brk;
-	/* R6: sys_spawn stack-slot counter, per-process so spawned
-	 * threads in one process don't collide with another process's
-	 * slots even when both share the same EL0 stack VA range. */
-	unsigned  spawn_next;
+	/* Which of the 32 places for stacks are taken, one bit each
+	 * (ADR-0021).  A place is 64 KB of the program's 2 MB of stack;
+	 * place s ends s times 64 KB below the top.  Place 0 is the first
+	 * thread's and is never given out.  sys_spawn takes the lowest
+	 * free one, and a thread that ends gives its place back
+	 * (stack_place_take, stack_place_give in uts/os/user/user.c).
+	 * In init_vm_map these are the places in the shells' 2 MB, and
+	 * the shells themselves have the first eight for ever. */
+	uint32_t  stack_used;
 	int       refs;		/* threads sharing this map */
 	spinlock_t lock;
 	/* DYNAMIC.md stage 7: dlopen state.  Up to DLOPEN_MAX_SLOTS shared
@@ -74,11 +79,13 @@ struct vm_map {
 	 * Init shells (boot vm_map) carry an empty cwd; sys_execve stamps
 	 * the parent's cwd into the child so each exec'd process inherits. */
 	char      cwd[128];
-	/* INDIE.md Path B stage 3: anonymous mmap high-water mark.  Each
-	 * SYS_mmap with MAP_ANONYMOUS allocates from ANON_VA upward;
-	 * anon_next bumps by the rounded length.  Real free-range tracking
-	 * (so munmap can reclaim) is a future refinement. */
-	uint64_t  anon_next;
+	/* Which pages of the 128 MB for mmap are taken (ANON_VA in
+	 * uts/os/user/user.c), one bit each: 4 KB, one page from the
+	 * page allocator.  NULL until the program's first mmap.  mmap
+	 * takes the lowest free stretch that is long enough, munmap
+	 * makes the addresses free again, fork copies the page and
+	 * vm_map_put gives it back (ADR-0021). */
+	uint64_t *anon_map;
 };
 
 struct process {
@@ -91,7 +98,7 @@ struct process {
 
 /*
  * The bootstrap process all kthreads belong to until R1c2 lands a
- * real execve.  Defined in kernel/process.c; init_vm_map points at
+ * real execve.  Defined in uts/os/proc/process.c; init_vm_map points at
  * the boot l0_table.
  */
 extern struct process init_process;

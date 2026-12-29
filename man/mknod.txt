@@ -1,0 +1,53 @@
+mknod - make a device file
+
+mknod makes a device file in /dev: mknod /dev/t c 30 19 makes /dev/t, a second name for
+/dev/tcp. The four words after mknod are the name, c for a character device or b for a
+block device (a disk), the number of the driver and the number of the device.
+
+ll /dev shows the two numbers of every device file, and strsetup -c shows the number of
+every driver. The driver number 30 is the driver clone: the second number then names the
+real driver, and every open gets a new device. 30 19 is such a file for tcp, which is
+driver 19.
+
+mknod makes the file whatever the numbers are. A wrong number shows when the file is
+opened: the open fails, and the kernel writes a line that says why, for example
+"stream_open: no driver at major 99". rm removes the file again.
+
+Device files are made in /dev only: mknod /home/x c 2 0 fails. What mknod made is gone
+after a restart, because /dev is in memory and the kernel makes its own device files anew
+each time it starts. strsetup -i makes the kernel's own device files again when one was
+removed.
+
+A program makes a device file with the function mknod from <sys/stat.h>:
+mknod("/dev/t", S_IFCHR, makedev(30, 19)). makedev is in <sys/mkdev.h>. The function gives
+0, or -1 when the name is taken, the path is not in /dev, or the kind is neither S_IFCHR
+nor S_IFBLK.
+
+How it works
+
+A device file is a name in /dev with a kind and two numbers. The first number (major) says
+which driver, the second (minor) which of the driver's devices. When a program opens the
+file, the kernel looks the driver up by its number and asks the driver to open that
+device. A device file holds no data of its own.
+
+The open of a device file fails in three cases, and the kernel goes on in each. No driver
+has the number. The driver does not have the device: the terminal driver has the
+terminals 0 to 7, so mknod /dev/x c 14 9 makes a file that cannot be opened. Or the file
+is a clone file (driver 30) for a driver that is made for one device only, such as the
+console and the terminals.
+
+Why it is made this way
+
+mknod comes from Research Unix, where it was a system call and the command /etc/mknod; both
+are in the manual of the Sixth Edition. The three arguments of the call (path, mode, dev)
+are those of System V Release 4. As on Unix the file is made without a look at the
+numbers, so a file can be made before its driver is there.
+
+kappara makes device files in /dev only, because its disk file system kfs has no place
+for the two numbers. Unix makes them in any directory.
+
+In the source
+
+The command is cmd/mknod.c. The system call is sys_mknod_impl in uts/os/fs/vfs.c, with the
+rules of /dev in dev_mknod. The open of a character device is stream_open in
+uts/os/io/stream_head.c, the open of a disk blkdev_open in uts/os/fs/vfs.c.

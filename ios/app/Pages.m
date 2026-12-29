@@ -1,0 +1,28 @@
+/*
+ * ios/app/Pages.m -- what all screens of the dashboard have in common
+ */
+#import "Pages.h"
+
+@implementation DashboardPage
+
+- (instancetype)initWithMachine:(Machine *)machine
+{
+	self = [super init];
+	if (!self) return nil;
+	_machine = machine;
+	_sub = @"";
+	return self;
+}
+
+- (NSString *)name    { return @""; }
+- (NSString *)symbol  { return @""; }
+- (NSString *)heading { return self.name; }
+- (NSArray<NSString *> *)views { return @[self.name]; }
+- (NSArray<UIView *> *)cards:(NSUInteger)view { return @[]; }
+
+- (void)keep:(const struct status *)s changed:(const struct status_change *)c {}
+- (void)show:(const struct status *)s changed:(const struct status_change *)c {}
+- (void)showNothing {}
+- (void)tick {}
+
+@end

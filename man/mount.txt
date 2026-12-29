@@ -1,0 +1,8 @@
+mount - show the disks
+
+The mounted disks are: $disks. mount shows the disks and file systems and the
+directory where each one appears, how big it is, and how much space is left on it.
+
+Under the disks mount counts how much each of them has worked since kappara started: the
+blocks of 4096 bytes that were read from it and written to it. A block that the kernel
+still has in memory is not read again, so few are read. cat /proc/mounts shows the same.

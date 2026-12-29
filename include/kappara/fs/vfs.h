@@ -84,6 +84,11 @@ struct file_ops {
 	int   (*mkdir) (struct inode *dir, const char *name);
 	int   (*unlink)(struct inode *dir, const char *name);
 	int   (*rmdir) (struct inode *dir, const char *name);
+	/* Make a device file named `name` under `dir`: mode says character
+	 * or block device (S_IFCHR, S_IFBLK), rdev holds its two numbers.
+	 * Only /dev has it (ADR-0018). */
+	int   (*mknod) (struct inode *dir, const char *name, unsigned mode,
+			uint32_t rdev);
 	/* Optional: return the file's current size in bytes for ls -l.
 	 * Operates on the inode (not an open file) so callers don't have
 	 * to open just to stat. */
@@ -153,6 +158,10 @@ void           vfs_init(void);
 struct dentry *vfs_root(void);
 struct dentry *vfs_lookup(const char *path);
 struct dentry *vfs_mkdir(struct dentry *parent, const char *name);
+
+/* The directory with the first `len` letters of `name` in `parent`.  It is made when it is
+ * not there yet. */
+struct dentry *vfs_subdir(struct dentry *parent, const char *name, size_t len);
 /* Create a character-device dentry.  `rdev` is the SVR4 dev_t --
  * MAJOR(rdev) must already be registered in cdevsw[] (see
  * cdevsw.h).  The VFS open path uses MAJOR(rdev) to find the
@@ -161,6 +170,13 @@ struct dentry *vfs_mkdir(struct dentry *parent, const char *name);
  * vtable that funnels through STREAMS. */
 struct dentry *vfs_mknod_chrdev(struct dentry *parent, const char *name,
 				uint32_t rdev);
+
+/* Make /dev, the one directory where the system call mknod makes device
+ * files and unlink removes them (ADR-0018).  What vfs_mknod_chrdev and
+ * vfs_mknod_blkdev put there is noted, and vfs_devtab_text writes those
+ * notes as the text of /etc/strsetup.conf.  It returns the text's length. */
+struct dentry *vfs_mkdevdir(void);
+size_t         vfs_devtab_text(char *out, size_t cap);
 
 /* Drop a block-device node into the VFS tree.  `rdev` is the
  * bdevsw (major, minor) the inode resolves to; reads/writes flow
@@ -180,6 +196,10 @@ struct dentry *vfs_mknod_regfile(struct dentry *parent, const char *name,
  * Walks the dentry tree recursively; chrdev nodes get tagged with
  * their inode type so you can tell directories from device files. */
 void           vfs_dump_tree(struct dentry *d);
+
+/* Read into the kernel's memory, also during a system call of a program.
+ * f_ops->read itself takes the address for one of the program then. */
+long           kread(struct file *f, void *kbuf, size_t len);
 
 /* Fill `out` with NUL-terminated names of children of dir, separated
  * by '\n'.  Returns bytes written (without trailing NUL) or -1.
@@ -218,6 +238,7 @@ void          vfs_drain_fds(struct kthread *t);
 
 int   sys_open_impl(const char *path, int flags);
 int   sys_mkdir_impl(const char *path);
+int   sys_mknod_impl(const char *path, unsigned mode, uint32_t dev);
 int   sys_unlink_impl(const char *path);
 
 /* Resolve a path (absolute or relative) against the current

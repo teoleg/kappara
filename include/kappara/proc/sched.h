@@ -1,10 +1,11 @@
 /*
  * include/kappara/proc/sched.h -- kernel thread + scheduler API
  *
- * kappara's threading model is intentionally tiny:
+ * kappara's threading model:
  *
- *   * One global ready queue, round-robin, no priorities yet.
- *   * One per-thread 4 KB kernel stack (allocated by pmm).
+ *   * All CPUs share one queue for each of the 64 priorities; the highest
+ *     one that has a thread runs first, equals take turns.
+ *   * One kernel stack of KSTACK_SIZE per thread (kstack_alloc).
  *   * Cooperative kthread_yield() + preemptive sched_tick() (called
  *     from the timer IRQ handler) both end up doing the same thing.
  *
@@ -78,6 +79,9 @@ enum kt_state {
  *                 wakeup the priority is reset to the entry the
  *                 dptbl says (`ts_slpret`) -- I/O bound threads
  *                 ride at high priority, CPU-bound drift downward.
+ *                 A thread that has waited a second in the queue
+ *                 below that priority gets it back as well
+ *                 (`ts_maxwait`, `ts_lwait`; ADR-0025).
  *
  * sys_execve sets the new thread to SCLASS_TS so user programs
  * pick up the aging behaviour automatically; everything else
@@ -136,9 +140,15 @@ struct wait_queue {
  * far up the chain to start dragging that). */
 struct sigaction_k;
 
+/*
+ * A system call, an interrupt on top of it, and in the interrupt a packet that
+ * comes in and one that goes out: that needs about 8 KB.  Solaris has 20 to 24.
+ */
+#define KSTACK_SIZE	(16 * 1024UL)
+
 struct kthread {
 	void          *sp;		/* saved kernel SP for context switch */
-	void          *stack_base;	/* page allocated for the kernel stack */
+	void          *stack_base;	/* lowest address of the kernel stack */
 	/* Display name for diagnostics (`/proc/ps`, kprintf).  Always
 	 * points into the embedded `comm` field below -- kthread_create
 	 * copies the caller's string in, so the source can be a stack
@@ -205,11 +215,22 @@ struct kthread {
 	 * priority ages with CPU consumption.
 	 */
 	enum sclass_id t_cid;
+	/* 1 while a timer or another interrupt has stopped the thread in user
+	 * mode.  Only then may it go on on any CPU. */
+	int            t_in_user;
+	int            t_syscall_from_user;	/* see uaccess.h */
+	/* Where to go on when a copy from or to the program faults, else 0. */
+	uintptr_t      t_lofault;
 	/* TS-class quantum bookkeeping.  cl_tick decrements
 	 * t_quantum_left each tick; when it reaches 0 the priority is
 	 * demoted and the quantum is reloaded from the dptbl.  Unused
 	 * by SCLASS_SYS. */
 	short          t_quantum_left;
+	/* How often ts_update has found the thread in the queue since it was
+	 * put there (SVR4: ts_dispwait).  dispq_push_locked sets it to 0. */
+	short          t_dispwait;
+	/* CPU time before the current turn, in ticks of cntpct_el0; see kthread_cpu_ms. */
+	uint64_t       t_time;
 	struct kthread *next;
 	/* Pending-signal bitmap.  sys_kill sets bits, check_signals
 	 * (from trap_dispatch's SVC return) consumes them.  See
@@ -229,11 +250,15 @@ struct kthread {
 	uint32_t       sig_saved_mask;
 	int            sig_mask_save_pending;
 	/* Per-signal dispositions.  Indexed by signal number 1..NSIG-1
-	 * (entry [0] is unused).  We embed the array inline so a
-	 * sigaction() call is a one-field copy under no extra lock.
-	 * sizeof(sigaction_k) is 16, NSIG is 32 -> 512 bytes per
-	 * thread.  The size-1024 slab cache absorbs it. */
+	 * (entry [0] is unused).  The array is allocated on its own,
+	 * when a thread first needs it.
+	 * sizeof(sigaction_k) is 16, NSIG is 32 -> 512 bytes. */
 	struct sigaction_k *sig_actions;	/* allocated on first sigaction call */
+	/* User FP/SIMD registers, or NULL if this thread has never used
+	 * them (ADR-0002).  Stale while the thread is running: the live
+	 * values are in the CPU.  Freed by the reaper. */
+	struct fpsimd_state *t_fp;
+	struct sve_state *t_sve;	/* the same for SVE */
 	/* The wait queue this thread is parked on, or NULL.  Lets
 	 * sys_kill surgically extract a sleeping thread from its
 	 * queue so it wakes and observes the signal. */
@@ -249,9 +274,22 @@ struct kthread {
 	struct wait_queue  sigwait_wq;
 	/* Exit status set by kthread_exit(status); read by sys_wait. */
 	int            t_exit_status;
+	/* Job control (ADR-0030).  t_stopsig: the signal that has stopped this
+	 * thread, 0 when it is not stopped; `ps` shows STOP.  t_news: what
+	 * waitpid has not told yet, that it stopped or that it goes on.
+	 * t_endsig: the signal that ended it, 0 when it ended by itself. */
+	uint8_t        t_stopsig;
+	enum { T_NO_NEWS, T_STOPPED, T_CONTINUED } t_news;
+	uint8_t        t_endsig;
+	/* The place of this thread's stack among the 32 of its program:
+	 * 1 to 31, taken by sys_spawn and free again when the thread
+	 * ends (ADR-0021; stack_used in struct vm_map).  0: it has none
+	 * to give back, as the first thread of a program, a shell and a
+	 * thread of the kernel. */
+	unsigned       t_ustack;
 	/* Per-thread open files.  Each entry is either NULL or a
 	 * struct file * whose f_refs counts how many fd slots (across
-	 * all threads) still point at it.  See kernel/vfs.c. */
+	 * all threads) still point at it.  See uts/os/fs/vfs.c. */
 	struct file   *fdt[KT_FD_MAX];
 };
 
@@ -259,11 +297,9 @@ struct kthread {
  * SVR4-style per-CPU dispatcher state -- one struct cpu per core.
  *
  * Solaris terminology: this is the kernel's `cpu_t`.  Each CPU has
- * its own dispatch queue (so the scheduler doesn't contend on a
- * single global ready queue), its own idle thread, and -- because
- * STREAMS service work is naturally local to whichever CPU
- * qenable'd it -- its own service-procedure runqueue.  The
- * `cpu_thread` field is the per-CPU "currently running" -- what we
+ * its own idle thread.  The dispatch queue and the STREAMS service
+ * queue are used on the first CPU only ("Several CPUs" in
+ * uts/os/proc/sched.c).  The `cpu_thread` field is the per-CPU "currently running" -- what we
  * used to call `cur` and still expose as `curthread`.
  *
  * Lookup is via TPIDR_EL1: each core writes the address of its
@@ -271,10 +307,10 @@ struct kthread {
  * MRS instruction.  `curthread` is sugar for `curcpu()->cpu_thread`.
  *
  * The cpu_disp_lock guards cpu_dispq + the queue links of every
- * thread that's currently on it (kthread.next).  Other CPUs touch
- * this lock only when stealing work or migrating a thread; the
- * common case is uncontended.
+ * thread that's currently on it (kthread.next).
  */
+#define KSCHED_NCPU	4	/* the most that are used */
+
 struct queue;	/* fwd; STREAMS queue_t -- see kappara/io/streams.h */
 
 struct cpu {
@@ -301,7 +337,7 @@ struct cpu {
 	 * context_switch and pushes the stashed thread onto the
 	 * dispq with its t_lockp transitioned to cpu_disp_lock.
 	 * Deferring the push to the after-switch side is what closes
-	 * the steal-mid-save race -- a stealer that gets the stashed
+	 * the steal-mid-save race -- a CPU that takes the stashed
 	 * thread reads a sp that has been committed by
 	 * context_switch's save phase.
 	 */
@@ -323,19 +359,30 @@ struct cpu {
 	 * by `__builtin_clzll(cpu_qactmap)` (or rather flsl-style:
 	 * 63 - clzll = highest bit set = highest priority with work).
 	 *
-	 * cpu_maxrunpri is maintained as a cache of the same value, so
-	 * the steal-side load balancer can read it without computing
-	 * clzll.  Set to KSCHED_PRI_IDLE (-1) when nothing is runnable.
+	 * cpu_maxrunpri is a cache of the same value.  Set to KSCHED_PRI_IDLE (-1) when nothing is runnable.
 	 *
 	 * cpu_nrunnable is the total thread count across all priorities,
-	 * read unlocked by pick_push_target and /proc/cpuload.  A stale
-	 * value just costs a slightly-suboptimal pick.
+	 * read unlocked by dispq_notify and /proc/cpuload.
 	 */
 	struct kthread  *cpu_dispq_head[KSCHED_NPRI];
 	struct kthread  *cpu_dispq_tail[KSCHED_NPRI];
 	uint64_t         cpu_qactmap;
 	int              cpu_maxrunpri;
-	unsigned         cpu_nrunnable;
+	volatile unsigned cpu_nrunnable;
+	volatile unsigned cpu_nmovable;	/* those with t_in_user */
+	volatile int     cpu_idling;	/* runs its idle thread */
+	uint64_t         cpu_start;	/* cntpct_el0 when it came into use */
+	volatile uint64_t cpu_since;	/* cntpct_el0 when cpu_thread got its turn */
+	volatile int     cpu_runrun;	/* switch before going to user mode */
+	volatile int     cpu_online;	/* takes part in scheduling */
+	/* Counted since the start, for /proc/cpuload.  BSD counts the same
+	 * for vmstat (v_swtch, v_syscall and v_intr in struct vmmeter), System V
+	 * the first two for sar (struct sysinfo), and Solaris all three for
+	 * each CPU by itself (cpu_sysinfo), as here: a CPU counts its own with
+	 * interrupts masked, so there is no lock, and a reader adds them up. */
+	volatile unsigned long cpu_pswitch;	/* switches to another thread */
+	volatile unsigned long cpu_syscall;	/* system calls */
+	volatile unsigned long cpu_intr;	/* interrupts */
 	/* STREAMS service-procedure runqueue, drained from this CPU's
 	 * sched_tick + sys_yield.  qenable on this CPU pushes here;
 	 * the per-CPU drain is what gives us "natural" SVR4 streams
@@ -368,11 +415,14 @@ static inline struct cpu *curcpu(void) { return _only_cpu; }
 
 void            sched_init(void);
 
-/* Per-secondary-CPU initialisation.  Called once per secondary core
- * after that core has its MMU on and VBAR_EL1 installed.  Allocates
- * the per-CPU idle kthread, writes TPIDR_EL1, and makes curcpu() /
- * curthread valid on that core. */
-void            sched_secondary_init(unsigned cpu_id);
+/* Several CPUs: see the top of uts/os/proc/sched.c. */
+int             sched_cpu_prepare(unsigned cpu_id);
+void            sched_cpu_start(unsigned cpu_id);
+void            sched_enter_kernel(void);
+void            sched_leave_kernel(void);
+void            sched_ipi(void);
+void           *kstack_alloc(void);
+void            sched_idle_loop(void) __attribute__((noreturn));
 
 /* Diagnostic snapshot of a single CPU's dispatcher state -- consumed
  * by /proc/cpuload.  Cheap to fill (single-word reads, no locks).
@@ -381,11 +431,23 @@ struct sched_cpu_info {
 	unsigned     cpu_id;
 	unsigned     dispq_len;
 	int          idle;		/* 1 if this CPU is in its idle thread */
-	const char  *cur_name;		/* curthread->name on this CPU         */
+	const char  *cur_name;		/* the thread it runs; on the CPU that
+					 * asks, the one that is next there    */
+	unsigned long busy_ms;		/* how long it was not idle            */
 };
 
 unsigned        sched_ncpu(void);
 void            sched_get_cpu_info(unsigned i, struct sched_cpu_info *out);
+
+/* What all CPUs together have counted since the start, and the load average.
+ * Also for /proc/cpuload, and read in the same way. */
+struct sched_counts {
+	unsigned long pswitch;		/* switches from one thread to another */
+	unsigned long syscall;		/* system calls */
+	unsigned long intr;		/* interrupts */
+	unsigned long loadavg[3];	/* of 1, 5 and 15 minutes, times 100 */
+};
+void            sched_get_counts(struct sched_counts *out);
 
 struct kthread *kthread_create(const char *name, void (*fn)(void *), void *arg);
 
@@ -400,12 +462,11 @@ void            kthread_dispatch         (struct kthread *t);
 void            kthread_yield(void);
 void            kthread_exit(int status) __attribute__((noreturn));
 
-/* Return the exit status of a thread that has already exited.
- * Returns 0 if the tid was never recorded (never existed or the
- * table slot was recycled -- only matters if more than EXIT_TAB_N
- * distinct tids exit between spawn and wait, which doesn't happen
- * in practice). */
-int             kthread_exit_status(unsigned tid);
+/* Take out what thread `tid` ended with: 0, and the value in *status and the signal that
+ * ended it, or 0, in *sig.  -1 when nothing is kept under that number: no such thread ended,
+ * or somebody has asked already, or 256 threads ended after it that nobody asked about (the
+ * zombies in uts/os/proc/sched.c). */
+int             kthread_exit_status(unsigned tid, int *status, unsigned *sig);
 void            sched_tick(void);
 
 /* Make `child` inherit `parent`'s open files: each non-NULL slot is
@@ -484,16 +545,19 @@ extern struct wait_queue thread_exit_wq;
 extern struct wait_queue sched_tick_wq;
 
 /* Return the kthread with the given tid, or NULL if no live thread
- * owns that id.  O(1) lookup via a sparse table; sys_kill uses this. */
+ * owns that id.  One step: the table has a place for each number
+ * modulo its size.  sys_kill and sys_wait use this. */
 struct kthread *kthread_find(unsigned tid);
 
-/* Iteration helpers for /proc/ps -- the table is sparse so the
- * caller scans 0..max-1 and skips NULLs. */
-unsigned        kthread_max_tid(void);
-struct kthread *kthread_at(unsigned tid);
+/* The thread with the lowest number above `after`, DEAD ones included, or NULL after the
+ * last.  /proc/ps walks the table with it, from -1, and so lists by rising number. */
+struct kthread *kthread_next(long after);
+/* CPU time that t has used, in milliseconds.  For an idle thread: how long there was
+ * nothing to do. */
+unsigned long   kthread_cpu_ms(const struct kthread *t);
 
-/* Human-readable name for a state.  Returns a small static string. */
-const char     *kthread_state_name(enum kt_state s);
+/* The name of the thread's state, as `ps` shows it. */
+const char     *kthread_state_name(const struct kthread *t);
 
 /* Set `sig` pending on `t`, and if `t` is parked on a wait queue
  * surgically remove it and put it on the ready queue so it wakes
@@ -501,9 +565,19 @@ const char     *kthread_state_name(enum kt_state s);
  * out of range. */
 int             kthread_signal(struct kthread *t, unsigned sig);
 
-/* Fan-out signal to every thread whose t_pgrp matches `pgrp`.
+/* The signal to a whole process group: to every thread of it.  Only when one thread of a
+ * program has said what happens with this signal (sigaction), the threads of that program
+ * that have said nothing are left out: in Unix that word counts for the program.
  * No-op when pgrp == 0.  Returns the number of threads signaled. */
 int             kthread_signal_pgrp(unsigned pgrp, unsigned sig);
+
+/* Put t's program with all its threads into the process group pgrp.  A thread of the first
+ * program, which is a shell or belongs to the kernel, goes alone. */
+void            kthread_set_pgrp(struct kthread *t, unsigned pgrp);
+
+/* Stop the running thread, because of `sig`, until SIGCONT or SIGKILL comes (System V
+ * Release 4: stop()).  signal.c calls it, where a thread may stop. */
+void            kthread_stop(unsigned sig);
 
 /*
  * Arch-specific hook implemented in arch/<arch>/thread.c.  Lays

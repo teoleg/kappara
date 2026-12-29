@@ -1,7 +1,7 @@
 /*
  * user/syscall.h -- syscall wrappers for the user side
  *
- * Mirror image of include/kappara/syscall.h's table for SYS_* numbers
+ * Mirror image of include/kappara/abi/syscall.h's table for SYS_* numbers
  * (we duplicate the numbers here so user code doesn't pull in kernel
  * headers).  Each wrapper is a small inline that pins arguments into
  * x0..x5 and the number into x8 the way the kernel trap dispatcher
@@ -50,12 +50,13 @@
 #define SYS_getcwd	41
 #define SYS_dup		42
 #define SYS_dup2	43
+#define SYS_waitpid	47
 
 #define SIG_BLOCK	0
 #define SIG_UNBLOCK	1
 #define SIG_SETMASK	2
 
-/* POSIX signal numbers -- mirror include/kappara/signal.h. */
+/* POSIX signal numbers -- mirror include/kappara/proc/signal.h. */
 #define SIGHUP		1
 #define SIGINT		2
 #define SIGQUIT		3
@@ -63,6 +64,18 @@
 #define SIGSEGV		11
 #define SIGPIPE		13
 #define SIGTERM		15
+#define SIGSTOP		17
+#define SIGTSTP		18
+#define SIGCONT		19
+#define SIGTTIN		21
+#define SIGTTOU		22
+#define SIGWINCH	28
+
+/* For waitpid -- mirror include/kappara/abi/syscall.h. */
+#define WNOHANG		1
+#define WUNTRACED	2
+#define WCONTINUED	8
+#define EINTR		4
 
 #define SEEK_SET	0
 #define SEEK_CUR	1
@@ -255,7 +268,7 @@ static inline long sys_seek(int fd, long offset, int whence)
 }
 
 /* Signal disposition struct.  Layout MUST match struct sigaction_k in
- * include/kappara/signal.h (the kernel does a single memcpy off this).
+ * include/kappara/proc/signal.h (the kernel does a single memcpy off this).
  * sigset_t is uint32_t since NSIG = 32. */
 struct sigaction {
 	void    (*sa_handler)(int);	/* SIG_DFL (=0) and SIG_IGN (=1) allowed */
@@ -300,6 +313,11 @@ static inline long sys_sigsuspend(unsigned int mask)
 static inline long sys_wait(int tid)
 {
 	return _syscall1(SYS_wait, (long)tid);
+}
+
+static inline long sys_waitpid(int tid, int *status, int options)
+{
+	return _syscall3(SYS_waitpid, (long)tid, (long)(unsigned long)status, (long)options);
 }
 
 static inline long sys_execve(const char *path, const char *const argv[])
@@ -356,7 +374,7 @@ static inline long sys_getcwd(char *buf, size_t cap)
 	return _syscall2(SYS_getcwd, (long)(unsigned long)buf, (long)cap);
 }
 
-/* ioctl commands -- mirror include/kappara/stream_head.h. */
+/* ioctl commands -- mirror include/kappara/io/stream_head.h. */
 #define I_PUSH		1
 #define I_POP		2
 #define I_LIST		3

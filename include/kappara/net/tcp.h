@@ -31,13 +31,12 @@
  *   abort         T_DISCON_REQ -->
  *                       <--  T_DISCON_IND
  *
- * TCP's IP bind uses the same ip_bind_meta key field UDP does, but
- * encodes BOTH the local port AND the remote endpoint (when known)
- * so IP's exact-match demux delivers a segment to the right
- * connection without TCP having to multicast and filter.  See
- * the `key` layout in uts/os/net/tcp.c -- it packs as
- * (local_port << 16) | (remote_port).  For listeners that haven't
- * been connected yet, remote_port = 0 acts as a wildcard.
+ * IP does not know TCP's ports (ADR-0022).  TCP binds the protocol at
+ * IP once, IP hands every TCP packet over once, and TCP finds the
+ * stream by the four numbers of the segment: the connection that has
+ * them, else the listener on the port.  A port has one owner, the
+ * stream that bound it; T_BIND_REQ for a port that has an owner gets
+ * T_BIND_NAK.
  *
  * Phase plan (this header is locked in across all phases; only the
  * handler implementations grow):
@@ -124,6 +123,7 @@ struct tcp_hdr {
 #define TCP_DISCON_REASON_NOTSUP	2	/* primitive not yet wired */
 #define TCP_DISCON_REASON_RESET		3	/* peer sent RST            */
 #define TCP_DISCON_REASON_TIMEOUT	4	/* SYN/data retransmit lim  */
+#define TCP_DISCON_REASON_REFUSED	5	/* RST for our SYN: nobody listens */
 
 struct t_tcp_bind_req {
 	uint8_t  prim;
@@ -175,9 +175,9 @@ struct t_tcp_conn_ind {
  * fires on the responding fd (not the listener).
  *
  * The responding endpoint must be a freshly-opened /dev/tcp in CLOSED
- * state (no bind / connect / listen yet).  Sharing local_port with the
- * listener is implicit -- the child filters segments by 4-tuple and
- * is routed to via fan-out from the listener's TCB. */
+ * state (no bind / connect / listen yet).  It gets the listener's port
+ * without owning it, and its segments find it by its four numbers: it
+ * goes on when the listener is closed (ADR-0022). */
 struct t_tcp_conn_res {
 	uint8_t  prim;
 	uint8_t  _pad[3];
@@ -230,6 +230,7 @@ struct t_tcp_discon_ind {
 /* Streamtab + boot-time registry hookup. */
 extern struct streamtab tcp_streamtab;
 void tcp_module_init(void);
+void tcp_input_start(void);
 void tcp_init_late(void);
 
 /* Per-TCB snapshot exposed by /proc/tcp.  Strings/integers only --
@@ -255,6 +256,16 @@ struct tcp_tcb_view {
 void tcp_for_each_tcb(void (*cb)(const struct tcp_tcb_view *v, void *arg),
                       void *arg);
 
+/* Segments since the start, of all connections together; /proc/tcp prints
+ * them.  BSD counts the same in struct tcpstat, for netstat -s: in 4.4BSD
+ * they are tcps_rcvtotal, tcps_sndtotal and tcps_sndrexmitpack. */
+struct tcp_segs {
+	unsigned long in;	/* IP gave them to TCP, the damaged ones too */
+	unsigned long out;	/* TCP gave them to IP, those sent again too */
+	unsigned long again;	/* sent a second time: no confirmation came */
+};
+extern struct tcp_segs tcp_seg_counts;
+
 /* Self-test: opens a tcp stream in-kernel, sends T_BIND_REQ, checks
  * for T_BIND_ACK.  Other primitives get added to the selftest as
  * subsequent phases fill them in.  Returns 0 on PASS, -1 on FAIL. */
@@ -266,5 +277,8 @@ int  tcp_selftest_run(void);
  * servers like telnetd. */
 struct stdata;
 int  tcp_kaccept(struct stdata *listener_sd, struct stdata *responder_sd);
+
+/* Bytes that a kernel-mode sender may give TCP now; -1: it cannot send. */
+int  tcp_kroom(struct stdata *sd);
 
 #endif

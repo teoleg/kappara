@@ -1,0 +1,9 @@
+cp - copy a file
+
+cp makes a copy of a file, for example as a backup: cp notes copy. The second name
+is a whole file name. If that file exists, it is replaced. cp says so when the disk
+is full; then the copy has only the beginning.
+
+A copy under another name is made with cp, not with mv: after cp notes copy there are
+two files, notes and copy, with the same content. mv gives the file a new name, and the
+old name is gone.

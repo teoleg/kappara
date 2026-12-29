@@ -1,0 +1,36 @@
+ps, pid - show the running programs
+
+Programs that are running in the background: $programs. There are $threads threads now,
+with the shells and the helpers in the kernel. ps lists the running programs, processes
+and threads with their number, state, and the CPU time each has used.
+
+The number of a program or thread is between 1 and 29999. kappara counts up with every
+new one and begins again at 1 after 29999, and leaves out a number that is still in use.
+The list is in the order of the numbers. kappara has places for 256 programs and threads
+at one time; when all are taken, a new program does not start. ps shows them all.
+
+pid shows the number of the shell itself.
+
+How it works
+
+Some names in the list of ps are not programs that you started. They are threads that
+kappara always has: the shells user-init-0 to user-init-7, one for each terminal, the FTP
+server ftpd, and helpers in the kernel. Nearly all of them sleep until there is work for
+them, and use no CPU time.
+
+The thread monitor is a helper in the kernel for the dashboard of the phone app. When the
+app wants to show the load, the memory or the network, it asks for a file of /proc.
+monitor reads this file and sends the text back, and then sleeps again. In QEMU there is
+no dashboard and no monitor.
+
+The other helpers in the kernel: uart_rx takes the keys that you press. telnetd waits for
+another computer that wants a shell, and telnetd-4 to telnetd-7 each serve one. tcp_rtx
+sends lost TCP packets again. main and idle are what a CPU core runs when nothing else is
+ready.
+
+In the source
+
+The list of ps is /proc/ps, made in uts/os/fs/procfs.c. The numbers are given by
+tid_assign in uts/os/proc/sched.c. The thread monitor is in
+uts/virt/virtio_console.c, uart_rx in uts/os/main.c, telnetd in uts/virt/telnetd.c, and
+tcp_rtx in uts/os/net/tcp.c.

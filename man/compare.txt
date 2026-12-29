@@ -1,0 +1,111 @@
+compare - kappara and other operating systems
+
+kappara takes (borrows) ideas from the best Unix systems, from the whole history of
+Unix and not from Linux. From SVR4 come STREAMS, clone devices and the scheduling classes,
+from the first Unix the disk cache and the device switch, from Solaris the slab allocator
+and the way the network is set up, from BSD the signals, and from SunOS the vnodes.
+
+kappara is not Linux, and Linux was not its inspiration. The author looked at how Unix
+grew over twenty years at Bell Labs, Berkeley, AT&T and Sun, and took from each system
+the part that it did best, in the author's opinion. Linux is one of the systems to
+compare with.
+
+kappara is different from Linux in its design: it follows SVR4 and Solaris. The network
+and the terminals are STREAMS modules that pass messages, where Linux has direct
+function calls and sockets. The scheduler has fixed priority levels, where Linux divides
+the time fairly. And only one CPU at a time is in the kernel.
+
+kappara is different from SVR4 where that would be too much for a small system. Drivers
+do not choose their own number for a clone device, all file names are kept in memory, a
+program has fork without copy-on-write, and there is no swap. The rule is: SVR4's way
+first, another one only when SVR4's is more complicated and brings too little.
+
+kappara is different from Solaris in size. Solaris lets all CPUs into the kernel, with a
+lock for each structure and a queue of threads for each CPU. kappara lets in only the
+first CPU and has one queue. Solaris joined TCP and IP into one module for speed in
+version 10; kappara keeps them apart, so that each can be replaced.
+
+kappara is different from FreeBSD and macOS in the network and the terminals: they use
+sockets and direct calls, kappara uses STREAMS. The signals work as in BSD. macOS joins
+a Mach kernel with parts of BSD; kappara is one simple program.
+
+A microkernel such as Minix or QNX runs drivers and file systems as separate programs.
+kappara does not, and neither do Linux, SVR4 and FreeBSD: all of these have one kernel
+that contains everything (monolithic). It is faster and simpler, but a bug in a driver
+can stop the whole system.
+
+What other operating systems usually do not have: a language model as a part of the
+system. Programs reach it through the devices /dev/weights and /dev/model when the model
+is there, and tellme answers questions from the manual, the documents and the live
+state, without the internet.
+
+How it works
+
+The network stack is built in another way than in Linux and BSD. There a program opens a
+socket, and the layers of the network call each other directly. In kappara TCP, UDP and
+ICMP are STREAMS modules above the driver IP, as in SVR4, and pass messages to each
+other. So a module such as a packet filter can be pushed in between while it runs. The
+price is speed: each message goes through more steps.
+
+The scheduler is different from the one in Linux. Linux measures how much CPU time each
+program has had and runs the one that is most behind. kappara does it as SVR4: 64
+priorities, the highest runs first, a program that computes sinks, and one that waited
+rises again. Solaris has 170 priorities and a queue for each CPU; kappara has one queue
+for all.
+
+Programs and threads get their numbers as in Unix. kappara counts up to 29999 and begins
+again at 1, and leaves out a number that is in use. Research Unix numbered its processes
+in that way, and System V Release 4 kept the limit of 30000. Linux counts up and begins
+again as well. What a program ended with is kept until another program asks for it with
+wait, as Unix keeps a process that has ended until its parent asks.
+
+Several CPUs are used in another way than in Linux and Solaris. These run the kernel on
+all CPUs at the same time and need a lock for each structure. In kappara only the first
+CPU runs the kernel, and the others run programs, as Unix did with its first second
+processors. It needs few locks, and calculations are as fast, but programs that ask the
+kernel for much gain nothing from more CPUs.
+
+There is no copy-on-write and no swap, so memory management and fork are simpler than in
+other systems. Linux, BSD and Solaris copy a page after fork only when somebody writes
+to it (copy-on-write), give out memory when it is first touched, and can swap to a disk.
+kappara copies everything at fork, gives memory at once, and has no swap. That is slower
+for big programs, but simple. The slab allocator for small pieces is an idea of Solaris
+that Linux has too; kappara's has eight sizes.
+
+mmap and munmap are as SunOS 4 made them, after a plan in 4.2BSD, and as SVR4 took them
+over: the kernel picks the addresses, a program can give back any part, and what it gave
+back is taken again. Those systems keep a list of segments for each program. kappara has
+one window of 128 MB for each program and notes with one bit for a page what is taken.
+
+Vnodes, compared with Linux: a vnode stands for an open file whatever the file system
+behind it. The idea is from SunOS, and SVR4 and BSD have it; Linux calls its own kind
+inode. kappara's structure is called inode too, but it lives like a vnode of SVR4: it is
+counted, and the file system is told when the last user has gone (vop_inactive).
+
+The disk cache is older in style than that of Linux. kappara has the classic buffer
+cache of Unix, with the calls bread, bwrite, getblk and brelse, and room for 64 blocks.
+Linux and Solaris keep files in all the memory that is free (page cache) and write
+later. kappara writes at once, so little is lost when the power goes.
+
+The file system kfs is much simpler than ext4, UFS or ZFS. It has no journal, no owners
+and permissions. Like ext4 it stores a file as a few long pieces, called extents. After a
+crash it takes back lost space, but it cannot undo a change that was half done, as ZFS can.
+
+/proc is made in another way than in Linux. In Linux it is a file system with a
+directory for each process. In kappara each file in /proc is a small STREAMS device that
+writes its text when it is opened. The idea of /proc is from the eighth edition of Unix.
+ps, meminfo and mounts are readable text, as in Plan 9 and Linux, not binary data as in
+SVR4 and Solaris.
+
+Device drivers are found by their major number in a table, as in SVR4, BSD and Linux. In
+kappara the table, the character device switch (cdevsw), gives a STREAMS driver; in
+Linux it gives a set of functions (file_operations). Opening /dev/tcp gives a new stream
+each time, a clone device, as in SVR4.
+
+Signals work as in BSD and POSIX. kappara has the reliable signals of BSD and POSIX, set
+with sigaction, where a handler stays and signals can be blocked. In old System V a
+handler was forgotten after one signal.
+
+DHCP is done as in Solaris. The program dhcpagent gets the network address, and not the
+kernel or the driver. It opens the network card itself and speaks raw Ethernet (DLPI).
+Linux uses a program too, such as dhclient, with a packet socket.

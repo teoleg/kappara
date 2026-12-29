@@ -1,0 +1,6 @@
+kc - file manager
+
+kc is a file manager in the style of Norton Commander. Browse, view, edit, copy, move and
+delete files with the arrow and number keys; the last row says what each number does. q
+leaves it. In a window of 80 columns or more, the right half shows what is known about
+the chosen file, and the beginning of its text.

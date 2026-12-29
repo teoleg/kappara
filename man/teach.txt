@@ -1,0 +1,9 @@
+teach - teach tellme an answer
+
+If my answer is wrong or missing, teach me the right one, and I remember it:
+teach who am i = You are Ann. teach -l lists what I learned. It is kept in /home.
+
+What you teach is one more text for the language model, like a piece of the manual. It
+finds the text by your question, reads it, and answers in its own words. Where a taught
+text and the manual differ, the taught text counts. The same question again replaces
+the answer. I keep up to 50 of them.

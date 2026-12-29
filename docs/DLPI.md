@@ -4,6 +4,7 @@ Status: implemented (stages 1-5 landed); lease renewal and a
 real route table remain future work.
 
 ## Why
+<!-- tellme: history -->
 
 Both Ethernet drivers (`uts/virt/ena.c`, `uts/virt/virtio_net.c`)
 grew a private embedded DHCP client during AWS bring-up: ~300
@@ -72,8 +73,11 @@ struct arp_entry { uint32_t ip; uint8_t mac[6]; const char *ifname;
   lands.  First packets to new destinations are never lost -- the
   drop-and-let-upper-layers-retransmit shape hung one-shot UDP
   clients (host's DNS query).
+- `arp_request(nif, ip)` -- IP asks when it is configured: `SIOCSIFADDR`
+  announces the new address (gratuitous ARP), `SIOCSIFGW` looks up the
+  router, so that it is known before the first packet through it.
 - Entries age: older than 300 s -> re-request on next resolve.
-  `/proc/arp` shows `IP  MAC  IF  AGE  STATE`.
+  `/proc/arp` shows `IP  MAC  IF  AGE`.
 
 Drivers choose the next hop per packet: destination on-subnet ->
 ARP the destination itself; off-subnet -> ARP `nif->gateway`.
@@ -170,6 +174,7 @@ IP wire-up now happen unconditionally at init).
   one without touching drivers again.
 
 ## Rollout stages (each builds + passes `make test`)
+<!-- tellme: history -->
 
 1. arp.c + /proc/arp, drivers converted to it.
 2. netif gateway/flags + SIOCSIF* + default route + ifconfig verbs.

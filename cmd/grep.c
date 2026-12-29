@@ -7,8 +7,7 @@
  * the search but still echoed.
  *
  * Multi-file invocation prefixes each match with `filename:` like
- * GNU grep so output is grep-pipeline-friendly even though we
- * don't have pipes wired through the shell yet.
+ * GNU grep.  It does not read a pipe.
  */
 
 #include <stdio.h>

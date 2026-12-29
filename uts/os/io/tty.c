@@ -1,12 +1,12 @@
 /*
- * kernel/tty.c -- multi-minor TTY (virtual console) driver
+ * uts/os/io/tty.c -- multi-minor TTY (virtual console) driver
  *
  * Phase 3 of the virtual-console roadmap.  See kappara/io/tty.h for
  * the big picture and what's deferred.
  *
  * Stream stack shape (per /dev/ttyN):
  *
- *     stream_head  --  (ldterm, eventually)  --  tty driver
+ *     stream_head  --        ldterm          --  tty driver
  *                                                ^^^^^^^^^^^
  *     write path: head_wq.putp -> putnext -> drv_wq.putp = tty_drv_wq_putp
  *     read path:  driver pushes bytes via putnext on drv_rq;
@@ -20,9 +20,8 @@
  * `tty_switch(minor)` clears the host terminal and replays the cell
  * buffer as ANSI.
  *
- * The read side isn't wired yet -- nothing pushes bytes UP into the
- * stream because UART rx still feeds `console_active` directly.
- * Phase 6 (multi-shell spawn) is where that becomes a real path.
+ * Keys go the other way: they are sent up the stream of the active
+ * minor with putnext on its driver read queue.
  */
 
 #include <stdint.h>
@@ -34,13 +33,16 @@
 #include "kappara/io/stream_head.h"
 #include "kappara/io/streams.h"
 #include "kappara/core/string.h"
+#include "kappara/io/termios.h"
 #include "kappara/io/tty.h"
 #include "kappara/arch/uart.h"
 #include "kappara/io/vt.h"
+#include "kappara/proc/signal.h"
 
 static struct tty_minor tty_minors[NTTY];
 static int              tty_active_minor;
 static unsigned         tty_fg_pgrp_arr[NTTY];
+static unsigned         tty_session_arr[NTTY];	/* whose controlling terminal it is */
 
 int tty_active(void)
 {
@@ -67,6 +69,56 @@ unsigned tty_fg_pgrp(int minor)
 	return tty_fg_pgrp_arr[minor];
 }
 
+void tty_set_session(int minor, unsigned session)
+{
+	if (minor < 0 || minor >= NTTY) return;
+	tty_session_arr[minor] = session;
+}
+
+unsigned tty_session(int minor)
+{
+	if (minor < 0 || minor >= NTTY) return 0;
+	return tty_session_arr[minor];
+}
+
+int tty_in_background(int minor)
+{
+	const struct kthread *t = curthread;
+	const unsigned front = tty_fg_pgrp(minor);
+	return front && t && t->t_pgrp != front && t->t_session == tty_session(minor);
+}
+
+int tty_access(int minor, unsigned sig)
+{
+	while (tty_in_background(minor)) {
+		struct kthread *t = curthread;
+		if (signal_unheard(t, sig)) return sig == SIGTTIN ? -1 : 0;
+		(void)kthread_signal_pgrp(t->t_pgrp, sig);
+		/* Also when another thread of the program has a handler for it. */
+		(void)kthread_signal(t, sig);
+		if (signal_interrupts(t)) return -1;
+		signal_stop_here();
+	}
+	return 0;
+}
+
+void tty_hangup(int minor)
+{
+	/* What was typed last and not read yet is for nobody now.  The shell
+	 * would still start the program that it asks for. */
+	queue_t *rq = tty_drv_rq(minor);
+	mblk_t *mp = rq ? allocb(1, 0) : 0;
+	if (mp) {
+		mp->b_datap->db_type = M_FLUSH;
+		*mp->b_wptr++ = FLUSHR;
+		putnext(rq, mp);
+	}
+
+	const unsigned front = tty_fg_pgrp(minor), leader = tty_session(minor);
+	if (front && front != leader) (void)kthread_signal_pgrp(front, SIGHUP);
+	if (leader) (void)kthread_signal(kthread_find(leader), SIGHUP);
+}
+
 int tty_signal_fg_pgrp(int minor, unsigned sig)
 {
 	if (minor < 0 || minor >= NTTY) return 0;
@@ -85,6 +137,22 @@ int tty_signal_fg_pgrp(int minor, unsigned sig)
 	return kthread_signal(t, sig) == 0 ? 1 : 0;
 }
 
+void tty_set_winsize(int minor, const struct winsize *w)
+{
+	if (minor < 0 || minor >= NTTY) return;
+	struct winsize *is = &tty_minors[minor].win;
+	if (!kmemcmp(is, w, sizeof(*is))) return;
+	*is = *w;
+	tty_signal_fg_pgrp(minor, SIGWINCH);
+}
+
+/* The cell buffer follows the window when it is needed next, and not at once: an interrupt
+ * may have come in the middle of a write to it. */
+static void tty_fit(struct tty_minor *m)
+{
+	if (m->win.ws_col && m->win.ws_row) vt_resize(&m->vt, m->win.ws_col, m->win.ws_row);
+}
+
 /* ---- driver qinit ----------------------------------------------------- */
 
 /* qi_qopen: stream_build has wired sd as drv_rq->q_ptr as the
@@ -99,15 +167,12 @@ static int tty_drv_qopen(queue_t *q)
 		return -1;
 	}
 	unsigned minor = sd->sd_minor;
-	if (minor >= NTTY) {
-		kprintf("tty: qopen with OOB minor %u\n", minor);
-		return -1;
-	}
+	if (minor >= NTTY)
+		return -1;	/* no such terminal: stream_open says so */
 	struct tty_minor *m = &tty_minors[minor];
 	m->sd = sd;
-	q->q_ptr           = m;
-	if (q->q_link)
-		q->q_link->q_ptr = m;	/* write side shares state */
+	q->q_ptr     = m;
+	WR(q)->q_ptr = m;	/* write side shares state */
 	return 0;
 }
 
@@ -121,8 +186,32 @@ static int tty_drv_qclose(queue_t *q)
 		m->sd = 0;
 	}
 	q->q_ptr = 0;
-	if (q->q_link) q->q_link->q_ptr = 0;
+	WR(q)->q_ptr = 0;
 	return 0;
+}
+
+/* An ioctl that no module above has taken: the size of the window, the end of the connection, or
+ * one that nobody knows.  That one gets a NAK, or the head's strioctl would wait forever. */
+static void tty_drv_ioctl(queue_t *q, struct tty_minor *m, mblk_t *mp)
+{
+	struct iocblk *ic = (struct iocblk *)mp->b_rptr;
+	mblk_t *data = mp->b_cont;
+	int known = data && data->b_wptr - data->b_rptr >= (long)sizeof(struct winsize);
+	if (known && ic->ic_cmd == TIOCGWINSZ)
+		kmemcpy(data->b_rptr, &m->win, sizeof(m->win));
+	else if (known && ic->ic_cmd == TIOCSWINSZ)
+		tty_set_winsize(m->minor, (const struct winsize *)data->b_rptr);
+	else
+		known = ic->ic_cmd == TIOCCDTR && m->hangup_hook
+		        && m->hangup_hook(m->output_hook_arg) == 0;
+	mp->b_datap->db_type = known ? M_IOCACK : M_IOCNAK;
+	ic->ic_error = known ? 0 : -1;
+	if (!known && data) {
+		ic->ic_count = 0;
+		freemsg(data);
+		mp->b_cont = NULL;
+	}
+	putnext(RD(q), mp);
 }
 
 /* Bytes coming DOWN from the head (sys_write payload) land here.
@@ -136,21 +225,8 @@ static int tty_drv_wq_putp(queue_t *q, mblk_t *mp)
 		freemsg(mp);
 		return 0;
 	}
-	/* M_IOCTL that fell through the stack with nobody recognising
-	 * it -- we're the bottom, NAK it back upstream so the head's
-	 * strioctl returns -1 instead of waiting forever. */
 	if (mp->b_datap->db_type == M_IOCTL) {
-		mp->b_datap->db_type = M_IOCNAK;
-		struct iocblk *ic = (struct iocblk *)mp->b_rptr;
-		ic->ic_error = -1;
-		ic->ic_count = 0;
-		if (mp->b_cont) {
-			freemsg(mp->b_cont);
-			mp->b_cont = NULL;
-		}
-		queue_t *rq = q->q_link;
-		if (rq) putnext(rq, mp);
-		else    freemsg(mp);
+		tty_drv_ioctl(q, m, mp);
 		return 0;
 	}
 	if (mp->b_datap->db_type != M_DATA) {
@@ -159,6 +235,7 @@ static int tty_drv_wq_putp(queue_t *q, mblk_t *mp)
 	}
 
 	int active = (m->minor == tty_active_minor);
+	tty_fit(m);
 
 	/* Remote-tty output redirect (telnetd etc).  If a hook is
 	 * installed, every byte goes through it instead of touching
@@ -197,9 +274,8 @@ static int tty_drv_wq_putp(queue_t *q, mblk_t *mp)
 }
 
 /* Read-side putp.  Driver-up traffic (bytes the kernel injected via
- * putnext on drv_rq) goes upstream to the head.  Phase 3 doesn't
- * use this -- nothing pushes UP into a /dev/tty<N> yet -- but the
- * shape stays in place so phase 6 can hook it. */
+ * putnext on drv_rq) goes upstream to the head.  uart_rx and
+ * telnetd do that. */
 static int tty_drv_rq_putp(queue_t *q, mblk_t *mp)
 {
 	putnext(q, mp);
@@ -281,6 +357,7 @@ static void tty_repaint(const struct vt *v)
 	unsigned long flags = uart_acquire();
 
 	/* Clear screen, home cursor. */
+	tty_emit_str(v->full ? "\x1b[?1049h" : "\x1b[?1049l");
 	tty_emit_str("\x1b[2J\x1b[H");
 	/* Force a SGR reset so the prev attr cache below kicks off
 	 * with known state. */
@@ -289,9 +366,9 @@ static void tty_repaint(const struct vt *v)
 	int  cur_bg    = -1;
 	uint8_t cur_fl = 0xff;
 
-	for (int r = 0; r < VT_ROWS; r++) {
+	for (int r = 0; r < v->rows; r++) {
 		int last_nonblank = -1;
-		for (int c = 0; c < VT_COLS; c++) {
+		for (int c = 0; c < v->cols; c++) {
 			const struct vt_cell *cell = &v->cells[r][c];
 			if (cell->ch != ' ' || cell->bg != VT_COLOR_DEFAULT)
 				last_nonblank = c;
@@ -347,6 +424,7 @@ void tty_switch(int i)
 	if (i < 0 || i >= NTTY) return;
 	if (i == tty_active_minor) return;
 	tty_active_minor = i;
+	tty_fit(&tty_minors[i]);
 	tty_repaint(&tty_minors[i].vt);
 	/* Force a full fb repaint -- the dirty bitmap only tracks
 	 * changes SINCE THE LAST PAINT, but the framebuffer is showing
@@ -361,10 +439,11 @@ void tty_switch(int i)
 
 void tty_set_output_hook(int minor,
                          void (*fn)(int, const void *, unsigned, void *),
-                         void *arg)
+                         int (*hangup)(void *), void *arg)
 {
 	if (minor < 0 || minor >= NTTY) return;
 	tty_minors[minor].output_hook     = fn;
+	tty_minors[minor].hangup_hook     = hangup;
 	tty_minors[minor].output_hook_arg = arg;
 }
 
@@ -380,6 +459,19 @@ void tty_remote_feed_byte(int minor, unsigned char c)
 	putnext(rq, mp);
 }
 
+void tty_remote_extproc(int minor, int on)
+{
+	if (minor < 0 || minor >= NTTY) return;
+	queue_t *rq = tty_drv_rq(minor);
+	if (!rq || !rq->q_next) return;
+	mblk_t *mp = allocb(2, 0);
+	if (!mp) return;
+	mp->b_datap->db_type = M_CTL;
+	*mp->b_wptr++ = TTY_CTL_EXTPROC;
+	*mp->b_wptr++ = on != 0;
+	putnext(rq, mp);
+}
+
 /* ---- init ------------------------------------------------------------- */
 
 void tty_init(void)
@@ -392,7 +484,7 @@ void tty_init(void)
 	tty_active_minor = 0;
 
 	streams_register("tty",  &tty_streamtab);
-	cdev_register(CDEV_MAJ_TTY, "tty", &tty_streamtab);
+	cdev_register(CDEV_MAJ_TTY, "tty", &tty_streamtab, 0);
 	/* /dev/tty0..tty<NTTY-1> node creation lives in
 	 * streams_head_init right after the /dev mkdir so we don't
 	 * have to redo the lookup ourselves. */

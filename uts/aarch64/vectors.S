@@ -1,5 +1,5 @@
 /*
- * arch/aarch64/vectors.S -- AArch64 EL1 exception vector table
+ * uts/aarch64/vectors.S -- AArch64 EL1 exception vector table
  * ============================================================
  *
  * What this file is
@@ -46,7 +46,7 @@
  *   [0x100..0x110)  elr_el1, spsr_el1          (return PC + saved PSTATE)
  *   [0x110..0x120)  esr_el1, far_el1           (syndrome + fault address)
  *
- * Matches `struct trap_frame` in include/kappara/trap.h.
+ * Matches `struct trap_frame` in include/kappara/arch/trap.h.
  *
  * Macros
  * ------
@@ -100,7 +100,7 @@
 	/*
 	 * Mask IRQs across the epilogue.  The SVC handler in
 	 * trap_dispatch unmasks IRQs while running the syscall body
-	 * (so syscalls are preemptible), and returns here with IRQs
+	 * (so the clock and devices are served), and returns here with IRQs
 	 * still unmasked.  If we don't re-mask, an IRQ taken between
 	 *     msr elr_el1, x10        // <-- writes user PC
 	 *     msr spsr_el1, x11       // <-- writes user PSTATE

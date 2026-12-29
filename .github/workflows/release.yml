@@ -1,0 +1,81 @@
+# A release of kappara: 1.0, 2.0 and so on (docs/APP.md, "A release").
+#
+# A release is made from a version that was in TestFlight.  docs/releases/1.0.md is the text of
+# its page, and the first line of it names the commit of that version.  The push that brings the
+# file starts this job, which makes the tag v1.0 on that commit, and the page with the kernel.
+# Nothing is built again: the kernel is the file that was tested and that the phone got.  GitHub
+# keeps it with the run of iphone.yml that made it.
+#
+# GitHub lets the token of a job make a tag only on a commit whose workflow files are the same
+# on some branch today.  So a release comes before the next change in .github/workflows.  When
+# GitHub refuses, the job prints a link that makes the tag by hand.  Run again, the job finds
+# that page and gives it the text and the kernel.
+
+name: Release
+
+on:
+  push:
+    branches: ['claude/custom-os-build-kUWVJ']
+    paths: ['docs/releases/*.md']
+
+concurrency: release
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # the tag and the page
+      actions: read     # the run that made the kernel
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Which version is it made from?
+        id: find
+        run: |
+          no() { echo "::error::$1"; exit 1; }
+          file=$(ls docs/releases/*.md | sort -V | tail -1)
+          version=$(basename "$file" .md)
+          [[ $version =~ ^[1-9][0-9]*\.[0-9]+$ ]] || no "$file: a release has a number such as 1.0"
+          files=$(gh api "repos/$GH_REPO/releases/tags/v$version" --jq '.assets | length' 2> /dev/null) || files=0
+          if [ "$files" != 0 ]; then
+            echo "$version has its page and its kernel already"
+            exit 0
+          fi
+          commit=$(head -1 "$file" | grep -oE '[0-9a-f]{40}') || no "$file: no commit in the first line"
+          run=$(gh api "repos/$GH_REPO/actions/workflows/iphone.yml/runs?head_sha=$commit&event=push&status=success&per_page=1" \
+                   --jq '.workflow_runs[0].id // empty')
+          [ -n "$run" ] || no "$commit has no run of the iPhone app that passed"
+          sent=$(gh api "repos/$GH_REPO/actions/runs/$run/jobs?per_page=50" \
+                    --jq '.jobs[] | select(.name == "testflight") | .conclusion')
+          [ "$sent" = success ] || no "$commit was never sent to TestFlight"
+          echo "$version is made from $commit, run $run"
+          printf '%s\n' "file=$file" "version=$version" "commit=$commit" "run=$run" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v4
+        if: steps.find.outputs.run != ''
+        with:
+          name: kernel-for-mac
+          path: kernel
+          run-id: ${{ steps.find.outputs.run }}
+          github-token: ${{ github.token }}
+
+      - name: Make the tag and the page
+        if: steps.find.outputs.run != ''
+        env:
+          FILE: ${{ steps.find.outputs.file }}
+          VERSION: ${{ steps.find.outputs.version }}
+          COMMIT: ${{ steps.find.outputs.commit }}
+        run: |
+          kernel=kappara-$VERSION-kernel.img
+          mv kernel/kernel.img "$kernel"
+          if gh api "repos/$GH_REPO/releases/tags/v$VERSION" > /dev/null 2>&1; then
+            gh release edit "v$VERSION" --notes-file "$FILE"
+            gh release upload "v$VERSION" "$kernel" --clobber
+          elif ! gh release create "v$VERSION" --target "$COMMIT" --title "kappara $VERSION" \
+                 --notes-file "$FILE" "$kernel"; then
+            echo "::error::Make the tag here and run this job again: https://github.com/$GH_REPO/releases/new?tag=v$VERSION&target=$COMMIT&title=kappara%20$VERSION"
+            exit 1
+          fi

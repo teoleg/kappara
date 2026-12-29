@@ -1,5 +1,5 @@
 /*
- * include/kappara/kmem.h -- slab allocator + kmalloc/kfree
+ * include/kappara/core/kmem.h -- slab allocator + kmalloc/kfree
  *
  * Two layers of API:
  *
@@ -12,7 +12,7 @@
  *                                bytes; callers should not assume a
  *                                particular alignment beyond 8 bytes.
  *
- * Implementation and slab layout: see kernel/kmem.c.
+ * Implementation and slab layout: see uts/os/core/kmem.c.
  */
 #ifndef KAPPARA_KMEM_H
 #define KAPPARA_KMEM_H

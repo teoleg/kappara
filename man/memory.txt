@@ -1,0 +1,53 @@
+memory - RAM
+
+You have $free_mb MB of memory (RAM) free. That is what is left of $total_mb MB in
+total. cat /proc/meminfo shows how much is used.
+
+Memory is handed out in pages of 4 KB, and every program has its own page tables. cat
+/proc/slabinfo shows what the kernel uses. There is no swap.
+
+How it works
+
+At startup the kernel notes where free memory begins and ends. A program that needs
+memory gets pages that were given back before, or else new ones, filled with zeros. When
+it ends they go on a list of free pages. For its own small things the kernel cuts pages
+into pieces of 16 to 2048 bytes (the slab allocator).
+
+Each program sees memory as if it were alone (virtual memory). The CPU translates its
+addresses to real pages with a table that the kernel makes for each program. So a
+program cannot simply read or damage another one or the kernel. One that tries is
+stopped with a segmentation fault (SIGSEGV), and the rest keeps running.
+
+The shells are an exception: they share 2 MB of memory with each other. Programs cannot
+reach it.
+
+A program gets 2 MB for its stack at the start, and more memory for its data when it
+asks for it (malloc). For big blocks it asks for whole pages with mmap, up to 128 MB at
+one time, and gives them back with munmap, also a part of a block. The kernel notes for
+each program which of these addresses are taken, and the next mmap takes the lowest free
+stretch that is long enough. So a program can take and give back memory as long as it
+runs.
+
+Each thread of a program beyond the first has a stack of 64 KB, at one of 31 places in
+those 2 MB. A place is free again when its thread has ended. Once a program has threads,
+its first thread has 64 KB as well.
+
+Pages that were given back are the first to be used again. Memory that was never used is
+not touched at all, which saves the phone real memory.
+
+Why it is made this way
+
+The memory manager is simple on purpose. A list of single pages needs no search, and
+giving a page out or back takes the same short time however much memory there is. The
+slab allocator, an idea from Solaris, keeps pieces of one size together, so small pieces
+leave few holes.
+
+There is no copy-on-write and no swap. Programs here are small, so copying all memory at
+fork is quick enough, and a page that is given out is really there: a program is hardly
+ever stopped later because the memory ran out after all.
+
+In the source
+
+Memory management is in uts/os/core/pmm.c (pages), uts/os/core/kmem.c (small pieces,
+kmalloc and slab) and uts/aarch64/mmu.c (page tables, virtual memory). malloc is in
+lib/libc/src/malloc.c.

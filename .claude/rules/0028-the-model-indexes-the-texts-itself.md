@@ -1,0 +1,1 @@
+../../docs/adr/0028-the-model-indexes-the-texts-itself.md

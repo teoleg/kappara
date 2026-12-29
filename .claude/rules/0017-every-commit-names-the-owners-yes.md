@@ -1,0 +1,1 @@
+../../docs/adr/0017-every-commit-names-the-owners-yes.md

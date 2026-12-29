@@ -1,5 +1,5 @@
 /*
- * arch/aarch64/kallsyms_stub.S -- pass-1 placeholder for kallsyms
+ * uts/aarch64/kallsyms_stub.S -- pass-1 placeholder for kallsyms
  *
  * The two-pass build needs SOMETHING to define the __kallsyms_*
  * symbols so the pass-1 link succeeds and we can nm the result.

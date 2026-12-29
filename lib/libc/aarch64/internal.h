@@ -2,7 +2,7 @@
 #define LIBC_INTERNAL_H
 #include <sys/types.h>
 
-/* Syscall numbers — must match include/kappara/syscall.h */
+/* Syscall numbers — must match include/kappara/abi/syscall.h */
 #define __NR_getpid      1
 #define __NR_open        3
 #define __NR_close       4
@@ -39,6 +39,8 @@
 #define __NR_dup2        43
 #define __NR_mmap        44
 #define __NR_munmap      45
+#define __NR_mknod       46
+#define __NR_waitpid     47
 
 static inline long __syscall0(long nr) {
     register long x0 __asm__("x0");

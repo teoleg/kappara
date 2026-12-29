@@ -1,5 +1,5 @@
 /*
- * include/kappara/elf.h -- ELF64 types needed by the kernel ELF loader
+ * include/kappara/abi/elf.h -- ELF64 types needed by the kernel ELF loader
  *
  * Only the fields sys_execve_impl reads are defined.  Full ELF spec is
  * in the System V ABI; the AArch64 supplement specifies e_machine=0xB7.

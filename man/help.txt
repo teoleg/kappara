@@ -1,0 +1,10 @@
+help, man - all commands and the manual
+
+help lists the commands, and is the place to start for beginners.
+
+man shows the manual page of a command: man vi. man alone lists the pages, which are the
+documentation: first the commands, then other subjects.
+
+A page about a subject, such as man memory, says under its title that it is a page to
+read and that there is no command of that name. The pages of commands do not have that
+line.

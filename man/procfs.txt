@@ -1,0 +1,32 @@
+procfs - the files in /proc
+
+The files in /proc show the state of the system as text: ps, meminfo, slabinfo, cpuload,
+tcp, netif, arp, mounts, streams, tellme and others. ll /proc lists them, and cat shows
+one.
+
+How it works
+
+A file in /proc is not on a disk. It is a device, and opening it makes its driver write
+the text at that moment. So the text shows one moment, and a second cat shows the next
+one.
+
+Each file in /proc but ftrace begins with an explanation in lines that start with #. cat
+- leaves them out: cat - /proc/meminfo.
+
+Two of the files can be written too. ftrace takes on, off and reset. tellme takes one
+word from the program tellme for each question, and counts what became of it.
+
+The dashboard of the phone app, ps, netstat, ifconfig, mount and tellme all read the
+state from /proc.
+
+Why it is made this way
+
+/proc is text, so that people and simple programs can read it. The idea of /proc comes
+from the eighth edition of Unix at Bell Labs. In SVR4 and Solaris it was binary data for
+debuggers; Plan 9 and Linux made it text. Each file is a STREAMS device, so /proc needed
+no file system of its own.
+
+In the source
+
+The files in /proc are in uts/os/fs/procfs.c, one function for each. The text of ftrace
+comes from uts/os/core/ftrace.c.

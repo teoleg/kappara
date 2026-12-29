@@ -1,5 +1,5 @@
 /*
- * include/kappara/atomic.h -- single-word lock-free counters
+ * include/kappara/core/atomic.h -- single-word lock-free counters
  * ==========================================================
  *
  * Just enough atomic primitives for refcount-style use: a fenced

@@ -13,9 +13,7 @@ void _start(void)
 	/* fd 1 = /dev/console, inherited via kthread_inherit_fds */
 	sys_write(1, msg, sizeof(msg) - 1);
 
-	/* sys_exit -- no libc atexit, no return */
-	register long x8 __asm__("x8") = SYS_exit;
-	__asm__ volatile ("svc #0" :: "r"(x8) : "memory");
+	sys_exit(0);
 	for (;;)
 		;
 }

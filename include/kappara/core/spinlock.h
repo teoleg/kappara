@@ -1,5 +1,5 @@
 /*
- * include/kappara/spinlock.h -- AArch64 ticketless spinlock
+ * include/kappara/core/spinlock.h -- AArch64 ticketless spinlock
  *
  * A flat exclusive-monitor spinlock for SMP synchronization of
  * shared kernel state.  Single-CPU code still benefits: the

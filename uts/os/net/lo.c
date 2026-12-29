@@ -27,6 +27,8 @@
 #include "kappara/core/printk.h"
 #include "kappara/io/streams.h"
 
+static struct netif lo0_nif;
+
 /* ---- STREAMS driver --------------------------------------------- */
 
 static int lo_wq_putp(queue_t *q, mblk_t *mp)
@@ -41,6 +43,11 @@ static int lo_wq_putp(queue_t *q, mblk_t *mp)
 	 * demux.  Before linking it would hit the lo0 stream-head's rq
 	 * and just queue there; the linker (ip_init) guarantees we're
 	 * linked before anyone sends to us. */
+	unsigned len = (unsigned)msgdsize(mp);
+	lo0_nif.opackets++;
+	lo0_nif.obytes += len;
+	lo0_nif.ipackets++;		/* what goes out comes in */
+	lo0_nif.rbytes += len;
 	return putnext(OTHERQ(q), mp);
 }
 
@@ -70,8 +77,6 @@ static struct streamtab lo_streamtab = {
 };
 
 /* ---- netif registration ----------------------------------------- */
-
-static struct netif lo0_nif;
 
 void lo_init(void)
 {

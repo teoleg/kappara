@@ -1,0 +1,23 @@
+vectors - floating point and SVE
+
+Programs can use floating point numbers and vectors, both NEON and SVE. The kernel itself calculates only with
+whole numbers. cat /proc/cpuload shows how wide the vectors of this CPU are.
+
+How it works
+
+A thread has no memory for these registers at first. Its first floating point instruction stops it, the kernel
+reserves 528 bytes for the registers, and the instruction runs again. The first SVE instruction does the same
+and gets two more pages.
+
+At a switch the kernel saves and loads these registers only for threads that have used them. Most never do, and
+switching stays quick for them.
+
+Why it is made this way
+
+The registers of SVE take 8 KB with the widest vectors. Saving them for every thread at every switch would be
+slow, and only the language model uses them.
+
+In the source
+
+Saving these registers is in uts/aarch64/fpsimd.c and fpsimd_asm.S beside it. The reasons are in docs/adr/0002 and
+docs/adr/0004.

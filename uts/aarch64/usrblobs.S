@@ -1,12 +1,11 @@
 /*
- * arch/aarch64/usrblobs.S -- /usr/bin/ program blobs
+ * uts/aarch64/usrblobs.S -- /usr/bin/ program blobs
  *
  * Each cmd/ ELF is incbin'd into a named .rodata section.
- * kernel/user.c registers them in VFS at exec_space_init time.
+ * uts/os/user/user.c registers them in VFS at exec_space_init time.
  *
- * Going forward, prefer adding new selftests to cmd/test.c rather
- * than creating new top-level ELFs -- KFS_DIRENTS caps /usr/bin at
- * 14 files, and each new ELF burns kernel image space via incbin.
+ * Prefer adding new selftests to cmd/test.c rather than creating new
+ * programs: each one takes room in the kernel file and in memory.
  */
 
 	.section ".rodata.ps_blob","a",%progbits
@@ -214,7 +213,7 @@ ld_kappara_blob_end:
 
 /* libc.so -- stage 6 shared C library.  Same blob shape as
  * ld-kappara.so; kernel reads via libc_so_blob_{start,end} during
- * exec, loads at LIBC_VA, applies its RELATIVE relocs, and resolves
+ * exec and loads it at LIBC_VA; ld-kappara.so applies its relocs and resolves
  * cmd binaries' GLOB_DAT / JUMP_SLOT entries against its dynsym. */
 	.section ".rodata.libc_so_blob","a",%progbits
 	.balign 8
@@ -224,8 +223,8 @@ libc_so_blob_start:
 	.incbin "build/cmd/libc/libc.so"
 libc_so_blob_end:
 
-/* libdltest.so -- stage 7 dlopen smoke test target.  Tiny self-
- * contained ET_DYN with no DT_NEEDED.  Registered at /lib/libdltest.so;
+/* libdltest.so -- stage 7 dlopen smoke test target.  Tiny
+ * ET_DYN that needs libc.so.  Registered at /lib/libdltest.so;
  * the dlopen syscall reads it via vfs and loads at DLOPEN_VA. */
 	.section ".rodata.libdltest_blob","a",%progbits
 	.balign 8
@@ -243,9 +242,92 @@ more_blob_start:
 	.incbin "build/cmd/more.elf"
 more_blob_end:
 
+	.section ".rodata.mkfs_blob","a",%progbits
+	.balign 8
+	.global mkfs_blob_start
+	.global mkfs_blob_end
+mkfs_blob_start:
+	.incbin "build/cmd/mkfs.elf"
+mkfs_blob_end:
+
 	.section ".rodata.dhcpagent_blob","a",%progbits
 	.global dhcpagent_blob_start
 	.global dhcpagent_blob_end
 dhcpagent_blob_start:
 	.incbin "build/cmd/dhcpagent.elf"
 dhcpagent_blob_end:
+
+/* /bin/tellme, also /bin/teach and /bin/man, the manual and the index of it. */
+	.section ".rodata.tellme_blob","a",%progbits
+	.balign 16
+	.global tellme_blob_start
+	.global tellme_blob_end
+tellme_blob_start:
+	.incbin "build/cmd/tellme.elf"
+tellme_blob_end:
+
+	.section ".rodata.modeld_blob","a",%progbits
+	.balign 16
+	.global modeld_blob_start
+	.global modeld_blob_end
+modeld_blob_start:
+	.incbin "build/cmd/modeld.elf"
+modeld_blob_end:
+
+	.section ".rodata.load_blob","a",%progbits
+	.balign 16
+	.global load_blob_start
+	.global load_blob_end
+load_blob_start:
+	.incbin "build/cmd/load.elf"
+load_blob_end:
+
+/* /bin/mknod and /bin/strsetup: device files (ADR-0018). */
+	.section ".rodata.mknod_blob","a",%progbits
+	.balign 16
+	.global mknod_blob_start
+	.global mknod_blob_end
+mknod_blob_start:
+	.incbin "build/cmd/mknod.elf"
+mknod_blob_end:
+
+	.section ".rodata.strsetup_blob","a",%progbits
+	.balign 16
+	.global strsetup_blob_start
+	.global strsetup_blob_end
+strsetup_blob_start:
+	.incbin "build/cmd/strsetup.elf"
+strsetup_blob_end:
+
+/* /bin/vi and /bin/ked: the editors. */
+	.section ".rodata.vi_blob","a",%progbits
+	.balign 16
+	.global vi_blob_start
+	.global vi_blob_end
+vi_blob_start:
+	.incbin "build/cmd/vi.elf"
+vi_blob_end:
+
+	.section ".rodata.ked_blob","a",%progbits
+	.balign 16
+	.global ked_blob_start
+	.global ked_blob_end
+ked_blob_start:
+	.incbin "build/cmd/ked.elf"
+ked_blob_end:
+
+	.section ".rodata.manual_index","a",%progbits
+	.balign 16
+	.global manual_index_start
+	.global manual_index_end
+manual_index_start:
+	.incbin "build/kappara.index"
+manual_index_end:
+
+	.section ".rodata.manual","a",%progbits
+	.balign 16
+	.global manual_start
+	.global manual_end
+manual_start:
+	.incbin "build/manual"
+manual_end:

@@ -1,12 +1,12 @@
 /*
- * kernel/cdevsw.c -- SVR4 character-device switch
+ * uts/os/io/cdevsw.c -- SVR4 character-device switch
  *
  * Tiny fixed-size table indexed by major.  Drivers register at boot
  * via cdev_register; the VFS open path calls cdev_lookup to find
  * the streamtab and constructs a stream around it.
  *
  * No dynamic majors yet -- everyone takes their well-known number
- * from cdevsw.h.  When the table fills up (CDEV_MAX = 32) we grow.
+ * from cdevsw.h.  When the table fills up (CDEV_MAX) we grow: 32 became 40.
  */
 
 #include <stddef.h>
@@ -16,7 +16,8 @@
 
 static struct cdev_entry cdevsw[CDEV_MAX];
 
-int cdev_register(unsigned major, const char *name, struct streamtab *st)
+int cdev_register(unsigned major, const char *name, struct streamtab *st,
+		  unsigned flags)
 {
 	if (major >= CDEV_MAX) {
 		kprintf("cdev_register: major %u out of range (max %u)\n",
@@ -30,6 +31,7 @@ int cdev_register(unsigned major, const char *name, struct streamtab *st)
 	}
 	cdevsw[major].name      = name;
 	cdevsw[major].streamtab = st;
+	cdevsw[major].flags     = flags;
 	return 0;
 }
 
@@ -40,10 +42,10 @@ struct cdev_entry *cdev_lookup(unsigned major)
 	return &cdevsw[major];
 }
 
-void cdev_set_flags(unsigned major, unsigned flags)
+void cdev_set_mmap(unsigned major, int64_t (*d_mmap)(dev_t dev, uint64_t off))
 {
 	if (major < CDEV_MAX)
-		cdevsw[major].flags = flags;
+		cdevsw[major].d_mmap = d_mmap;
 }
 
 int cdev_minor_alloc(unsigned major)
