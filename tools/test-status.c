@@ -95,6 +95,31 @@ static void long_list(const char *real)
 	free(text);
 }
 
+/* The list of connections, with 100 more at the port of a service, which comes after them.  Some have
+ * room, the others are counted, and the service knows of all that are connected to it. */
+static void many_connections(void)
+{
+	static const char head[] = "EXTRAS\n";
+	char *real = monitor_ask("tcp"), *at = real ? strstr(real, head) : NULL;
+	struct status was = { 0 }, s = { 0 };
+	CHECK(at && status_tcp(&was, real));
+	at += sizeof head - 1;
+	char *text = malloc(strlen(real) + 101 * 120), *p = text;
+	CHECK(text);
+	p += sprintf(p, "%.*s", (int)(at - real), real);
+	for (int i = 0; i <= 100; i++)
+		p += sprintf(p, "%-12s  %5d  10.0.2.2:%d  sbuf=0  swnd=0 rwnd=65535  cwnd=1072 ssthresh=65535"
+		                "  srtt=3ms rto=0ms\n", i == 100 ? "LISTEN" : i % 10 ? "ESTABLISHED" : "TIME_WAIT",
+		             7000, 50000 + i);
+	strcpy(p, at);
+	CHECK(status_tcp(&s, text) && s.segments_in == was.segments_in);
+	CHECK(s.peers == STATUS_PEERS && s.more_peers == was.peers + 100 - STATUS_PEERS);
+	CHECK(s.ports == was.ports + 1);
+	for (int i = 0; i < s.ports; i++) CHECK(s.connected[i] == (s.port[i] == 7000 ? 90 : 0));
+	free(text);
+	free(real);
+}
+
 /* The interface with this name. */
 static const struct status_net *net(const struct status *s, const char *name)
 {
@@ -218,7 +243,8 @@ static void scheduler(void)
 	CHECK(replay(&most, &calls) <= 1 && most <= 2);
 	for (int k = 0; k < 2; k++) {
 		serial_input((const uint8_t *)load[k], strlen(load[k]));
-		for (int i = 0; i < 50 && loads() < (k ? 5 : 9); i++) usleep(100000);
+		/* All that compute are there, and two threads of `load` that wait for them. */
+		for (int i = 0; i < 50 && loads() < (k ? 6 : 10); i++) usleep(100000);
 		const int fewest = replay(&most, &calls);
 		const struct status_change c = second();
 		if (!k) CHECK(fewest >= 8 && most == 4 && c.busy > 0.9 && c.programs > 0.9 * c.busy);
@@ -347,6 +373,7 @@ int main(int argc, char **argv)
 				CHECK(known);
 			}
 		free(whole);
+		many_connections();
 		/* kappara asked who the router is when it got its address, and ARP keeps the answer. */
 		CHECK(s.neighbours >= 1 && !strcmp(s.neighbour[0].ip, "10.0.2.2"));
 		CHECK(strlen(s.neighbour[0].mac) == 17 && !strcmp(s.neighbour[0].net, "eth0"));
@@ -399,20 +426,29 @@ int main(int argc, char **argv)
 			CHECK(a.questions == 2 && a.without == 2);
 			CHECK(!a.model && !a.learned && !a.alone);
 		}
-		/* Many streams at once: 15 connections of kappara to itself are 31 streams of TCP.
-		 * With them the list is longer than the 4096 bytes that the kernel has for a text,
-		 * and it comes whole, down to the oldest stream at its end.  Until the kernel sent it
-		 * in pieces, it ended after some 46 streams. */
+		/* Much at once.  Two programs with 53 threads make 25 connections of kappara to itself.
+		 * That is 52 streams of TCP, both ends of each and the two that listen, and 64 is the
+		 * most that a driver has (cdevsw.h).  With them the list is longer than the 4096 bytes
+		 * that the kernel has for a text, and it comes whole, down to the oldest stream at its
+		 * end.  Until the kernel sent it in pieces, it ended after some 46 streams.  All threads
+		 * and all connections have room here too. */
 		if (time) {
-			static const char many[] = "load net -t 4 -j 15\r";
-			int most = 0, now = 0;
+			static const char many[] = "load -q -t 6 -j 15 net &\rload -q -t 6 -j 10 net &\r";
+			int most = 0, now = 0, threads = 0, ends = 0, connected = 0;
 			size_t longest = 0;
 			serial_input((const uint8_t *)many, sizeof many - 1);
-			for (int i = 0; i < 150 && !(most >= 42 && now < 30); i++) {
+			for (int i = 0; i < 300 && !(most >= 60 && now < 30); i++) {
 				struct status m = { 0 };
 				char *text = monitor_ask("streams");
 				usleep(100000);
 				if (!text) continue;
+				CHECK(ask(&m, "ps", status_ps) && ask(&m, "tcp", status_tcp));
+				if (m.threads > threads) threads = m.threads;
+				if (m.peers > ends) ends = m.peers;
+				CHECK(!m.more_peers);
+				int all = 0;
+				for (int k = 0; k < m.ports; k++) all += m.connected[k];
+				if (all > connected) connected = all;
 				CHECK(status_streams(&m, text) && !m.streams_cut);
 				CHECK(stream(&m, "ip_ctl")->count == 1 && stream(&m, "tty")->count == 8);
 				now = m.open_streams;
@@ -420,8 +456,10 @@ int main(int argc, char **argv)
 				if (strlen(text) > longest) longest = strlen(text);
 				free(text);
 			}
-			printf("check-status: %d streams open at once, a list of %zu bytes\n", most, longest);
-			CHECK(most >= 42 && now < 30 && longest > 4096);
+			printf("check-status: %d streams open at once, a list of %zu bytes; %d threads; %d ends of"
+			       " connections, %d of them at a service\n", most, longest, threads, ends, connected);
+			CHECK(most >= 60 && now < 30 && longest > 4096 && threads > 70);
+			CHECK(ends == 50 && connected == 25);
 		}
 		/* What kappara sends to itself is counted on lo0, each packet once out and once in.
 		 * A sum of the network cards alone stood still while load ran. */

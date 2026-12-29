@@ -370,13 +370,16 @@ static void add_texts(NSMutableString *to, UIView *of, UIView *in)
 	for (UIView *v in of.subviews) add_texts(to, v, in);
 }
 
-- (void)writeTexts:(NSTimeInterval)took
+/* `took` is the time between the two looks at kappara, and `began` when the answer was there: so long
+ * does a look keep the app busy. */
+- (void)writeTexts:(NSTimeInterval)took since:(NSTimeInterval)began
 {
 	NSMutableString *all = [NSMutableString string];
 	[self.view layoutIfNeeded];
+	const double ms = 1000 * (NSProcessInfo.processInfo.systemUptime - began);
 	add_texts(all, self.view, self.view);
-	fprintf(stderr, "\nshown: %d %d %.4f %zu\n%s", _page, _viewOf[_page], took, strlen(all.UTF8String),
-	        all.UTF8String);
+	fprintf(stderr, "\nshown: %d %d %.4f %.1f %zu\n%s", _page, _viewOf[_page], took, ms,
+	        strlen(all.UTF8String), all.UTF8String);
 }
 
 - (void)got:(const struct status *)s ok:(BOOL)ok
@@ -400,7 +403,7 @@ static void add_texts(NSMutableString *to, UIView *of, UIView *in)
 	for (DashboardPage *p in _pages) [p keep:&_now changed:c];
 	[_pages[(NSUInteger)_page] show:&_now changed:c];
 	[self showHead];
-	if (_writes) [self writeTexts:c ? took : 0];
+	if (_writes) [self writeTexts:c ? took : 0 since:now];
 	_before     = _now;
 	_beforeAt   = now;
 	_haveBefore = YES;

@@ -195,7 +195,7 @@ int status_netif(struct status *s, const char *text)
 int status_tcp(struct status *s, const char *text)
 {
 	struct lines l = { .rest = text };
-	s->ports = s->peers = 0;
+	s->ports = s->peers = s->more_peers = 0;
 	s->segments_in = s->segments_out = s->segments_again = 0;
 	while (next_line(&l)) {
 		struct status_peer p = { 0 };
@@ -212,7 +212,17 @@ int status_tcp(struct status *s, const char *text)
 			p.window   = number(l.line, "cwnd=");
 			p.waits    = number(l.line, "sbuf=");
 			if (s->peers < STATUS_PEERS) s->peer[s->peers++] = p;
+			else s->more_peers++;
 		}
+	}
+	/* Once more, now that all ports are known: how many are connected to each. */
+	memset(s->connected, 0, sizeof s->connected);
+	l.rest = text;
+	while (next_line(&l)) {
+		char state[16];
+		int port;
+		if (sscanf(l.line, "%15[A-Z_0-9] %d", state, &port) != 2 || strcmp(state, "ESTABLISHED")) continue;
+		for (int i = 0; i < s->ports; i++) s->connected[i] += s->port[i] == port;
 	}
 	s->bad_sum = count(text, " ip_badcsum=") + count(text, " tcp_badcsum=");
 	s->damaged = count(text, " ip_runt=") + count(text, " ip_badver=")

@@ -6,7 +6,9 @@
 #ifndef KAPPARA_STATUS_H
 #define KAPPARA_STATUS_H
 
-enum { STATUS_CORES = 4, STATUS_THREADS = 64, STATUS_PORTS = 16, STATUS_PEERS = 16, STATUS_SLABS = 32,
+/* kappara has at most 256 threads at one time (KSCHED_NTHREAD in uts/os/proc/sched.c) and 64 streams of
+ * TCP (cdevsw.h), so all have room.  Should it have more connections one day, `more_peers` says so. */
+enum { STATUS_CORES = 4, STATUS_THREADS = 256, STATUS_PORTS = 16, STATUS_PEERS = 64, STATUS_SLABS = 32,
        STATUS_NETS = 4, STATUS_DISKS = 4, STATUS_STREAMS = 32, STATUS_NEIGHBOURS = 8,
        STATUS_MODULES = 64, STATUS_DRIVERS = 64, STATUS_DISK_DRIVERS = 16, STATUS_PIECES = 12 };
 
@@ -95,9 +97,11 @@ struct status {
 	int    nets;
 	struct status_net net[STATUS_NETS];		/* in the order of /proc/netif */
 	char   gateway[16], dns[16];			/* "": none */
-	int    ports, port[STATUS_PORTS];		/* where a program waits for callers */
+	int    ports, port[STATUS_PORTS];		/* where a program waits for callers, */
+	int    connected[STATUS_PORTS];			/* and how many are connected at each */
 	int    peers;
 	struct status_peer peer[STATUS_PEERS];
+	int    more_peers;		/* connections that had no room here; `connected` has them too */
 	double segments_in, segments_out, segments_again;	/* TCP's packets since the start */
 	double bad_sum, damaged;	/* packets dropped: wrong checksum; too short or malformed */
 	int    slabs;

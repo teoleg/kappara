@@ -100,6 +100,8 @@
 	NSMutableArray<UIView *> *parts = [NSMutableArray array];
 	NSMutableArray<UIView *> *all = [NSMutableArray array];
 	[all addObject:line(title(@"Threads"), _count)];
+	/* A thread is on one core at a time.  The numbers of the other view are of all together. */
+	[all addObject:note(@"100% is one core here, and all four cores under Load.")];
 	[all addObject:table_head(THREAD_COLUMNS, @[@"Thread", @"Now", @"Priority", @"Time"])];
 	for (int i = 0; i < 3; i++) {
 		UILabel *l = label(13, UIFontWeightSemibold, quiet_colour());
@@ -189,11 +191,10 @@ static int rank(const struct status_thread *t)
 - (void)showThreads:(const struct status *)s changed:(const struct status_change *)c
 {
 	struct { struct status_thread t; double share; } list[STATUS_THREADS], x;
-	int n = 0, kernel = 0, of[3] = { 0, 0, 0 };
+	int n = 0, of[3] = { 0, 0, 0 };
 	for (int i = 0; i < s->threads && i < STATUS_THREADS; i++) {
 		x.t = s->thread[i];
 		x.share = c ? c->thread[i] : 0;
-		kernel += x.t.kernel;
 		of[rank(&x.t)]++;
 		int at = n++;
 		for (; at && (rank(&list[at - 1].t) > rank(&x.t)
@@ -201,7 +202,7 @@ static int rank(const struct status_thread *t)
 			list[at] = list[at - 1];
 		list[at] = x;
 	}
-	_count.text = [NSString stringWithFormat:@"%d, of these %d of the kernel", n, kernel];
+	_count.text = [NSString stringWithFormat:@"%d, of these %d of the kernel, %d idle", n, of[1], of[2]];
 	NSArray<NSString *> *names = @[@"Programs", @"Of the kernel", @"Idle threads"];
 	for (int kind = 0, from = 0; kind < 3; from += of[kind++]) {
 		_groups[kind].text = [NSString stringWithFormat:@"%@, %d", names[kind], of[kind]];

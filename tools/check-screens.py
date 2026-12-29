@@ -37,17 +37,17 @@ def told(answers):
 
 
 def looks(log):
-    """Each look of the dashboard: (page, view, seconds since the one before, texts, what kappara said,
-    what it said before).  The last one is None when there was no look before, and the one before it
-    when this look cannot be compared."""
+    """Each look of the dashboard: (page, view, seconds since the one before, ms that it kept the app
+    busy, texts, what kappara said, what it said before).  The last one is None when there was no look
+    before, and the one before it when this look cannot be compared."""
     log = log.replace(b"\r", b"")
     answers, before, at = {}, None, 0
-    head = re.compile(rb"\n(?:answer: (\w+) (\d+)|shown: (\d+) (\d+) ([\d.]+) (\d+))\n")
+    head = re.compile(rb"\n(?:answer: (\w+) (\d+)|shown: (\d+) (\d+) ([\d.]+) ([\d.]+) (\d+))\n")
     while True:
         m = head.search(log, at)
         if not m:
             return
-        size = int(m[2] or m[6])
+        size = int(m[2] or m[7])
         body = log[m.end():m.end() + size].decode("utf-8", "replace")
         at = m.end() + size
         if m[1]:
@@ -62,7 +62,7 @@ def looks(log):
             texts.pop()
         took, now = float(m[5]), told(answers)
         was = before if took else None
-        yield int(m[3]), int(m[4]), took, texts, now if was or not took else None, was
+        yield int(m[3]), int(m[4]), took, float(m[6]), texts, now if was or not took else None, was
         before = now
 
 
@@ -256,6 +256,11 @@ class Screen:
         self.value(what + ", all", m[2], full)
 
 
+def kernel_and_idle(now):
+    idle = sum(t["idle"] for t in now.threads)
+    return sum(t["own"] for t in now.threads) - idle, idle
+
+
 # ---- each screen ------------------------------------------------------------
 #
 # now: what kappara said; sec: what happened since the look before, None when there was none.
@@ -289,7 +294,8 @@ def overview(s, now, sec):
         s.value("in now", came, sum(sec.rate(a["in"], b["in"]) for a, b in sec.nets), 0.001)
         s.value("out now", went, sum(sec.rate(a["out"], b["out"]) for a, b in sec.nets), 0.001)
     s.same("threads", (s.beside("Threads") or [None])[0], str(len(now.threads)))
-    s.text("of these %d of the kernel" % sum(t["own"] for t in now.threads))
+    s.text("All interfaces together")
+    s.text("%d of the kernel, %d idle" % kernel_and_idle(now))
     listens = {t["port"] for t in now.tcp if t["state"] == "LISTEN"}
     there = s.beside("Services")
     s.same("services", there[0] if there else None, str(len(listens)))
@@ -355,7 +361,9 @@ def cpu_threads(s, now, sec):
     if sec:
         busy(s, now, sec)
     s.same("count", (s.beside("Threads", -1 if len(s.find("Threads")) > 1 else 0) or [None])[0],
-           "%d, of these %d of the kernel" % (len(now.threads), sum(t["own"] for t in now.threads)))
+           "%d, of these %d of the kernel, %d idle" % ((len(now.threads),) + kernel_and_idle(now)))
+    s.same("cores", len(now.cores), 4)			# the next line says so in letters
+    s.text("100% is one core here, and all four cores under Load.")
     kinds = [("Programs", [t for t in now.threads if not t["own"]]),
              ("Of the kernel", [t for t in now.threads if t["own"] and not t["idle"]]),
              ("Idle threads", [t for t in now.threads if t["idle"]])]
@@ -580,7 +588,13 @@ def network_traffic(s, now, sec):
 def network_connections(s, now, sec):
     s.text("Up.  %s has %s" % (now.card["name"], now.card["ip"]) if now.card else "No address yet")
     listens = [t["port"] for t in now.tcp if t["state"] == "LISTEN"]
-    peers = [t for t in now.tcp if t["state"] not in ("LISTEN", "CLOSED", "BOUND")][:16]
+    peers = [t for t in now.tcp if t["state"] not in ("LISTEN", "CLOSED", "BOUND")]
+    if peers:
+        s.text("Window: how much TCP may send at once.")
+    more = len(peers) - 64				# so many have room
+    if more > 0:
+        s.text("And %d more connection%s" % (more, "" if more == 1 else "s"))
+        peers = peers[:64]
     for port in listens:
         there = sum(t["state"] == "ESTABLISHED" and t["port"] == port for t in now.tcp)
         s.text("%sport %d, %s" % ({21: "ftpd, ", 23: "telnetd, ", 8080: "modeld, "}.get(port, ""), port,
@@ -655,7 +669,7 @@ def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     done, known, bad, many, left_out = {}, {}, 0, 0, 0
-    for page, view, took, texts, now, was in looks(open(sys.argv[1], "rb").read()):
+    for page, view, took, ms, texts, now, was in looks(open(sys.argv[1], "rb").read()):
         if not now:
             left_out += 1
             continue
@@ -673,18 +687,19 @@ def main():
         for i, (_, _, t) in enumerate(texts):
             if sec and i not in s.seen and t not in VIEWS and not FIXED.fullmatch(t) and page != 6:
                 s.fault('nobody has checked "%s"' % t)
-        d = done.setdefault((page, view), [0, 0, []])
+        d = done.setdefault((page, view), [0, 0, [], 0])
         d[0] += 1
         d[1] += s.checks
+        d[3] = max(d[3], ms)
         for f in s.faults:
             if f not in d[2]:
                 d[2].append(f)
     for key, name in NAMES.items():
-        looked, checks, faults = done.get(key, (0, 0, []))
+        looked, checks, faults, ms = done.get(key, (0, 0, [], 0))
         many += checks
         bad += len(faults) + (not looked)
-        print("%-30s %3d looks, %5d comparisons, %s" % (name, looked, checks, "%d faults" % len(faults) if faults else
-                                                        "all right" if looked else "NOT SEEN"))
+        print("%-30s %3d looks, %3.0f ms at most, %5d comparisons, %s" % (
+            name, looked, ms, checks, "%d faults" % len(faults) if faults else "all right" if looked else "NOT SEEN"))
         for f in faults[:12]:
             print("    " + f)
     if left_out:

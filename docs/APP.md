@@ -283,9 +283,12 @@ before.
     parts: programs in user mode, the system calls of programs, the threads of the kernel, and
     nobody.  `ps` has the time of the kernel's threads, and what else is `kernel time` in
     `/proc/cpuload` is the kernel's work for programs, with it the interrupts.  *Threads*: those
-    that `ps` shows, programs first, of each kind the busiest first.  A thread that did nothing in
-    the last second has the word of `ps` for its state there.  The idle threads are the last, one for
-    each core and in the order of the cores: theirs is the time in which the core had nothing to do.
+    that `ps` shows, programs first, of each kind the busiest first.  A thread is on one core at a
+    time, so its percent is of one core, while *Load* counts all four, and a line there says so.  A
+    thread that did nothing in the last second has the word of `ps` for its state there.  The idle
+    threads are the last, one for each core and in the order of the cores: theirs is the time in
+    which the core had nothing to do.  Here and on Overview they are counted by themselves, not among
+    the threads of the kernel.
   - **Scheduler** (`SchedulerPage.m`, `SchedulerView.m`).  The four cores, under them the run queue
     of each priority, and the threads as balls with their numbers that go on tracks out of a queue,
     to a core, and from there back into a queue or to those that sleep.  A ball has the colour that
@@ -327,7 +330,7 @@ before.
   - **Network** (`NetworkPage.m`).  *Traffic*: each interface, see below, and the router and the
     name server.  *Connections*: the services that wait for callers and who is connected, what
     TCP and IP counted, the neighbours that ARP knows, and the switch that lets other computers
-    in.
+    in.  The list has room for 64 connections, and under it stands how many more there are.
   - **Model** (`ModelPage.m`).  *Model*: its state and speed, the button that fetches it, what
     each of the last answers cost, and the answers of `tellme`.  *This iPhone*: the chip, the
     battery, the heat and the room, the switch "In the background", and the memory test.
@@ -403,12 +406,13 @@ number in `models/gemma4/release` changes (jobs `big` and `phone`;
 `tools/test-app.sh OUT [MODEL [ask | store]]` builds the app on a Mac, starts it in the simulated iPhone, types
 commands, and leaves pictures in `OUT`.  It asks kappara with `stty` how many letters fit
 in a row: 46, fewer after `A+`, the same after a new start of the app, and 46 again after `A-`.
-While `load net` runs, it shows each of the twelve views of the dashboard and takes a picture of
-each (`@tour`; `@dashboard 4` opens one view, `Dashboard.h` has the numbers).  Of the Scheduler it
-takes some more: with nothing to do, while `load cpu -j 8` runs, and while `load fs` runs.  The app
-keeps a view until the test has its picture, which takes 15 seconds on GitHub's Mac.
-Meanwhile it writes down what kappara answered and every text on the screen (`-texts YES`).
-`tools/check-screens.py` works out from the answers, with code of its own, what has to stand there.
+While `load net` keeps 25 connections busy, it shows each of the twelve views of the dashboard and
+takes a picture of each (`@tour`; `@dashboard 4` opens one view, `Dashboard.h` has the numbers).  Of
+the Scheduler it takes some more: with nothing to do, while `load cpu -j 8` runs, and while `load fs`
+runs.  The app keeps a view until the test has its picture, which takes 15 seconds on GitHub's Mac.
+Meanwhile it writes down what kappara answered, every text on the screen, and how long the app was
+busy with it (`-texts YES`).  `tools/check-screens.py` prints the longest of these times for each view,
+and works out from the answers, with code of its own, what has to stand there.
 A wrong number or name ends the test, and so does a text that the script does not know: who adds
 one to the dashboard adds it there too.  The version and the numbers of the model and of the phone
 are not compared, because kappara does not say them.

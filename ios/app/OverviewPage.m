@@ -83,7 +83,8 @@
 	_sent     = label(22, UIFontWeightSemibold, text_colour());
 	UIView *network = [self leads:card(@[line_to(title(@"Network"), _netState),
 	                                     tiles(@[tile_of(@"In now, a second", accent_colour(), _received),
-	                                             tile_of(@"Out now, a second", second_colour(), _sent)])])
+	                                             tile_of(@"Out now, a second", second_colour(), _sent)]),
+	                                     note(@"All interfaces together")])
 	                           to:PAGE_NETWORK view:0];
 
 	/* Two small ones beside each other.  Their second lines are single lines: see words(). */
@@ -150,13 +151,16 @@
 	_received.text = c ? bytes(came) : @"–";
 	_sent.text     = c ? bytes(went) : @"–";
 
-	int kernel = 0, connected = 0;
-	for (int i = 0; i < s->threads; i++) kernel += s->thread[i].kernel;
+	/* The idle threads are the kernel's too, but no work: they are counted by themselves, here and
+	 * on the screen of the threads. */
+	int kernel = 0, idle = 0, connected = 0;
+	for (int i = 0; i < s->threads; i++) {
+		idle   += s->thread[i].idle;
+		kernel += s->thread[i].kernel && !s->thread[i].idle;
+	}
 	_threads.text    = [NSString stringWithFormat:@"%d", s->threads];
-	_threadText.text = [NSString stringWithFormat:@"of these %d of the kernel", kernel];
-	for (int i = 0; i < s->peers; i++)
-		for (int k = 0; k < s->ports; k++)
-			connected += s->peer[i].port == s->port[k] && !strcmp(s->peer[i].state, "ESTABLISHED");
+	_threadText.text = [NSString stringWithFormat:@"%d of the kernel, %d idle", kernel, idle];
+	for (int i = 0; i < s->ports; i++) connected += s->connected[i];
 	_services.text    = [NSString stringWithFormat:@"%d", s->ports];
 	_serviceText.text = !connected ? @"no connection now" : connected == 1 ? @"1 connection now"
 	                  : [NSString stringWithFormat:@"%d connections now", connected];

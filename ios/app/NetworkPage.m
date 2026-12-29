@@ -25,6 +25,7 @@
 
 	UIStackView *_services, *_peers, *_drops, *_neighbours;
 	UIView      *_between;
+	UILabel     *_window, *_more;
 	UILabel     *_segmentsIn, *_segmentsOut, *_again, *_neighbourCount;
 	UISwitch    *_guests;
 	UILabel     *_guestText, *_guestLines;
@@ -46,7 +47,9 @@
 	_services = down(8, @[]);
 	_peers    = down(10, @[]);
 	_between  = rule();
-	UIView *services = card(@[title(@"Services"), _services, _between, _peers]);
+	_window   = note(@"Window: how much TCP may send at once.");
+	_more     = note(@"");
+	UIView *services = card(@[title(@"Services"), _services, _between, _window, _peers, _more]);
 
 	_segmentsIn  = label(22, UIFontWeightSemibold, text_colour());
 	_segmentsOut = label(22, UIFontWeightSemibold, text_colour());
@@ -156,9 +159,7 @@
 	NSMutableArray<NSArray<NSString *> *> *services = [NSMutableArray array], *peers = [NSMutableArray array];
 	for (int i = 0; i < s->ports; i++) {
 		const char *program, *what = status_service(s->port[i], &program);
-		int now = 0;
-		for (int k = 0; k < s->peers; k++)
-			now += s->peer[k].port == s->port[i] && !strcmp(s->peer[k].state, "ESTABLISHED");
+		const int now = s->connected[i];
 		[services addObject:@[@(what), [NSString stringWithFormat:@"%s%sport %d, %@", program,
 			program[0] ? ", " : "", s->port[i],
 			now ? [NSString stringWithFormat:@"%d connected", now] : @"waits"]]];
@@ -177,7 +178,10 @@
 	}
 	fill(_services, services);
 	fill(_peers, peers);
-	_peers.hidden = _between.hidden = !peers.count;
+	_peers.hidden = _between.hidden = _window.hidden = !peers.count;
+	_more.hidden  = !s->more_peers;
+	_more.text    = [NSString stringWithFormat:@"And %d more connection%s", s->more_peers,
+	                                           s->more_peers == 1 ? "" : "s"];
 
 	_segmentsIn.text  = count(s->segments_in);
 	_segmentsOut.text = count(s->segments_out);
@@ -210,7 +214,7 @@
 	fill(_peers, @[]);
 	fill(_drops, @[]);
 	fill(_neighbours, @[]);
-	_peers.hidden = _between.hidden = YES;
+	_peers.hidden = _between.hidden = _window.hidden = _more.hidden = YES;
 	_segmentsIn.text = _segmentsOut.text = _again.text = _neighbourCount.text = @"–";
 }
 

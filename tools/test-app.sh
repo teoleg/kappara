@@ -187,8 +187,9 @@ echo "letters in a row: $usual, bigger $big, after a new start $kept, smaller ag
 [ "$usual" -ge 44 ] && [ "$usual" -le 48 ] && [ "$big" -lt "$usual" ] && [ "$kept" = "$big" ] && [ "$back" = "$usual" ] ||
     { echo "test-app: the size of the letters"; tail -20 "$out/bigger.txt" "$out/smaller.txt"; exit 1; }
 # The dashboard, after kappara was switched off and on inside the app: all its screens, while
-# kappara sends data to itself, so that they have something to show.
-tour dashboard 430 "@restart;load net -t 300;@tour" 12
+# kappara sends data to itself, so that they have something to show.  Two programs do it, with 53
+# threads and 25 connections, which makes long lists.
+tour dashboard 430 "@restart;load -q -t 400 -j 15 net &;load -q -t 400 -j 10 net &;@tour" 12
 grep -aq '^dashboard: 4 cores' "$out/dashboard.txt" && [ "$(grep -ac 'pages free' "$out/dashboard.txt")" = 2 ] ||
     { echo "test-app: no restart, or no answer of kappara"; tail -30 "$out/dashboard.txt"; exit 1; }
 # Do the screens show what kappara said?  If not, the whole log of the tour goes into this one.
