@@ -427,8 +427,9 @@ The last four are populated only under the UEFI boot path; on
 | `docs/DYNAMIC.md`        | Dynamic linking roadmap (libc PIC → ld-kappara → dlopen)  |
 | `docs/INDIE.md`          | Running a simple program made for Linux: what works, and the old roadmap |
 
-## License
+## Copyright
 
-Public domain / unlicensed.  Hack it up however you like.  Only the files of Sun, Berkeley and
-FreeBSD in `lib/libm/` keep notices of their own: free to use and to change, as long as the notice
-stays (`lib/libm/COPYRIGHT`).
+All rights reserved.  You may read kappara, and build it to learn from it or to try it out, and
+the programs that you write for it are yours.  For everything else, ask first.
+[`COPYRIGHT`](COPYRIGHT) has the exact words.  It also names the two parts that others made, the
+functions of `<math.h>` and the language model.

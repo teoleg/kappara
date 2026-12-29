@@ -1210,7 +1210,7 @@ $(DLTEST_SO): $(DLTEST_BUILD)/dltest.o $(LIBC_SO)
 # so people can build cmd-shaped binaries without checking out uts/.
 SDK_BUILD := build/sdk
 
-$(SDK_BUILD)/.stamp: $(LIBC_SO) $(LIBC_CRT0) $(LDK_ELF) $(LIBM_DIR)/COPYRIGHT \
+$(SDK_BUILD)/.stamp: $(LIBC_SO) $(LIBC_CRT0) $(LDK_ELF) COPYRIGHT $(LIBM_DIR)/COPYRIGHT \
                     tools/kappara-cc.in user/prog_linker.ld
 	rm -rf $(SDK_BUILD)
 	mkdir -p $(SDK_BUILD)/sysroot/include
@@ -1228,7 +1228,8 @@ $(SDK_BUILD)/.stamp: $(LIBC_SO) $(LIBC_CRT0) $(LDK_ELF) $(LIBM_DIR)/COPYRIGHT \
 	cp user/prog_linker.ld $(SDK_BUILD)/sysroot/lib/prog_linker.ld
 	# <math.h> is in libc.so.  This one is empty: -lm, as everywhere else, works.
 	$(CROSS)ar rcs $(SDK_BUILD)/sysroot/lib/libm.a
-	cp $(LIBM_DIR)/COPYRIGHT $(SDK_BUILD)/COPYRIGHT
+	{ cat COPYRIGHT; printf '\n\n--- lib/libm/COPYRIGHT ---\n\n'; cat $(LIBM_DIR)/COPYRIGHT; } \
+	    > $(SDK_BUILD)/COPYRIGHT
 	# ld-kappara.so for completeness (kernel currently embeds its own
 	# copy, but binaries that ship via PT_INTERP -> /lib/ld-kappara.so
 	# would reference this artefact).
@@ -1359,11 +1360,11 @@ $(INDEX): build/manual
 # one of the directories does not get in.  Left out is what belongs to Claude or to git: .claude,
 # CLAUDE.md, .github and .gitignore, which are not named here, and NOT_IN_SRC.
 SRC_KINDS  := %.c %.h %.S %.m %.ld %.py %.sh %.in %.txt %.md \
-              %.plist %.json %.xcprivacy %.pbxproj ios/release lib/libm/COPYRIGHT
+              %.plist %.json %.xcprivacy %.pbxproj ios/release %/COPYRIGHT %/LICENSE
 NOT_IN_SRC := tools/adr-gate.py docs/adr/0001-% docs/adr/0017-% \
               tools/ci-changed.sh tools/ci-run.sh docs/releases/%
-USR_SRC := Makefile README.md $(filter-out $(NOT_IN_SRC),$(filter $(SRC_KINDS),$(sort $(shell \
-             find uts lib cmd user include ios tools man docs -type f ! -name '.*' ! -path '*/xcuserdata/*'))))
+USR_SRC := Makefile README.md COPYRIGHT $(filter-out $(NOT_IN_SRC),$(filter $(SRC_KINDS),$(sort $(shell \
+             find uts lib cmd user include ios tools man docs models -type f ! -name '.*' ! -path '*/xcuserdata/*'))))
 
 # The list is a file, so that a file that is gone starts this too.
 .PHONY: src-list

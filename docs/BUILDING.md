@@ -62,7 +62,8 @@ for the iPhone app fetches it, lets the model read what is missing, and puts it 
 ### The source in the image
 
 Every kernel shows under `/usr/src` what it was made from: the source code, the `Makefile`,
-`tools/`, `man/` and the documents, byte for byte.  `USR_SRC` in the `Makefile` lists the files,
+`tools/`, `man/`, the documents, `COPYRIGHT` and the licence of the language model, byte for
+byte.  `USR_SRC` in the `Makefile` lists the files,
 by kind (`SRC_KINDS`), and `tools/make-src.py` writes a table of them that the kernel puts into
 its file tree when it starts (`usr_src_init` in `uts/os/user/user.c`).  The table is made again when one of the files
 changes, is new or is gone, so a kernel cannot show another version than its own.

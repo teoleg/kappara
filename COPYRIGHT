@@ -1,0 +1,74 @@
+kappara
+
+Copyright (c) 2026 Terletsky Oleg.  All rights reserved.
+
+
+1. What you may do without asking
+
+- Read the source code and the documents.
+- Build kappara and run it for yourself, to learn from it or to try it out,
+  and use the app that the copyright holder publishes.
+- Write programs for kappara with its SDK.  They belong to whoever wrote
+  them.  The start code and the lines of the headers that the SDK puts into
+  them may be given away with them.
+- See the repository on GitHub and fork it there, as far as GitHub's Terms
+  of Service give everybody that right.
+
+
+2. What needs written permission
+
+Everything else.  Without written permission of the copyright holder nobody
+may copy, change, publish, give away, rent or sell kappara or a part of it:
+not as source code and not as a program, not under this name and not under
+another one, not alone and not inside something else, not in an app store and
+not anywhere else.  No other right is given here, not in words and not by
+silence.
+
+Ask for permission at https://github.com/teoleg/kappara/issues.
+
+
+3. No warranty, no liability
+
+As far as the law allows:
+
+KAPPARA IS PROVIDED BY THE COPYRIGHT HOLDER "AS IS" AND ANY EXPRESS OR IMPLIED
+WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, TITLE AND NON-INFRINGEMENT
+ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY
+DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+KAPPARA, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+kappara is an experiment.  It is not made for anything on which a life,
+health, property or money depends.  The answers of its command tellme are
+written by a language model and can be wrong.
+
+If a part of this text is not valid under the law of a country, the rest of
+it stays valid there.
+
+
+4. What others made
+
+These parts belong to their authors, and their conditions stay as they are.
+
+- The functions of <math.h>, in lib/libm: Sun Microsystems, the University of
+  California and David Schultz of FreeBSD.  Their notices are in
+  lib/libm/COPYRIGHT.
+- The language model, Gemma 4 E2B: Google, under the Apache License 2.0, which
+  is in models/gemma4/LICENSE.  The model was changed for kappara, and
+  models/gemma4/README.md says how.  It is not in the source code.  The app
+  downloads it.
+
+
+5. Names
+
+UNIX is a registered trademark of The Open Group, and Linux of Linus Torvalds.
+Solaris is a trademark of Oracle, iPhone and Mac of Apple Inc., AWS of
+Amazon.com, Inc., and Gemma of Google LLC.  Other names belong to their owners
+too.  kappara is not connected with any of them, and none has approved it.
+
+
+This text replaces what earlier versions said about the rights to kappara.
