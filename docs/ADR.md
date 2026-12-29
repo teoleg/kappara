@@ -47,6 +47,7 @@ memory of the last one.  A decision that is only in a chat is lost.
 | [0031](adr/0031-floating-point-in-every-program.md) | Floating point in every program, without a flag | accepted |
 | [0032](adr/0032-the-scheduler-writes-down-its-steps-when-somebody-looks.md) | The scheduler writes down its steps when somebody looks | accepted |
 | [0033](adr/0033-once-a-second-busy-programs-go-back-up-to-25.md) | Once a second, busy programs go back up to 25 | accepted |
+| [0034](adr/0034-a-second-scheduler-eevdf-and-a-switch.md) | A second scheduler, EEVDF, and a switch between the two | accepted |
 
 `tools/check-pages.py` ends the build when a file is missing in this table or has another status, so the
 table cannot get old.
