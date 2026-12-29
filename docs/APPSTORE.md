@@ -6,16 +6,16 @@ copy.  Apple's rules are those that its pages gave on 29 December 2026.
 
 ## The build
 
-`ios/store` holds the version for the App Store, such as `2.0`.  A push with a new number there
-sends it to Apple, after the same tests as a version for TestFlight ([`APP.md`](APP.md), "Sending it
-to the phone").  Before the first one there is no such file, and nothing is sent.  The build comes to
-TestFlight too, so the owner can try on the phone what Apple will review.
+`ios/store` holds the version for the App Store.  A push with a new number there sends the build to
+TestFlight, after the same tests as a test version ([`APP.md`](APP.md), "Sending it to the phone").
+There the owner can try what Apple will review.  It does not go into the store by itself: that takes
+*Submit for Review*, which only the owner can press.
 
 Three things differ from a test version:
 
 - **The number.**  The first is 2.0, because 1.0 on GitHub is the code of 0.24.  Once Apple has
-  approved a version it takes only higher numbers, for TestFlight too.  So as soon as `ios/store` is
-  there, test versions have numbers such as 2.0.32, and the next one for the store is 2.1.
+  approved a version it takes only higher numbers, for TestFlight too.  So a test version after 2.0
+  has a number such as 2.0.32, and the next one for the store is 2.1.
 - **No switch "In the background".**  It asks iOS for the location, and Apple allows that only for
   something that the app does with it.  `tools/store-build.py` leaves the two entries for it out of
   `Info.plist`, and `KAPPARA_STORE` leaves out the code.  `tools/test-app.sh` builds the app both
