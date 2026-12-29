@@ -226,8 +226,8 @@ struct kthread {
 	 * demoted and the quantum is reloaded from the dptbl.  Unused
 	 * by SCLASS_SYS. */
 	short          t_quantum_left;
-	/* How often ts_update has found the thread in the queue since it was
-	 * put there (SVR4: ts_dispwait).  dispq_push_locked sets it to 0. */
+	/* How often ts_update has found the thread in the queue since it last
+	 * woke up or had used up its quantum (SVR4: ts_dispwait). */
 	short          t_dispwait;
 	/* The last second in which ts_update or ts_cl_tick has seen it. */
 	unsigned       t_second;

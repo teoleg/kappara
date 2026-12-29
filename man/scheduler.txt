@@ -18,10 +18,10 @@ Once a second the kernel looks through the queues of programs. Every program bel
 second, and one that slept, with 30, still goes before them.
 
 A program that is ready and does not get the CPU goes back to 30 as well: that is what it
-gets when the kernel finds it in the queues for the second time. So no program waits
-longer than about two seconds for its turn, however busy the others are. Unix System V
-Release 4 has both as ts_maxwait and ts_lwait. In Solaris every program that waits goes up
-once a second, as high as one that slept.
+gets when the kernel finds it in the queues for the second time before it has used up its
+50 milliseconds. So no program waits longer than about two seconds for its turn, however
+busy the others are. Unix System V Release 4 has both as ts_maxwait and ts_lwait. In
+Solaris every program that waits goes up once a second, as high as one that slept.
 
 A timer interrupts the CPU 100 times a second. On the first core the kernel then changes
 to a thread that is as important or more, if one is ready. On the other cores a program

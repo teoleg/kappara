@@ -56,6 +56,15 @@ rule before that was 6.6 and 7.7 ms. `load cpu` 989 million steps a second, befo
 through the queue once a second takes 5 µs with 8 busy threads and 10 µs with 28, 22 µs at most. The
 new self-test is `test queues`.
 
+*Then the whole `make test` found a fault, and the owner decided on its repair the same day.* Two
+`load net` at once start 25 connections. With the rule before, all of them stood after 3.1 to 3.3
+seconds, in 6 runs of 6. With the new rule that took 3.3 to 5.3 seconds in 4 runs of 10, and in the
+other 6 they never all stood while the loads ran, which is 6 seconds. The first thread of `load`
+starts the others. At 25 it got its turn now and then, but only for a moment, and with each of them
+its wait began anew. So it never got the 30 of ADR-0025. Now the wait counts from the start of a
+thread's 50 ms, as in System V: 3.2 to 3.4 seconds, in 8 runs of 8. The other numbers are as before,
+and the whole `make test` passes.
+
 ## Consequences
 
 - `ps` shows the priority of a busy thread go up and down as well.

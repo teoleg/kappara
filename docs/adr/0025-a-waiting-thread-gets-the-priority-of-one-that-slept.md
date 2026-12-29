@@ -95,6 +95,8 @@ not run on the copy.
 - Different from System V Release 4, and it stays: two numbers instead of a row for each
   priority, and the wait counts from the moment the thread came into the queue, not from the start
   of its 50 ms.
+  *Changed by the owner on 2026-12-29: the wait counts from the start of its 50 ms, as in System V.
+  So a thread that gets only short turns still waits. ADR-0033 says what showed the need.*
 - *Found when it was built:* on the tree of today the wait without the change is shorter than
   the 2.8 to 7.8 seconds of the Context, which were measured on older trees: 2 runs of 9 stayed
   under 3 seconds.  With one CPU a thread that computes got no turn at all while the others

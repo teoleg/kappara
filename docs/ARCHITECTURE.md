@@ -2218,9 +2218,10 @@ classes ship today:
   Once a second (`TS_UPDATE_TICKS = 100`) `sched_tick` on the master
   calls `ts_update`, which walks the rows of the queue below
   `KSCHED_PRI_TS_DEFAULT` under `cpu_disp_lock`.  It counts every TS
-  thread it finds there in `t_dispwait`, which `dispq_push_locked` sets
-  to 0.  A thread that it finds for the second time has waited a second
-  or longer: it leaves its row and is queued again at priority 30 with
+  thread it finds there in `t_dispwait`, which goes back to 0 when the
+  thread wakes from a sleep or has used up its quantum.  A thread that it
+  finds for the second time has had less than 50 ms in a second or
+  longer: it leaves its row and is queued again at priority 30 with
   a new quantum, behind the threads that have 30.  This is `ts_update`
   of System V Release 4 with `ts_maxwait` = 1 second and `ts_lwait` = 30
   for every row, kept as two constants (`TS_MAXWAIT`, `TS_LWAIT`) and
