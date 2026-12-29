@@ -45,6 +45,7 @@ memory of the last one.  A decision that is only in a chat is lost.
 | [0029](adr/0029-gemma-learns-kappara-from-its-documents-and-code.md) | Gemma learns kappara from its documents and its code | accepted |
 | [0030](adr/0030-the-shell-runs-jobs-in-the-background.md) | The shell runs jobs in the background, and Ctrl-Z stops one | accepted |
 | [0031](adr/0031-floating-point-in-every-program.md) | Floating point in every program, without a flag | accepted |
+| [0032](adr/0032-the-scheduler-writes-down-its-steps-when-somebody-looks.md) | The scheduler writes down its steps when somebody looks | accepted |
 
 `tools/check-pages.py` ends the build when a file is missing in this table or has another status, so the
 table cannot get old.
