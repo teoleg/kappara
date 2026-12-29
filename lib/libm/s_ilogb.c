@@ -19,8 +19,6 @@
  * ilogb(inf) = INT_MAX (no signal is raised)
  */
 
-#include <limits.h>
-
 #include "math_private.h"
 
 int
@@ -43,5 +41,5 @@ ilogb(double x)
 	}
 	else if (hx<0x7ff00000) return (hx>>20)-1023;
 	else if (hx>0x7ff00000 || lx!=0) return FP_ILOGBNAN;
-	else return INT_MAX;
+	else return __INT_MAX__;
 }
