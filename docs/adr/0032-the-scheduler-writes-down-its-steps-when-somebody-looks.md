@@ -73,9 +73,10 @@ then user may click play").  This replaces point 5, and the replay that went on 
 second file, `/proc/runq`, which says who runs and who waits now and begins no record.  The app looks
 there once a second while the screen is open, and at `/proc/dispq` only for a snapshot: twice, a second
 apart.  A record has room for 2,048 steps now, 16 KB, because 8 busy threads make about 1,250 in a
-second.  Under network and disk load it is full after 0.03 to 0.05 s, and the screen says how long its
+second.  Under network and disk load it can be full after 0.03 s, and the screen says how long its
 snapshot is.  The second look begins one more record, which nobody takes.  It ends by itself after
-2,048 steps, 0.2 ms of work in all.*
+2,048 steps, 0.2 ms of work in all.  A replay takes 26 s at most, and what it leaves out stands in
+[`APP.md`](../APP.md).*
 
 Unix before: Solaris has these steps as probes of DTrace's provider `sched` (`enqueue`, `on-cpu`,
 `off-cpu`), and they too cost nothing until somebody asks.  `sar -q` of System V shows only the average

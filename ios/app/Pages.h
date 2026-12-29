@@ -16,7 +16,9 @@
 @property (nonatomic, readonly) NSString *symbol;	/* the picture on that key, one of iOS's, */
 @property (nonatomic, readonly) UIImage  *picture;	/* or one that the screen draws itself */
 @property (nonatomic, readonly) NSString *heading;	/* at the top, in big letters */
-@property (nonatomic, copy)     NSString *sub;		/* under it: how things are, in a few words */
+@property (nonatomic, copy)     NSString *sub;		/* under it: how things are, in a few words, */
+@property (nonatomic, copy)     NSString *lead;		/* with a bold word before them, or nil, */
+@property (nonatomic)           UIColor  *leadColour;	/* in this colour */
 @property (nonatomic, readonly) NSArray<NSString *> *views;	/* two: there is a switch between them */
 - (NSArray<UIView *> *)cards:(NSUInteger)view;		/* asked once for each view */
 
@@ -45,6 +47,8 @@ enum { PAGE_OVERVIEW, PAGE_PROCESSOR, PAGE_SCHEDULER, PAGE_MEMORY, PAGE_STREAMS,
 @end
 
 @interface SchedulerPage : DashboardPage
+- (void)snapshotPressed;				/* its two keys */
+- (void)playPressed;
 @end
 
 @interface MemoryPage : DashboardPage

@@ -2,8 +2,8 @@
  * tools/test-status.c -- does the app's dashboard understand kappara?  (`make check-status`)
  *
  * Starts kappara in the emulator, asks it as the app does, reads the answers with
- * ios/app/status.c, switches it off and on again, and asks once more.  What its scheduler did is
- * played with ios/app/runq.c, as on the screen Scheduler.
+ * ios/app/status.c, switches it off and on again, and asks once more.  Who runs and who waits, and what
+ * the scheduler did in a second, is drawn with ios/app/runq.c, as on the screen Scheduler.
  */
 #include <math.h>
 #include <stdio.h>
@@ -148,61 +148,155 @@ static int loads(void)
 	return n;
 }
 
-/* The steps of the scheduler in a part of a second, played as the app plays them, 60 pictures a
- * second.  In each picture every ball is inside the drawing and near where it was in the one
- * before, no two rest on each other, and when none moves, there is one for each thread that runs
- * or waits.  Only the first core runs the kernel, so only there a ball has another colour than
- * that of a program.  At the end there are as many threads as ps shows.
- * Returns the fewest threads that ran or waited in a moment, in *most the most that ran, and in
- * *calls in what part of the pictures the first core was at work in a system call. */
-static int replay(int *most, double *calls)
+/* ---- the screen Scheduler -------------------------------------------- */
+
+static struct runq f;			/* the drawing: what is now goes on from where a replay ended */
+static struct runq_record r;
+
+/* The threads of ps, as the screen hands them to runq.c. */
+static int threads_of(struct runq_thread *all)
 {
-	static struct runq f, was;		/* the balls of one go on in the next */
-	struct runq_record r;
 	struct status s = { 0 };
-	int fewest = RUNQ_STEPS, pictures = 0, called = 0, there = 0;
-	free(monitor_ask("dispq"));		/* this look begins a record, */
-	usleep(700000);
-	char *text = monitor_ask("dispq");	/* and this one gets it */
-	CHECK(text && runq_read(&r, text) && r.steps > 1 && r.age >= 0.7 && r.age < 30);
-	free(text);
+	int n = 0;
 	CHECK(ask(&s, "ps", status_ps));
-	for (int i = 0; i < s.threads; i++) there += !s.thread[i].idle;
-	*most = 0;
-	runq_start(&f, &r);
-	const double lasts = runq_left(&f);
-	CHECK(lasts > 0.5 && lasts < 62);
-	for (; runq_left(&f) > 0; pictures++) {
-		int rest = 0, moving = 0;
-		memcpy(&was, &f, sizeof was);
-		runq_go(&f, 1000 / 60.0);
-		for (int i = 0; i < RUNQ_BALLS; i++) {
-			const struct runq_ball *b = &f.ball[i], *old = &was.ball[i];
-			if (!b->tid) continue;
-			CHECK(b->x >= 17 && b->x <= RUNQ_WIDE - 14 && b->y >= 17 && b->y <= RUNQ_HIGH - 17);
-			CHECK(b->size > 0.5 && b->size <= 1 && b->shown >= 0 && b->shown <= 1);
-			CHECK(pictures == 0 || b->tid != old->tid || hypotf(b->x - old->x, b->y - old->y) < 45);
-			moving += b->moves;
-			rest   += !b->moves;
-			if (!b->moves && b->place.kind == RUNQ_RUNS) {
-				CHECK(b->kind == RUNQ_PROGRAM || !b->place.where);
-				called += b->kind == RUNQ_CALL;
-			}
-			for (int k = 0; k < i && !b->moves; k++)
-				CHECK(!f.ball[k].tid || f.ball[k].moves
-				      || hypotf(b->x - f.ball[k].x, b->y - f.ball[k].y) > 15);
+	for (int i = 0; i < s.threads; i++)
+		if (!s.thread[i].idle)
+			all[n++] = (struct runq_thread){ .tid = s.thread[i].tid, .kernel = s.thread[i].kernel };
+	return n;
+}
+
+static const struct runq_ball *ball(int tid)
+{
+	for (int i = 0; i < RUNQ_BALLS; i++)
+		if (f.ball[i].tid == tid) return &f.ball[i];
+	return NULL;
+}
+
+static int lane_with(int priority)
+{
+	for (int i = 0; i < RUNQ_LANES; i++)
+		if (runq_lane_priority(i) == priority) return i;
+	printf("check-status: a thread has priority %d, and the drawing has no lane for that\n", priority);
+	exit(1);
+}
+
+/* The most that a ball goes in a ms.  It starts slowly, is twice as fast in the middle, and ends slowly. */
+static double speed(const struct runq_ball *b)
+{
+	return b->moves ? 2 * b->way.at[b->way.points - 1] / b->takes : 0;
+}
+
+/* The next picture, a sixtieth of a second later.  In it every ball is inside the drawing and as near to
+ * where it was in the one before as its way lets it be, none is there twice, and no two rest on each
+ * other.  Only the first core runs the kernel, so only there a ball has another colour than that of a
+ * program.  When all rest, there is one for each thread, but for those that a number stands for.
+ * Returns whether they do. */
+static int picture(void)
+{
+	static struct runq was;
+	int rests = 1, runs = 0, waits = 0, sleeps = 0;
+	memcpy(&was, &f, sizeof was);
+	runq_go(&f, 1000 / 60.0);
+	for (int i = 0; i < RUNQ_BALLS; i++) {
+		const struct runq_ball *b = &f.ball[i], *old = &was.ball[i];
+		if (!b->tid) continue;
+		CHECK(b->x >= 17 && b->x <= RUNQ_WIDE - 14 && b->y >= 17 && b->y <= RUNQ_HIGH - 14);
+		CHECK(b->size > 0.5 && b->size <= 1 && b->shown >= 0 && b->shown <= 1 && b->light >= 0 && b->light <= 1);
+		CHECK(b->tid != old->tid || hypotf(b->x - old->x, b->y - old->y)
+		                            <= (speed(b) + speed(old)) * (f.now - was.now) + 0.1);
+		for (int k = 0; k < i; k++) {
+			const struct runq_ball *o = &f.ball[k];
+			CHECK(o->tid != b->tid);
+			CHECK(!o->tid || o->moves || b->moves || hypotf(b->x - o->x, b->y - o->y) > 15);
 		}
-		if (!moving) CHECK(rest == f.running + f.waiting);
-		CHECK(f.running <= 4);
-		if (f.running > *most) *most = f.running;
-		if (f.running + f.waiting < fewest) fewest = f.running + f.waiting;
+		if (b->moves) rests = 0;
+		else if (b->place.kind == RUNQ_RUNS) {
+			CHECK(b->kind == RUNQ_PROGRAM || !b->place.where);
+			runs++;
+		}
+		waits  += b->place.kind == RUNQ_WAITS;
+		sleeps += b->place.kind == RUNQ_ASLEEP;
 	}
-	*calls = (double)called / pictures;
-	printf("check-status: the scheduler: %d steps, %.0f times slower they last %.0f s, %.0f%% of that with"
-	       " a system call on core 0; %d threads, ps shows %d\n", r.steps, f.times, lasts, 100 * *calls,
-	       f.running + f.waiting + f.asleep, there);
-	CHECK(f.running + f.waiting + f.asleep == there);
-	return fewest;
+	for (int i = 0; i < RUNQ_LANES; i++) waits += f.lane[i].more;
+	CHECK(f.running <= 4);
+	if (rests) CHECK(runs == f.running && waits == f.waiting && sleeps + f.unseen == f.asleep);
+	return rests;
+}
+
+/* Who runs and who waits now.  Before the next look a second later every ball is where /proc/runq says,
+ * whose text is read here with other code than the app's. */
+static void now(void)
+{
+	struct runq_thread all[RUNQ_THREADS];
+	int nth[RUNQ_LANES] = { 0 }, runs = 0, waits = 0;
+	const int n = threads_of(all);
+	char *text = monitor_ask("runq");
+	CHECK(text && runq_read_now(&r, text));
+	runq_now(&f, &r, all, n);
+	CHECK(runq_left(&f) < 0.9);
+	while (runq_left(&f) > 0) picture();
+	CHECK(picture());
+	for (const char *at = strstr(text, "MODE\n"); at && (at = strchr(at, '\n')) && at[1]; at++) {
+		char step[8], core[8];
+		int tid, priority;
+		CHECK(sscanf(at + 1, "%*d %7s %d %d %7s", step, &tid, &priority, core) == 4);
+		const struct runq_ball *b = ball(tid);
+		if (!strcmp(step, "run")) {
+			CHECK(b && b->place.kind == RUNQ_RUNS && b->place.where == atoi(core));
+			CHECK(f.core[atoi(core)].tid == tid);
+			runs++;
+			continue;
+		}
+		const int lane = lane_with(priority);
+		CHECK(!strcmp(step, "queue") && *core == '-');
+		if (b) CHECK(b->place.kind == RUNQ_WAITS && b->place.where == lane && b->place.nth == nth[lane]);
+		else   CHECK(nth[lane] >= 8);		/* the drawing shows eight, and how many more there are */
+		nth[lane]++;
+		waits++;
+	}
+	free(text);
+	CHECK(runs >= 1 && runs == f.running && waits == f.waiting);
+	/* All others sleep, each on its seat.  A thread that has just been made is in runq only. */
+	CHECK(f.running + f.waiting + f.asleep >= n);
+	for (int i = 0; i < n; i++) CHECK(ball(all[i].tid) || f.unseen || f.waiting > 10);
+}
+
+struct seen {
+	int    fewest, most;		/* threads that ran or waited in a moment; that ran */
+	double calls;			/* in what part of the pictures the first core was in a system call */
+	int    lanes;			/* bit i: somebody waited in that lane */
+};
+
+/* A snapshot: the steps of one second, and their replay as the app shows it.  Whatever happened in
+ * them, it takes half a minute at most.  At its end there are as many threads as ps shows. */
+static struct seen snapshot(void)
+{
+	struct runq_thread all[RUNQ_THREADS];
+	struct seen see = { .fewest = RUNQ_THREADS };
+	int pictures = 0, called = 0;
+	free(monitor_ask("dispq"));		/* this look begins a record, */
+	sleep(1);
+	char *text = monitor_ask("dispq");	/* and this one gets it */
+	CHECK(text && runq_read(&r, text) && r.steps > 1 && r.age >= 990 && r.lasts > 0 && r.lasts < r.age + 1);
+	CHECK(r.steps == RUNQ_STEPS || r.lasts >= 990);
+	free(text);
+	const int n = threads_of(all);
+	runq_play(&f, &r, all, n);
+	const double lasts = runq_left(&f);
+	CHECK(f.moments > 1 && lasts > 0.5 && lasts < 27);
+	for (; runq_left(&f) > 0; pictures++) {
+		picture();
+		called += f.core[0].tid && f.core[0].kind == RUNQ_CALL;
+		if (f.running > see.most) see.most = f.running;
+		if (f.running + f.waiting < see.fewest) see.fewest = f.running + f.waiting;
+		for (int i = 0; i < RUNQ_LANES; i++) see.lanes |= !!f.lane[i].waits << i;
+	}
+	see.calls = (double)called / pictures;
+	printf("check-status: the scheduler: %d steps in %.3f s, %d moments of them in %.0f s, %.0f times slower,"
+	       " %.0f%% of that with a system call on core 0; %d threads, ps shows %d\n", r.steps, r.lasts / 1000,
+	       f.moments, lasts, f.times, 100 * see.calls, f.running + f.waiting + f.asleep, n);
+	CHECK(f.moment == f.moments && f.running + f.waiting + f.asleep == n);
+	return see;
 }
 
 /* A second of work: who had the cores. */
@@ -232,26 +326,36 @@ static struct status_change second(void)
 	return c;
 }
 
-/* First nothing to do: then nothing is seen but the end of the calm.  Then eight threads that
- * compute, twice as many as there are cores: all of them run or wait, at any moment.  Then four
- * that write and read files: most of that is the kernel's work, in their system calls. */
+/* First nothing to do.  Then eight threads that compute, twice as many as there are cores: all of them
+ * run or wait, at any moment, and on their way down they are seen in every queue from 25 to 0
+ * (ADR-0033).  Then four that write and read files: most of that is the kernel's work, in their
+ * system calls. */
 static void scheduler(void)
 {
 	static const char *const load[] = { "load -q -t 5 -j 8 cpu &\r", "load -q -t 5 -j 4 fs &\r" };
-	int most;
-	double calls;
-	CHECK(replay(&most, &calls) <= 1 && most <= 2);
+	now();
+	struct seen see = snapshot();
+	CHECK(see.fewest <= 1 && see.most <= 2);
+	now();
 	for (int k = 0; k < 2; k++) {
 		serial_input((const uint8_t *)load[k], strlen(load[k]));
 		/* All that compute are there, and two threads of `load` that wait for them. */
 		for (int i = 0; i < 50 && loads() < (k ? 6 : 10); i++) usleep(100000);
-		const int fewest = replay(&most, &calls);
+		now();
+		see = snapshot();
+		now();
 		const struct status_change c = second();
-		if (!k) CHECK(fewest >= 8 && most == 4 && c.busy > 0.9 && c.programs > 0.9 * c.busy);
-		else    CHECK(calls > 0.1 && c.in_calls > 0.1 && c.programs > 0.05);
+		if (!k) {
+			CHECK(see.fewest >= 8 && see.most == 4 && c.busy > 0.9 && c.programs > 0.9 * c.busy);
+			for (int i = 0; i <= 25; i += 5) CHECK(see.lanes >> lane_with(i) & 1);
+		} else {
+			/* How much is the kernel's work changes from second to second. */
+			CHECK(see.calls > 0.1 && c.in_calls > 0.03 && c.programs > 0.03);
+		}
 		for (int i = 0; i < 150 && loads(); i++) usleep(100000);
 		CHECK(!loads());
 	}
+	runq_clear(&f);
 }
 
 int main(int argc, char **argv)

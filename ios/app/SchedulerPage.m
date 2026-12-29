@@ -1,10 +1,10 @@
 /*
- * ios/app/SchedulerPage.m -- the screen Scheduler of the dashboard: the threads as they go through the
- * run queues to the cores and back, in slow motion (ADR-0032)
+ * ios/app/SchedulerPage.m -- the screen Scheduler of the dashboard: which thread is in which run queue and
+ * on which core, now and in a snapshot (ADR-0032)
  *
- * kappara writes the steps of its scheduler down when somebody looks at /proc/dispq, for a part of a
- * second, and the next look gets them.  So this screen looks when a replay is nearly over.  What
- * is seen has happened, up to a minute ago.
+ * With each look of the dashboard this screen asks kappara who runs and who waits, and the threads in
+ * the drawing go there.  A tap on Snapshot takes all steps that the scheduler makes in one second, and
+ * a tap on Play shows them in slow motion.  Without a tap kappara writes nothing down.
  */
 #import "Pages.h"
 #import "Charts.h"
@@ -13,16 +13,24 @@
 
 #include <math.h>
 
-/* So many seconds old a record may be: when this screen is opened, so that it can show how the
- * program began that was typed before, and later. */
-static const double OLDEST = 60, OLDEST_LATER = 5;
-
 @implementation SchedulerPage {
 	SchedulerView *_drawing;
-	UIButton      *_pause;
-	UILabel       *_times;
-	BOOL           _asked;			/* and no answer yet */
-	BOOL           _played;			/* something, since this screen was opened */
+	UIView        *_card, *_bar;		/* the bar at its bottom: how far a recording or a replay is */
+	UIStackView   *_player;			/* the round key and two lines: together they are Play */
+	UIButton      *_round, *_snapshot;
+	UILabel       *_what, *_how;
+
+	struct runq_thread _thread[RUNQ_THREADS];	/* of the last look, without the idle threads, */
+	int            _threads;
+	NSDictionary<NSNumber *, NSString *> *_called;	/* and their names */
+	struct runq_record _record;		/* the snapshot, */
+	struct runq_thread _there[RUNQ_THREADS];	/* the threads that were there then, */
+	int            _count;
+	NSDictionary<NSNumber *, NSString *> *_calledThen;	/* their names, */
+	NSString      *_taken;			/* and when that was; nil: there is none */
+	BOOL           _asked;			/* how it is now, and no answer yet */
+	BOOL           _records, _plays;
+	BOOL           _seen;			/* something, since this screen was opened */
 }
 
 - (NSString *)name { return @"Scheduler"; }
@@ -60,11 +68,21 @@ static UILabel *means(UIColor *colour, BOOL hollow, NSString *name)
 	return l;
 }
 
+static UIColor *blue(void) { return [UIColor colorWithRed:0.29 green:0.608 blue:0.961 alpha:1]; }
+static UIColor *red(void)  { return [UIColor colorWithRed:1 green:0.416 blue:0.369 alpha:1]; }
+
+static UIImage *symbol(NSString *name, CGFloat points)
+{
+	return [UIImage systemImageNamed:name
+	               withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:points]];
+}
+
 - (NSArray<UIView *> *)cards:(NSUInteger)view
 {
-	_drawing = [[SchedulerView alloc] initWithFrame:CGRectZero];
 	__weak SchedulerPage *me = self;
+	_drawing = [[SchedulerView alloc] initWithFrame:CGRectZero];
 	_drawing.moved = ^{ [me moved]; };
+	_drawing.drew  = ^{ [me drew]; };
 	/* The colours of the screen CPU.  On a small iPhone the four need the whole line. */
 	UILabel *idle = means(quiet_colour(), YES, @"Idle");
 	UIStackView *colours = stack(UILayoutConstraintAxisHorizontal, 18, @[
@@ -72,48 +90,173 @@ static UILabel *means(UIColor *colour, BOOL hollow, NSString *name)
 		means(second_colour(), NO, @"Kernel"), idle, [UIView new],
 	]);
 	[colours setCustomSpacing:0 afterView:idle];
-	UILabel *rule = words(15, text_colour());
-	rule.text = @"The highest queue goes first. After 50 ms of work a thread goes back, one queue lower.";
+	UILabel *rule = words(14.5, text_colour());
+	rule.text = @"After 50 ms of work a program comes back one queue lower. Busy ones go back to 25 each second.";
 	UIStackView *all = down(14, @[_drawing, colours, rule]);
 	[all setCustomSpacing:8 afterView:colours];
 
-	_pause = [UIButton buttonWithType:UIButtonTypeSystem];
-	_pause.backgroundColor    = [UIColor colorWithRed:0.188 green:0.188 blue:0.2 alpha:1];
-	_pause.tintColor          = text_colour();
-	_pause.layer.cornerRadius = 17;
-	[_pause addTarget:self action:@selector(pausePressed) forControlEvents:UIControlEventTouchUpInside];
+	_round = [UIButton buttonWithType:UIButtonTypeSystem];
+	_round.backgroundColor    = [UIColor colorWithRed:0.188 green:0.188 blue:0.2 alpha:1];
+	_round.tintColor          = text_colour();
+	_round.layer.cornerRadius = 17;
+	[_round addTarget:self action:@selector(playPressed) forControlEvents:UIControlEventTouchUpInside];
+	_what   = label(15, UIFontWeightRegular, text_colour());
+	_how    = label(13, UIFontWeightRegular, quiet_colour());
+	_player = across(@[_round, down(1, @[_what, _how])]);
+	_player.alignment = UIStackViewAlignmentCenter;
+
+	UIButtonConfiguration *look = UIButtonConfiguration.filledButtonConfiguration;
+	look.cornerStyle   = UIButtonConfigurationCornerStyleCapsule;
+	look.contentInsets = NSDirectionalEdgeInsetsMake(0, 14, 0, 14);
+	look.imagePadding  = 6;
+	look.image         = symbol(@"record.circle", 14);
+	look.attributedTitle = [[NSAttributedString alloc] initWithString:@"Snapshot" attributes:@{
+		NSFontAttributeName: [UIFont systemFontOfSize:14.5 * text_scale() weight:UIFontWeightSemibold] }];
+	_snapshot = [UIButton buttonWithConfiguration:look primaryAction:nil];
+	[_snapshot addTarget:self action:@selector(snapshotPressed) forControlEvents:UIControlEventTouchUpInside];
+	[_snapshot setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+	[_snapshot setContentCompressionResistancePriority:UILayoutPriorityRequired
+	                                           forAxis:UILayoutConstraintAxisHorizontal];
 	[NSLayoutConstraint activateConstraints:@[
-		[_pause.widthAnchor constraintEqualToConstant:34], [_pause.heightAnchor constraintEqualToConstant:34],
+		[_round.widthAnchor constraintEqualToConstant:34], [_round.heightAnchor constraintEqualToConstant:34],
+		[_snapshot.heightAnchor constraintEqualToConstant:32],
 	]];
-	UILabel *slow = label(15, UIFontWeightRegular, text_colour());
-	slow.text = @"Slow motion";
-	_times = label(13, UIFontWeightRegular, quiet_colour());
-	UIStackView *motion = across(@[_pause, down(1, @[slow, _times])]);
-	motion.alignment = UIStackViewAlignmentCenter;
-	UIView *second = card(@[motion]);
-	/* The whole card is the key: the round one alone is small for a finger. */
-	[second addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self
-	                                                                     action:@selector(pausePressed)]];
-	[self showNothing];
-	return @[card(@[all]), second];
+	UIStackView *keys = across(@[_player, _snapshot]);
+	keys.alignment = UIStackViewAlignmentCenter;
+	_card = card(@[keys]);
+	_card.clipsToBounds = YES;		/* its corners are round, and the bar's are not */
+	_bar  = [UIView new];
+	[_card addSubview:_bar];
+	/* The keys are small for a finger, so the card around each belongs to it. */
+	[_card addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self
+	                                                                    action:@selector(cardPressed:)]];
+	[self showKeys];
+	return @[card(@[all]), _card];
 }
 
-- (void)showPause
+/* ---- the keys -------------------------------------------------------- */
+
+/* 1.0 s, 0.8 s, 0.03 s */
+static NSString *seconds(double ms)
 {
-	const BOOL stands = _drawing.stands;
-	[_pause setImage:[UIImage systemImageNamed:stands ? @"play.fill" : @"pause.fill"
-	                         withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:14]]
+	return [NSString stringWithFormat:@"%.*f s", ms < 9.5 ? 3 : ms < 95 ? 2 : 1, ms / 1000];
+}
+
+/* A number that is easy to read: 30, 150, 3,500. */
+static NSString *about(double times)
+{
+	const double step = fmax(10, pow(10, floor(log10(fmax(times, 1))) - 1));
+	return [NSNumberFormatter localizedStringFromNumber:@(fmax(round(times / step), 1) * step)
+	                                        numberStyle:NSNumberFormatterDecimalStyle];
+}
+
+- (void)showKeys
+{
+	const BOOL can = _plays || (_taken && !_records);
+	[_round setImage:symbol(_plays && !_drawing.stands ? @"pause.fill" : @"play.fill", 14)
 	        forState:UIControlStateNormal];
-	_pause.accessibilityLabel = stands ? @"Play" : @"Pause";
+	_round.alpha = can ? 1 : 0.35;
+	_round.accessibilityLabel  = _plays && !_drawing.stands ? @"Pause" : @"Play";
+	_round.accessibilityTraits = UIAccessibilityTraitButton | (can ? 0 : UIAccessibilityTraitNotEnabled);
+	if (_records) {
+		_what.text = @"Recording";
+		_how.text  = @"1 second of kappara";
+	} else if (_plays) {
+		_what.text = @"Slow motion";
+		_how.text  = [NSString stringWithFormat:@"%@, %@ times slower", seconds(_record.lasts),
+		                                        about(_drawing.shown->times)];
+	} else if (_taken) {
+		_what.text = [@"Snapshot of " stringByAppendingString:_taken];
+		_how.text  = [seconds(_record.lasts) stringByAppendingString:@", plays in slow motion"];
+	} else {
+		_what.text = @"No snapshot yet";
+		_how.text  = @"Records 1 second";
+	}
+	UIButtonConfiguration *look = _snapshot.configuration;
+	look.baseForegroundColor = _records ? red() : blue();
+	look.baseBackgroundColor = _records ? [UIColor colorWithRed:0.227 green:0.125 blue:0.125 alpha:1]
+	                                    : [UIColor colorWithRed:0.173 green:0.173 blue:0.188 alpha:1];
+	_snapshot.configuration = look;
 }
 
-- (void)pausePressed
+- (void)showBar:(double)part colour:(UIColor *)colour
 {
-	_drawing.stands = !_drawing.stands;
-	[self showPause];
+	const CGSize room = _card.bounds.size;
+	_bar.backgroundColor = colour;
+	_bar.frame = CGRectMake(0, room.height - 4, room.width * part, 4);
 }
 
-/* The clock of the drawing runs only while somebody can see it, and kappara is asked only then. */
+- (void)cardPressed:(UITapGestureRecognizer *)tap
+{
+	if ([tap locationInView:_snapshot].x > -8) [self snapshotPressed];
+	else [self playPressed];
+}
+
+/* The first look throws away what was written down before it.  A second later the next one has all
+ * that happened since. */
+- (void)snapshotPressed
+{
+	if (_records || !self.onDisplay || !self.machine.isOn) return;
+	if (_plays) [self backToNow];
+	_records = YES;
+	NSDateFormatter *clock = [NSDateFormatter new];
+	[clock setLocalizedDateFormatFromTemplate:@"Jmmss"];
+	NSString *when = [clock stringFromDate:NSDate.date];
+	[self showKeys];
+	[self showBar:0 colour:red()];
+	[UIView animateWithDuration:1 delay:0 options:UIViewAnimationOptionCurveLinear
+	                 animations:^{ [self showBar:1 colour:red()]; } completion:nil];
+	__weak SchedulerPage *me = self;
+	[self.machine steps:^(NSString *before) {
+		(void)before;
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+			[me.machine steps:^(NSString *text) { [me took:text at:when]; }];
+		});
+	}];
+}
+
+- (void)took:(NSString *)text at:(NSString *)when
+{
+	static struct runq_record r;		/* it is big for a stack */
+	_records = NO;
+	if (text && runq_read(&r, text.UTF8String)) {
+		_record = r;
+		_taken  = when;
+		_count  = _threads;
+		_calledThen = _called;
+		memcpy(_there, _thread, sizeof _there);
+		fprintf(stderr, "\nscheduler: %d steps in %.3f s\n", r.steps, r.lasts / 1000);	/* for tools/test-app.sh */
+	}
+	[_bar.layer removeAllAnimations];
+	[self showBar:0 colour:red()];
+	[self showKeys];
+}
+
+- (void)playPressed
+{
+	if (_plays) {
+		_drawing.stands = !_drawing.stands;
+	} else if (_taken && !_records && self.onDisplay) {
+		_drawing.called = _calledThen;
+		[_drawing play:&_record threads:_there count:_count];
+		_plays = _drawing.shown->moments > 0;
+	}
+	[self showKeys];
+}
+
+- (void)backToNow
+{
+	_plays = NO;
+	_drawing.stands = NO;
+	_drawing.called = _called;
+	[self showBar:0 colour:red()];
+	[self showKeys];
+	[self look];
+}
+
+/* ---- the drawing ----------------------------------------------------- */
+
+/* Its clock runs only while somebody can see it, and kappara is asked only then. */
 - (void)setOnDisplay:(BOOL)on
 {
 	if (on == self.onDisplay) return;
@@ -123,67 +266,97 @@ static UILabel *means(UIColor *colour, BOOL hollow, NSString *name)
 
 - (void)empty
 {
-	_played = NO;
+	_plays = _seen = NO;
 	_drawing.stands = NO;
-	[_drawing clear];			/* its clock stops too */
-	[self showPause];
+	[_drawing clear];
+	if (!_records) [self showBar:0 colour:red()];
+	[self showKeys];
 }
 
 - (void)show:(const struct status *)s changed:(const struct status_change *)c
 {
-	[_drawing threads:s];
-	if (!_played) {
-		self.sub    = @"One moment";
-		_times.text = @"kappara writes its steps down";
+	NSMutableDictionary<NSNumber *, NSString *> *called = [NSMutableDictionary dictionary];
+	int core = 0;
+	_threads = 0;
+	for (int i = 0; i < s->threads && i < STATUS_THREADS && _threads < RUNQ_THREADS; i++) {
+		const struct status_thread *t = &s->thread[i];
+		if (t->idle) {				/* one for each core, made one after the other */
+			if (core < RUNQ_CORES) [_drawing idle:t->tid on:core++];
+			continue;
+		}
+		called[@(t->tid)] = @(t->name);
+		_thread[_threads++] = (struct runq_thread){ .tid = t->tid, .kernel = t->kernel };
 	}
-	if (!self.onDisplay || _asked || _drawing.stands || _drawing.hasNext || _drawing.left > 2) return;
+	_called = called;
+	if (!_plays) _drawing.called = called;
+	if (!_seen) {
+		self.lead = nil;
+		self.sub  = @"One moment";
+	}
+	[self look];
+}
+
+/* Who runs and who waits now?  While balls still go to where they were a moment ago, that is asked
+ * a second later. */
+- (void)look
+{
+	if (!self.onDisplay || _asked || _plays || runq_left(_drawing.shown) > 0) return;
 	_asked = YES;
 	__weak SchedulerPage *me = self;
-	[self.machine steps:^(NSString *text) { [me got:text]; }];
+	[self.machine now:^(NSString *text) { [me got:text]; }];
 }
 
 - (void)got:(NSString *)text
 {
-	struct runq_record r;
+	static struct runq_record r;
 	_asked = NO;
-	/* If there is none, or an old one: this look has begun a new one, for the look a second later. */
-	if (!self.onDisplay || !text || !runq_read(&r, text.UTF8String)) return;
-	if (r.age > (_played ? OLDEST_LATER : OLDEST)) return;
-	_played = YES;
-	[_drawing play:&r];
+	if (!self.onDisplay || _plays || !text || !runq_read_now(&r, text.UTF8String)) return;
+	[_drawing now:&r threads:_thread count:_threads];
+	[self tell];
+	if (!_seen)				/* for tools/test-app.sh */
+		fprintf(stderr, "\nscheduler: now %d run, %d wait, %d sleep\n", _drawing.shown->running,
+		        _drawing.shown->waiting, _drawing.shown->asleep);
+	_seen = YES;
 }
 
-/* So many times faster, as a number that is easy to read: 150, 3,500, 42,000. */
-static NSString *about(double times)
+/* The line at the top, in the words of ps: a thread that waits in a run queue is ready. */
+- (void)tell
 {
-	const double step = fmax(10, pow(10, floor(log10(times)) - 1));
-	return [NSNumberFormatter localizedStringFromNumber:@(round(times / step) * step)
-	                                        numberStyle:NSNumberFormatterDecimalStyle];
+	const struct runq *r = _drawing.shown;
+	NSString *ready = !r->waiting ? @"none is ready" : [NSString stringWithFormat:@"%d ready", r->waiting];
+	self.lead       = _plays ? @"Snapshot" : @"Now";
+	self.leadColour = _plays ? blue() : text_colour();
+	self.sub = r->running || r->waiting
+		? [NSString stringWithFormat:r->running == 1 ? @"%d thread runs, %@" : @"%d threads run, %@",
+		                             r->running, ready]
+		: @"all 4 cores are idle";
+	if (self.told) self.told();
 }
 
 - (void)moved
 {
-	const struct runq *r = _drawing.replay;
-	/* In the words of ps: one that waits in a run queue is ready. */
-	NSString *ready = !r->waiting ? @"none is ready" : [NSString stringWithFormat:@"%d ready", r->waiting];
-	self.sub = r->running || r->waiting
-		? [NSString stringWithFormat:r->running == 1 ? @"%d thread runs, %@" : @"%d threads run, %@",
-		                             r->running, ready]
-		: @"Nothing to do, all 4 cores are idle";
-	_times.text = r->times > 0 ? [NSString stringWithFormat:@"In real life this is about %@ times faster",
-	                                                        about(r->times)]
-	                           : @"It plays when a thread runs";
-	if (self.told) self.told();
-	if (r->moment == 1 && r->times > 0)	/* for tools/test-app.sh */
-		fprintf(stderr, "\nscheduler: %d steps, %d moments in %.0f s, %.0f times slower\n",
-		        r->record.steps, r->moments, _drawing.left, r->times);
+	if (!_plays) return;
+	const struct runq *r = _drawing.shown;
+	[self tell];
+	if (r->moment == 2)			/* for tools/test-app.sh */
+		fprintf(stderr, "\nscheduler: plays %d moments in %.0f s, %.0f times slower, %.2f ms for a picture\n",
+		        r->moments, (r->ends - r->began) / 1000, r->times, _drawing.cost);
+}
+
+- (void)drew
+{
+	if (!_plays) return;
+	const struct runq *r = _drawing.shown;
+	[self showBar:runq_done(r) colour:accent_colour()];
+	if (runq_left(r) <= 0) [self backToNow];
 }
 
 - (void)showNothing
 {
+	_taken   = nil;
+	self.lead = nil;
+	self.sub  = @"kappara is off";
 	[self empty];
-	self.sub    = @"kappara is off";
-	_times.text = @"There is nothing to play";
 }
 
 @end

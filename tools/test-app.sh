@@ -195,16 +195,16 @@ grep -aq '^dashboard: 4 cores' "$out/dashboard.txt" && [ "$(grep -ac 'pages free
 # Do the screens show what kappara said?  If not, the whole log of the tour goes into this one.
 python3 tools/check-screens.py "$out/dashboard.txt" ||
     { echo "texts dashboard $(gzip -9c "$out/dashboard.txt" | base64 | tr -d '\n')"; exit 1; }
-# The scheduler.  First nothing to do.  Then eight threads that compute on four cores: the screen
-# plays what it did in slow motion, so some seconds later the pictures show threads in the queues, on
-# the cores and on their way.  Then four that write and read files, which is mostly system calls.
-start calm 60 '^scheduler: [0-9]* steps' "uptime;@dashboard 3"
-start scheduler 60 '^scheduler: [0-9]* steps' "load cpu -j 8 -t 120;@dashboard 3"
-for n in 1 2; do sleep 14; picture scheduler-$n; done
-start files 60 '^scheduler: [0-9]* steps' "load fs -j 4 -t 60;@dashboard 3"
-sleep 8
-picture files-1
-grep -ah '^scheduler: ' "$out"/{calm,scheduler,files}.txt | tr -d '\r'
+# The scheduler.  First who runs and who waits now, with nothing to do.  Then eight threads that
+# compute on four cores: a snapshot of one second, and its replay in slow motion, with threads in the
+# queues, on the cores and on their way.  Then four that write and read files, which is mostly
+# system calls.
+start calm 60 '^scheduler: now' "uptime;@dashboard 3"
+start scheduler 60 '^scheduler: [0-9]* steps' "load cpu -j 8 -t 120;@dashboard 3;@snapshot"
+start replay 60 '^scheduler: plays' "load cpu -j 8 -t 120;@dashboard 3;@snapshot;@play"
+for n in 1 2; do sleep 5; picture replay-$n; done
+start files 60 '^scheduler: plays' "load fs -j 4 -t 60;@dashboard 3;@snapshot;@play"
+grep -ah '^scheduler: ' "$out"/{calm,scheduler,replay,files}.txt | tr -d '\r'
 # Opening the dashboard again and again: its layout depends on the numbers, and once it never ended.
 looks=$(printf '@look;%.0s' $(seq 12))
 start looks 120 '^last' "@restart;${looks}uptime;touch /home/last;ls /home"

@@ -240,7 +240,15 @@ static const CGFloat UNDER = 92;
 {
 	DashboardPage *page = _pages[(NSUInteger)_page];
 	_heading.text = page.heading;
-	_sub.text     = page.sub;
+	NSMutableAttributedString *line = [NSMutableAttributedString new];
+	void (^add)(NSString *, UIFontWeight, UIColor *) = ^(NSString *text, UIFontWeight weight, UIColor *colour) {
+		UIFont *font = [UIFont monospacedDigitSystemFontOfSize:15 * text_scale() weight:weight];
+		[line appendAttributedString:[[NSAttributedString alloc] initWithString:text attributes:@{
+			NSFontAttributeName: font, NSForegroundColorAttributeName: colour }]];
+	};
+	if (page.lead) add([page.lead stringByAppendingString:@"  "], UIFontWeightSemibold, page.leadColour);
+	add(page.sub, UIFontWeightRegular, quiet_colour());
+	_sub.attributedText = line;
 }
 
 /* The screen and the view that are chosen now, with what kappara said last. */
@@ -316,7 +324,9 @@ static const CGFloat UNDER = 92;
 	scroll.contentOffset = CGPointMake(0, MIN(screens * (room - UNDER - 40), last) - edge.top);
 }
 
-- (void)roomPressed { [(ModelPage *)_pages[PAGE_MODEL] roomPressed]; }
+- (void)roomPressed     { [(ModelPage *)_pages[PAGE_MODEL] roomPressed]; }
+- (void)snapshotPressed { [(SchedulerPage *)_pages[PAGE_SCHEDULER] snapshotPressed]; }
+- (void)playPressed     { [(SchedulerPage *)_pages[PAGE_SCHEDULER] playPressed]; }
 
 /* ---- once a second -------------------------------------------------- */
 

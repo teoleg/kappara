@@ -23,4 +23,6 @@ void keep_awake(Machine *machine);
 - (NSString *)goToScreen:(int)n;		/* its name: "CPU, Threads" */
 - (void)scrollBy:(int)screens;
 - (void)roomPressed;
+- (void)snapshotPressed;
+- (void)playPressed;
 @end

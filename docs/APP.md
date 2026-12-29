@@ -290,24 +290,26 @@ before.
     which the core had nothing to do.  Here and on Overview they are counted by themselves, not among
     the threads of the kernel.
   - **Scheduler** (`SchedulerPage.m`, `SchedulerView.m`).  The four cores, under them the run queue
-    of each priority, and the threads as balls with their numbers that go on tracks out of a queue,
-    to a core, and from there back into a queue or to those that sleep.  A ball has the colour that
-    the screen CPU has for what its thread does at that moment: a program, a system call, a thread of
-    the kernel.  It can change on the first core only, which is the one that runs the kernel.  A core
-    with nothing to do shows its idle thread, a grey ring with that thread's number.  The bar in a
-    core is how much of its 50 ms the thread has used.
-    It is a replay in slow motion, not a view of this moment: the app looks at
-    [`/proc/dispq`](PROCFS.md) (ADR-0032), and `runq.c` plays what the scheduler did in the part of
-    a second after the look before.  The card under the drawing says how many times faster it
-    was in real life, about 150 times with eight threads that compute, and its key stops the replay.
-    A replay takes a minute at most, and then the app takes a new piece.  What is seen has happened
-    up to a minute ago.  Enter in the terminal is a look too, so the first piece that this screen
-    shows can be how the program began that was just typed; when that is over a minute ago, it
-    takes a new one.
-    Not everything is shown.  What lasted less than 1/800 of a piece is left out, half a
-    millisecond with eight busy threads, and so the kernel threads that wake with the clock.  In
-    a queue ten threads have room, and of more the first eight are drawn and the others are a
-    number at its end.  When all cores are idle, nothing moves.
+    of each priority, and under those the threads that sleep.  A thread is a ball with its number.
+    The screen shows where they are now.  It looks at [`/proc/runq`](PROCFS.md) once a second, and
+    then the balls go on tracks to their new places: out of a queue to a core, and from there back
+    into a queue or to sleep.  A ball has the colour that the screen CPU has for what its thread does
+    at that moment: a program, a system call, a thread of the kernel.  It can change on the first
+    core only, which is the one that runs the kernel.  A core with nothing to do shows its idle
+    thread, a grey ring with that thread's number.  The bar in a core is how much of its 50 ms the
+    thread has used.
+    Between two looks the scheduler makes hundreds of steps.  A tap on Snapshot records them for a
+    second, with two looks at [`/proc/dispq`](PROCFS.md) (ADR-0032), and Play shows them in slow
+    motion, as often as one likes.  The app keeps the last snapshot until kappara is switched off.
+    kappara's record has room for 2,048 steps.  Eight threads that compute make about 1,250 in a
+    second, but `load fs` or `load net` can fill it in 0.03 s, so the card under the drawing says how
+    long the snapshot is.
+    `runq.c` works out the replay, which takes 26 seconds at most: a whole second is shown about 26
+    times slower.  That is not enough for every step.  The moments that last longest come first, and
+    of those that last about the same, some from every part of the snapshot.  Every thread that ran
+    and every queue in which somebody waited is seen at least once.
+    In a queue ten threads have room, and of more the first eight are drawn and the others are a
+    number at its end.  30 threads have room to sleep, and there it is the same.
     `make check-status` plays real pieces on a PC and looks at each picture of them: every ball
     is in the drawing, moves without a jump, and none lies on another; only on the first core is one
     in a system call; and at the end there are as many threads as `ps` shows.
@@ -408,8 +410,8 @@ commands, and leaves pictures in `OUT`.  It asks kappara with `stty` how many le
 in a row: 46, fewer after `A+`, the same after a new start of the app, and 46 again after `A-`.
 While `load net` keeps 25 connections busy, it shows each of the twelve views of the dashboard and
 takes a picture of each (`@tour`; `@dashboard 4` opens one view, `Dashboard.h` has the numbers).  Of
-the Scheduler it takes some more: with nothing to do, while `load cpu -j 8` runs, and while `load fs`
-runs.  The app keeps a view until the test has its picture, which takes 15 seconds on GitHub's Mac.
+the Scheduler it takes some more: with nothing to do, a snapshot of `load cpu -j 8` and its replay, and
+a replay of `load fs`.  The app keeps a view until the test has its picture, which takes 15 seconds on GitHub's Mac.
 Meanwhile it writes down what kappara answered, every text on the screen, and how long the app was
 busy with it (`-texts YES`).  `tools/check-screens.py` prints the longest of these times for each view,
 and works out from the answers, with code of its own, what has to stand there.

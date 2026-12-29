@@ -72,7 +72,6 @@ static BOOL have_disk(const char *path)
 	NSDate          *_started;
 	NSMutableData   *_waiting;	/* typed, but the serial port was full */
 	dispatch_queue_t _asking;
-	BOOL             _looking;	/* at the scheduler's steps, because of Enter */
 }
 
 static NSString *in_folder(NSString *name)
@@ -180,11 +179,18 @@ static uint32_t own_address(void)
 	else [self stopped:YES];
 }
 
-static BOOL ask(struct status *s, const char *file, int (*parse)(struct status *, const char *))
+/* A file of /proc, or NULL.  free() it. */
+static char *answer(const char *file)
 {
 	char *text = monitor_ask(file);
-	BOOL ok = text && parse(s, text);
 	if (text && answers_to_log) fprintf(stderr, "\nanswer: %s %zu\n%s", file, strlen(text), text);
+	return text;
+}
+
+static BOOL ask(struct status *s, const char *file, int (*parse)(struct status *, const char *))
+{
+	char *text = answer(file);
+	BOOL ok = text && parse(s, text);
 	free(text);
 	return ok;
 }
@@ -206,15 +212,18 @@ static BOOL ask(struct status *s, const char *file, int (*parse)(struct status *
 	});
 }
 
-- (void)steps:(void (^)(NSString *))then
+- (void)file:(const char *)name then:(void (^)(NSString *))then
 {
 	dispatch_async(self.asking, ^{
-		char *answer = monitor_ask("dispq");
-		NSString *text = answer ? @(answer) : nil;
-		free(answer);
+		char *says = answer(name);
+		NSString *text = says ? @(says) : nil;
+		free(says);
 		dispatch_async(dispatch_get_main_queue(), ^{ then(text); });
 	});
 }
+
+- (void)now:(void (^)(NSString *))then   { [self file:"runq" then:then]; }
+- (void)steps:(void (^)(NSString *))then { [self file:"dispq" then:then]; }
 
 - (struct model_now)model
 {
@@ -269,9 +278,6 @@ static BOOL ask(struct status *s, const char *file, int (*parse)(struct status *
 	BOOL idle = _waiting.length == 0;
 	[_waiting appendData:bytes];
 	if (idle) [self feed:_waiting];
-	if (_looking || !memchr(bytes.bytes, '\r', bytes.length)) return;
-	_looking = YES;
-	[self steps:^(NSString *text) { (void)text; self->_looking = NO; }];
 }
 
 - (void)feed:(NSMutableData *)waiting

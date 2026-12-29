@@ -1,5 +1,5 @@
 /*
- * ios/app/runq.c -- a replay of the scheduler: which thread is where, moment by moment
+ * ios/app/runq.c -- the run queues as a drawing: which thread is where, now and in a snapshot
  */
 #include <math.h>
 #include <stdio.h>
@@ -8,39 +8,39 @@
 
 #include "runq.h"
 
-/* The speed of the replay.  All times below are divided by it. */
+/* The speed of the balls.  All times below are divided by it. */
 #define PACE		1.4
-/* A moment lasts 95 times as long as in kappara, and at least until its balls have arrived. */
-#define SLOWER		95.0
-/* What lasts less than this part of a record is not shown: with 8 busy threads that is half a
- * millisecond.  The threads of the kernel that wake with the clock would fill the replay. */
-#define SHORT		(1 / 800.0)
-#define LONGEST		60.0		/* seconds of a replay */
+/* A moment of a replay lasts so many times as long as in kappara, but until its balls have arrived and
+ * have stayed on their cores for a while, and never longer than MOST ms.  While threads wait for a
+ * core there is more to see, and all of it is quicker. */
+static const struct pace { double slower, stays, moves; } pace_calm = { 95, 800, 1 },
+                                                          pace_busy = { 24, 250, 0.55 };
+#define MOST		2500.0
+#define LONGEST		26.0		/* seconds that a replay may take */
+#define A_LOOK		850.0		/* ms: the balls have arrived before the next look at kappara */
 
-/* ---- what kappara wrote down ---------------------------------------- */
+/* ---- what kappara says ----------------------------------------------- */
 
-int runq_read(struct runq_record *r, const char *text)
+/* The lines behind the names of the columns, until an empty one or the end.  Returns 0 if there are
+ * no such names. */
+static int read_steps(struct runq_record *r, const char *at)
 {
 	static const char *const what[] = { "queue", "run", "sleep", "end" };
-	static const char *const mode[] = { "user", "call", "kernel", "new" };
-	const char *at = strstr(text, "\nrecord, begun ");
+	static const char *const mode[] = { "user", "call", "kernel" };
 	r->steps = 0;
-	if (!at || sscanf(at, "\nrecord, begun %lf ms ago, with %d", &r->age, &r->threads) != 2) return 0;
-	r->age /= 1000;
-	at = strchr(at + 1, '\n');			/* then come the names of the columns */
-	at = at ? strchr(at + 1, '\n') : NULL;
-	for (; at && at[1] != '\n' && r->steps < RUNQ_STEPS; at = strchr(at + 1, '\n')) {
+	if (!(at = strstr(at, "US  STEP "))) return 0;
+	at = strchr(at, '\n');
+	for (; at && at[1] && at[1] != '\n' && r->steps < RUNQ_STEPS; at = strchr(at + 1, '\n')) {
 		char name[8], core[8], where[8];
 		double us;
 		struct runq_step s = { 0 };
-		if (sscanf(at + 1, "%lf %7s %d %d %7s %d %7s", &us, name, &s.tid, &s.priority, core, &s.used, where) != 7)
-			break;
+		if (sscanf(at + 1, "%lf %7s %d %d %7s %d %7s", &us, name, &s.tid, &s.priority, core,
+		           &s.used, where) != 7) break;
 		for (int i = 0; i < 4; i++) {
-			if (!strcmp(name, what[i])) s.what = i;
-			if (!strcmp(where, mode[i])) s.kind = i;
+			if (!strcmp(name, what[i])) s.what = (enum runq_what)i;
+			if (i < 3 && !strcmp(where, mode[i])) s.kind = (enum runq_kind)i;
 		}
-		s.fresh = s.kind == 3;
-		if (s.fresh) s.kind = RUNQ_PROGRAM;
+		s.fresh = !strcmp(where, "new");
 		s.ms   = us / 1000;
 		s.core = atoi(core);
 		if (s.core < 0 || s.core >= RUNQ_CORES || s.tid <= 0) break;
@@ -53,18 +53,35 @@ int runq_read(struct runq_record *r, const char *text)
 				if (r->step[k].kind == RUNQ_KERNEL) r->step[i].kind = RUNQ_KERNEL;
 				break;
 			}
-	return r->steps > 0;
+	return 1;
+}
+
+int runq_read(struct runq_record *r, const char *text)
+{
+	const char *at = strstr(text, "\nrecord, begun ");
+	r->steps = 0;
+	if (!at || sscanf(at, "\nrecord, begun %lf ms ago, with %d", &r->age, &r->threads) != 2) return 0;
+	if (!read_steps(r, at) || !r->steps) return 0;
+	r->lasts = r->step[r->steps - 1].ms;
+	if (r->steps < RUNQ_STEPS && r->lasts < r->age) r->lasts = r->age;
+	return 1;
+}
+
+int runq_read_now(struct runq_record *r, const char *text)
+{
+	r->age = r->lasts = r->threads = 0;
+	return read_steps(r, text);
 }
 
 /* ---- the drawing ----------------------------------------------------- */
 
-enum { UP = 44, DOWN = 350, OUT = 18, IN = 138, HOME = 328 };	/* the tracks; where the sleepers go in */
+enum { UP = 44, DOWN = 350, OUT = 18, IN = 138, HOME = 328, ROW = 10 };	/* the tracks; the sleepers' box */
 #define CORE_Y		76.0f
-#define SMALL		0.8f		/* a ball in a lane */
+#define SMALL		0.72f		/* a ball that waits or sleeps */
 static const int priority_of[RUNQ_LANES] = { 60, 30, 25, 20, 15, 10, 5, 0 };
 
 float runq_core_x(int core) { return 84 + 76 * (float)core; }
-float runq_lane_y(int lane) { return 195 + 33.2f * (float)lane; }
+float runq_lane_y(int lane) { return 190 + 28.4f * (float)lane; }
 int   runq_lane_priority(int lane) { return priority_of[lane]; }
 
 /* kappara uses these eight priorities.  Another one would go into the nearest lane. */
@@ -163,63 +180,80 @@ static struct runq_place place_in(int lane, int nth, int of)
 	return p;
 }
 
-static const struct runq_place asleep = { .kind = RUNQ_ASLEEP, .x = HOME, .y = RUNQ_ASLEEP_Y };
+/* Its seat; without one it goes to the end of the box, out of sight. */
+static struct runq_place seat(int n)
+{
+	if (n < 0) return (struct runq_place){ .kind = RUNQ_ASLEEP, .where = -1,
+	                                       .x = HOME - 14, .y = RUNQ_ASLEEP_Y + 27 };
+	return (struct runq_place){ .kind = RUNQ_ASLEEP, .where = n, .x = 77.5f + 26.6f * (float)(n % ROW),
+	                            .y = RUNQ_ASLEEP_Y + 27 * (float)(n / ROW - 1) };
+}
 
-/* From one place to the next: always on the tracks, never through the air.  `core` is the one that
- * the thread was on in between, `lane` the queue that it went through, both -1 if there was none. */
+static struct runq_thread *person(struct runq *f, int tid)
+{
+	for (int i = 0; i < f->people; i++)
+		if (f->person[i].tid == tid) return &f->person[i];
+	return NULL;
+}
+static struct runq_place seat_of(struct runq *f, int tid)
+{
+	const struct runq_thread *p = person(f, tid);
+	return seat(p && !p->gone ? p->seat : -1);
+}
+
+/* From one place to the next: always on the tracks, never through the air.  `lane` is the queue that the
+ * thread went into last, and `core` the core that it had been on before that; -1: none. */
 static void way(struct runq_path *p, const struct runq_ball *b, const struct runq_place *go, int core, int lane)
 {
 	const struct runq_place *from = &b->place;
-	const int waited = from->kind == RUNQ_WAITS || from->kind == RUNQ_CROWD;
+	const int waited  = from->kind == RUNQ_WAITS || from->kind == RUNQ_CROWD, runs = go->kind == RUNQ_RUNS;
+	const int through = !runs ? go->where : lane >= 0 ? lane : waited ? from->where : lane_of(30);
+	const float in = runs ? runq_lane_y(through) : go->y;
 	struct corners c = { 0 };
 	to(&c, b->x, b->y);
-	if (waited && from->where == go->where && core < 0 && (go->kind == RUNQ_WAITS || go->kind == RUNQ_CROWD)) {
-		to(&c, go->x, go->y);
-		return track(p, &c);
-	}
 	if (from->kind == RUNQ_RUNS) {
 		to(&c, runq_core_x(from->where), OUT);
 		to(&c, DOWN, OUT);
-	} else if (from->kind == RUNQ_ASLEEP) {
-		to(&c, DOWN, RUNQ_ASLEEP_Y);
-	}
-	if (go->kind == RUNQ_RUNS) {
-		const int through = waited ? from->where : lane >= 0 ? lane : lane_of(30);
-		if (!waited) to(&c, DOWN, runq_lane_y(through));
-		to(&c, UP, runq_lane_y(through));
-		to(&c, UP, IN);
-		to(&c, runq_core_x(go->where), IN);
-		to(&c, runq_core_x(go->where), CORE_Y);
-		return track(p, &c);
-	}
-	if (waited) {
-		const float x = runq_core_x(core < 0 ? 0 : core);
-		to(&c, UP, runq_lane_y(from->where));
+		to(&c, DOWN, in);
+	} else if (waited && (core >= 0 || go->kind == RUNQ_ASLEEP)) {
+		const float x = runq_core_x(core < 0 ? 0 : core);	/* a program goes to sleep from there */
+		to(&c, UP, b->y);
 		to(&c, UP, IN);
 		to(&c, x, IN);
 		to(&c, x, OUT);
 		to(&c, DOWN, OUT);
+		to(&c, DOWN, in);
+	} else if (!waited || through != from->where) {
+		/* It was awakened, or the kernel put it from its queue into another one: once a second
+		 * those of a program go up (ADR-0033).  They come in as from a core, on the right. */
+		to(&c, DOWN, b->y);
+		to(&c, DOWN, in);
 	}
-	to(&c, DOWN, go->y);
+	if (runs) {
+		to(&c, UP, in);
+		to(&c, UP, IN);
+		to(&c, runq_core_x(go->where), IN);
+	}
 	to(&c, go->x, go->y);
 	track(p, &c);
 }
 
 /* ---- from the steps to the moments ----------------------------------- */
 
-/* Where a thread went since the moment before, and what it is now.  Each step tells of one thread, so
+/* Where a thread was since the moment before, and what it is now.  Each step tells of one thread, so
  * there are never more visits than steps. */
 static struct runq_visit *visit(struct runq *f, int tid, enum runq_kind kind)
 {
 	int i = 0;
 	while (i < f->visits && f->visit[i].tid != tid) i++;
-	if (i == f->visits) f->visit[f->visits++] = (struct runq_visit){ .tid = tid, .core = -1, .lane = -1 };
+	if (i == f->visits)
+		f->visit[f->visits++] = (struct runq_visit){ .tid = tid, .core = -1, .lane = -1, .before = -1 };
 	f->visit[i].kind = kind;
 	return &f->visit[i];
 }
 static const struct runq_visit *visited(const struct runq *f, int tid)
 {
-	static const struct runq_visit nowhere = { .core = -1, .lane = -1 };
+	static const struct runq_visit nowhere = { .core = -1, .lane = -1, .before = -1 };
 	for (int i = 0; i < f->visits; i++)
 		if (f->visit[i].tid == tid) return &f->visit[i];
 	return &nowhere;
@@ -239,9 +273,11 @@ static void leave(struct runq *f, int tid)
 static void enter(struct runq *f, int tid, int priority, enum runq_kind kind)
 {
 	int i = 0;
-	visit(f, tid, kind)->lane = lane_of(priority);
+	struct runq_visit *v = visit(f, tid, kind);
+	v->lane   = lane_of(priority);
+	v->before = v->core;
 	leave(f, tid);
-	if (f->waits == RUNQ_STEPS) return;
+	if (f->waits == RUNQ_THREADS) return;
 	while (i < f->waits && f->wait[i].priority >= priority) i++;
 	memmove(&f->wait[i + 1], &f->wait[i], (size_t)(f->waits - i) * sizeof f->wait[0]);
 	f->wait[i].tid      = tid;
@@ -278,12 +314,17 @@ static void step(struct runq *f)
 	leave(f, s->tid);
 	visit(f, s->tid, s->kind);
 	f->threads += s->fresh - (s->what == RUNQ_END);
+	if (s->what == RUNQ_END) {
+		struct runq_thread *p = person(f, s->tid);
+		if (p) p->gone = 1;
+	}
 	if (s->what == RUNQ_QUEUE) enter(f, s->tid, s->priority, s->kind);
 }
 
 static int as_before(const struct runq *f)
 {
-	if (f->first || f->had != f->waits || memcmp(f->wait, f->waited, (size_t)f->waits * sizeof f->wait[0])) return 0;
+	if (f->first || f->had != f->waits) return 0;
+	if (memcmp(f->wait, f->waited, (size_t)f->waits * sizeof f->wait[0])) return 0;
 	for (int i = 0; i < RUNQ_CORES; i++)
 		if (f->on[i].tid != f->was_on[i].tid
 		 || (f->on[i].tid && (f->on[i].since != f->was_on[i].since || f->on[i].kind != f->was_on[i].kind)))
@@ -291,16 +332,16 @@ static int as_before(const struct runq *f)
 	return 1;
 }
 
-/* On to the next moment that lasts and in which something is different.  It begins at *from.
+/* On to the next moment that is to be shown and in which something is different.  It begins at *from.
  * 0: the record is over. */
 static int moment(struct runq *f, double *from)
 {
 	const int n = f->record.steps;
-	const double shortest = (f->record.step[n - 1].ms - f->record.step[0].ms) * SHORT;
 	while (f->next < n) {
 		*from = f->record.step[f->next].ms;
 		step(f);
-		if ((f->next == n || f->record.step[f->next].ms - *from >= shortest) && !as_before(f)) return 1;
+		if ((f->next == n || f->nth[f->next - 1] < f->many || f->keep[f->next - 1]) && !as_before(f))
+			return 1;
 	}
 	return 0;
 }
@@ -317,11 +358,22 @@ static void remember(struct runq *f)
 
 /* ---- from one moment to the next -------------------------------------- */
 
+static const struct pace *pace_of(const struct runq *f) { return f->waits ? &pace_busy : &pace_calm; }
+
 static struct runq_ball *ball_of(struct runq *f, int tid)
 {
 	for (int i = 0; i < RUNQ_BALLS; i++)
 		if (f->ball[i].tid == tid) return &f->ball[i];
 	return NULL;
+}
+
+static float size_at(const struct runq_place *p)
+{
+	return p->kind == RUNQ_RUNS ? 1 : SMALL;
+}
+static int hidden(const struct runq_place *p)
+{
+	return p->kind == RUNQ_CROWD || (p->kind == RUNQ_ASLEEP && p->where < 0);
 }
 
 /* It is there. */
@@ -330,21 +382,23 @@ static void arrive(struct runq_ball *b)
 	b->x     = b->place.x;
 	b->y     = b->place.y;
 	b->kind  = b->becomes;
-	b->size  = b->place.kind == RUNQ_RUNS ? 1 : SMALL;
+	b->size  = size_at(&b->place);
 	b->shown = 1;
 	b->moves = 0;
 	b->trail = 0;
-	if (b->place.kind == RUNQ_ASLEEP || b->place.kind == RUNQ_CROWD) b->tid = 0;	/* out of sight */
+	if (hidden(&b->place)) b->tid = 0;	/* out of sight */
 }
 
 /* Send it on its way in `late` ms.  Returns when it will be there, from now on. */
-static double send(struct runq *f, struct runq_ball *b, const struct runq_place *go, double late, int core, int lane)
+static double send(struct runq *f, struct runq_ball *b, const struct runq_place *go, double late,
+                   int core, int lane)
 {
 	const int waited = b->place.kind == RUNQ_WAITS || b->place.kind == RUNQ_CROWD;
-	const int slide  = waited && go->kind != RUNQ_ASLEEP && go->kind != RUNQ_RUNS && b->place.where == go->where && core < 0;
+	const int slide  = waited && core < 0 && b->place.where == go->where
+	                && (go->kind == RUNQ_WAITS || go->kind == RUNQ_CROWD);
 	way(&b->way, b, go, core, lane);
 	const float l = length(&b->way);
-	b->takes  = slide ? 420 : fmin(1500, fmax(500, l * 1.75));
+	b->takes  = (slide ? 420 : fmin(1500, fmax(500, l * 1.75))) * pace_of(f)->moves;
 	b->start  = f->now + late;
 	b->size0  = b->size;
 	b->shown0 = b->shown;
@@ -359,18 +413,17 @@ static double send(struct runq *f, struct runq_ball *b, const struct runq_place 
 struct thread { int tid, rank; enum runq_kind kind; struct runq_place go; };
 
 /* Everybody goes to where he is in this moment.  First those who leave a core, then those who take
- * one, then the queues close up, and at last those who come from sleep.  Returns how long the
- * moment lasts in the replay. */
+ * one, then the queues close up, and at last those who come from sleep.  In the record the moment is
+ * from `from` to `until`; it has no length when it is now.  Returns how long it lasts here. */
 static double show(struct runq *f, double from, double until)
 {
-	static const struct runq_place nowhere = asleep;
-	struct thread *all = calloc(RUNQ_STEPS + RUNQ_CORES + RUNQ_BALLS, sizeof *all);
-	int n = 0, of[RUNQ_LANES] = { 0 }, nth[RUNQ_LANES] = { 0 }, busy = 0;
-	double longest = 0, late = 0;
-	if (!all) return 1000;
+	struct thread all[RUNQ_CORES + RUNQ_THREADS + RUNQ_BALLS];
+	const struct pace *pace = pace_of(f);
+	int n = 0, of[RUNQ_LANES] = { 0 }, nth[RUNQ_LANES] = { 0 }, running = 0;
+	double longest = 0, late = 0, there = 0;
 	for (int i = 0; i < RUNQ_CORES; i++)
 		if (f->on[i].tid) {
-			busy++;
+			running++;
 			all[n++] = (struct thread){ f->on[i].tid, 0, f->on[i].kind,
 			                            { RUNQ_RUNS, i, 0, runq_core_x(i), CORE_Y } };
 		}
@@ -387,7 +440,7 @@ static double show(struct runq *f, double from, double until)
 		while (k < wanted && all[k].tid != b->tid) k++;
 		if (k < wanted) continue;
 		const struct runq_visit *v = visited(f, b->tid);
-		all[n++] = (struct thread){ b->tid, 0, v->tid ? v->kind : b->kind, nowhere };
+		all[n++] = (struct thread){ b->tid, 0, v->tid ? v->kind : b->kind, seat_of(f, b->tid) };
 	}
 	for (int i = 0; i < n; i++) {
 		const struct runq_ball *b = ball_of(f, all[i].tid);
@@ -404,33 +457,44 @@ static double show(struct runq *f, double from, double until)
 		const struct runq_place *go = &all[i].go;
 		struct runq_ball *b = ball_of(f, all[i].tid);
 		const struct runq_visit *v = visited(f, all[i].tid);
-		const int core = go->kind == RUNQ_RUNS ? -1 : v->core, lane = v->lane;
-		const int known = b != NULL, hidden = go->kind == RUNQ_ASLEEP || go->kind == RUNQ_CROWD;
+		const int runs = go->kind == RUNQ_RUNS;
+		int core = runs ? v->before : v->core;
+		const int known = b != NULL;
 		int moves = 1;
 		if (b) {
 			const struct runq_place *is = &b->place;
-			moves = is->kind != go->kind || is->where != go->where || core >= 0;
+			moves = is->kind != go->kind || is->where != go->where || (!runs && core >= 0 && go->kind != RUNQ_ASLEEP);
+			if (runs && v->lane == is->where) core = -1;	/* round to the same queue: too long a way */
 			b->becomes = all[i].kind;
+			/* It ran for a moment that is too short to be shown: it only lights up. */
+			if (core >= 0 && !moves) b->light = 1;
 			if (!moves && (go->kind == RUNQ_RUNS || fabsf(is->x - go->x) < 0.5f)) {
 				b->place = *go;
 				b->kind  = b->becomes;
 				continue;
 			}
 		} else {
-			if (hidden || !(b = ball_of(f, 0))) continue;
+			if (hidden(go) || !(b = ball_of(f, 0))) continue;
 			/* It comes from sleep, or it waited already where nobody saw it. */
 			*b = (struct runq_ball){ .tid = all[i].tid, .kind = all[i].kind, .becomes = all[i].kind,
-			                         .size = SMALL * 0.7f, .place = asleep };
+			                         .size = SMALL * 0.7f, .place = seat_of(f, all[i].tid) };
 			for (int k = 0; k < f->had; k++)
 				if (f->waited[k].tid == all[i].tid)
-					b->place = place_in(lane_of(f->waited[k].priority), RUNQ_STEPS, RUNQ_STEPS);
+					b->place = place_in(lane_of(f->waited[k].priority), RUNQ_THREADS, RUNQ_THREADS);
 			b->x = b->place.x;
 			b->y = b->place.y;
 		}
-		longest = fmax(longest, send(f, b, go, moves ? late : 160, core, lane));
+		const double takes = send(f, b, go, moves ? late : 160, core, v->lane);
+		longest = fmax(longest, takes);
+		if (go->kind == RUNQ_RUNS) there = fmax(there, takes);
 		if (moves) late += known ? 110 : 140;
 	}
-	double lasts = fmax(longest + 120, busy || f->waits ? (until - from) * SLOWER : 1200);
+	double lasts = longest;
+	if (until > from) {
+		/* Whoever came to a core stays long enough for his name to be read. */
+		lasts = fmax(longest + 120, there + pace->stays);
+		if (running || f->waits) lasts = fmax(lasts, fmin(MOST, (until - from) * pace->slower));
+	}
 
 	for (int i = 0; i < RUNQ_CORES; i++) {
 		const int tid = f->on[i].tid, before = f->box[i].tid;
@@ -444,28 +508,59 @@ static double show(struct runq *f, double from, double until)
 		f->box[i].from   = (float)(f->on[i].used + from - f->on[i].since);
 		f->box[i].to     = (float)(f->on[i].used + until - f->on[i].since);
 	}
-	for (int i = 0; i < RUNQ_LANES; i++) f->lane[i].more = of[i] > 10 ? of[i] - 8 : 0;
-	f->running = busy;
+	for (int i = 0; i < RUNQ_LANES; i++) {
+		f->lane[i].waits = of[i];
+		f->lane[i].more  = of[i] > 10 ? of[i] - 8 : 0;
+	}
+	f->running = running;
 	f->waiting = f->waits;
-	f->asleep  = f->threads > busy + f->waits ? f->threads - busy - f->waits : 0;
+	f->asleep  = f->threads > running + f->waits ? f->threads - running - f->waits : 0;
+	f->unseen  = f->asleep;
+	for (int i = 0; i < RUNQ_BALLS; i++)
+		f->unseen -= f->ball[i].tid && f->ball[i].place.kind == RUNQ_ASLEEP && f->ball[i].place.where >= 0;
+	if (f->unseen < 0) f->unseen = 0;
 	remember(f);
-	free(all);
 	return lasts;
 }
 
-/* ---- the replay ------------------------------------------------------ */
+/* All that show() has begun, in less time if it needs more than `room`. */
+static double hurry(struct runq *f, double lasts, double room)
+{
+	const double k = lasts > room ? room / lasts : 1;
+	for (int i = 0; i < RUNQ_BALLS; i++) {
+		struct runq_ball *b = &f->ball[i];
+		if (!b->tid || !b->moves) continue;
+		b->start  = f->now + (b->start - f->now) * k;
+		b->takes *= k;
+	}
+	for (int i = 0; i < RUNQ_CORES; i++) {
+		f->box[i].leaves = f->now + (f->box[i].leaves - f->now) * k;
+		f->box[i].comes  = f->now + (f->box[i].comes - f->now) * k;
+	}
+	return lasts * k;
+}
 
+/* Whoever is on the way is there. */
+static void settle(struct runq *f)
+{
+	for (int i = 0; i < RUNQ_BALLS; i++)
+		if (f->ball[i].tid && f->ball[i].moves) arrive(&f->ball[i]);
+}
+
+/* What is to be seen now, `ms` after the time before. */
 static void draw(struct runq *f, double ms)
 {
 	for (int i = 0; i < RUNQ_BALLS; i++) {
 		struct runq_ball *b = &f->ball[i];
+		b->light = b->moves || b->place.kind != RUNQ_ASLEEP ? 1 : fmaxf(0, b->light - (float)ms / 1000);
+		if (b->light <= 0 && b->kind == RUNQ_CALL) b->kind = b->becomes = RUNQ_PROGRAM;	/* it sleeps */
 		if (!b->tid || !b->moves || f->now < b->start) continue;
 		const float p = (float)fmin(1, (f->now - b->start) / b->takes);
 		const float q = p < 0.5f ? 2 * p * p : 1 - 2 * (1 - p) * (1 - p);
-		const int hides = b->place.kind == RUNQ_ASLEEP || b->place.kind == RUNQ_CROWD;
+		const int hides = hidden(&b->place);
 		b->kind = b->becomes;
 		along(&b->way, q * length(&b->way), &b->x, &b->y);
-		b->size  = b->size0 + ((b->place.kind == RUNQ_RUNS ? 1 : SMALL) - b->size0) * q;
+		b->size  = b->size0 + (size_at(&b->place) - b->size0) * q;
 		b->shown = hides ? 1 - fmaxf(0, (p - 0.85f) / 0.15f) : fminf(1, fmaxf(b->shown0, p * 5));
 		b->done  = q;
 		b->trail = b->bright * (1 - p);
@@ -482,82 +577,277 @@ static void draw(struct runq *f, double ms)
 		f->core[i].used = there && f->box[i].tid ? (float)(fmod(used, 50.01) / 50) : gone ? 0 : f->box[i].last;
 		f->core[i].idle = !f->box[i].tid && gone ? fminf(1, f->core[i].idle + (float)ms / 300) : 0;
 	}
-	for (int i = 0; i < RUNQ_LANES; i++) {
-		int lit = 0;
-		for (int k = 0; k < f->had; k++) lit |= lane_of(f->waited[k].priority) == i;
-		f->lane[i].light = fminf(1, fmaxf(0, f->lane[i].light + (lit ? 1 : -1) * (float)ms / 300));
+	for (int i = 0; i < RUNQ_LANES; i++)
+		f->lane[i].light = fminf(1, fmaxf(0, f->lane[i].light + (f->lane[i].waits ? 1 : -1) * (float)ms / 300));
+}
+
+/* ---- now ------------------------------------------------------------- */
+
+/* In the order of the numbers: that of ps is another one after some hundred threads. */
+static void add_person(struct runq *f, int tid, int kernel)
+{
+	if (person(f, tid) || f->people == RUNQ_THREADS) return;
+	int k = f->people++;
+	for (; k && f->person[k - 1].tid > tid; k--) f->person[k] = f->person[k - 1];
+	f->person[k] = (struct runq_thread){ .tid = tid, .kernel = kernel };
+}
+
+/* Who is there, and where each sleeps: always at the same place, in the order of the numbers.  With
+ * more threads than places the last place says how many have none.  A record began with `first`
+ * threads, and some came or went since ps was read; for now, and so without one, that is -1. */
+static void take_seats(struct runq *f, const struct runq_thread *all, int n, int first)
+{
+	const struct runq_record *r = &f->record;
+	int were = 0;
+	f->people = 0;
+	for (int i = 0; i < n; i++) add_person(f, all[i].tid, all[i].kernel);
+	for (int i = 0; i < r->steps; i++) add_person(f, r->step[i].tid, r->step[i].kind == RUNQ_KERNEL);
+	for (int i = 0; i < f->people && first >= 0; i++) {
+		struct runq_thread *p = &f->person[i];
+		p->gone = -1;			/* not in the record */
+		for (int k = 0; k < r->steps && p->gone < 0; k++)
+			if (r->step[k].tid == p->tid) p->gone = r->step[k].fresh;
+		were += p->gone != 1;
+	}
+	for (int i = f->people - 1; i >= 0 && first >= 0 && were > first; i--) {	/* the youngest came later */
+		if (f->person[i].gone != -1) continue;
+		were--;
+		f->people--;
+		memmove(&f->person[i], &f->person[i + 1], (size_t)(f->people - i) * sizeof f->person[0]);
+	}
+	for (int i = 0; i < f->people; i++) {
+		struct runq_thread *p = &f->person[i];
+		p->seat = f->people <= RUNQ_SEATS || i < RUNQ_SEATS - 1 ? i : -1;
+		struct runq_ball *b = ball_of(f, p->tid);
+		if (b && p->gone == 1) b->tid = 0;	/* it is not there yet when the record begins */
+		else if (b && b->place.kind == RUNQ_ASLEEP) b->place = seat(p->seat), arrive(b);
+		else if (!b && p->gone != 1 && p->seat >= 0 && (b = ball_of(f, 0))) {
+			*b = (struct runq_ball){ .tid = p->tid, .becomes = p->kernel ? RUNQ_KERNEL : RUNQ_PROGRAM,
+			                         .place = seat(p->seat) };
+			arrive(b);
+		}
+		p->gone = 0;
+	}
+	for (int i = 0; i < RUNQ_BALLS; i++)	/* and those that are no more are not */
+		if (f->ball[i].tid && !person(f, f->ball[i].tid)) f->ball[i].tid = 0;
+}
+
+static void begin(struct runq *f, const struct runq_record *r)
+{
+	settle(f);
+	f->record = *r;
+	f->next = f->waits = f->visits = f->moment = f->moments = 0;
+	f->first = 1;
+	f->times = 0;
+	memset(f->on, 0, sizeof f->on);
+	f->until = f->began = f->ends = f->now;
+}
+
+void runq_now(struct runq *f, const struct runq_record *r, const struct runq_thread *all, int n)
+{
+	const int opened = !f->people;
+	begin(f, r);
+	take_seats(f, all, n, -1);
+	f->threads = f->people;
+	for (int i = 0; i < r->steps; i++) {
+		const struct runq_step *s = &r->step[i];
+		if (s->what == RUNQ_QUEUE) enter(f, s->tid, s->priority, s->kind);
+		if (s->what != RUNQ_RUN) continue;
+		visit(f, s->tid, s->kind)->lane = lane_of(s->priority);	/* that queue it came from */
+		f->on[s->core].tid  = s->tid;
+		f->on[s->core].kind = s->kind;
+		f->on[s->core].used = s->used;
+		f->on[s->core].since = 0;
+	}
+	f->ends = f->until = f->now + hurry(f, show(f, 0, 0), A_LOOK * PACE);
+	if (opened) {				/* everybody has been there before */
+		f->now = f->ends;
+		settle(f);
+	}
+	draw(f, opened ? 1000 : 0);
+}
+
+/* ---- the replay ------------------------------------------------------ */
+
+/* The next moment.  It lasts until the one after it begins.  Returns how long that is here; 0: there
+ * is no more. */
+static double next(struct runq *f)
+{
+	double from;
+	if (f->moment == f->moments || !moment(f, &from)) return 0;
+	f->moment++;
+	return show(f, from, f->begins[f->moment]);
+}
+
+/* So long is it how this step has made it. */
+static double stays(const struct runq_record *r, int i)
+{
+	return (i + 1 < r->steps ? r->step[i + 1].ms : r->lasts) - r->step[i].ms;
+}
+
+/* For each person the step after which he has a core for the longest time, and for each queue the one
+ * after which somebody waits in it for the longest. */
+static void find_best(struct runq *f, struct runq *g)
+{
+	const struct runq_record *r = &f->record;
+	double longest[RUNQ_LANES] = { 0 };
+	for (int i = 0; i < f->people; i++) {
+		double best = 0;
+		f->runs[i] = -1;
+		for (int k = 0; k < r->steps; k++) {
+			const struct runq_step *s = &r->step[k];
+			int e = k + 1;
+			if (s->tid != f->person[i].tid || s->what != RUNQ_RUN) continue;
+			while (e < r->steps && r->step[e].tid != s->tid
+			       && !(r->step[e].what == RUNQ_RUN && r->step[e].core == s->core)) e++;
+			const double has = (e < r->steps ? r->step[e].ms : r->lasts) - s->ms;
+			if (has > best) best = has, f->runs[i] = (short)k;
+		}
+	}
+	memset(f->fills, -1, sizeof f->fills);
+	*g = *f;
+	while (g->next < r->steps) {
+		step(g);
+		const double lasts = stays(r, g->next - 1);
+		for (int i = 0; i < g->waits; i++) {
+			const int lane = lane_of(g->wait[i].priority);
+			if (lasts > longest[lane]) longest[lane] = lasts, f->fills[lane] = (short)(g->next - 1);
+		}
 	}
 }
 
-/* The next moment.  A moment lasts until the one after it begins.  Returns how long that is in
- * the replay; 0: there is no more. */
-static double next(struct runq *f, double *real)
+/* There is no time to show every moment.  First come those that last longest.  The clock makes many that
+ * last the same but for some µs: however many of those are shown, they are spread evenly over the
+ * record.  A moment is what a step has made, until the next step. */
+static void put_in_order(struct runq *f)
 {
-	double from;
-	const int k = f->moment;
-	if (k == f->moments || !moment(f, &from)) return 0;
-	*real = f->begins[k + 1] - from;
-	f->moment++;
-	return show(f, from, f->begins[k + 1]);
+	int at[RUNQ_STEPS], taken = 0;
+	for (int size = 12; size >= -20; size--) {	/* of 2048 ms or more, 1024 or more, and so on */
+		int m = 0, bits = 0;
+		for (int i = 0; i < f->record.steps; i++) {
+			const double ms = stays(&f->record, i);
+			int e = -20;
+			if (ms > 0) frexp(ms, &e);
+			if ((e < -20 ? -20 : e > 12 ? 12 : e) == size) at[m++] = i;
+		}
+		while (1 << bits < m) bits++;
+		for (int i = 0; i < 1 << bits; i++) {	/* the first, the one in the middle, those between... */
+			int k = 0;
+			for (int b = 0; b < bits; b++) k |= (i >> b & 1) << (bits - 1 - b);
+			if (k < m) f->nth[at[k]] = (short)taken++;
+		}
+	}
 }
 
-/* When the moments begin, how long the replay takes, and how much slower than kappara it is.  For
- * that it is played twice without being drawn. */
-static void measure(struct runq *f)
+/* With the first `many` moments of that order.  Every thread that ran is seen on a core at least once, and
+ * every queue in which somebody waited with somebody in it: if those moments do not show it, there is
+ * another one that does. */
+static void choose(struct runq *f, struct runq *g, int many)
 {
-	struct runq *g = malloc(sizeof *g);
-	const double last = f->record.step[f->record.steps - 1].ms;
-	double from, lasts, part, real = 0, slow = 0, all = 0;
-	f->times = 0;
-	f->moment = f->moments = 0;
-	if (!g) return;
+	unsigned char ran[RUNQ_THREADS] = { 0 }, filled[RUNQ_LANES] = { 0 };
+	double from;
+	f->many = many;
+	memset(f->keep, 0, sizeof f->keep);
+	if (!f->adds) return;
+	*g = *f;
+	while (moment(g, &from)) {
+		remember(g);
+		for (int i = 0; i < RUNQ_CORES; i++) {
+			const struct runq_thread *p = g->on[i].tid ? person(g, g->on[i].tid) : NULL;
+			if (p) ran[p - g->person] = 1;
+		}
+		for (int i = 0; i < g->waits; i++) filled[lane_of(g->wait[i].priority)] = 1;
+	}
+	for (int i = 0; i < f->people; i++)
+		if (!ran[i] && f->runs[i] >= 0) f->keep[f->runs[i]] = 1;
+	for (int i = 0; i < RUNQ_LANES; i++)
+		if (!filled[i] && f->fills[i] >= 0) f->keep[f->fills[i]] = 1;
+}
+
+/* Plays the moments that are chosen without a picture.  Returns how long that takes, or something more
+ * than `room`. */
+static double rehearse(struct runq *f, struct runq *g, int many, double room)
+{
+	double from, lasts, all = 0;
+	choose(f, g, many);
+	f->moments = 0;
 	*g = *f;
 	while (moment(g, &from)) {
 		remember(g);
 		f->begins[f->moments++] = from;
 	}
-	f->begins[f->moments] = last + (last - f->record.step[0].ms) * SHORT;
+	f->begins[f->moments] = f->record.lasts;
 	*g = *f;
-	while (all < LONGEST * 1000 * PACE && (lasts = next(g, &part)) > 0) {
-		if (g->running || g->waiting) {
-			real += part;
-			slow += lasts;
-		}
+	while (all <= room && (lasts = next(g)) > 0) {
 		all    += lasts;
 		g->now += lasts;
-		for (int i = 0; i < RUNQ_BALLS; i++)
-			if (g->ball[i].tid && g->ball[i].moves) arrive(&g->ball[i]);
+		settle(g);
 	}
-	f->ends = f->now + all;
-	if (real > 0) f->times = slow / PACE / real;
-	free(g);
+	return all;
 }
 
-void runq_start(struct runq *f, const struct runq_record *r)
+/* The whole record, in LONGEST seconds, with as many of its moments as fit into them. */
+void runq_play(struct runq *f, const struct runq_record *r, const struct runq_thread *all, int n)
 {
-	for (int i = 0; i < RUNQ_BALLS; i++)
-		if (f->ball[i].tid && f->ball[i].moves) arrive(&f->ball[i]);
-	f->record = *r;
-	f->next = f->waits = f->visits = 0;
+	const double room = LONGEST * 1000 * PACE;
+	struct runq *g = malloc(sizeof *g);
+	int many = 0;
+	begin(f, r);
+	if (!g) return;
 	f->threads = r->threads;
-	f->first = 1;
-	memset(f->on, 0, sizeof f->on);
-	f->until = f->ends = f->now;
-	if (r->steps) measure(f);
+	take_seats(f, all, n, r->threads);
+	put_in_order(f);
+	find_best(f, g);
+	for (f->adds = 1; f->adds >= 0; f->adds--) {
+		int most = r->steps;
+		for (many = 0; many < most; ) {
+			const int half = (many + most + 1) / 2;
+			if (rehearse(f, g, half, room) <= room) many = half;
+			else most = half - 1;
+		}
+		if (rehearse(f, g, many, room) <= room) break;	/* else there are too many threads for that */
+	}
+	const double lasts = rehearse(f, g, many, 1e9);
+	f->ends  = f->now + lasts;
+	f->times = r->lasts > 0 ? lasts / PACE / r->lasts : 0;
+	free(g);
 }
 
 void runq_go(struct runq *f, double ms)
 {
-	double real;
-	ms = fmin(ms, 50) * PACE;		/* after a pause it goes on where it was */
+	if (f->moments) ms = fmin(ms, 50);	/* after a pause a replay goes on where it was */
+	ms *= PACE;
 	f->now += ms;
-	if (f->now >= f->until && f->now < f->ends) f->until = f->now + next(f, &real);
+	while (f->now >= f->until && f->moment < f->moments) {
+		const double lasts = next(f);
+		if (lasts <= 0) break;
+		f->until += lasts;
+	}
 	draw(f, ms);
 }
 
 double runq_left(const struct runq *f)
 {
 	return f->ends > f->now ? (f->ends - f->now) / 1000 / PACE : 0;
+}
+
+double runq_done(const struct runq *f)
+{
+	return f->ends > f->began ? fmin(1, (f->now - f->began) / (f->ends - f->began)) : 0;
+}
+
+int runq_rests(const struct runq *f)
+{
+	if (f->now < f->ends) return 0;
+	for (int i = 0; i < RUNQ_BALLS; i++) {
+		const struct runq_ball *b = &f->ball[i];
+		if (b->tid && (b->moves || (b->place.kind == RUNQ_ASLEEP && b->light > 0))) return 0;
+	}
+	for (int i = 0; i < RUNQ_LANES; i++)
+		if (f->lane[i].light < 1 ? f->lane[i].waits || f->lane[i].light > 0 : !f->lane[i].waits) return 0;
+	for (int i = 0; i < RUNQ_CORES; i++)
+		if (!f->box[i].tid && f->core[i].idle < 1) return 0;
+	return 1;
 }
 
 void runq_clear(struct runq *f) { memset(f, 0, sizeof *f); }

@@ -50,11 +50,17 @@ after, beside 8 and beside 28 busy threads. `test turn`: longest wait 2.0 second
 after. `load cpu` 980 million steps a second, before 990; `load net` 10.4 MB/s, before 10.5. One
 run each. The whole `make test` was not run on the copy.
 
+*Built on 2026-12-29 and measured in the app's emulator on a PC, with four cores.* The program that
+sleeps got a core after 6.8 ms at most beside 8 busy threads and after 7.5 ms beside 28; with the
+rule before that was 6.6 and 7.7 ms. `load cpu` 989 million steps a second, before 990. The walk
+through the queue once a second takes 5 µs with 8 busy threads and 10 µs with 28, 22 µs at most. The
+new self-test is `test queues`.
+
 ## Consequences
 
 - `ps` shows the priority of a busy thread go up and down as well.
 - Once a second the first CPU walks through the queue, as today, and now also moves what waits
-  there. How long that takes is not measured yet.
+  there. How long that takes is not measured yet. *It is now, see above.*
 - Different from Solaris: there a busy thread comes back as high as one that slept. Here it stays
   one queue below.
 

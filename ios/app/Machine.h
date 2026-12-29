@@ -59,9 +59,10 @@ struct model_work {
  * kappara that does not know one of the newer files (streams, arp, tellme) leaves its part
  * empty, and the rest is still good. */
 - (void)status:(void (^)(BOOL ok, struct status s))then;
-/* The steps of kappara's scheduler since the last look, the text of /proc/dispq (ADR-0032), or nil.
- * On the main thread, later.  A look begins a new record, and so does Enter in the terminal: what
- * was started with it is in the record then. */
+/* What kappara's scheduler does (ADR-0032), or nil.  On the main thread, later.  now: is who has a core
+ * and who waits for one at this moment, the text of /proc/runq.  steps: are its steps since the last
+ * look, the text of /proc/dispq, and this look begins a new record of them. */
+- (void)now:(void (^)(NSString *text))then;
 - (void)steps:(void (^)(NSString *text))then;
 @property (nonatomic, readonly) struct model_now model;
 @property (nonatomic, readonly) struct model_work modelWork;

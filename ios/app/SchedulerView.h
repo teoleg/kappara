@@ -1,23 +1,27 @@
 /*
  * ios/app/SchedulerView.h -- the run queues of kappara as a drawing in which its threads move
  *
- * The cores are at the top, and under them a lane for the queue of each priority.  A thread is a
- * ball with its number, and a core with nothing to do shows its idle thread as a ring.  What is
- * where, and how it gets there, is in runq.c.
+ * The cores are at the top, under them a lane for the queue of each priority, and at the bottom those
+ * that sleep.  A thread is a ball with its number, and a core with nothing to do shows its idle
+ * thread as a ring.  What is where, and how it gets there, is in runq.c.
  */
 #import <UIKit/UIKit.h>
 
 #include "runq.h"
-#include "status.h"
 
 @interface SchedulerView : UIView
-- (void)play:(const struct runq_record *)r;	/* now, or when the one that is on has ended */
-@property (nonatomic, readonly) BOOL hasNext;	/* one waits for that */
-@property (nonatomic, readonly) double left;	/* seconds of the one that is on */
-@property (nonatomic, readonly) const struct runq *replay;
-@property (nonatomic, copy) void (^moved)(void);	/* another moment has begun */
+/* How it is now: the threads go there.  `all` are those of ps, without the idle threads. */
+- (void)now:(const struct runq_record *)r threads:(const struct runq_thread *)all count:(int)n;
+/* A snapshot, in slow motion. */
+- (void)play:(const struct runq_record *)r threads:(const struct runq_thread *)all count:(int)n;
+@property (nonatomic, readonly) const struct runq *shown;	/* what the drawing shows */
+@property (nonatomic, copy) void (^moved)(void);	/* another moment of a replay has begun */
+@property (nonatomic, copy) void (^drew)(void);		/* another picture, as long as something changes */
 @property (nonatomic) BOOL stands;		/* it stands still, until this is NO again */
-/* Which threads there are: their names, and which of them stand for a core with nothing to do. */
-- (void)threads:(const struct status *)s;
+@property (nonatomic, readonly) double cost;	/* so many ms of work a picture is, since play: */
+/* The names of the threads by their numbers.  A replay has those of its snapshot: a number that is
+ * free again is given to another thread. */
+@property (nonatomic, copy) NSDictionary<NSNumber *, NSString *> *called;
+- (void)idle:(int)tid on:(int)core;		/* the thread of a core with nothing to do */
 - (void)clear;					/* nothing to see, and it costs nothing */
 @end

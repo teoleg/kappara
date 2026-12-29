@@ -7,8 +7,8 @@ code of its own, and compares.  A text that no check has looked at is a fault to
 of the fixed words below: so nothing stays untested without anybody knowing.
 
 Left out is what does not come from kappara: the version, the numbers of the model and of the
-phone.  And of the Scheduler, which plays what was up to a minute ago, only the names, the idle
-threads and the lanes are compared: `make check-status` looks at each of its steps.
+phone.  The Scheduler is compared as it stands between two looks, with every thread at its place.
+The replay of a snapshot is not in this log: `make check-status` looks at each of its pictures.
 
 It prints one line for each screen, and each fault with what was expected.
 """
@@ -41,7 +41,7 @@ def looks(log):
     busy, texts, what kappara said, what it said before).  The last one is None when there was no look
     before, and the one before it when this look cannot be compared."""
     log = log.replace(b"\r", b"")
-    answers, before, at = {}, None, 0
+    answers, before, at, drawn = {}, None, 0, None
     head = re.compile(rb"\n(?:answer: (\w+) (\d+)|shown: (\d+) (\d+) ([\d.]+) ([\d.]+) (\d+))\n")
     while True:
         m = head.search(log, at)
@@ -52,6 +52,9 @@ def looks(log):
         at = m.end() + size
         if m[1]:
             if m[1] == b"cpuload":
+                # The screen Scheduler asks for runq after a look, and draws it with that look's ps.
+                if "runq" in answers and "ps" in answers:
+                    drawn = answers["ps"], answers["runq"]
                 answers = {}
             answers[m[1].decode()] = body
             continue
@@ -61,12 +64,28 @@ def looks(log):
         while texts and texts[-1][2] in KEYS:
             texts.pop()
         took, now = float(m[5]), told(answers)
+        if now:
+            now.drawn = drawn
+            # When its drawing is at rest, the Scheduler asks for runq at every look.  Another thread
+            # writes the answer down, before these texts or after them.
+            follows = head.search(log, at)
+            now.rests = "runq" in answers or bool(follows) and follows[1] == b"runq"
         was = before if took else None
         yield int(m[3]), int(m[4]), took, float(m[6]), texts, now if was or not took else None, was
         before = now
 
 
 # ---- what kappara said ------------------------------------------------------
+
+def threads(ps):
+    """The rows of /proc/ps."""
+    rows = [dict(tid=int(m[1]), state=m[2], pri=m[3], cls=m[4], time=float(m[5]), name=m[6])
+            for m in re.finditer(r"^ +(\d+)  (\w+) +(-|\d+) +(\w+) +([\d.]+)  (.+)$", ps, re.M)]
+    for t in rows:
+        t["idle"] = t["pri"] == "-"
+        t["own"] = t["cls"] == "SYS"
+    return rows
+
 
 class Told:
     """The files of one look, taken apart by the names and places of their columns."""
@@ -81,12 +100,7 @@ class Told:
             float(self.number(load, name)) for name in ("thread switches", "system calls", "interrupts"))
         self.kernel = float(self.number(load, "kernel time"))
         self.average = re.search(r"^load average: (\S+) (\S+) (\S+)$", load, re.M).groups()
-        self.threads = [dict(tid=int(m[1]), state=m[2], pri=m[3], cls=m[4], time=float(m[5]), name=m[6])
-                        for m in re.finditer(r"^ +(\d+)  (\w+) +(-|\d+) +(\w+) +([\d.]+)  (.+)$",
-                                             self.files["ps"], re.M)]
-        for t in self.threads:
-            t["idle"] = t["pri"] == "-"
-            t["own"] = t["cls"] == "SYS"
+        self.threads = threads(self.files["ps"])
         mem = self.files["meminfo"]
         self.ram, self.pages, self.free, self.model, self.used, self.unused, self.slab_bytes = (
             int(self.number(mem, n)) for n in ("ram_total_KiB", "pmm_free_pages", "pmm_free_KiB", "model_KiB",
@@ -163,7 +177,7 @@ UNIT = {"B": 1, "KB": 1024, "MB": 1024 ** 2, "GB": 1024 ** 3}
 class Screen:
     def __init__(self, page, view, texts):
         self.name, self.texts, self.seen, self.faults, self.checks = NAMES[page, view], texts, set(), [], 0
-        self.known = {}				# the names that each thread's number has had
+        self.moving = False			# the drawing of the Scheduler has not come to rest
 
     def find(self, text):
         return [i for i, (_, _, t) in enumerate(self.texts) if t == text]
@@ -174,6 +188,21 @@ class Screen:
     def take(self, i):
         self.seen.add(i)
         return self.texts[i][2]
+
+    def take_all(self, many):
+        """These are the same text more than once, or once.  Returns the first."""
+        for i in many:
+            self.take(i)
+        return many[0]
+
+    def near(self, what, wanted, y):
+        """This text stands on that line."""
+        self.checks += 1
+        at = [i for i in self.find(wanted) if abs(self.texts[i][0] - y) <= 3]
+        if at:
+            self.take(at[0])
+        else:
+            self.fault('%s: no "%s" on the line %.0f' % (what, wanted, y))
 
     def text(self, wanted):
         """This text stands there, as it is."""
@@ -192,7 +221,7 @@ class Screen:
             return []
         y, x, _ = self.texts[at[nth]]
         self.take(at[nth])
-        right = [i for i, (y2, x2, _) in enumerate(self.texts) if abs(y2 - y) <= 4 and x2 > x]
+        right = [i for i, (y2, x2, _) in enumerate(self.texts) if abs(y2 - y) <= 6 and x2 > x]
         return [self.take(i) for i in sorted(right, key=lambda i: self.texts[i][1])]
 
     def under(self, name, nth=0):
@@ -240,10 +269,11 @@ class Screen:
             self.fault('%s: "%s", expected %g' % (what, shown, wanted / unit))
 
     def share(self, what, shown, wanted, off=0.5):
-        """A percentage, rounded.  The log has the time with four decimals only: hence the 0.01."""
+        """A percentage, rounded.  The log has the time between two looks with four decimals only.  They
+        are at least 0.2 seconds apart: hence the 0.03."""
         self.checks += 1
         m = re.fullmatch(r"(\d+)%", shown or "")
-        if not m or abs(int(m[1]) - 100 * wanted) > off + 0.01:
+        if not m or abs(int(m[1]) - 100 * wanted) > off + 0.03:
             self.fault('%s: "%s", expected %.1f%%' % (what, shown, 100 * wanted))
 
     def of(self, what, shown, used, full, tail=""):
@@ -400,42 +430,109 @@ def cpu_threads(s, now, sec):
             s.same("idle threads in the order of the cores", [int(r[0].split()[0]) for r in rows], [t["tid"] for t in threads])
 
 
+# The drawing of ios/app/runq.c, in its own points.
+LANES = [60, 30, 25, 20, 15, 10, 5, 0]
+CORE_Y, SLEEP_Y, SMALL = 76, 462, 0.72
+
+
+def core_x(core):
+    return 84 + 76 * core
+
+
+def lane_place(lane, nth, of):
+    """Where the thread stands that is the nth of so many in this lane; None: it has no place."""
+    if of > 10 and nth >= 8:
+        return None
+    return 79 + nth * (32 if of <= 8 else 236 / (of - 1) if of <= 10 else 28), 190 + 28.4 * lane
+
+
+def seat_place(n):
+    return 77.5 + 26.6 * (n % 10), SLEEP_Y + 27 * (n // 10 - 1)
+
+
 def scheduler(s, now, sec):
-    """The drawing plays what was up to a minute ago.  So a thread in it may have ended since, and
-    s.known has all numbers and names that ps has shown until now."""
-    idle = [t["tid"] for t in now.threads if t["idle"]]
-    for core, tid in enumerate(idle):
-        at = s.find("Core %d" % core)
-        if not at:
-            s.fault("no core %d" % core)
-            continue
-        y, x, _ = s.texts[at[0]]
-        s.take(at[0])
-        box = [i for i, (y2, x2, _) in enumerate(s.texts) if y + 5 < y2 < y + 75 and x - 4 <= x2 < x + 60]
-        numbers = [int(s.take(i)) for i in box if s.texts[i][2].isdigit()]
-        called = [s.take(i) for i in box if not s.texts[i][2].isdigit()]
-        s.checks += 1
-        for n in numbers:
-            if n in idle:
-                s.same("the idle thread of core %d" % core, n, tid)
-        for c in called:
-            if c != "idle" and not any(c in names for names in s.known.values()):
-                s.fault('core %d: no thread has the name "%s"' % (core, c))
-        if len(numbers) == 1 and len(called) == 1:	# else one comes while another one goes
-            right = ["idle"] if numbers[0] in idle else sorted(s.known.get(numbers[0], called))
-            if called[0] not in right:
-                s.fault('core %d: thread %d is "%s", expected "%s"' % (core, numbers[0], called[0], " or ".join(right)))
-    # The lanes from top to bottom.  Their numbers stand at the left edge, further left than a thread
-    # that goes up there.
-    edge = min((x for _, x, t in s.texts if t.isdigit()), default=0)
-    lanes = [t for _, x, t in sorted(s.texts) if x == edge and t.isdigit()]
-    s.same("the lanes", lanes, ["60", "30", "25", "20", "15", "10", "5", "0"])
-    for i, (_, _, t) in enumerate(s.texts):
-        if re.fullmatch(r"\d+|\+\d+|\d+ threads? asleep"
-                        r"|\d+ threads? runs?, (?:none is|\d+) ready|Nothing to do, all 4 cores are idle|One moment"
-                        r"|In real life this is about [\d,.]+ times faster|It plays when a thread runs"
-                        r"|kappara writes its steps down", t):
+    """What kappara said of its run queues after the look before: since then every thread has gone to
+    its place.  A look at which one is still on its way is not compared, and s.moving says so."""
+    if not now.rests or s.find("One moment"):	# or the screen was just opened: no answer yet
+        s.moving = True
+        return
+    if not now.drawn:
+        s.fault("kappara was not asked who runs and who waits")
+        return
+    ps, runq = now.drawn
+    rows = threads(ps)
+    steps = re.findall(r"^ +0  (run|queue) +(\d+) +(\d+) +(-|\d+) +\d+  \w+$", runq, re.M)
+    runs = {int(core): int(tid) for step, tid, _, core in steps if step == "run"}
+    waits = [(LANES.index(int(pri)), int(tid)) for step, tid, pri, _ in steps if step == "queue"]
+    idle = [t["tid"] for t in rows if t["idle"]]
+    people = sorted({t["tid"] for t in rows if not t["idle"]} | set(runs.values()) | {tid for _, tid in waits})
+    awake = set(runs.values()) | {tid for _, tid in waits}
+
+    s.text("Now  %d thread%s, %s" % (len(runs), " runs" if len(runs) == 1 else "s run",
+                                     "%d ready" % len(waits) if waits else "none is ready"))
+    s.same("threads that sleep", s.under("Sleep"), str(len(people) - len(awake)))
+    # From points of the screen to those of the drawing.  The left edge of the text "Core 0" is that of
+    # its box, 32 points left of its middle.
+    at = [s.find("Core %d" % core) for core in range(4)]
+    if not all(at):
+        s.fault("the drawing has not four cores")
+        return
+    (y0, x0, _), (_, x3, _) = s.texts[s.take_all(at[0])], s.texts[s.take_all(at[3])]
+    s.take_all(at[1]), s.take_all(at[2])
+    scale = (x3 - x0) / (core_x(3) - core_x(0))
+    left, top = x0 - scale * (core_x(0) - 32), y0 - scale * 51.5
+    lanes = sorted((y, i) for i, (y, x, t) in enumerate(s.texts)
+                   if abs(x - left) <= 2 and re.fullmatch(r"\d+", t) and i not in s.seen)
+    s.same("the lanes", [s.take(i) for _, i in lanes], [str(p) for p in LANES])
+
+    want = {}				# where each number has to be: (x, y, how big the ball is)
+    for core in range(4):
+        tid = runs.get(core)
+        ring = tid is None and core < len(idle)
+        want[idle[core] if ring else tid] = core_x(core), CORE_Y, 34 / 28 if ring else 1
+    of = Counter(lane for lane, _ in waits)
+    nth = Counter()
+    for lane, tid in waits:
+        place = lane_place(lane, nth[lane], of[lane])
+        nth[lane] += 1
+        if place:
+            want[tid] = *place, SMALL
+    for lane in of:
+        if of[lane] > 10:
+            s.near("more in the queue %d" % LANES[lane], "+%d" % (of[lane] - 8), top + scale * (190 + 28.4 * lane))
+    seats = 30 if len(people) <= 30 else 29
+    for n, tid in enumerate(people[:seats]):
+        if tid not in awake:
+            want[tid] = *seat_place(n), SMALL
+    hidden = sum(tid not in awake for tid in people[seats:])
+    if hidden:
+        s.near("more that sleep", "+%d" % hidden, top + scale * (SLEEP_Y + 27))
+
+    # The number stands in the middle of its ball, 28 points wide.
+    shown = {}
+    for i, (y, x, t) in enumerate(s.texts):
+        if re.fullmatch(r"\d+", t) and x > left + 5 * scale and i not in s.seen:
+            shown.setdefault(int(t), []).append((x, y))
             s.take(i)
+    for tid, (x, y, big) in want.items():
+        x, y = left + scale * (x - 14 * big), top + scale * y
+        s.checks += 1
+        if not any(abs(x - x2) <= 3 and abs(y - y2) <= 3 for x2, y2 in shown.get(tid, [])):
+            s.fault("thread %s is at %s, expected at (%.0f, %.0f)" % (tid, shown.get(tid, "no place"), x, y))
+    for tid in shown:
+        if tid not in want:
+            s.fault("thread %d is there, and nobody told of it" % tid)
+    # The name under each core: of the look at which it was drawn, or of this one, which knows more.
+    then, since = ({t["tid"]: t["name"] for t in of} for of in (rows, now.threads))
+    for core in range(4):
+        x, y = left + scale * (core_x(core) - 32), top + scale * (38 + 66)
+        called = [s.take(i) for i, (y2, x2, t) in enumerate(s.texts)
+                  if abs(y2 - y) <= 3 and x - 1 <= x2 <= x + 34 * scale and i not in s.seen]
+        tid = runs.get(core)
+        right = "idle" if tid is None else then.get(tid)
+        if called == [since.get(tid)]:
+            right = since[tid]
+        s.same("the name on core %d" % core, called, [right] if right else [])
 
 
 def in_use(s, now):
@@ -657,8 +754,9 @@ FIXED = re.compile("|".join([
     r"Your privacy|kappara collects nothing about you\..*|Open the privacy page",
     r"The last minute|All cores|Who uses the cores now|Now|In use, the last minute|60 s ago|now|0%|50%|100%",
     r"The kernel, in the last second|Thread|Priority|Time|Kind|Each|In use|Disk of /home",
-    r"The cores, and the threads in the run queues|Run queues, by priority|idle|Slow motion|Pause|Play",
-    r"● Program|● System call|● Kernel|○ Idle|The highest queue goes first\..*",
+    r"The cores, and the threads in the run queues|Ready|60 goes first, 0 goes last|kernel threads",
+    r"start, or after sleep|busy, once a second|After 50 ms of work a program comes back one queue lower\..*",
+    r"● Program|● System call|● Kernel|○ Idle|Play|Snapshot|No snapshot yet|Records 1 second",
     r"Stream head|Module|Driver|These are the names that push takes\..*|The number is what mknod takes.*",
     r"TCP and IP, since kappara started|Let other computers in|Off\.  When it is on, anyone.*",
     r"stty raw -echo; nc .*",
@@ -668,15 +766,12 @@ FIXED = re.compile("|".join([
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
-    done, known, bad, many, left_out = {}, {}, 0, 0, 0
+    done, bad, many, left_out, moving = {}, 0, 0, 0, 0
     for page, view, took, ms, texts, now, was in looks(open(sys.argv[1], "rb").read()):
         if not now:
             left_out += 1
             continue
-        for t in now.threads:
-            known.setdefault(t["tid"], set()).add(t["name"])
-        s = Screen(page, view, texts)
-        s.known, sec = known, None
+        s, sec = Screen(page, view, texts), None
         if was:
             sec = Second(was, now, took)
             sec.was = was
@@ -684,6 +779,9 @@ def main():
             sec.nets = [(old.get(n["name"], n), n) for n in now.nets]
             sec.disk = next((d for d in was.disks if d["where"] == "/home"), None)
         CHECKS[page, view](s, now, sec)
+        if s.moving:
+            moving += 1
+            continue
         for i, (_, _, t) in enumerate(texts):
             if sec and i not in s.seen and t not in VIEWS and not FIXED.fullmatch(t) and page != 6:
                 s.fault('nobody has checked "%s"' % t)
@@ -702,6 +800,8 @@ def main():
             name, looked, ms, checks, "%d faults" % len(faults) if faults else "all right" if looked else "NOT SEEN"))
         for f in faults[:12]:
             print("    " + f)
+    if moving:
+        print("%d looks at the Scheduler not compared: it was just opened, or a thread was still on its way" % moving)
     if left_out:
         print("%d looks not compared: an answer of kappara is missing" % left_out)
     print("check-screens: %d comparisons, %s" % (many, "%d faults" % bad if bad else "every number is the kernel's"))

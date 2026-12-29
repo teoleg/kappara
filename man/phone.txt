@@ -24,11 +24,12 @@ the bottom to choose one: Overview, CPU, Scheduler, Memory, Streams, Network and
 The Overview can restart kappara. A tap on the line above the terminal opens the dashboard
 too.
 
-The screen Scheduler of the dashboard shows the threads moving: from the run queue of
-their priority to a core, and back when their 50 ms are over. It is a replay in slow
-motion of what the scheduler did in a part of a second, up to a minute ago. To see
-something, start work first: load cpu -j 8 -t 60, then the key with the wheel, then
-Scheduler. When all cores are idle, nothing moves.
+The screen Scheduler of the dashboard shows where the threads are now, with a new look
+each second: on a core, in the run queue of their priority, or asleep. To see something,
+start work first: load cpu -j 8 -t 60, then the key with the wheel, then Scheduler. Tap
+Snapshot, and the app records what the scheduler does for a second. Tap Play to see that
+in slow motion, as often as you like: threads go from a queue to a core, and back one
+queue lower when their 50 ms are over.
 
 The screen Streams of the dashboard draws the open streams, one drawing for each kind:
 the stream head on top, the modules under it, the driver at the bottom. A module that
