@@ -120,7 +120,7 @@ every QEMU that runs.
 To check that the tree is healthy:
 
 ```
-make test       # 14 smoke tests, then the 33 self-tests of cmd/test
+make test       # 14 smoke tests, then the self-tests of cmd/test
 ```
 
 It ends with the line `==> ALL TESTS PASS`.

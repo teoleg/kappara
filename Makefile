@@ -722,6 +722,9 @@ smoke-load: $(KERNEL)
 	     || { echo "smoke-load: FAIL"; tr -d '\0\r' < $$D/out | tail -40; exit 1; }; \
 	 echo "==> smoke-load PASS"
 
+# What `test all` says at its end when each of its tests has passed, however many there are.
+ALL_PASSED := ^test: \([0-9][0-9]*\) passed, 0 failed (of \1)
+
 # The shortest test of all: kappara starts in QEMU and passes `test all`.  It asks nothing of
 # the machine but QEMU and a shell, not even `timeout`, which a Mac does not have: the keys
 # Ctrl-A x end QEMU when the waiting is over.
@@ -733,8 +736,8 @@ smoke-boot: $(KERNEL)
 	 ( seen 'kappara:/# ' 180; sleep 2; echo "test all"; seen '^test: ' 300; sleep 1; printf '\001x' ) \
 	 | $(QEMU) $(QEMU_ARGS) -kernel $(KERNEL) > $$D/out 2>&1; \
 	 grep -a '^test: ' $$D/out | tail -1; \
-	 grep -aq '^test: 33 passed, 0 failed' $$D/out \
-	     || { echo "smoke-boot: test all did not pass 34/34"; \
+	 grep -aq '$(ALL_PASSED)' $$D/out \
+	     || { echo "smoke-boot: test all did not pass"; \
 	          tr -d '\0\r' < $$D/out | grep -a 'FAIL' | cut -c1-300; tr -d '\0\r' < $$D/out | tail -5; exit 1; }; \
 	 echo "==> smoke-boot PASS"
 
@@ -773,8 +776,8 @@ smoke-ami: $(AMI_IMG)
 	     && ! grep -aq 'nvme0n1p1 formatted\|new format' $$D/2 \
 	     || { echo "smoke-ami: the file in /home did not survive"; tr -d '\0\r' < $$D/2 | tail -20; bad=1; }; \
 	 grep -a '^test: ' $$D/1 | tail -1; \
-	 grep -aq '^test: 33 passed, 0 failed' $$D/1 \
-	     || { echo "smoke-ami: test all did not pass 34/34"; tr -d '\0\r' < $$D/1 | grep -a 'FAIL' | cut -c1-300; bad=1; }; \
+	 grep -aq '$(ALL_PASSED)' $$D/1 \
+	     || { echo "smoke-ami: test all did not pass"; tr -d '\0\r' < $$D/1 | grep -a 'FAIL' | cut -c1-300; bad=1; }; \
 	 [ $$bad = 0 ] || exit 1; \
 	 echo "==> smoke-ami PASS"
 
@@ -853,7 +856,7 @@ smoke-emu: $(EMU) $(KERNEL) check-vt check-status check-memtest smoke-net
 	 wait $$W || exit 1; \
 	 wait $$ISA || { echo "smoke-emu: differs from QEMU"; cat $$D/instructions; head -3 /proc/cpuinfo | tail -1; $(QEMU) --version | head -1; exit 1; }; \
 	 grep instructions: $$D/instructions; \
-	 for f in one four; do grep -q '^test: 33 passed, 0 failed' $$D/$$f \
+	 for f in one four; do grep -q '$(ALL_PASSED)' $$D/$$f \
 	     || { echo "smoke-emu: test all with $$f CPU"; tail -40 $$D/$$f; exit 1; }; done; \
 	 $(BARE) < $$D/one | tr -s '\r\n ' ' ' > $$D/one.bare; \
 	 grep -q 'preemptive, with 64 priorities' $$D/one.bare && grep -q 'has no language model' $$D/one.bare \
@@ -1007,8 +1010,8 @@ test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet sm
 	 wait; \
 	 for cpu in default max; do \
 	     grep -aE '^test:' $$TMPDIR/$$cpu | tail -1; \
-	     grep -aq 'test: 33 passed, 0 failed' $$TMPDIR/$$cpu \
-	         || { echo "test: cmd/test all did not pass 34/34 ($$cpu)"; \
+	     grep -aq '$(ALL_PASSED)' $$TMPDIR/$$cpu \
+	         || { echo "test: cmd/test all did not pass ($$cpu)"; \
 	              tail -20 $$TMPDIR/$$cpu; exit 1; }; \
 	 done; \
 	 echo "==> ALL TESTS PASS"
