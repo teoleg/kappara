@@ -130,10 +130,11 @@ start() {
 # each, NAME-5.  A picture takes 15 seconds on GitHub's Mac, so the app keeps the screen until
 # the file pictured-5 is in its folder (ios/app/main.m, tourWaits).  When the screens changed
 # by the clock, every 7 seconds, the pictures showed a later screen than their names said.
+# With -texts YES the app also writes down what kappara answered and every text on the screen.
 tour() {
 	rm -f "$files"/pictured-*
 	xcrun simctl launch --console --terminate-running-process "$phone" $id \
-	    -log YES -type "$3" > "$out/$1.txt" 2>&1 &
+	    -log YES -texts YES -type "$3" > "$out/$1.txt" 2>&1 &
 	local seen=0 n
 	for _ in $(seq "$2"); do
 		n=$(grep -ac '^screen: ' "$out/$1.txt" || true)
@@ -190,12 +191,17 @@ echo "letters in a row: $usual, bigger $big, after a new start $kept, smaller ag
 tour dashboard 430 "@restart;load net -t 300;@tour" 12
 grep -aq '^dashboard: 4 cores' "$out/dashboard.txt" && [ "$(grep -ac 'pages free' "$out/dashboard.txt")" = 2 ] ||
     { echo "test-app: no restart, or no answer of kappara"; tail -30 "$out/dashboard.txt"; exit 1; }
-# The scheduler, while eight threads compute on four cores.  The screen plays what it did in
-# slow motion, so the pictures show threads in the queues, on the cores and on their way.
+echo "texts dashboard $(gzip -9c "$out/dashboard.txt" | base64 | tr -d '\n')"
+# The scheduler.  First nothing to do.  Then eight threads that compute on four cores: the screen
+# plays what it did in slow motion, so some seconds later the pictures show threads in the queues, on
+# the cores and on their way.  Then four that write and read files, which is mostly system calls.
+start calm 60 '^scheduler: [0-9]* steps' "uptime;@dashboard 3"
 start scheduler 60 '^scheduler: [0-9]* steps' "load cpu -j 8 -t 120;@dashboard 3"
-picture scheduler-1
-picture scheduler-2
-grep -a '^scheduler: ' "$out/scheduler.txt" | tr -d '\r'
+for n in 1 2; do sleep 14; picture scheduler-$n; done
+start files 60 '^scheduler: [0-9]* steps' "load fs -j 4 -t 60;@dashboard 3"
+sleep 8
+picture files-1
+grep -ah '^scheduler: ' "$out"/{calm,scheduler,files}.txt | tr -d '\r'
 # Opening the dashboard again and again: its layout depends on the numbers, and once it never ended.
 looks=$(printf '@look;%.0s' $(seq 12))
 start looks 120 '^last' "@restart;${looks}uptime;touch /home/last;ls /home"

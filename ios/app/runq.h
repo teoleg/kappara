@@ -15,14 +15,23 @@ enum { RUNQ_CORES = 4, RUNQ_LANES = 8, RUNQ_STEPS = 512, RUNQ_BALLS = 192, RUNQ_
 
 /* ---- what kappara wrote down ---------------------------------------- */
 
+/* What a thread does, which its colour says. */
+enum runq_kind {
+	RUNQ_PROGRAM,			/* its program works */
+	RUNQ_CALL,			/* the kernel works for its program: a system call */
+	RUNQ_KERNEL,			/* it is one of the kernel's own threads */
+};
 struct runq_step {
 	double ms;			/* since the record began */
 	enum { RUNQ_QUEUE, RUNQ_RUN, RUNQ_SLEEP, RUNQ_END } what;
 	int    tid, priority, core;
 	int    used;			/* ms of its turn */
+	enum runq_kind kind;
+	int    fresh;			/* it was made just now */
 };
 struct runq_record {
-	double age;			/* it began so many seconds ago */
+	double age;			/* it began so many seconds ago, */
+	int    threads;			/* with so many threads, those that are idle threads not counted */
 	int    steps;
 	struct runq_step step[RUNQ_STEPS];
 };
@@ -60,12 +69,14 @@ struct runq_place {
 
 struct runq_ball {
 	int   tid;			/* 0: this one is free */
+	enum runq_kind kind;
 	float x, y, size, shown;	/* size: 1 on a core.  shown: 0 to 1 */
 	int   moves;			/* on its way now, */
 	float done, trail;		/* with so much of it behind it, and a trail so strong: 0 to 1 */
 	struct runq_path way;
 
-	struct runq_place place;	/* where it is, or goes */
+	struct runq_place place;	/* where it is, or goes, */
+	enum runq_kind becomes;		/* and what it is from the start of its way on */
 	double start, takes;
 	float  size0, shown0, bright;
 };
@@ -74,24 +85,25 @@ struct runq {
 	struct runq_ball ball[RUNQ_BALLS];
 	struct {
 		int   tid;		/* whose name stands in it; 0: nobody's */
+		enum runq_kind kind;	/* of that thread */
 		float used;		/* how much of its turn it has used, 0 to 1 */
-		float idle;		/* how much of the word idle is to be seen */
+		float idle;		/* how much of the idle thread is to be seen */
 	} core[RUNQ_CORES];
 	struct {
 		float light;		/* 1: somebody waits here */
 		int   more;		/* that have no room in the drawing */
 	} lane[RUNQ_LANES];
-	int    running, waiting;	/* threads, in this moment */
+	int    running, waiting, asleep;	/* threads, in this moment */
 	double times;			/* real life is so many times faster; 0: there is nothing to see */
 
 	/* The rest is for runq.c. */
 	double now, until, ends, begins[RUNQ_STEPS + 1];
-	int    moment, moments, next, fresh, visits, waits;
+	int    moment, moments, next, first, visits, waits, threads;
 	struct runq_record record;
-	struct { int tid, used; double since; } on[RUNQ_CORES], was_on[RUNQ_CORES];
-	struct { int tid, priority; } wait[RUNQ_STEPS], waited[RUNQ_STEPS];
+	struct { int tid, used; double since; enum runq_kind kind; } on[RUNQ_CORES], was_on[RUNQ_CORES];
+	struct { int tid, priority; enum runq_kind kind; } wait[RUNQ_STEPS], waited[RUNQ_STEPS];
 	int    had;
-	struct { int tid, core, lane; } visit[RUNQ_STEPS];	/* since the moment before */
+	struct runq_visit { int tid, core, lane; enum runq_kind kind; } visit[RUNQ_STEPS];	/* since the moment before */
 	struct { int tid, before; double leaves, comes, ends; float from, to, last; } box[RUNQ_CORES];
 };
 

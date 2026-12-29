@@ -13,7 +13,8 @@
 - (instancetype)initWithMachine:(Machine *)machine;
 @property (nonatomic, readonly) Machine  *machine;
 @property (nonatomic, readonly) NSString *name;		/* on its key at the bottom */
-@property (nonatomic, readonly) NSString *symbol;	/* the picture on that key, one of iOS's */
+@property (nonatomic, readonly) NSString *symbol;	/* the picture on that key, one of iOS's, */
+@property (nonatomic, readonly) UIImage  *picture;	/* or one that the screen draws itself */
 @property (nonatomic, readonly) NSString *heading;	/* at the top, in big letters */
 @property (nonatomic, copy)     NSString *sub;		/* under it: how things are, in a few words */
 @property (nonatomic, readonly) NSArray<NSString *> *views;	/* two: there is a switch between them */

@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "../ios/app/runq.h"
@@ -125,18 +126,23 @@ static int loads(void)
 /* The steps of the scheduler in a part of a second, played as the app plays them, 60 pictures a
  * second.  In each picture every ball is inside the drawing and near where it was in the one
  * before, no two rest on each other, and when none moves, there is one for each thread that runs
- * or waits.  Returns the fewest threads that ran or waited in a moment, and in *most the most
- * that ran. */
-static int replay(int *most)
+ * or waits.  Only the first core runs the kernel, so only there a ball has another colour than
+ * that of a program.  At the end there are as many threads as ps shows.
+ * Returns the fewest threads that ran or waited in a moment, in *most the most that ran, and in
+ * *calls in what part of the pictures the first core was at work in a system call. */
+static int replay(int *most, double *calls)
 {
 	static struct runq f, was;		/* the balls of one go on in the next */
 	struct runq_record r;
-	int fewest = RUNQ_STEPS, pictures = 0;
+	struct status s = { 0 };
+	int fewest = RUNQ_STEPS, pictures = 0, called = 0, there = 0;
 	free(monitor_ask("dispq"));		/* this look begins a record, */
 	usleep(700000);
 	char *text = monitor_ask("dispq");	/* and this one gets it */
 	CHECK(text && runq_read(&r, text) && r.steps > 1 && r.age >= 0.7 && r.age < 30);
 	free(text);
+	CHECK(ask(&s, "ps", status_ps));
+	for (int i = 0; i < s.threads; i++) there += !s.thread[i].idle;
 	*most = 0;
 	runq_start(&f, &r);
 	const double lasts = runq_left(&f);
@@ -153,6 +159,10 @@ static int replay(int *most)
 			CHECK(pictures == 0 || b->tid != old->tid || hypotf(b->x - old->x, b->y - old->y) < 45);
 			moving += b->moves;
 			rest   += !b->moves;
+			if (!b->moves && b->place.kind == RUNQ_RUNS) {
+				CHECK(b->kind == RUNQ_PROGRAM || !b->place.where);
+				called += b->kind == RUNQ_CALL;
+			}
 			for (int k = 0; k < i && !b->moves; k++)
 				CHECK(!f.ball[k].tid || f.ball[k].moves
 				      || hypotf(b->x - f.ball[k].x, b->y - f.ball[k].y) > 15);
@@ -162,23 +172,60 @@ static int replay(int *most)
 		if (f.running > *most) *most = f.running;
 		if (f.running + f.waiting < fewest) fewest = f.running + f.waiting;
 	}
-	printf("check-status: the scheduler: %d steps, %.0f times slower they last %.0f s\n",
-	       r.steps, f.times, lasts);
+	*calls = (double)called / pictures;
+	printf("check-status: the scheduler: %d steps, %.0f times slower they last %.0f s, %.0f%% of that with"
+	       " a system call on core 0; %d threads, ps shows %d\n", r.steps, f.times, lasts, 100 * *calls,
+	       f.running + f.waiting + f.asleep, there);
+	CHECK(f.running + f.waiting + f.asleep == there);
 	return fewest;
 }
 
+/* A second of work: who had the cores. */
+static struct status_change second(void)
+{
+	struct status s = { 0 }, later = { 0 };
+	struct status_change c;
+	struct timespec from, to;
+	CHECK(ask_all(&s));
+	clock_gettime(CLOCK_MONOTONIC, &from);
+	sleep(1);
+	CHECK(ask_all(&later));
+	clock_gettime(CLOCK_MONOTONIC, &to);
+	status_changed(&c, &s, &later, (double)(to.tv_sec - from.tv_sec) + (double)(to.tv_nsec - from.tv_nsec) / 1e9);
+	printf("check-status: %.0f%% busy: programs %.0f%%, system calls %.0f%%, the kernel's threads %.0f%%\n",
+	       100 * c.busy, 100 * c.programs, 100 * c.in_calls, 100 * c.kernel);
+	CHECK(fabs(c.programs + c.in_calls + c.kernel - c.busy) < 1e-9);
+	/* Each core worked, or its idle thread had it.  ps shows these in the order of the cores. */
+	int core = 0;
+	for (int i = 0; i < later.threads; i++)
+		if (later.thread[i].idle) {
+			CHECK(fabs(c.share[core] + c.thread[i] - 1) < 0.1);
+			CHECK(c.thread[i] > 0.01 || !strcmp(later.thread[i].state, "READY"));
+			core++;
+		}
+	CHECK(core == 4);
+	return c;
+}
+
 /* First nothing to do: then nothing is seen but the end of the calm.  Then eight threads that
- * compute, twice as many as there are cores: all of them run or wait, at any moment. */
+ * compute, twice as many as there are cores: all of them run or wait, at any moment.  Then four
+ * that write and read files: most of that is the kernel's work, in their system calls. */
 static void scheduler(void)
 {
-	static const char load[] = "load -q -t 4 -j 8 cpu &\r";
+	static const char *const load[] = { "load -q -t 5 -j 8 cpu &\r", "load -q -t 5 -j 4 fs &\r" };
 	int most;
-	CHECK(replay(&most) <= 1 && most <= 2);
-	serial_input((const uint8_t *)load, sizeof load - 1);
-	for (int i = 0; i < 50 && loads() < 9; i++) usleep(100000);
-	CHECK(replay(&most) >= 8 && most == 4);
-	for (int i = 0; i < 150 && loads(); i++) usleep(100000);
-	CHECK(!loads());
+	double calls;
+	CHECK(replay(&most, &calls) <= 1 && most <= 2);
+	for (int k = 0; k < 2; k++) {
+		serial_input((const uint8_t *)load[k], strlen(load[k]));
+		for (int i = 0; i < 50 && loads() < (k ? 5 : 9); i++) usleep(100000);
+		const int fewest = replay(&most, &calls);
+		const struct status_change c = second();
+		if (!k) CHECK(fewest >= 8 && most == 4 && c.busy > 0.9 && c.programs > 0.9 * c.busy);
+		else    CHECK(calls > 0.1 && c.in_calls > 0.1 && c.programs > 0.05);
+		for (int i = 0; i < 150 && loads(); i++) usleep(100000);
+		CHECK(!loads());
+	}
 }
 
 int main(int argc, char **argv)
@@ -190,7 +237,7 @@ int main(int argc, char **argv)
 	CHECK(!monitor_ask("ps"));		/* there is nobody yet */
 	for (int time = 0; time < 2; time++) {
 		struct status s = { 0 }, later;
-		int shells = 0, monitors = 0, open = 0;
+		int shells = 0, monitors = 0, sleepers = 0, runners = 0, open = 0;
 		pthread_t cpu;
 		CHECK(!machine_new(&parts));
 		pthread_create(&cpu, NULL, run, NULL);
@@ -202,11 +249,14 @@ int main(int argc, char **argv)
 		for (int i = 0; i < s.threads; i++) {
 			const struct status_thread *t = &s.thread[i];
 			shells   += !strncmp(t->name, "user-init-", 10) && !t->kernel && t->priority == 30;
-			monitors += !strcmp(t->name, "monitor") && t->kernel && t->priority == 60;
+			monitors += !strcmp(t->name, "monitor") && t->kernel && t->priority == 60
+			            && !strcmp(t->state, "RUN");	/* it is what answers */
+			sleepers += !strcmp(t->state, "SLEEP");
+			runners  += !strcmp(t->state, "RUN");
 			CHECK(!t->idle || !t->priority);
 		}
 		CHECK(s.cores == 4);
-		CHECK(shells == 8 && monitors == 1);
+		CHECK(shells == 8 && monitors == 1 && sleepers >= 8 && runners == 4);
 		/* The thread that answers here runs on the first core at that moment, and
 		 * the row of that core leaves it out. */
 		CHECK(s.runs[0][0] && strcmp(s.runs[0], "monitor"));
@@ -327,11 +377,11 @@ int main(int argc, char **argv)
 		struct status_change c;
 		status_changed(&c, &s, &later, 1.0);
 		printf("check-status: in that second %.0f system calls, %.0f thread switches, %.0f interrupts;"
-		       " %.1f%% busy, of that programs %.1f%% and the kernel's threads %.1f%%\n",
-		       c.calls, c.switches, c.interrupts, 100 * c.busy, 100 * c.programs, 100 * c.kernel);
+		       " %.1f%% busy: programs %.1f%%, system calls %.1f%%, the kernel's threads %.1f%%\n",
+		       c.calls, c.switches, c.interrupts, 100 * c.busy, 100 * c.programs, 100 * c.in_calls,
+		       100 * c.kernel);
 		CHECK(c.calls >= 100000 && c.switches > 0 && c.interrupts >= 50);
-		CHECK(c.busy > 0.005 && c.busy <= 1 && c.programs >= 0 && c.kernel >= 0);
-		CHECK(c.programs + c.kernel > c.busy - 1e-9 && c.programs + c.kernel < c.busy + 1e-9);
+		CHECK(c.busy > 0.005 && c.busy <= 1 && c.kernel >= 0 && c.in_calls > 0 && c.programs >= 0);
 		for (int i = 0; i < later.threads; i++) CHECK(c.thread[i] >= 0 && c.thread[i] <= 1);
 		CHECK(status_rate(10, 30, 2) == 10 && status_rate(30, 10, 2) == 0 && status_rate(1, 2, 0) == 0);
 		if (!time) scheduler();

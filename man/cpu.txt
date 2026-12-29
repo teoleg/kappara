@@ -13,9 +13,11 @@ calculations. See man scheduler. A core that has nothing to do sleeps.
 One instruction can calculate with vectors as wide as cat /proc/cpuload says. Wide
 vectors (SVE) make the AI model behind tellme faster.
 
-Under its table cat /proc/cpuload counts three things since kappara started: how often a
-core went from one thread to another, how many system calls programs made, and how many
-interrupts came. Two readings give how many there were between them.
+Under its table cat /proc/cpuload counts four things since kappara started: how often a
+core went from one thread to another, how many system calls programs made, how many
+interrupts came, and how many seconds the cores worked in the kernel. That kernel time is
+a part of the TIME in the table. The rest of it the cores worked in programs. Two readings
+give how much there was between them.
 
 The load average, in cat /proc/cpuload and in uptime, says how many threads ran or waited
 for a core, on average over the last 1, 5 and 15 minutes. A load average of 1 means that
@@ -31,4 +33,6 @@ uts/aarch64/fpsimd.c.
 
 The counts of cat /proc/cpuload are kept for each core in struct cpu, in
 include/kappara/proc/sched.h, and added up by sched_get_counts in uts/os/proc/sched.c.
+The kernel time comes from sched_user_ends and sched_user_begins, which read the clock
+when a program leaves user mode and when it goes back, in uts/aarch64/trap.c.
 The load average is worked out by loadav in the same file.

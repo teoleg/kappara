@@ -277,16 +277,22 @@ before.
     each core, memory and `/home`, the traffic of all interfaces together, the threads and the
     services.  A tap on a card leads to its screen.  At the bottom is the link to
     [`PRIVACY.md`](PRIVACY.md), which Apple wants in the app.  Restart and Switch off are here.
-  - **CPU** (`ProcessorPage.m`).  *Load*: the last minute, who uses the cores now (programs, the
-    kernel, idle), each core with what it runs, and what the kernel did in the last second: thread
-    switches, system calls, interrupts, the threads that wait, the load average.  A system call
-    that the kernel makes for a program counts as the program's: kappara counts time for each
-    thread, and only its own threads are the kernel's.  *Threads*: those that `ps` shows, programs
-    first, of each kind the busiest first.
+  - **CPU** (`ProcessorPage.m`).  *Load*: the last minute, who uses the cores now, each core with
+    what it runs, and what the kernel did in the last second: thread switches, system calls,
+    interrupts, the ready threads in the run queues, the load average.  Who uses the cores has four
+    parts: programs in user mode, the system calls of programs, the threads of the kernel, and
+    nobody.  `ps` has the time of the kernel's threads, and what else is `kernel time` in
+    `/proc/cpuload` is the kernel's work for programs, with it the interrupts.  *Threads*: those
+    that `ps` shows, programs first, of each kind the busiest first.  A thread that did nothing in
+    the last second has the word of `ps` for its state there.  The idle threads are the last, one for
+    each core and in the order of the cores: theirs is the time in which the core had nothing to do.
   - **Scheduler** (`SchedulerPage.m`, `SchedulerView.m`).  The four cores, under them the run queue
     of each priority, and the threads as balls with their numbers that go on tracks out of a queue,
-    to a core, and from there back into a queue or to those that sleep.  Threads of the kernel are
-    grey.  The bar in a core is how much of its 50 ms the thread has used.
+    to a core, and from there back into a queue or to those that sleep.  A ball has the colour that
+    the screen CPU has for what its thread does at that moment: a program, a system call, a thread of
+    the kernel.  It can change on the first core only, which is the one that runs the kernel.  A core
+    with nothing to do shows its idle thread, a grey ring with that thread's number.  The bar in a
+    core is how much of its 50 ms the thread has used.
     It is a replay in slow motion, not a view of this moment: the app looks at
     [`/proc/dispq`](PROCFS.md) (ADR-0032), and `runq.c` plays what the scheduler did in the part of
     a second after the look before.  The card under the drawing says how many times faster it
@@ -300,7 +306,8 @@ before.
     a queue ten threads have room, and of more the first eight are drawn and the others are a
     number at its end.  When all cores are idle, nothing moves.
     `make check-status` plays real pieces on a PC and looks at each picture of them: every ball
-    is in the drawing, moves without a jump, and none lies on another.
+    is in the drawing, moves without a jump, and none lies on another; only on the first core is one
+    in a system call; and at the end there are as many threads as `ps` shows.
   - **Memory** (`MemoryPage.m`).  *Memory*: what is in use, with the last minute; every file system
     that is mounted; what the disk of `/home` reads and writes.  *Kernel*: the kernel's objects
     (slab).
@@ -397,9 +404,9 @@ number in `models/gemma4/release` changes (jobs `big` and `phone`;
 commands, and leaves pictures in `OUT`.  It asks kappara with `stty` how many letters fit
 in a row: 46, fewer after `A+`, the same after a new start of the app, and 46 again after `A-`.
 While `load net` runs, it shows each of the twelve views of the dashboard and takes a picture of
-each (`@tour`; `@dashboard 4` opens one view, `Dashboard.h` has the numbers), and three of the
-Scheduler while `load cpu -j 8` runs.  The app keeps a
-view until the test has its picture, which takes 15 seconds on GitHub's Mac.
+each (`@tour`; `@dashboard 4` opens one view, `Dashboard.h` has the numbers).  Of the Scheduler it
+takes some more: with nothing to do, while `load cpu -j 8` runs, and while `load fs` runs.  The app
+keeps a view until the test has its picture, which takes 15 seconds on GitHub's Mac.
 It looks with `strsetup -c` whether kappara got the model from the app, and asks the model nothing.
 With `ask` it does only that: it presses the key `tellme`, types a question, and waits until the
 dashboard has counted it ([`BUILDING.md`](BUILDING.md), "What a push starts at GitHub").

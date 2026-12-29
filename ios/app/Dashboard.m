@@ -42,6 +42,7 @@ static const CGFloat UNDER = 92;
 	BOOL            _haveNow, _haveChange, _haveBefore;
 	NSTimeInterval  _beforeAt;
 	int             _answers;
+	BOOL            _writes;		/* down what it shows, for a test */
 }
 
 - (instancetype)initWithMachine:(Machine *)machine model:(ModelDownload *)model
@@ -49,6 +50,7 @@ static const CGFloat UNDER = 92;
 	self = [super initWithNibName:nil bundle:nil];
 	if (!self) return nil;
 	_machine = machine;
+	_writes  = [NSUserDefaults.standardUserDefaults boolForKey:@"texts"];
 	OverviewPage *overview = [[OverviewPage alloc] initWithMachine:machine];
 	__weak Dashboard *me = self;
 	overview.go = ^(int page, int view) { [me go:page view:view]; };
@@ -118,7 +120,7 @@ static const CGFloat UNDER = 92;
 	NSMutableArray<UIImageView *> *pictures = [NSMutableArray array];
 	NSMutableArray<UILabel *> *names = [NSMutableArray array];
 	for (NSUInteger i = 0; i < _pages.count; i++) {
-		UIImageView *picture = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:_pages[i].symbol]];
+		UIImageView *picture = [[UIImageView alloc] initWithImage:_pages[i].picture];
 		picture.preferredSymbolConfiguration =
 			[UIImageSymbolConfiguration configurationWithPointSize:19 weight:UIImageSymbolWeightMedium];
 		picture.contentMode = UIViewContentModeCenter;
@@ -354,6 +356,29 @@ static const CGFloat UNDER = 92;
 	[_machine status:^(BOOL ok, struct status s) { [me got:&s ok:ok]; }];
 }
 
+/* For tools/check-screens.py: every text on the display with its place, in one piece, because kappara
+ * writes there too. */
+static void add_texts(NSMutableString *to, UIView *of, UIView *in)
+{
+	if (of.hidden || of.alpha < 0.01) return;
+	NSString *text = [of isKindOfClass:UILabel.class] ? ((UILabel *)of).text
+	               : of.isAccessibilityElement ? of.accessibilityLabel : nil;
+	const CGRect at = [of convertRect:of.bounds toView:in];
+	if (text.length)
+		[to appendFormat:@"%.0f %.0f %@\n", CGRectGetMidY(at), CGRectGetMinX(at),
+		                 [text stringByReplacingOccurrencesOfString:@"\n" withString:@" "]];
+	for (UIView *v in of.subviews) add_texts(to, v, in);
+}
+
+- (void)writeTexts:(NSTimeInterval)took
+{
+	NSMutableString *all = [NSMutableString string];
+	[self.view layoutIfNeeded];
+	add_texts(all, self.view, self.view);
+	fprintf(stderr, "\nshown: %d %d %.4f %zu\n%s", _page, _viewOf[_page], took, strlen(all.UTF8String),
+	        all.UTF8String);
+}
+
 - (void)got:(const struct status *)s ok:(BOOL)ok
 {
 	_asked = NO;
@@ -375,6 +400,7 @@ static const CGFloat UNDER = 92;
 	for (DashboardPage *p in _pages) [p keep:&_now changed:c];
 	[_pages[(NSUInteger)_page] show:&_now changed:c];
 	[self showHead];
+	if (_writes) [self writeTexts:c ? took : 0];
 	_before     = _now;
 	_beforeAt   = now;
 	_haveBefore = YES;

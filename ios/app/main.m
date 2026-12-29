@@ -1,9 +1,10 @@
 /*
  * ios/app/main.m -- kappara as an app: a terminal on the emulated computer (docs/APP.md)
  *
- * For tests there are two arguments:
+ * For tests there are arguments:
  *
  *   -log YES         what kappara writes goes to stderr too
+ *   -texts YES       there the dashboard writes what kappara answers, and every text that it shows
  *   -fetch YES       fetch the model without waiting for a finger
  *   -type COMMANDS   type these, `;` between them, each when kappara has been silent for a while.
  *                    @restart and @dashboard are not typed but do what the buttons do;

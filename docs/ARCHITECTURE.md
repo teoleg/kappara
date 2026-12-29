@@ -160,7 +160,7 @@ switched off until `kmain` asks for them; see [SMP](#smp).
 16. Spawn `uart_rx` and one `user-init-N` kthread per `/dev/ttyN` (8 shells).  Each
     enters EL0 with x0 = N so its `_start` can open
     `/dev/ttyN` as fds 0/1/2.  `uart_rx_main` routes UART bytes only to the
-    active tty, so the other shells sit `BLOCKED` in `sys_read`: tty1..tty3
+    active tty, so the other shells sleep in `sys_read`: tty1..tty3
     until `Ctrl-X N` switches to them, tty4..tty7 until telnetd feeds them.  The
     shell on tty0 starts `dhcpagent` and `ftpd`.
 17. `smp_start_cpus` switches on the other CPUs.  Then `kmain` becomes the idle loop of
@@ -533,8 +533,8 @@ next command.
 - `sp` — saved kernel SP (resumed by `context_switch`)
 - `stack_base` — the kernel stack, `KSTACK_SIZE` (16 KB) from `kstack_alloc`
 - `name`, `comm[32]` — display name for `/proc/ps` and `kprintf`.  `name` always points into the embedded `comm` field; `kthread_create` copies the caller's string in so the source can be a short-lived buffer (e.g. `sys_execve_impl`'s resolved program basename).
-- `state` — READY / RUNNING / BLOCKED / DEAD.  A stopped thread is BLOCKED and has `t_stopsig`;
-  `/proc/ps` calls it STOP
+- `state` — READY / RUNNING / BLOCKED / DEAD.  `/proc/ps` calls a blocked thread SLEEP.  A stopped
+  one is BLOCKED and has `t_stopsig`; there it is STOP
 - `next` — link in whatever queue we're on (ready, wait queue, to_reap)
 - `sig_pending`, `waiting_on` — signal bookkeeping
 - `t_pri`, `t_cid` — dispatch priority and scheduling class
@@ -695,6 +695,7 @@ and shows what happened in between.
 | switches to another thread | `switch_to_next` | `cpu_pswitch` of the CPU |
 | system calls | `trap_sync` | `cpu_syscall` of the CPU |
 | interrupts | `trap_dispatch` | `cpu_intr` of the CPU |
+| time in user mode | `sched_user_ends`, `sched_user_begins` | `cpu_user` of the CPU |
 | TCP segments in, out and sent again | `tcp_input`, `tcp_ip_send`, `tcp_resend` | `tcp_seg_counts` |
 | blocks read and written, for each disk | `strategy_and_wait` | `bio_counts` in `uts/os/io/buf.c` |
 
@@ -704,6 +705,15 @@ and `sched_get_counts` adds the CPUs up.  TCP and the buffer cache run on the fi
 disks are counted beside the buffer cache and not in `bdevsw`, whose shape other files depend
 on.  Only real transfers count: a block that the cache still has makes none.
 
+What a CPU worked and was not in user mode is the kernel's time.  `trap_dispatch` reads the clock
+of the CPU (`cntpct_el0`) when a program leaves user mode and when it goes back, and so does
+`enter_userspace`, the first way into a program.  The other way of counting, to look at each clock
+interrupt what the CPU does, would not work here: a CPU that goes idle switches its clock off, and
+with many short pieces of work it hardly ever comes.  A system call costs about 85 ns more for the
+exact way, measured in the app's emulator on a PC.  A child of `fork` comes to user mode through
+`fork_trampoline`, which does not say so: up to its first interrupt or system call it is counted as
+in the kernel, and then that is put right.
+
 The load average is how many threads ran or were ready to, averaged over the last 1, 5 and 15
 minutes.  Every five seconds `sched_tick` on the first CPU calls `loadav`, which counts the
 threads in the queue and the CPUs that are not on their idle thread.  It does so before the
@@ -711,6 +721,11 @@ tick wakes the kernel's threads that only look for work, or those would always b
 Each average then moves a part of the way to the count: `1 - exp(-5/60)` of it for the minute,
 and less for the longer ones.  The kernel has no floating point, so the averages are whole
 numbers with 16 bits behind the point.
+
+The clock of Research Unix looked whether it had interrupted a process in user mode or in the
+kernel (`u_utime`, `u_stime`), and that of System V does so for the CPU: `%usr` and `%sys` of
+`sar -u`.  Solaris counts at each change, as kappara does, since version 10 (microstate
+accounting).
 
 BSD counts switches, system calls and interrupts for `vmstat` (`struct vmmeter`).  System V
 counts switches and system calls for `sar` (`struct sysinfo`), and Solaris counts all three
@@ -2232,7 +2247,10 @@ one gets it.  Both hold the master's `cpu_disp_lock` there, so the record has no
 lock of its own.  A step is 8 bytes (`struct disp_step`), and the 512 of a record
 are the array in `disp_record`.  Its `on` is 0 until somebody looks, and again
 when the array is full; a step then costs a look at that one word.  `disp_end` and
-`disp_begin` are the two halves of a look.
+`disp_begin` are the two halves of a look.  Each step says where the thread is
+(`enum disp_mode`): its class and `t_in_user` tell.  On the master that changes
+without a step, so `sched_tick` compares it with what the record said last
+(`disp_tick`).
 
 ### Idle CPUs
 

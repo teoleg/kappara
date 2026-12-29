@@ -306,6 +306,7 @@ void sched_get_cpu_info(unsigned i, struct sched_cpu_info *out)
 		out->idle      = 0;
 		out->cur_name  = "?";
 		out->busy_ms   = 0;
+		out->kernel_ms = 0;
 		return;
 	}
 	/* All single-word reads; the snapshot may be stale by the time
@@ -348,6 +349,16 @@ void sched_get_cpu_info(unsigned i, struct sched_cpu_info *out)
 	__asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(hz));
 	unsigned long on = c->cpu_online && hz ? (cntpct() - c->cpu_start) / (hz / 1000) : 0;
 	out->busy_ms   = on > idle ? on - idle : 0;
+	/* What was not user mode either is the kernel's: system calls, interrupts and
+	 * the kernel's own threads.  With the stretch of user mode that it is in now. */
+	uint64_t user, since;
+	do {
+		user  = c->cpu_user;
+		since = c->cpu_user_since;
+	} while (user != c->cpu_user);
+	if (since) user += cntpct() - since;
+	unsigned long user_ms = hz ? user / (hz / 1000) : 0;
+	out->kernel_ms = out->busy_ms > user_ms ? out->busy_ms - user_ms : 0;
 }
 
 /*
@@ -520,6 +531,8 @@ static struct {
 	unsigned         n;
 	uint64_t         since;		/* in ticks of cntpct_el0 */
 	uint64_t         us;		/* a tick in microseconds, times 2^32 */
+	unsigned         threads;	/* that there were when it began */
+	unsigned         mode;		/* what it says of the thread on the first CPU */
 	struct disp_step step[DISP_STEPS];
 } disp_record;
 
@@ -530,14 +543,21 @@ static uint32_t disp_us(void)
 
 static __attribute__((noinline)) void disp_write(enum disp_what what, const struct kthread *t, int pri, unsigned cpu)
 {
+	/* A CPU that is not the first one has only threads in user mode (ADR-0006).  A thread that has
+	 * never run is a new one; what it will be, a program's or the kernel's, its class says later. */
+	const unsigned mode = what == DISP_QUEUE && !t->t_time ? DISP_NEW
+			    : t->t_cid == SCLASS_SYS ? DISP_KERNEL
+			    : t->t_in_user || (what == DISP_RUN && cpu) ? DISP_USER : DISP_CALL;
 	disp_record.step[disp_record.n++] = (struct disp_step){
 		.ds_when = disp_us(),
-		.ds_tid  = (uint16_t)t->tid,
-		.ds_pri  = (int8_t)pri,
-		.ds_what = (uint8_t)what & 3,
-		.ds_cpu  = (uint8_t)cpu & 7,
-		.ds_used = (uint8_t)(t->t_cid == SCLASS_TS ? TS_QUANTUM_TICKS - t->t_quantum_left : 0) & 7,
+		.ds_tid  = (unsigned)t->tid & 0x7fff,
+		.ds_pri  = (unsigned)pri & 63,
+		.ds_what = (unsigned)what & 3,
+		.ds_mode = mode & 3,
+		.ds_cpu  = cpu & 7,
+		.ds_used = (unsigned)(t->t_cid == SCLASS_TS ? TS_QUANTUM_TICKS - t->t_quantum_left : 0) & 7,
 	};
+	if (what == DISP_RUN && !cpu) disp_record.mode = mode;
 	disp_record.on = disp_record.n < DISP_STEPS;
 }
 
@@ -546,13 +566,24 @@ static inline void disp_note(enum disp_what what, const struct kthread *t, int p
 	if (disp_record.on) disp_write(what, t, pri, cpu);
 }
 
-unsigned disp_end(const struct disp_step **first, uint32_t *us)
+/* The clock has interrupted the thread of the first CPU, with IRQs masked. */
+static void disp_tick(const struct kthread *t)
+{
+	if (!disp_record.on || t->t_cid == SCLASS_SYS
+	 || disp_record.mode == (t->t_in_user ? DISP_USER : DISP_CALL)) return;
+	spin_lock(&MASTER->cpu_disp_lock);
+	disp_note(DISP_RUN, t, t->t_pri, 0);
+	spin_unlock(&MASTER->cpu_disp_lock);
+}
+
+unsigned disp_end(const struct disp_step **first, uint32_t *us, unsigned *threads)
 {
 	unsigned long f = spin_lock_irq_save(&MASTER->cpu_disp_lock);
 	disp_record.on = 0;
 	spin_unlock_irq_restore(&MASTER->cpu_disp_lock, f);
-	*first = disp_record.step;
-	*us    = disp_us();
+	*first   = disp_record.step;
+	*us      = disp_us();
+	*threads = disp_record.threads;
 	return disp_record.n;
 }
 
@@ -565,6 +596,12 @@ unsigned disp_begin(const struct disp_step **first)
 	disp_record.since = cntpct();
 	disp_record.n     = 0;
 	disp_record.on    = 1;
+	disp_record.threads = 0;	/* a new one is counted when it comes, by DISP_NEW */
+	for (unsigned i = 0; i < KSCHED_NTHREAD; i++) {
+		const struct kthread *t = tid_table[i];
+		disp_record.threads += t && t->t_pri != KSCHED_PRI_IDLE && t->state != KT_DEAD
+				       && (t->t_time || t->state == KT_RUNNING);
+	}
 	for (unsigned i = 0; i < KSCHED_NCPU; i++)
 		if (cpus[i].cpu_thread && cpus[i].cpu_thread != cpus[i].cpu_idle)
 			disp_note(DISP_RUN, cpus[i].cpu_thread, cpus[i].cpu_thread->t_pri, i);
@@ -998,15 +1035,14 @@ static void switch_to_next(int requeue_current, spinlock_t *extra_release)
 	 * hold).  The resumed thread will transition it to
 	 * cpu_disp_lock under both locks held, then push, in step (8).
 	 *
+	 * The idle thread is ready for its CPU too, but in no queue.
+	 *
 	 * For !requeue_current (sleep / exit), prev is already linked
 	 * elsewhere by the caller (wait queue, to_reap) -- nothing for
 	 * swtch to do with prev. */
-	if (requeue_current && prev != c->cpu_idle) {
-		c->cpu_pending_requeue = prev;
+	if (requeue_current)
 		prev->state = KT_READY;
-	} else {
-		c->cpu_pending_requeue = NULL;
-	}
+	c->cpu_pending_requeue = requeue_current && prev != c->cpu_idle ? prev : NULL;
 
 	/* (4b) Stash extra_release.  For sleep this is &wq->sq_lock,
 	 * which the caller is currently holding.  The resumer releases
@@ -1342,7 +1378,7 @@ const char *kthread_state_name(const struct kthread *t)
 	switch (t->state) {
 	case KT_READY:   return "READY";
 	case KT_RUNNING: return "RUN";
-	case KT_BLOCKED: return "BLOCK";
+	case KT_BLOCKED: return "SLEEP";
 	case KT_DEAD:    return "DEAD";
 	}
 	return "?";
@@ -1578,6 +1614,8 @@ void sched_tick(void)
 	if (!cur)
 		return;
 	int preempt = sclass[cur->t_cid]->cl_tick(cur);
+	if (!preempt)
+		disp_tick(cur);
 	if (preempt || curcpu()->cpu_maxrunpri >= cur->t_pri)
 		sched_preempt();
 }

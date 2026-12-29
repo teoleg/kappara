@@ -207,11 +207,12 @@ static int proc_ps_qopen(queue_t *q)
 	    "the illusion they all run at once.\n"
 	    "  TID   = a unique number naming each thread\n"
 	    "  STATE = RUN (on a CPU now), READY (waiting its turn),\n"
-	    "          BLOCK (asleep until something it needs happens),\n"
+	    "          SLEEP (until something that it needs happens),\n"
 	    "          STOP (stopped with Ctrl-Z; fg or bg lets it go on)\n"
 	    "  PRI   = priority: higher numbers get picked first\n"
 	    "  CL    = class: SYS = kernel's own threads, TS = your programs\n"
-	    "  TIME  = how many seconds a CPU has worked for it");
+	    "  TIME  = how many seconds a CPU has worked for it; for main\n"
+	    "          and idle, how long their CPU had nothing to do");
 	pb_str(&ps_pb, "  TID  STATE  PRI  CL       TIME  NAME\n");
 	for (struct kthread *t = kthread_next(-1); t; t = kthread_next((long)t->tid)) {
 		if (ps_pb.len + PS_ROW_MAX > PB_SIZE)
@@ -230,8 +231,7 @@ static int proc_ps_qopen(queue_t *q)
 		}
 		pb_str(&ps_pb, "  ");
 		pb_pad_str(&ps_pb, sclass[t->t_cid]->name, 4);
-		if (t->t_pri == KSCHED_PRI_IDLE) pb_str(&ps_pb, "      -");
-		else pb_seconds(&ps_pb, kthread_cpu_ms(t), 7);
+		pb_seconds(&ps_pb, kthread_cpu_ms(t), 7);
 		pb_str(&ps_pb, "  ");
 		pb_str(&ps_pb, t->name ? t->name : "?");
 		pb_putc(&ps_pb, '\n');
@@ -494,7 +494,8 @@ static int proc_stream_qopen(queue_t *q)
  * Under the rows: what all CPUs together have counted since the start, and
  * the load average (sched_get_counts).  System V shows such counts with sar,
  * BSD with vmstat, and the load average with uptime.  Two readings of a
- * count give how many there were between them.
+ * count give how many there were between them.  The kernel time is what sar
+ * calls %sys, in seconds.
  */
 static struct procbuf cpu_pb;
 
@@ -517,7 +518,8 @@ static int proc_cpu_qopen(queue_t *q)
 	    "the AI model faster.\n"
 	    "Under the table are counts since kappara started: how often a\n"
 	    "core went from one thread to another, how many system calls\n"
-	    "programs made, and how many interrupts came.  The load average\n"
+	    "programs made, how many interrupts came, and how many seconds\n"
+	    "of TIME the cores worked in the kernel.  The load average\n"
 	    "is how many threads ran or waited for a core, on average over\n"
 	    "the last 1, 5 and 15 minutes.");
 	unsigned online = sched_ncpu();
@@ -532,10 +534,12 @@ static int proc_cpu_qopen(queue_t *q)
 	pb_pad_dec(&cpu_pb, sve_vector_bytes() * 8, 0);
 	pb_str(&cpu_pb, " bits\n\n");
 
+	unsigned long kernel_ms = 0;
 	pb_str(&cpu_pb, "CPU  STATE  DISPQ     TIME  CURRENT\n");
 	for (unsigned i = 0; i < online; i++) {
 		struct sched_cpu_info info;
 		sched_get_cpu_info(i, &info);
+		kernel_ms += info.kernel_ms;
 		pb_pad_dec(&cpu_pb, info.cpu_id, 3);
 		pb_str(&cpu_pb, "  ");
 		pb_pad_str(&cpu_pb, info.idle ? "IDLE" : "BUSY", 5);
@@ -556,6 +560,8 @@ static int proc_cpu_qopen(queue_t *q)
 	pb_pad_dec(&cpu_pb, n.syscall, 0);
 	pb_str(&cpu_pb, "\ninterrupts: ");
 	pb_pad_dec(&cpu_pb, n.intr, 0);
+	pb_str(&cpu_pb, "\nkernel time: ");
+	pb_seconds(&cpu_pb, kernel_ms, 0);
 	pb_str(&cpu_pb, "\nload average:");
 	for (int i = 0; i < 3; i++) {
 		pb_putc(&cpu_pb, ' ');
@@ -578,17 +584,20 @@ static int proc_cpu_qopen(queue_t *q)
 static void pb_steps(struct procbuf *b, queue_t *q, const struct disp_step *s, unsigned n)
 {
 	static const char *const what[] = { "queue", "run", "sleep", "end" };
-	pb_str(b, "       US  STEP     TID  PRI  CPU  USED\n");
+	static const char *const mode[] = { "user", "call", "kernel", "new" };
+	pb_str(b, "       US  STEP     TID  PRI  CPU  USED  MODE\n");
 	for (; n--; s++) {
 		if (b->len > PB_SIZE - 64) pb_send(b, q);
 		pb_pad_dec(b, s->ds_when, 9);
 		pb_str(b, "  ");
 		pb_pad_str(b, what[s->ds_what], 5);
 		pb_pad_dec(b, s->ds_tid, 7);
-		pb_pad_dec(b, (unsigned)s->ds_pri, 5);
+		pb_pad_dec(b, s->ds_pri, 5);
 		if (s->ds_what == DISP_QUEUE) pb_str(b, "    -");
 		else pb_pad_dec(b, s->ds_cpu, 5);
 		pb_pad_dec(b, s->ds_used * 10u, 6);
+		pb_str(b, "  ");
+		pb_str(b, mode[s->ds_mode]);
 		pb_putc(b, '\n');
 	}
 }
@@ -598,7 +607,7 @@ static int proc_dispq_qopen(queue_t *q)
 	struct procbuf *b = &cpu_pb;
 	const struct disp_step *s;
 	uint32_t us;
-	unsigned n = disp_end(&s, &us);
+	unsigned threads, n = disp_end(&s, &us, &threads);
 	pb_reset(b);
 	pb_about(b,
 	    "dispq -- what the scheduler did since the last look, and the\n"
@@ -610,12 +619,16 @@ static int proc_dispq_qopen(queue_t *q)
 	    "Each look starts a record: who runs and who waits, then every\n"
 	    "step.  queue: a thread goes to the end of a queue.  run: a core\n"
 	    "takes it.  sleep: it waits for something.  end: it is over.  US\n"
-	    "counts microseconds.  After 512 steps the record is full, and\n"
+	    "counts microseconds.  MODE is where the thread is: in its\n"
+	    "program (user), in a system call, a thread of the kernel, or\n"
+	    "just made (new).  After 512 steps the record is full, and\n"
 	    "nothing is written down until the next look.");
 	if (n) {
 		pb_str(b, "record, begun ");
 		pb_pad_dec(b, us / 1000, 0);
-		pb_str(b, " ms ago\n");
+		pb_str(b, " ms ago, with ");
+		pb_pad_dec(b, threads, 0);
+		pb_str(b, " threads\n");
 		pb_steps(b, q, s, n);
 		pb_putc(b, '\n');
 	}

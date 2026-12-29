@@ -22,6 +22,7 @@ static pthread_mutex_t wrote_lock = PTHREAD_MUTEX_INITIALIZER;
 static NSMutableData *wrote;
 static BOOL told;			/* the main thread knows that there is something */
 static BOOL copy_to_log;
+static BOOL answers_to_log;	/* what kappara tells the dashboard, for tools/check-screens.py */
 static __weak Machine *the_machine;
 
 @interface Machine ()
@@ -95,8 +96,9 @@ static NSString *in_folder(NSString *name)
 
 	the_machine   = self;
 	if (!wrote) wrote = [NSMutableData data];
-	copy_to_log   = [NSUserDefaults.standardUserDefaults boolForKey:@"log"];
-	serial_output = output;
+	copy_to_log    = [NSUserDefaults.standardUserDefaults boolForKey:@"log"];
+	answers_to_log = [NSUserDefaults.standardUserDefaults boolForKey:@"texts"];
+	serial_output  = output;
 	const struct machine_parts parts = {
 		.cpus = 4, .megabytes = 256, .net = 1,
 		.kernel = kernel.fileSystemRepresentation,
@@ -182,6 +184,7 @@ static BOOL ask(struct status *s, const char *file, int (*parse)(struct status *
 {
 	char *text = monitor_ask(file);
 	BOOL ok = text && parse(s, text);
+	if (text && answers_to_log) fprintf(stderr, "\nanswer: %s %zu\n%s", file, strlen(text), text);
 	free(text);
 	return ok;
 }

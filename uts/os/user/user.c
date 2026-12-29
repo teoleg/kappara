@@ -169,6 +169,14 @@ void user_init(void)
 #include "kappara/proc/user.h"
 #include "kappara/fs/vfs.h"
 
+/* A thread goes to its program for the first time. */
+static void enter_userspace(uint64_t entry, uint64_t sp, uint64_t arg)
+{
+	__asm__ volatile ("msr daifset, #2" ::: "memory");
+	sched_user_begins();
+	aarch64_enter_userspace(entry, sp, arg);
+}
+
 /* Per-init-shell launch args.  Each entry of the multi-shell pool
  * spawned by user_spawn carries the same EL0 entry point but a
  * different stack slot + tty number (in user x0). */
@@ -185,7 +193,7 @@ static void user_thread_main(void *arg)
 	kprintf("user: kthread entering EL0 tty=%lu (entry=0x%lx, sp=0x%lx)\n",
 		(unsigned long)a.tty, (unsigned long)a.entry,
 		(unsigned long)a.sp);
-	aarch64_enter_userspace(a.entry, a.sp, a.tty);
+	enter_userspace(a.entry, a.sp, a.tty);
 	/* unreachable */
 }
 
@@ -345,7 +353,7 @@ static void spawn_thread_main(void *p)
 {
 	struct spawn_args a = *(struct spawn_args *)p;
 	kfree(p);
-	aarch64_enter_userspace(a.entry, a.sp, a.arg);
+	enter_userspace(a.entry, a.sp, a.arg);
 	/* unreachable */
 }
 
@@ -1504,7 +1512,7 @@ static void exec_thread_main(void *p)
 {
 	struct exec_args a = *(struct exec_args *)p;
 	kfree(p);
-	aarch64_enter_userspace(a.entry, a.sp, 0);
+	enter_userspace(a.entry, a.sp, 0);
 	/* unreachable */
 }
 

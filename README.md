@@ -389,7 +389,7 @@ No soup for you.
 | `/proc/slabinfo`  | The kernel's small objects by kind: messages, queues, streams, TCP connections, general sizes |
 | `/proc/streams`   | STREAMS modules by name, drivers by number, open streams       |
 | `/proc/ftrace`    | Ring dump (read); `on`/`off`/`reset` (write)                   |
-| `/proc/cpuload`   | Per CPU: busy or idle, queue length, current thread; thread switches, system calls, interrupts, load average |
+| `/proc/cpuload`   | Per CPU: busy or idle, queue length, current thread; thread switches, system calls, interrupts, the kernel's time, load average |
 | `/proc/dispq`     | What the scheduler did since the last look, step by step; who runs and who waits now |
 | `/proc/mounts`    | Mounted disks: device, mountpoint, type, space; blocks read and written |
 | `/proc/netif`     | Registered network interfaces + IP/netmask                     |

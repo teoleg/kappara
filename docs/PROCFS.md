@@ -149,27 +149,27 @@ snapshot.  The examples leave out the `# ` preamble.
 ```
 kappara:/# cat - /proc/ps
   TID  STATE  PRI  CL       TIME  NAME
-    0  RUN      -  SYS       -  main
-    1  BLOCK   60  SYS    0.00  tcp_rtx
-    2  BLOCK   60  SYS    0.00  kmem_reap
-    3  BLOCK   60  SYS    0.00  telnetd-4
-    4  BLOCK   60  SYS    0.00  telnetd-5
-    5  BLOCK   60  SYS    0.00  telnetd-6
-    6  BLOCK   60  SYS    0.00  telnetd-7
-    7  BLOCK   60  SYS    0.00  telnetd
-    8  BLOCK   60  SYS    0.00  uart_rx
-    9  BLOCK   30  TS     0.00  user-init-0
-   10  BLOCK   30  TS     0.00  user-init-1
-   11  BLOCK   30  TS     0.00  user-init-2
-   12  BLOCK   30  TS     0.00  user-init-3
-   13  BLOCK   30  TS     0.00  user-init-4
-   14  BLOCK   30  TS     0.00  user-init-5
-   15  BLOCK   30  TS     0.00  user-init-6
-   16  BLOCK   30  TS     0.00  user-init-7
-   17  RUN      -  SYS       -  idle
-   18  RUN      -  SYS       -  idle
-   19  RUN      -  SYS       -  idle
-   21  BLOCK   30  TS     0.00  ftpd
+    0  READY    -  SYS    1.40  main
+    1  SLEEP   60  SYS    0.00  tcp_rtx
+    2  SLEEP   60  SYS    0.00  kmem_reap
+    3  SLEEP   60  SYS    0.00  telnetd-4
+    4  SLEEP   60  SYS    0.00  telnetd-5
+    5  SLEEP   60  SYS    0.00  telnetd-6
+    6  SLEEP   60  SYS    0.00  telnetd-7
+    7  SLEEP   60  SYS    0.00  telnetd
+    8  SLEEP   60  SYS    0.00  uart_rx
+    9  SLEEP   30  TS     0.00  user-init-0
+   10  SLEEP   30  TS     0.00  user-init-1
+   11  SLEEP   30  TS     0.00  user-init-2
+   12  SLEEP   30  TS     0.00  user-init-3
+   13  SLEEP   30  TS     0.00  user-init-4
+   14  SLEEP   30  TS     0.00  user-init-5
+   15  SLEEP   30  TS     0.00  user-init-6
+   16  SLEEP   30  TS     0.00  user-init-7
+   17  RUN      -  SYS    1.42  idle
+   18  RUN      -  SYS    1.42  idle
+   19  RUN      -  SYS    1.42  idle
+   21  SLEEP   30  TS     0.00  ftpd
    22  RUN     30  TS     0.00  cat
 ```
 
@@ -178,9 +178,11 @@ Columns:
   numbers count up and begin again, and one that is in use is skipped (ADR-0020).  The list is by
   rising number.  Every thread has its row: the text goes to the reader in pieces, as that of
   `/proc/tcp` does
-- **STATE** — `READY`/`RUN`/`BLOCK`/`DEAD` (= KT_* enum), and `STOP` for a thread that a signal
-  such as that of Ctrl-Z has stopped
-- **TIME** — seconds of CPU time so far, in user mode and in the kernel.  Not shown for idle threads
+- **STATE** — `RUN`: a CPU runs it now.  `READY`: it waits for one.  `SLEEP`: until something that
+  it needs happens (`KT_BLOCKED`).  `STOP`: a signal such as that of Ctrl-Z has stopped it.
+  `DEAD`: it has ended.  An idle thread is `READY` while its CPU works
+- **TIME** — seconds of CPU time so far, in user mode and in the kernel.  For `main` and `idle`,
+  how long their CPU had nothing to do
 - **PRI** — dispatch priority.  Higher = picked first.  Idle threads
   show ` - ` (they carry `KSCHED_PRI_IDLE = -1` as a marker; they're
   never enqueued, so the number wouldn't mean anything).  SYS threads
@@ -190,7 +192,7 @@ Columns:
 - **CL** — scheduling class: `SYS` (kernel threads, fixed priority)
   or `TS` (EL0 user threads, priority ages with CPU consumption).
 - **NAME** — thread name; for a program, its file name.  `main` is the
-  thread that booted the kernel and is now the idle thread
+  thread that booted the kernel and is now the idle thread of the first CPU
 
 DEAD threads stay visible until the next `switch_to_next` runs the
 reap path; usually you don't see them at all.
@@ -393,38 +395,39 @@ are waiting.  Under the rows: what all CPUs together have counted since kappara
 started, and the load average.
 
 ```
-kappara:/# spawn
-kappara:/# spawn
+kappara:/# load -q -t 5 -j 2 cpu &
 kappara:/# cat - /proc/cpuload
 cores online: 4
-vector width: 2048 bits
+vector width: 128 bits
 
 CPU  STATE  DISPQ     TIME  CURRENT
-  0  IDLE       0     0.31  main
-  1  IDLE       0     0.12  idle
-  2  BUSY       0     1.04  spawn
-  3  BUSY       0     0.98  spawn
+  0  IDLE       0     1.02  main
+  1  IDLE       0     0.00  idle
+  2  BUSY       0     2.00  load
+  3  BUSY       0     2.77  load
 
-thread switches: 11173
-system calls: 6617
-interrupts: 9026
-load average: 0.78 0.19 0.07
+thread switches: 2047
+system calls: 1276
+interrupts: 1468
+kernel time: 0.03
+load average: 0.00 0.00 0.00
 ```
 
 `TIME` is how many seconds the CPU was not on its idle thread, since it was switched on.  Two readings
 give the load between them; the app's dashboard does that.
 
-The four lines under the rows:
+The lines under the rows:
 
 | Line | What it says |
 |---|---|
 | `thread switches` | how often a CPU went from one thread to another |
 | `system calls` | how many calls programs made into the kernel |
 | `interrupts` | how many interrupts the CPUs took: the timer, 100 times a second on each CPU that is not idle, the devices, and the calls of one CPU to another |
+| `kernel time` | how many of the seconds in `TIME`, of all CPUs together, were the kernel's: system calls, interrupts, and its own threads.  The rest are the programs' |
 | `load average` | how many threads ran or waited for a CPU, on average over the last 1, 5 and 15 minutes |
 
-The first three count since kappara started and never go back, so two readings give how many
-there were between them.  The load average is rounded to hundredths.  How the kernel counts,
+All but the last count since kappara started, so two readings give how much there was between
+them.  The load average is rounded to hundredths.  How the kernel counts,
 and which Unix had each count before, is in ARCHITECTURE.md, "What the kernel counts".
 
 The first CPU runs the kernel, so whatever reads this file runs there while it reads.  The row
@@ -450,26 +453,28 @@ screen Scheduler of the app's dashboard is drawn from it.
 ```
 kappara:/# load -q -t 5 -j 8 cpu &
 kappara:/# cat - /proc/dispq
-record, begun 1020 ms ago
-       US  STEP     TID  PRI  CPU  USED
-        0  run       23   30    0     0
-        3  queue     14   30    -    10
-      217  end       23   30    0     0
-      218  run       14   30    0    10
-     4177  queue     24   30    -     0
-     4607  sleep     14   30    0    10
-     4608  run       24   30    0     0
+record, begun 1104 ms ago, with 18 threads
+       US  STEP     TID  PRI  CPU  USED  MODE
 ...
-    50897  run       25   30    0    40
-    61363  queue     25   25    -     0
+    97110  queue     23   30    -     0  new
+    98025  sleep     13   30    0     0  call
+    98025  run       23   30    0     0  call
+   100937  queue      1   60    -     0  kernel
+   100938  queue      8   60    -     0  kernel
+   104393  queue     24   30    -     0  new
+   104408  run        1   60    0     0  kernel
+   104428  queue     23   30    -    10  user
+...
+   181837  queue     24   25    -    30  user
+   181864  run       24   25    0    30  user
 ...
 now
-       US  STEP     TID  PRI  CPU  USED
-        0  run       34   30    0     0
-        2  run       31    0    1    10
-        3  run       32    0    2    20
-        3  run       28    0    3    40
-        4  queue     27    0    -    10
+       US  STEP     TID  PRI  CPU  USED  MODE
+        5  run       33   30    0     0  call
+        5  run       25    0    1    20  user
+        6  run       32    0    2    20  user
+        6  run       30    0    3    10  user
+       17  queue     28    0    -     0  user
 ...
 ```
 
@@ -480,6 +485,7 @@ now
 | `TID`, `PRI` | the thread, and its priority at that step |
 | `CPU` | where it ran, `-` with `queue` |
 | `USED` | how many of the 50 ms of its turn a program's thread had used |
+| `MODE` | where it was: `user`, in its program; `call`, a program's thread in the kernel, mostly for a system call; `kernel`, a thread of the kernel.  `new`: it was just made, and has not run yet |
 
 A look at this file begins a record.  First it says who runs and who waits at that moment, as
 under `now`, and then every step.  It ends after 512 steps, or with the next look.  So the first
@@ -488,7 +494,11 @@ since the look of the other.
 
 When a turn is over, the `run` of the next thread comes first, and the `queue` of the one that
 had the CPU a little later.  A thread that calls the kernel on another CPU than the first has a
-`queue` too: it goes on on the first.
+`queue` too: it goes on on the first.  There a thread goes into the kernel and comes back without a
+step.  So the clock looks, 100 times a second, and when that has changed it writes a `run` once more
+for the thread that is there: `MODE` can be 10 ms behind on the first CPU.
+
+The number of threads at the top is that of the beginning, without those that are idle.
 
 ### /proc/netif
 

@@ -60,6 +60,13 @@ scheduler makes 500 to 60,000 steps a second.  What happens between two looks is
 - **Write down always.**  Nothing is missed, but the kernel pays all the time, also when nobody looks.
 - **`ftrace`.**  It needs a special, slower kernel.
 
+*The owner decided on 2026-12-29 that the screen shows in four colours what a thread does ("Both
+screens"), so the record says it too.  Each step has one more word: `user`, the thread is in its
+program; `call`, it is in the kernel for its program; `kernel`, it is a thread of the kernel; `new`,
+it was just made.  On the first core a thread goes into the kernel and comes back without a step.  The
+clock looks there, 100 times a second, and when that has changed it writes one more `run`.  The first
+line also says how many threads there were when the record began.  A step still takes 8 bytes.*
+
 Unix before: Solaris has these steps as probes of DTrace's provider `sched` (`enqueue`, `on-cpu`,
 `off-cpu`), and they too cost nothing until somebody asks.  `sar -q` of System V shows only the average
 length of the queue.

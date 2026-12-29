@@ -15,8 +15,8 @@ struct status_thread {
 	int    kernel;			/* one of the kernel's own */
 	int    idle;			/* stands for a CPU with nothing to do */
 	int    priority;		/* higher goes first; an idle one has none */
-	char   state[8], name[32];	/* RUN, READY, BLOCK, STOP (Ctrl-Z) */
-	double seconds;			/* CPU time used */
+	char   state[8], name[32];	/* RUN, READY, SLEEP, STOP (Ctrl-Z) */
+	double seconds;			/* CPU time used; of an idle one, how long its CPU rested */
 };
 
 struct status_peer {			/* a connection */
@@ -81,7 +81,8 @@ struct status_answers {
 
 struct status {
 	int    cores, threads;
-	double busy[STATUS_CORES];	/* seconds that each core has worked */
+	double busy[STATUS_CORES];	/* seconds that each core has worked, */
+	double kernel;			/* and how many of those of all cores it was in the kernel */
 	int    waiting[STATUS_CORES];	/* ready threads in its queue */
 	char   runs[STATUS_CORES][32];	/* the thread it runs now */
 	double switches, calls, interrupts;	/* of all cores, since the start */
@@ -152,7 +153,8 @@ double status_rate(double before, double now, double took);
 struct status_change {
 	double share[STATUS_CORES];	/* the part of that time that each core worked, 0 to 1 */
 	double busy;			/* the same of all cores together */
-	double programs, kernel;	/* `busy` in two parts: programs, and the kernel's own threads */
+	double programs, in_calls, kernel;	/* `busy` in three parts: programs, what the kernel did
+						 * for them, and the kernel's own threads */
 	double thread[STATUS_THREADS];	/* the share of each thread of the later look */
 	double switches, calls, interrupts;			/* in a second */
 	double in[STATUS_NETS], out[STATUS_NETS];		/* bytes a second, on each interface */

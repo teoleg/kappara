@@ -110,6 +110,7 @@ void trap_dispatch(struct trap_frame *tf, unsigned vec_id)
 	    vec_id == VEC_IRQ_LO64 || vec_id == VEC_IRQ_LO32) {
 		/* From user mode the thread may go on on another CPU. */
 		curthread->t_in_user = vec_id == VEC_IRQ_LO64;
+		if (vec_id == VEC_IRQ_LO64) sched_user_ends();
 		/* A fault in the interrupt's own code is not the copy's. */
 		uintptr_t lofault = curthread->t_lofault;
 		curthread->t_lofault = 0;
@@ -126,14 +127,18 @@ void trap_dispatch(struct trap_frame *tf, unsigned vec_id)
 			__asm__ volatile ("msr daifset, #2" ::: "memory");
 			sched_leave_kernel();
 		}
+		if (vec_id == VEC_IRQ_LO64) sched_user_begins();
 		return;
 	}
-	if (vec_id == VEC_SYNC_LO64)
+	if (vec_id == VEC_SYNC_LO64) {
+		sched_user_ends();
 		sched_enter_kernel();
+	}
 	trap_sync(tf, vec_id);
 	if (vec_id == VEC_SYNC_LO64) {
 		__asm__ volatile ("msr daifset, #2" ::: "memory");
 		sched_leave_kernel();
+		sched_user_begins();
 	}
 }
 

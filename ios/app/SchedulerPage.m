@@ -25,16 +25,55 @@ static const double OLDEST = 60, OLDEST_LATER = 5;
 	BOOL           _played;			/* something, since this screen was opened */
 }
 
-- (NSString *)name   { return @"Scheduler"; }
-- (NSString *)symbol { return @"stairs"; }
+- (NSString *)name { return @"Scheduler"; }
+
+/* Two arrows go round a thread.  They are drawn on 24 by 24 points. */
+- (UIImage *)picture
+{
+	const CGFloat wide = 23;
+	UIGraphicsImageRenderer *paper = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(wide, wide)];
+	UIImage *drawn = [paper imageWithActions:^(UIGraphicsImageRendererContext *on) {
+		CGContextRef c = on.CGContext;
+		CGContextScaleCTM(c, wide / 24, wide / 24);
+		for (int half = 0; half < 2; half++) {
+			UIBezierPath *arrow = [UIBezierPath bezierPathWithArcCenter:CGPointMake(12.168, 12.135) radius:8.2
+			                                                 startAngle:-2.9033 endAngle:-0.5861 clockwise:YES];
+			[arrow moveToPoint:CGPointMake(19.6, 3.4)];
+			[arrow addLineToPoint:CGPointMake(19.6, 8)];
+			[arrow addLineToPoint:CGPointMake(15, 8)];
+			arrow.lineWidth     = 2;
+			arrow.lineCapStyle  = kCGLineCapRound;
+			arrow.lineJoinStyle = kCGLineJoinRound;
+			[arrow stroke];
+			CGContextTranslateCTM(c, 24, 24);	/* the other one is the same, turned round */
+			CGContextScaleCTM(c, -1, -1);
+		}
+		[[UIBezierPath bezierPathWithOvalInRect:CGRectMake(9.5, 9.5, 5, 5)] fill];
+	}];
+	return [drawn imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];	/* it takes the key's colour */
+}
+
+static UILabel *means(UIColor *colour, BOOL hollow, NSString *name)
+{
+	UILabel *l = label(13, UIFontWeightRegular, quiet_colour());
+	l.attributedText = legend(colour, hollow, name, nil);
+	return l;
+}
 
 - (NSArray<UIView *> *)cards:(NSUInteger)view
 {
 	_drawing = [[SchedulerView alloc] initWithFrame:CGRectZero];
 	__weak SchedulerPage *me = self;
 	_drawing.moved = ^{ [me moved]; };
+	/* The colours of the screen CPU. */
+	UIStackView *colours = stack(UILayoutConstraintAxisHorizontal, 18, @[
+		means(accent_colour(), NO, @"Program"), means(third_colour(), NO, @"System call"),
+		means(second_colour(), NO, @"Kernel"), means(quiet_colour(), YES, @"Idle"), [UIView new],
+	]);
 	UILabel *rule = words(15, text_colour());
-	rule.text = @"The highest queue goes first.  After 50 ms of work a thread goes back, one queue lower.";
+	rule.text = @"The highest queue goes first. After 50 ms of work a thread goes back, one queue lower.";
+	UIStackView *all = down(14, @[_drawing, colours, rule]);
+	[all setCustomSpacing:8 afterView:colours];
 
 	_pause = [UIButton buttonWithType:UIButtonTypeSystem];
 	_pause.backgroundColor    = [UIColor colorWithRed:0.188 green:0.188 blue:0.2 alpha:1];
@@ -54,7 +93,7 @@ static const double OLDEST = 60, OLDEST_LATER = 5;
 	[second addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self
 	                                                                     action:@selector(pausePressed)]];
 	[self showNothing];
-	return @[card(@[down(24, @[_drawing, rule])]), second];
+	return @[card(@[all]), second];
 }
 
 - (void)showPause
@@ -123,11 +162,11 @@ static NSString *about(double times)
 - (void)moved
 {
 	const struct runq *r = _drawing.replay;
-	NSString *waits = !r->waiting ? @"nobody waits" : r->waiting == 1 ? @"1 waits"
-	                : [NSString stringWithFormat:@"%d wait", r->waiting];
+	/* In the words of ps: one that waits in a run queue is ready. */
+	NSString *ready = !r->waiting ? @"none is ready" : [NSString stringWithFormat:@"%d ready", r->waiting];
 	self.sub = r->running || r->waiting
 		? [NSString stringWithFormat:r->running == 1 ? @"%d thread runs, %@" : @"%d threads run, %@",
-		                             r->running, waits]
+		                             r->running, ready]
 		: @"Nothing to do, all 4 cores are idle";
 	_times.text = r->times > 0 ? [NSString stringWithFormat:@"In real life this is about %@ times faster",
 	                                                        about(r->times)]

@@ -1472,18 +1472,35 @@ static volatile unsigned cpu_turn;
 static volatile uint64_t cpu_sum[CPU_THREADS];
 static volatile uint64_t * volatile cpu_page;
 
-/* What all CPUs have counted so far: the number after `line` in /proc/cpuload. */
-static long cpu_counted(const char *line)
+/* What stands after `line` in /proc/cpuload. */
+static const char *cpu_says(const char *line)
 {
 	static char text[4096];
 	int fd = open("/proc/cpuload", 0), n = 0, r;
-	if (fd < 0) return -1;
+	if (fd < 0) return NULL;
 	while (n < (int)sizeof(text) - 1
 	    && (r = (int)read(fd, text + n, sizeof(text) - 1 - (size_t)n)) > 0) n += r;
 	close(fd);
 	text[n] = 0;
 	const char *p = strstr(text, line);
-	return p ? atol(p + strlen(line)) : -1;
+	return p ? p + strlen(line) : NULL;
+}
+
+/* What all CPUs have counted so far. */
+static long cpu_counted(const char *line)
+{
+	const char *p = cpu_says(line);
+	return p ? atol(p) : -1;
+}
+
+/* How many ms they were in the kernel: the file says it in seconds, "8.05". */
+static long cpu_kernel(void)
+{
+	const char *p = cpu_says("\nkernel time: ");
+	if (!p) return -1;
+	char *point;
+	const long seconds = strtol(p, &point, 10);
+	return seconds * 1000 + (*point == '.' ? atol(point + 1) * 10 : 0);
 }
 
 static unsigned cpu_count(void)
@@ -1657,12 +1674,25 @@ static int test_cpus(void)
 		puts("cpus: FAIL /proc/cpuload does not count switches, system calls and interrupts");
 		return 1;
 	}
+	/* Who reads a file of /proc again and again is in the kernel for a good
+	 * part of that time.  The time there only goes up.  A child of fork is
+	 * counted as in the kernel until the first clock interrupt, so it can
+	 * go back by that much. */
+	unsigned t0 = cpu_ms();
+	const long first_look = cpu_kernel();
+	long kernel = first_look, look = first_look;
+	for (; first_look >= 0 && look >= kernel - 20 && cpu_ms() - t0 < 300; look = cpu_kernel())
+		if (look > kernel) kernel = look;
+	if (first_look < 0 || look < kernel - 20 || kernel - first_look < 75) {
+		printf("cpus: FAIL kernel time %ld ms, then %ld, then %ld\n", first_look, kernel, look);
+		return 1;
+	}
 	if (cpus == 1) { puts("cpus: PASS (this machine has one)"); return 0; }
 
 	/* Two threads take turns without the kernel.  On one CPU every turn
 	 * would last until the timer. */
 	cpu_turn = 0;
-	unsigned t0 = cpu_ms();
+	t0 = cpu_ms();
 	long tid = sys_spawn(cpu_partner, 0);
 	if (tid < 0) { puts("cpus: FAIL spawn"); return 1; }
 	for (unsigned t = 0; t < 2 * CPU_TURNS; t += 2) {
@@ -1697,10 +1727,18 @@ static int test_cpus(void)
 	cpu_run(cpu_compute, 1);
 	unsigned one = cpu_ms() - t0;
 	uint64_t first = cpu_sum[0];
+	kernel = cpu_kernel();
 	t0 = cpu_ms();
 	cpu_run(cpu_compute, cpus);
 	unsigned all = cpu_ms() - t0;
+	kernel = cpu_kernel() - kernel;
 	if (cpu_sum[0] != first) { puts("cpus: FAIL wrong sum"); return 1; }
+	/* They only compute, so hardly any of that is the kernel's. */
+	if (kernel > (long)(all * cpus / 4 + 20)) {
+		printf("cpus: FAIL %u CPUs compute for %u ms, and %ld ms of it are the kernel's\n",
+		       cpus, all, kernel);
+		return 1;
+	}
 	unsigned speed = one * cpus * 10 / (all ? all : 1);
 	printf("cpus: PASS (%u CPUs, together %u.%u times as fast as one)\n",
 	       cpus, speed / 10, speed % 10);
@@ -4078,6 +4116,7 @@ static int test_slabs(void)
  * run queues.  Then the record in /proc/dispq is played: each step has to fit
  * what was before it.  A thread runs only after it has waited, nobody is at
  * two places, and the first CPU takes the first thread of the highest queue.
+ * Only the first CPU has threads that are in the kernel (ADR-0006).
  */
 #define DISPQ_THREADS	6
 #define DISPQ_MS	300
@@ -4090,10 +4129,11 @@ static struct dispq_thread {
 	int tid;		/* 0: from here on the table is empty */
 	enum { DISPQ_AWAY, DISPQ_WAITS, DISPQ_RUNS, DISPQ_LEAVES } is;
 	int cpu, pri, since;	/* since: the step that put it into its queue */
+	char mode;
 } dispq_thread[DISPQ_STEPS], *dispq_on[DISPQ_CPUS];
 static int dispq_queued;
 
-struct dispq_step { long us; char what; int tid, pri, cpu; };
+struct dispq_step { long us; char what, mode; int tid, pri, cpu; };
 
 static void dispq_worker(long me)
 {
@@ -4104,7 +4144,7 @@ static void dispq_worker(long me)
 /* A look at the file.  It ends the record and begins the next. */
 static char *dispq_look(void)
 {
-	static char text[28 * 1024];
+	static char text[32 * 1024];
 	int fd = open("/proc/dispq", 0), n = 0, got;
 	if (fd < 0) return NULL;
 	while (n < (int)sizeof(text) - 1
@@ -4126,7 +4166,11 @@ static int dispq_next(char **at, struct dispq_step *s)
 	s->tid = (int)strtol(p, &p, 10);
 	s->pri = (int)strtol(p, &p, 10);
 	while (*p == ' ') p++;
-	s->cpu = *p == '-' ? -1 : (int)strtol(p, NULL, 10);
+	if (*p == '-') { s->cpu = -1; p++; }
+	else s->cpu = (int)strtol(p, &p, 10);
+	strtol(p, &p, 10);			/* how much of its turn it has used */
+	while (*p == ' ') p++;
+	s->mode = *p;				/* user, call, kernel, new */
 	while (*p && *p != '\n') p++;
 	*at = p;
 	return 1;
@@ -4147,13 +4191,21 @@ static const char *dispq_play(const struct dispq_step *s, int number)
 	if (s->what == 'q') {
 		/* Who has waited a second goes into a higher queue. */
 		if (t->is == DISPQ_WAITS && s->pri <= t->pri) return "waited already";
+		if (s->mode == 'n' && t->is != DISPQ_AWAY) return "is not new";
 		if (t->is == DISPQ_RUNS) dispq_on[t->cpu] = NULL;
-		*t = (struct dispq_thread){ s->tid, DISPQ_WAITS, 0, s->pri, number };
+		*t = (struct dispq_thread){ s->tid, DISPQ_WAITS, 0, s->pri, number, s->mode };
 		dispq_queued = 1;
 		return NULL;
 	}
 	if (s->cpu < 0 || s->cpu >= DISPQ_CPUS) return "has no CPU";
 	if (s->what == 'r') {
+		if (s->cpu && s->mode != 'u') return "is in the kernel, but not on the first CPU";
+		if (t->is == DISPQ_RUNS && t->cpu == s->cpu) {
+			/* No step: the clock saw that a system call began, or ended. */
+			if (s->cpu || s->mode == t->mode) return "runs there already";
+			t->mode = s->mode;
+			return NULL;
+		}
 		/* The first lines say who runs already. */
 		if (t->is != DISPQ_WAITS && (t->is != DISPQ_AWAY || dispq_queued || dispq_on[s->cpu]))
 			return "had not waited";
@@ -4165,10 +4217,11 @@ static const char *dispq_play(const struct dispq_step *s, int number)
 		}
 		if (dispq_on[s->cpu]) dispq_on[s->cpu]->is = DISPQ_LEAVES;
 		dispq_on[s->cpu] = t;
-		*t = (struct dispq_thread){ s->tid, DISPQ_RUNS, s->cpu, s->pri, number };
+		*t = (struct dispq_thread){ s->tid, DISPQ_RUNS, s->cpu, s->pri, number, s->mode };
 		return NULL;
 	}
 	if (t->is != DISPQ_RUNS || t->cpu != s->cpu) return "did not run there";
+	if (s->mode == 'u') return "leaves out of user mode";
 	dispq_on[s->cpu] = NULL;
 	t->is = DISPQ_AWAY;
 	return NULL;
@@ -4177,7 +4230,7 @@ static const char *dispq_play(const struct dispq_step *s, int number)
 static int test_dispq(void)
 {
 	long tid[DISPQ_THREADS], first = -1, last = 0;
-	int started = 0, steps = 0, seen = 0, lowest = 63;
+	int started = 0, steps = 0, seen = 0, lowest = 63, computing = 0;
 	const char *wrong = NULL;
 	struct dispq_step s = { 0 };
 
@@ -4201,21 +4254,26 @@ static int test_dispq(void)
 		steps++;
 		wrong = s.tid <= 0 ? "is no thread" : s.us < last ? "comes before the step above it"
 		      : dispq_play(&s, steps);
+		for (int i = 0; i < started; i++) {
+			if (s.tid != (int)tid[i]) continue;
+			if (s.mode == 'k') wrong = "is not the kernel's";
+			computing += s.mode == 'u';
+		}
 		if (first < 0) first = s.us;
 		last = s.us;
 		if (s.pri < lowest) lowest = s.pri;
 	}
 	if (wrong) {
-		printf("dispq: FAIL step %d, at %ld us: thread %d %s (step '%c', priority %d, CPU %d)\n",
-		       steps, s.us, s.tid, wrong, s.what, s.pri, s.cpu);
+		printf("dispq: FAIL step %d, at %ld us: thread %d %s (step '%c', priority %d, CPU %d, "
+		       "mode '%c')\n", steps, s.us, s.tid, wrong, s.what, s.pri, s.cpu, s.mode);
 		return 1;
 	}
 	for (int i = 0; i < started; i++) {
 		seen += dispq_of((int)tid[i])->is != DISPQ_AWAY;	/* they never sleep */
 	}
-	if (steps < DISPQ_THREADS || seen < DISPQ_THREADS) {
-		printf("dispq: FAIL %d steps, and %d of the %d threads that compute are in them\n",
-		       steps, seen, DISPQ_THREADS);
+	if (steps < DISPQ_THREADS || seen < DISPQ_THREADS || computing < DISPQ_THREADS) {
+		printf("dispq: FAIL %d steps, %d of the %d threads that compute are in them, "
+		       "%d times in user mode\n", steps, seen, DISPQ_THREADS, computing);
 		return 1;
 	}
 	printf("dispq: PASS (%d steps in %ld ms fit together; CPUs %ld, threads that compute %d, "

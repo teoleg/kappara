@@ -5,7 +5,7 @@
 
 /* On a dark ground, always: the terminal is dark too. */
 UIColor *page_colour(void), *card_colour(void), *text_colour(void), *quiet_colour(void);
-UIColor *line_colour(void), *accent_colour(void), *second_colour(void);
+UIColor *line_colour(void), *accent_colour(void), *second_colour(void), *third_colour(void);
 UIColor *good_colour(void), *warning_colour(void);
 
 /* 1: 46 letters go across a phone held upright.  What the user chose last, which the app keeps; before

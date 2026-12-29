@@ -9,6 +9,10 @@ new one and begins again at 1 after 29999, and leaves out a number that is still
 The list is in the order of the numbers. kappara has places for 256 programs and threads
 at one time; when all are taken, a new program does not start. ps shows them all.
 
+The state says what a thread does now. RUN: a CPU core runs it. READY: it waits for a
+core. SLEEP: it waits for something else, for example a key, a packet or a time. STOP:
+Ctrl-Z has stopped it, and fg or bg lets it go on.
+
 pid shows the number of the shell itself.
 
 How it works
@@ -26,8 +30,8 @@ no dashboard and no monitor.
 The other helpers in the kernel: uart_rx takes the keys that you press. telnetd waits for
 another computer that wants a shell, and telnetd-4 to telnetd-7 each serve one. tcp_rtx
 sends lost TCP packets again. kmem_reap gives back memory that the kernel had for small
-things and no longer needs. main and idle are what a CPU core runs when nothing else is
-ready.
+things and no longer needs. main and idle are the idle threads: each CPU core has one, and
+runs it when nothing else is ready. Their time is how long the core had nothing to do.
 
 In the source
 

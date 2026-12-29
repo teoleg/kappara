@@ -383,6 +383,14 @@ struct cpu {
 	volatile unsigned long cpu_pswitch;	/* switches to another thread */
 	volatile unsigned long cpu_syscall;	/* system calls */
 	volatile unsigned long cpu_intr;	/* interrupts */
+	/* How long it was in user mode, in ticks of cntpct_el0; the rest of its
+	 * busy time is the kernel's.  The clock of Research Unix and System V
+	 * looks 100 times a second which of the two it interrupts.  Here, as in
+	 * Solaris (cpu_acct in struct cpu), each way in and out counts exactly:
+	 * a CPU that goes idle switches its clock off, and with many short
+	 * pieces of work it hardly ever comes. */
+	volatile uint64_t cpu_user;
+	volatile uint64_t cpu_user_since;	/* since when it is there now, or 0 */
 	/* STREAMS service-procedure runqueue, drained from this CPU's
 	 * sched_tick + sys_yield.  qenable on this CPU pushes here;
 	 * the per-CPU drain is what gives us "natural" SVR4 streams
@@ -420,6 +428,26 @@ int             sched_cpu_prepare(unsigned cpu_id);
 void            sched_cpu_start(unsigned cpu_id);
 void            sched_enter_kernel(void);
 void            sched_leave_kernel(void);
+
+#ifdef __aarch64__
+/* This CPU leaves user mode, and goes there.  IRQs are masked, up to the eret.  A child of fork
+ * comes there by fork_trampoline (switch.S), where nobody says so: it was there all of its turn. */
+static inline void sched_user_ends(void)
+{
+	struct cpu *c = curcpu();
+	uint64_t now;
+	__asm__ volatile ("mrs %0, cntpct_el0" : "=r"(now));
+	c->cpu_user      += now - (c->cpu_user_since ? c->cpu_user_since : c->cpu_since);
+	c->cpu_user_since = 0;
+}
+static inline void sched_user_begins(void)
+{
+	uint64_t now;
+	__asm__ volatile ("mrs %0, cntpct_el0" : "=r"(now));
+	curcpu()->cpu_user_since = now;
+}
+#endif
+
 void            sched_ipi(void);
 void           *kstack_alloc(void);
 void            sched_idle_loop(void) __attribute__((noreturn));
@@ -434,6 +462,7 @@ struct sched_cpu_info {
 	const char  *cur_name;		/* the thread it runs; on the CPU that
 					 * asks, the one that is next there    */
 	unsigned long busy_ms;		/* how long it was not idle            */
+	unsigned long kernel_ms;	/* and of that, not in user mode       */
 };
 
 unsigned        sched_ncpu(void);
@@ -443,6 +472,9 @@ void            sched_get_cpu_info(unsigned i, struct sched_cpu_info *out);
  * The scheduler's steps, for /proc/dispq (ADR-0032).  A record begins with who runs and who waits at
  * that moment.  Then comes every step, until the record is full or somebody looks at it.  Solaris has
  * these steps as probes of DTrace's provider sched.
+ *
+ * On the first CPU a thread goes into system calls and comes out of them without a step.  There the
+ * clock looks, and when that has changed, it writes DISP_RUN once more for the thread that is there.
  */
 enum disp_what {
 	DISP_QUEUE,		/* a thread goes to the end of the queue of its priority */
@@ -450,18 +482,26 @@ enum disp_what {
 	DISP_SLEEP,		/* it leaves its CPU and waits for something, or is stopped */
 	DISP_END,		/* it has ended */
 };
+enum disp_mode {		/* where the thread is at that step */
+	DISP_USER,		/* a program's thread, in user mode */
+	DISP_CALL,		/* a program's thread in the kernel, mostly by a system call */
+	DISP_KERNEL,		/* a thread of the kernel */
+	DISP_NEW,		/* it has just been made and has never run; only with DISP_QUEUE */
+};
 struct disp_step {
 	uint32_t ds_when;	/* microseconds since the record began */
-	uint16_t ds_tid;
-	int8_t   ds_pri;
-	uint8_t  ds_what : 2;	/* enum disp_what */
-	uint8_t  ds_cpu  : 3;	/* 0 for DISP_QUEUE */
-	uint8_t  ds_used : 3;	/* ticks of its turn that a program's thread has used */
+	uint32_t ds_tid  : 15;	/* 1 to 29999 */
+	uint32_t ds_pri  : 6;
+	uint32_t ds_what : 2;	/* enum disp_what */
+	uint32_t ds_mode : 2;	/* enum disp_mode */
+	uint32_t ds_cpu  : 3;	/* 0 for DISP_QUEUE */
+	uint32_t ds_used : 3;	/* ticks of its turn that a program's thread has used */
 };
 #define DISP_STEPS	512	/* 4 KB */
 
 /* Both give the first step and say how many there are.  disp_begin's are who runs and who waits now. */
-unsigned disp_end(const struct disp_step **first, uint32_t *us);	/* us: how long ago it began */
+unsigned disp_end(const struct disp_step **first, uint32_t *us,	/* us: how long ago it began, */
+		  unsigned *threads);		/* and how many threads there were then */
 unsigned disp_begin(const struct disp_step **first);
 
 /* What all CPUs together have counted since the start, and the load average.

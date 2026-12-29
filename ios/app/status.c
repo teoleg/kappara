@@ -66,7 +66,8 @@ static double count(const char *text, const char *name)
 
 
 /* Under the table kappara counts since it started: how often a core went from one thread to
- * another, the system calls, the interrupts.  And the load average, as BSD has it. */
+ * another, the system calls, the interrupts, the time in the kernel.  And the load average, as BSD
+ * has it. */
 int status_cpuload(struct status *s, const char *text)
 {
 	struct lines l = { .rest = text };
@@ -81,6 +82,7 @@ int status_cpuload(struct status *s, const char *text)
 		s->waiting[s->cores] = waiting;
 		strcpy(s->runs[s->cores++], runs);
 	}
+	s->kernel     = count(text, "\nkernel time:");
 	s->switches   = count(text, "\nthread switches:");
 	s->calls      = count(text, "\nsystem calls:");
 	s->interrupts = count(text, "\ninterrupts:");
@@ -455,7 +457,7 @@ double status_rate(double before, double now, double took)
 void status_changed(struct status_change *c, const struct status *before, const struct status *now,
                     double took)
 {
-	double kernel = 0;
+	double own = 0;				/* of the kernel's threads */
 	memset(c, 0, sizeof *c);
 	for (int i = 0; i < now->cores; i++) {
 		c->share[i] = status_share(i < before->cores ? before->busy[i] : 0, now->busy[i], took);
@@ -468,11 +470,14 @@ void status_changed(struct status_change *c, const struct status *before, const 
 		for (int k = 0; k < before->threads; k++)
 			if (before->thread[k].tid == t->tid) was = before->thread[k].seconds;
 		c->thread[i] = status_share(was, t->seconds, took);
-		if (t->kernel && !t->idle) kernel += c->thread[i] / now->cores;
+		if (t->kernel && !t->idle) own += c->thread[i] / now->cores;
 	}
-	/* Programs did the rest: one that ended meanwhile is in no list any more. */
-	c->kernel     = kernel < c->busy ? kernel : c->busy;
-	c->programs   = c->busy - c->kernel;
+	/* What was not the kernel's was a program's: one that ended meanwhile is in no list any more. */
+	const double all = status_share(before->kernel, now->kernel, took * now->cores);
+	const double kernel = all < c->busy ? all : c->busy;
+	c->kernel     = own < kernel ? own : kernel;
+	c->in_calls   = kernel - c->kernel;
+	c->programs   = c->busy - kernel;
 	c->switches   = status_rate(before->switches, now->switches, took);
 	c->calls      = status_rate(before->calls, now->calls, took);
 	c->interrupts = status_rate(before->interrupts, now->interrupts, took);

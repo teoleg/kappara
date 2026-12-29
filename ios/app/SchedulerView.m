@@ -63,6 +63,7 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 	UILabel      *_number;
 	CAShapeLayer *_trail;
 	int           _tid;
+	enum runq_kind _kind;
 	double        _start;			/* of the way that the trail has now */
 	BOOL          _moves;
 }
@@ -76,9 +77,10 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 	UIView       *_lanes[RUNQ_LANES];
 	UILabel      *_priorities[RUNQ_LANES], *_more[RUNQ_LANES];
 	CGFloat       _light[RUNQ_LANES];
-	UIView       *_bars[RUNQ_CORES];
-	UILabel      *_idle[RUNQ_CORES], *_names[RUNQ_CORES];
+	UIView       *_bars[RUNQ_CORES], *_idle[RUNQ_CORES];
+	UILabel      *_rings[RUNQ_CORES], *_names[RUNQ_CORES];
 	int           _runs[RUNQ_CORES];
+	enum runq_kind _barKinds[RUNQ_CORES];
 	UILabel      *_asleep;
 	NSMutableArray<BallView *> *_balls;	/* the first is for the first ball of the replay */
 
@@ -88,9 +90,7 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 	CFTimeInterval _last;
 	double        _rests;			/* so many seconds nothing has moved */
 	int           _moment;
-	int           _threads, _all, _allNext;	/* there are now; when this replay was asked for; the next */
 	NSMutableDictionary<NSNumber *, NSString *> *_called;
-	NSMutableSet<NSNumber *> *_kernel;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame
@@ -100,7 +100,6 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 	_replay = calloc(1, sizeof *_replay);
 	_balls  = [NSMutableArray array];
 	_called = [NSMutableDictionary dictionary];
-	_kernel = [NSMutableSet set];
 	self.isAccessibilityElement = YES;
 	self.accessibilityLabel = @"The cores, and the threads in the run queues";
 	/* As high as it is wide on a phone, but no bigger than it was drawn. */
@@ -200,11 +199,17 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 		[_scene addSubview:core];
 		text_at(core, CGRectMake(0, 6.5, 64, 14), 11, UIFontWeightRegular, quiet_colour(),
 		        NSTextAlignmentCenter).text = [NSString stringWithFormat:@"Core %d", i];
-		_idle[i] = text_at(core, CGRectMake(0, 34.5, 64, 17), 13, UIFontWeightRegular, grey(0x70, 0x70, 0x74),
-		                   NSTextAlignmentCenter);
-		_idle[i].text = @"idle";
-		_names[i] = text_at(core, CGRectMake(4.5, 59, 55, 14), 10.5, UIFontWeightRegular, text_colour(),
-		                    NSTextAlignmentCenter);
+		/* The idle thread, where another thread has its ball and its name. */
+		_idle[i] = [[UIView alloc] initWithFrame:core.bounds];
+		[core addSubview:_idle[i]];
+		_rings[i] = text_at(_idle[i], CGRectMake(32 - BALL / 2, 38 - BALL / 2, BALL, BALL), 15, UIFontWeightSemibold,
+		                    quiet_colour(), NSTextAlignmentCenter);
+		_rings[i].layer.cornerRadius = BALL / 2;
+		_rings[i].layer.borderWidth  = 2;
+		_rings[i].layer.borderColor  = grey(0x68, 0x68, 0x6d).CGColor;
+		const CGRect name = CGRectMake(4.5, 59, 55, 14);
+		text_at(_idle[i], name, 10.5, UIFontWeightRegular, quiet_colour(), NSTextAlignmentCenter).text = @"idle";
+		_names[i] = text_at(core, name, 10.5, UIFontWeightRegular, text_colour(), NSTextAlignmentCenter);
 		UIView *groove = [[UIView alloc] initWithFrame:CGRectMake(10.5, 71.5, GROOVE, 4)];
 		groove.backgroundColor    = grey(0x3a, 0x3a, 0x3e);
 		groove.layer.cornerRadius = 2;
@@ -219,13 +224,10 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 
 /* ---- what moves ------------------------------------------------------ */
 
-/* A thread of the kernel is grey.  One of a program has one of eight colours, by its number, so
- * that the eye can follow it. */
-- (UIColor *)colourOf:(int)tid
+/* As on the screen CPU. */
+static UIColor *colour_of(enum runq_kind kind)
 {
-	static const uint32_t colour[] = { 0x338ced, 0xe76624, 0x00a888, 0xd28e05, 0xe24d8b, 0x0aac23, 0x9887ef, 0xeb6263 };
-	const uint32_t c = [_kernel containsObject:@(tid)] ? 0x68686d : colour[tid % 8];
-	return grey(c >> 16, c >> 8 & 255, c & 255);
+	return kind == RUNQ_KERNEL ? second_colour() : kind == RUNQ_CALL ? third_colour() : accent_colour();
 }
 
 - (BallView *)ballAt:(NSUInteger)i
@@ -263,15 +265,19 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 		return;
 	}
 	BallView *b = [self ballAt:i];
-	if (b->_tid == is->tid && !b->_moves && !is->moves) return;	/* it rests where it was drawn */
+	const BOOL other = b->_tid != is->tid, changes = other || b->_kind != is->kind;
+	if (!changes && !b->_moves && !is->moves) return;	/* it rests where it was drawn */
 	b->_moves = is->moves;
-	if (b->_tid != is->tid) {
-		UIColor *colour = [self colourOf:is->tid];
+	if (changes) {
+		UIColor *colour = colour_of(is->kind);
+		b->_kind = is->kind;
+		b.backgroundColor = colour;
+		b->_trail.strokeColor = colour.CGColor;
+	}
+	if (other) {
 		b->_tid   = is->tid;
 		b->_start = -1;
 		b->_number.text = [NSString stringWithFormat:@"%d", is->tid];
-		b.backgroundColor = colour;
-		b->_trail.strokeColor = colour.CGColor;
 		b.hidden = NO;
 	}
 	if (is->moves && b->_start != is->start) {
@@ -296,10 +302,14 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 	for (NSUInteger i = 0; i < RUNQ_BALLS; i++) [self drawBall:i];
 	for (int i = 0; i < RUNQ_CORES; i++) {
 		const int tid = _replay->core[i].tid;
+		const enum runq_kind kind = _replay->core[i].kind;
 		if (tid != _runs[i]) {
 			_runs[i] = tid;
 			_names[i].text = tid ? _called[@(tid)] : nil;
-			if (tid) _bars[i].backgroundColor = [self colourOf:tid];
+		}
+		if (kind != _barKinds[i] || !_bars[i].backgroundColor) {
+			_barKinds[i] = kind;
+			_bars[i].backgroundColor = colour_of(kind);
 		}
 		_bars[i].frame = CGRectMake(0, 0, GROOVE * _replay->core[i].used, 4);
 		_idle[i].alpha = _replay->core[i].idle;
@@ -326,7 +336,7 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 		const int more = _replay->lane[i].more;
 		_more[i].text = more ? [NSString stringWithFormat:@"+%d", more] : nil;
 	}
-	const int asleep = MAX(_all - _replay->running - _replay->waiting, 0);
+	const int asleep = _replay->asleep;
 	_asleep.text = [NSString stringWithFormat:asleep == 1 ? @"%d thread asleep" : @"%d threads asleep", asleep];
 	if (self.moved) self.moved();
 }
@@ -340,7 +350,6 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 	_last = now;
 	if (self.left <= 0 && _hasNext) {
 		_hasNext = NO;
-		_all     = _allNext;
 		runq_start(_replay, &_next);
 		_moment = 0;
 	}
@@ -383,19 +392,16 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 {
 	_next    = *r;
 	_hasNext = YES;
-	_allNext = _threads;
 	[self run];
 }
 
 - (void)threads:(const struct status *)s
 {
-	_threads = 0;
+	int core = 0;			/* each has an idle thread, made one after the other */
 	for (int i = 0; i < s->threads && i < STATUS_THREADS; i++) {
 		const struct status_thread *t = &s->thread[i];
-		_threads += !t->idle;
 		_called[@(t->tid)] = @(t->name);
-		if (t->kernel) [_kernel addObject:@(t->tid)];
-		else [_kernel removeObject:@(t->tid)];
+		if (t->idle && core < RUNQ_CORES) _rings[core++].text = [NSString stringWithFormat:@"%d", t->tid];
 	}
 }
 
@@ -404,9 +410,8 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 	[self stop];
 	runq_clear(_replay);
 	[_called removeAllObjects];
-	[_kernel removeAllObjects];
 	_hasNext = NO;
-	_moment  = _all = 0;
+	_moment  = 0;
 	_asleep.text = nil;
 	for (int i = 0; i < RUNQ_LANES; i++) _more[i].text = nil;
 	[self draw];
