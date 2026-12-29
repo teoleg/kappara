@@ -2,13 +2,16 @@
  * tools/test-status.c -- does the app's dashboard understand kappara?  (`make check-status`)
  *
  * Starts kappara in the emulator, asks it as the app does, reads the answers with
- * ios/app/status.c, switches it off and on again, and asks once more.
+ * ios/app/status.c, switches it off and on again, and asks once more.  What its scheduler did is
+ * played with ios/app/runq.c, as on the screen Scheduler.
  */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
+#include "../ios/app/runq.h"
 #include "../ios/app/status.h"
 #include "../ios/emu/emu.h"
 
@@ -107,6 +110,75 @@ static const struct status_disk *disk(const struct status *s, const char *where)
 		if (!strcmp(s->disk[i].where, where)) return &s->disk[i];
 	printf("check-status: nothing is mounted on %s\n", where);
 	exit(1);
+}
+
+/* Threads of the program load. */
+static int loads(void)
+{
+	struct status s = { 0 };
+	int n = 0;
+	CHECK(ask(&s, "ps", status_ps));
+	for (int i = 0; i < s.threads; i++) n += !strncmp(s.thread[i].name, "load", 4);
+	return n;
+}
+
+/* The steps of the scheduler in a part of a second, played as the app plays them, 60 pictures a
+ * second.  In each picture every ball is inside the drawing and near where it was in the one
+ * before, no two rest on each other, and when none moves, there is one for each thread that runs
+ * or waits.  Returns the fewest threads that ran or waited in a moment, and in *most the most
+ * that ran. */
+static int replay(int *most)
+{
+	static struct runq f, was;		/* the balls of one go on in the next */
+	struct runq_record r;
+	int fewest = RUNQ_STEPS, pictures = 0;
+	free(monitor_ask("dispq"));		/* this look begins a record, */
+	usleep(700000);
+	char *text = monitor_ask("dispq");	/* and this one gets it */
+	CHECK(text && runq_read(&r, text) && r.steps > 1 && r.age >= 0.7 && r.age < 30);
+	free(text);
+	*most = 0;
+	runq_start(&f, &r);
+	const double lasts = runq_left(&f);
+	CHECK(lasts > 0.5 && lasts < 62);
+	for (; runq_left(&f) > 0; pictures++) {
+		int rest = 0, moving = 0;
+		memcpy(&was, &f, sizeof was);
+		runq_go(&f, 1000 / 60.0);
+		for (int i = 0; i < RUNQ_BALLS; i++) {
+			const struct runq_ball *b = &f.ball[i], *old = &was.ball[i];
+			if (!b->tid) continue;
+			CHECK(b->x >= 17 && b->x <= RUNQ_WIDE - 14 && b->y >= 17 && b->y <= RUNQ_HIGH - 17);
+			CHECK(b->size > 0.5 && b->size <= 1 && b->shown >= 0 && b->shown <= 1);
+			CHECK(pictures == 0 || b->tid != old->tid || hypotf(b->x - old->x, b->y - old->y) < 45);
+			moving += b->moves;
+			rest   += !b->moves;
+			for (int k = 0; k < i && !b->moves; k++)
+				CHECK(!f.ball[k].tid || f.ball[k].moves
+				      || hypotf(b->x - f.ball[k].x, b->y - f.ball[k].y) > 15);
+		}
+		if (!moving) CHECK(rest == f.running + f.waiting);
+		CHECK(f.running <= 4);
+		if (f.running > *most) *most = f.running;
+		if (f.running + f.waiting < fewest) fewest = f.running + f.waiting;
+	}
+	printf("check-status: the scheduler: %d steps, %.0f times slower they last %.0f s\n",
+	       r.steps, f.times, lasts);
+	return fewest;
+}
+
+/* First nothing to do: then nothing is seen but the end of the calm.  Then eight threads that
+ * compute, twice as many as there are cores: all of them run or wait, at any moment. */
+static void scheduler(void)
+{
+	static const char load[] = "load -q -t 4 -j 8 cpu &\r";
+	int most;
+	CHECK(replay(&most) <= 1 && most <= 2);
+	serial_input((const uint8_t *)load, sizeof load - 1);
+	for (int i = 0; i < 50 && loads() < 9; i++) usleep(100000);
+	CHECK(replay(&most) >= 8 && most == 4);
+	for (int i = 0; i < 150 && loads(); i++) usleep(100000);
+	CHECK(!loads());
 }
 
 int main(int argc, char **argv)
@@ -262,6 +334,7 @@ int main(int argc, char **argv)
 		CHECK(c.programs + c.kernel > c.busy - 1e-9 && c.programs + c.kernel < c.busy + 1e-9);
 		for (int i = 0; i < later.threads; i++) CHECK(c.thread[i] >= 0 && c.thread[i] <= 1);
 		CHECK(status_rate(10, 30, 2) == 10 && status_rate(30, 10, 2) == 0 && status_rate(1, 2, 0) == 0);
+		if (!time) scheduler();
 		/* tellme says what became of a question, and /proc/tellme counts it.  There is no
 		 * language model here, so both are counted as answered without one. */
 		CHECK(!later.answers.questions && !later.answers.alone);

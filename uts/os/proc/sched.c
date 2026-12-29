@@ -510,10 +510,78 @@ static inline void dispq_recompute_max(struct cpu *c)
 		: KSCHED_PRI_IDLE;
 }
 
+/*
+ * The record of the scheduler's steps (ADR-0032).  It is under the first CPU's cpu_disp_lock, which
+ * everybody holds who changes a queue or gives a CPU to a thread.  When nobody has asked for a
+ * record, and when it is full, `on` is 0 and nothing is written.
+ */
+static struct {
+	int              on;
+	unsigned         n;
+	uint64_t         since;		/* in ticks of cntpct_el0 */
+	uint64_t         us;		/* a tick in microseconds, times 2^32 */
+	struct disp_step step[DISP_STEPS];
+} disp_record;
+
+static uint32_t disp_us(void)
+{
+	return (uint32_t)(((cntpct() - disp_record.since) * disp_record.us) >> 32);
+}
+
+static __attribute__((noinline)) void disp_write(enum disp_what what, const struct kthread *t, int pri, unsigned cpu)
+{
+	disp_record.step[disp_record.n++] = (struct disp_step){
+		.ds_when = disp_us(),
+		.ds_tid  = (uint16_t)t->tid,
+		.ds_pri  = (int8_t)pri,
+		.ds_what = (uint8_t)what & 3,
+		.ds_cpu  = (uint8_t)cpu & 7,
+		.ds_used = (uint8_t)(t->t_cid == SCLASS_TS ? TS_QUANTUM_TICKS - t->t_quantum_left : 0) & 7,
+	};
+	disp_record.on = disp_record.n < DISP_STEPS;
+}
+
+static inline void disp_note(enum disp_what what, const struct kthread *t, int pri, unsigned cpu)
+{
+	if (disp_record.on) disp_write(what, t, pri, cpu);
+}
+
+unsigned disp_end(const struct disp_step **first, uint32_t *us)
+{
+	unsigned long f = spin_lock_irq_save(&MASTER->cpu_disp_lock);
+	disp_record.on = 0;
+	spin_unlock_irq_restore(&MASTER->cpu_disp_lock, f);
+	*first = disp_record.step;
+	*us    = disp_us();
+	return disp_record.n;
+}
+
+unsigned disp_begin(const struct disp_step **first)
+{
+	unsigned long f = spin_lock_irq_save(&MASTER->cpu_disp_lock);
+	uint64_t hz;
+	__asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(hz));
+	disp_record.us    = (1000000ULL << 32) / hz;
+	disp_record.since = cntpct();
+	disp_record.n     = 0;
+	disp_record.on    = 1;
+	for (unsigned i = 0; i < KSCHED_NCPU; i++)
+		if (cpus[i].cpu_thread && cpus[i].cpu_thread != cpus[i].cpu_idle)
+			disp_note(DISP_RUN, cpus[i].cpu_thread, cpus[i].cpu_thread->t_pri, i);
+	for (int pri = 63; pri >= 0; pri--)
+		for (const struct kthread *t = MASTER->cpu_dispq_head[pri]; t; t = t->next)
+			disp_note(DISP_QUEUE, t, pri, 0);
+	unsigned n = disp_record.n;
+	spin_unlock_irq_restore(&MASTER->cpu_disp_lock, f);
+	*first = disp_record.step;
+	return n;
+}
+
 /* Append t at its priority level.  Caller MUST hold c->cpu_disp_lock. */
 static void dispq_push_locked(struct cpu *c, struct kthread *t)
 {
 	int pri = dispq_clamp_pri(t->t_pri);
+	disp_note(DISP_QUEUE, t, pri, 0);
 	t->next = NULL;
 	t->t_dispwait = 0;
 	if (c->cpu_dispq_tail[pri])
@@ -946,6 +1014,13 @@ static void switch_to_next(int requeue_current, spinlock_t *extra_release)
 	 * is what closes the wake-side variant of the steal-mid-save
 	 * race -- wakers spinning on sq_lock can't proceed until then. */
 	c->cpu_pending_release_lock = extra_release;
+
+	/* For the record, if there is one (ADR-0032).  When prev goes back into
+	 * a queue, dispq_push_locked writes that down a little later. */
+	if (!requeue_current && prev != c->cpu_idle)
+		disp_note(prev->state == KT_DEAD ? DISP_END : DISP_SLEEP, prev, prev->t_pri, c->cpu_id);
+	if (next != c->cpu_idle)
+		disp_note(DISP_RUN, next, next->t_pri, c->cpu_id);
 
 	/* (5) next's t_lockp transition cpu_disp_lock -> cpu_thread_lock.
 	 * We hold both, so concurrent thread_lock(next) sees the flip

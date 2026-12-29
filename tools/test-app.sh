@@ -126,9 +126,9 @@ start() {
 }
 
 # tour NAME SECONDS COMMANDS SCREENS: for COMMANDS that end in @tour.  The dashboard then shows
-# each of its screens and writes "screen: 4 Memory, Kernel" when one is ready: a picture of
-# each, NAME-4.  A picture takes 15 seconds on GitHub's Mac, so the app keeps the screen until
-# the file pictured-4 is in its folder (ios/app/main.m, tourWaits).  When the screens changed
+# each of its screens and writes "screen: 5 Memory, Kernel" when one is ready: a picture of
+# each, NAME-5.  A picture takes 15 seconds on GitHub's Mac, so the app keeps the screen until
+# the file pictured-5 is in its folder (ios/app/main.m, tourWaits).  When the screens changed
 # by the clock, every 7 seconds, the pictures showed a later screen than their names said.
 tour() {
 	rm -f "$files"/pictured-*
@@ -163,8 +163,8 @@ if [ "$only" = ask ]; then
 	# nearest pieces of kappara's texts with it, and answers (ADR-0029).  An answer is as long
 	# as the model makes it, and a long one takes many minutes here, so the question asks for
 	# one word.  tellme tells kappara what became of the question (/proc/tellme), and the
-	# dashboard shows it, on the screen of the model (9).
-	start key 1500 '^answers: 1 questions, 1 with texts, 0 learned' "uptime;@tellme;say only the word yes;@dashboard 9"
+	# dashboard shows it, on the screen of the model (10).
+	start key 1500 '^answers: 1 questions, 1 with texts, 0 learned' "uptime;@tellme;say only the word yes;@dashboard 10"
 	grep -a '^answers: ' "$out/key.txt" | tail -1
 	grep -aq 'read for this' "$out/key.txt" || { echo "test-app: the key tellme"; tail -30 "$out/key.txt"; exit 1; }
 	echo "test-app: PASS"
@@ -187,9 +187,15 @@ echo "letters in a row: $usual, bigger $big, after a new start $kept, smaller ag
     { echo "test-app: the size of the letters"; tail -20 "$out/bigger.txt" "$out/smaller.txt"; exit 1; }
 # The dashboard, after kappara was switched off and on inside the app: all its screens, while
 # kappara sends data to itself, so that they have something to show.
-tour dashboard 400 "@restart;load net -t 300;@tour" 11
+tour dashboard 430 "@restart;load net -t 300;@tour" 12
 grep -aq '^dashboard: 4 cores' "$out/dashboard.txt" && [ "$(grep -ac 'pages free' "$out/dashboard.txt")" = 2 ] ||
     { echo "test-app: no restart, or no answer of kappara"; tail -30 "$out/dashboard.txt"; exit 1; }
+# The scheduler, while eight threads compute on four cores.  The screen plays what it did in
+# slow motion, so the pictures show threads in the queues, on the cores and on their way.
+start scheduler 60 '^scheduler: [0-9]* steps' "load cpu -j 8 -t 120;@dashboard 3"
+picture scheduler-1
+picture scheduler-2
+grep -a '^scheduler: ' "$out/scheduler.txt" | tr -d '\r'
 # Opening the dashboard again and again: its layout depends on the numbers, and once it never ended.
 looks=$(printf '@look;%.0s' $(seq 12))
 start looks 120 '^last' "@restart;${looks}uptime;touch /home/last;ls /home"
@@ -202,7 +208,7 @@ grep -aq '^2 transmitted, 2 received' "$out/net.txt" && grep -aqE '^([0-9]+[.]){
     { echo "test-app: network"; tail -30 "$out/net.txt"; exit 1; }
 # Others come in: this Mac uses the shell (nc shows its lines itself, so an answer follows the
 # prompt) and puts a file there.  And the buttons /proc and /dev.
-start guests 60 '^dashboard: 4 cores' "@open;@proc;@dev;@dashboard 8"
+start guests 60 '^dashboard: 4 cores' "@open;@proc;@dev;@dashboard 9"
 phone_ip=$(sed -n 's/^guests: //p' "$out/guests.txt" | tr -d '\r')
 echo "the app's address for others: $phone_ip"
 ( sleep 1; echo uptime; sleep 1; echo "ps -"; sleep 2 ) | nc -w 5 "$phone_ip" 2323 > "$out/nc.txt" || true
@@ -220,7 +226,7 @@ start vi 30 'motd *1:1' "cat /home/kept;cat /home/guest;vi /etc/motd"
 grep -aq '^from this Mac' "$out/vi.txt" || { echo "test-app: no /home/guest"; exit 1; }
 grep -aq '^no soup for you' "$out/vi.txt" || { echo "test-app: /home was lost"; tail -30 "$out/vi.txt"; exit 1; }
 # The build for the App Store, and an iPad: Apple's reviewers often try iPhone apps on one.  It
-# has no model there, as for everyone who starts the app for the first time.  Screen 10 is the
+# has no model there, as for everyone who starts the app for the first time.  Screen 11 is the
 # one without the switch.
 if [ "$only" = store ]; then
 	xcrun simctl shutdown "$phone"
@@ -229,6 +235,6 @@ if [ "$only" = store ]; then
 	ready iPad
 	start pad 300 '^up [0-9]' "uptime"
 	start pad-overview 60 '^dashboard: 4 cores' "@dashboard 0"
-	start pad-model 60 '^dashboard: 4 cores' "@dashboard 10"
+	start pad-model 60 '^dashboard: 4 cores' "@dashboard 11"
 fi
 echo "test-app: PASS"

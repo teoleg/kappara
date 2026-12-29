@@ -117,7 +117,7 @@ A shallow clone cannot count commits and gives `0.0`; run
 | Target          | Behavior                                                      |
 |-----------------|---------------------------------------------------------------|
 | `make run`      | Boots `build/kernel.img` in QEMU `virt`, networking forwarded (FTP 2121, telnet 2323, FTP-PASV 30000-30007).  4 CPUs; `SMP=1` gives it one, for the tests too |
-| `make test`     | Full health check: smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-telnet + smoke-loss + smoke-tellme + smoke-disk + smoke-files + smoke-load + smoke-model + smoke-jobs + smoke-emu + `cmd/test all 32/32` |
+| `make test`     | Full health check: smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-telnet + smoke-loss + smoke-tellme + smoke-disk + smoke-files + smoke-load + smoke-model + smoke-jobs + smoke-emu + `cmd/test all 33/33` |
 | `make smoke-ftp` | One smoke test alone; also `smoke-sdk`, `smoke-linux`, `smoke-linux-mmap`, `smoke-tcp`, `smoke-telnet`, `smoke-loss`, `smoke-tellme`, `smoke-disk`, `smoke-files`, `smoke-load`, `smoke-model`, `smoke-jobs`, `smoke-emu` |
 | `make smoke-load` | `load all` (`man load`) on a fresh disk: every scenario has to pass, and a scenario that cannot work has to say WRONG |
 | `make smoke-jobs` | `&`, Ctrl-Z, `jobs`, `fg` and `bg` (`tools/test-jobs.py`), at the same time in QEMU, over telnet and in the app's emulator |
@@ -128,7 +128,7 @@ A shallow clone cannot count commits and gives `0.0`; run
 | `make smoke-net` | The network of that emulator (`ios/emu/net.c`) against Linux's TCP; part of `smoke-emu`.  Needs root or `sudo` without a password |
 | `make check-vt` | The terminal of the iPhone app (`ios/app/vt.c`), on a PC; part of `smoke-emu` |
 | `make check-memtest` | The app's test whether a bigger model fits into the phone's memory (`ios/app/memtest.c`), with small sizes on a PC; part of `smoke-emu` |
-| `make check-status` | Does the app's dashboard understand kappara's `/proc`?  Also switches kappara off and on; part of `smoke-emu` |
+| `make check-status` | Does the app's dashboard understand kappara's `/proc`?  Also plays what the scheduler did, as the screen Scheduler does, and switches kappara off and on; part of `smoke-emu` |
 | `make smoke-emu-model` | The language model as a device in that emulator (ADR-0007): a question, two more typed ahead, one that is stopped, and `test all` after it.  Then two programs at the same moment (ADR-0015): two questions from two terminals, which the model must both answer in about the time of the two in a row, and `test all` on the other terminal while the model computes.  Last, `/proc/streams` must show the two pieces of the model's stream while `tellme` asks (ADR-0019).  Needs the model, `build/gemma4.model` |
 | `make check-loops`, `make model-check` | Does this machine compute the model exactly like others, and how fast?  The second needs the model, and also checks that it is the published one (`models/gemma4/sha256`) |
 | `make emu-speed` | The same small programs in both, with times |

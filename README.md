@@ -120,7 +120,7 @@ every QEMU that runs.
 To check that the tree is healthy:
 
 ```
-make test       # 14 smoke tests, then the 32 self-tests of cmd/test
+make test       # 14 smoke tests, then the 33 self-tests of cmd/test
 ```
 
 It ends with the line `==> ALL TESTS PASS`.
@@ -390,6 +390,7 @@ No soup for you.
 | `/proc/streams`   | STREAMS modules by name, drivers by number, open streams       |
 | `/proc/ftrace`    | Ring dump (read); `on`/`off`/`reset` (write)                   |
 | `/proc/cpuload`   | Per CPU: busy or idle, queue length, current thread; thread switches, system calls, interrupts, load average |
+| `/proc/dispq`     | What the scheduler did since the last look, step by step; who runs and who waits now |
 | `/proc/mounts`    | Mounted disks: device, mountpoint, type, space; blocks read and written |
 | `/proc/netif`     | Registered network interfaces + IP/netmask                     |
 | `/proc/arp`       | ARP cache: IP, MAC, interface, age                             |

@@ -53,7 +53,7 @@ Each ends with something that can be checked.  After steps 1 and 2 we decide whe
 
 | Step | What | Done when |
 |---|---|---|
-| 1 | The emulator, on a PC | kappara reaches its prompt, `test all` passes 32/32, and it is about as fast as in UTM or faster |
+| 1 | The emulator, on a PC | kappara reaches its prompt, `test all` passes 33/33, and it is about as fast as in UTM or faster |
 | 2 | The model on ARM chips and the AI device | the scores are the same to the last bit as in [`BENCHMARK.md`](BENCHMARK.md), and the speed is measured on a real ARM chip |
 | 3 | The app in the simulated iPhone | a picture of the prompt, made by GitHub |
 | 4 | TestFlight | kappara starts on the owner's iPhone |
@@ -266,10 +266,10 @@ before.
   what came of a download that stopped is used when it goes on.  The model of the versions before
   0.15, 0.9 GB, is deleted.
 - **`Dashboard.m`** is the frame of the screens behind the key with the wheel, and behind the line on
-  top: a head that stays, six keys at the bottom that choose a screen, and in all screens but the
-  first a switch between two views.  It asks kappara once a second for `cpuload`, `ps`, `meminfo`,
-  `mounts`, `netif`, `tcp`, `slabinfo`, `streams`, `arp` and `tellme`, and not at all while nobody
-  looks.  `status.c` reads the answers, and says what happened between two of them
+  top: a head that stays, seven keys at the bottom that choose a screen, and in all screens but
+  Overview and Scheduler a switch between two views.  It asks kappara once a second for `cpuload`,
+  `ps`, `meminfo`, `mounts`, `netif`, `tcp`, `slabinfo`, `streams`, `arp` and `tellme`, and not at
+  all while nobody looks.  `status.c` reads the answers, and says what happened between two of them
   (`status_changed`); `make check-status` tests it on a PC with a real kappara.  Every screen hears
   each answer, for its pictures of the last minute; the one on the display shows it.  A screen is a
   file of its own (`Pages.h`), built from the parts in `Parts.m`; `Charts.m` draws.
@@ -283,6 +283,24 @@ before.
     that the kernel makes for a program counts as the program's: kappara counts time for each
     thread, and only its own threads are the kernel's.  *Threads*: those that `ps` shows, programs
     first, of each kind the busiest first.
+  - **Scheduler** (`SchedulerPage.m`, `SchedulerView.m`).  The four cores, under them the run queue
+    of each priority, and the threads as balls with their numbers that go on tracks out of a queue,
+    to a core, and from there back into a queue or to those that sleep.  Threads of the kernel are
+    grey.  The bar in a core is how much of its 50 ms the thread has used.
+    It is a replay in slow motion, not a view of this moment: the app looks at
+    [`/proc/dispq`](PROCFS.md) (ADR-0032), and `runq.c` plays what the scheduler did in the part of
+    a second after the look before.  The card under the drawing says how many times faster it
+    was in real life, about 150 times with eight threads that compute, and its key stops the replay.
+    A replay takes a minute at most, and then the app takes a new piece.  What is seen has happened
+    up to a minute ago.  Enter in the terminal is a look too, so the first piece that this screen
+    shows can be how the program began that was just typed; when that is over a minute ago, it
+    takes a new one.
+    Not everything is shown.  What lasted less than 1/800 of a piece is left out, half a
+    millisecond with eight busy threads, and so the kernel threads that wake with the clock.  In
+    a queue ten threads have room, and of more the first eight are drawn and the others are a
+    number at its end.  When all cores are idle, nothing moves.
+    `make check-status` plays real pieces on a PC and looks at each picture of them: every ball
+    is in the drawing, moves without a jump, and none lies on another.
   - **Memory** (`MemoryPage.m`).  *Memory*: what is in use, with the last minute; every file system
     that is mounted; what the disk of `/home` reads and writes.  *Kernel*: the kernel's objects
     (slab).
@@ -378,8 +396,9 @@ number in `models/gemma4/release` changes (jobs `big` and `phone`;
 `tools/test-app.sh OUT [MODEL [ask | store]]` builds the app on a Mac, starts it in the simulated iPhone, types
 commands, and leaves pictures in `OUT`.  It asks kappara with `stty` how many letters fit
 in a row: 46, fewer after `A+`, the same after a new start of the app, and 46 again after `A-`.
-While `load net` runs, it shows each of the eleven views of the dashboard and takes a picture of
-each (`@tour`; `@dashboard 4` opens one view, `Dashboard.h` has the numbers).  The app keeps a
+While `load net` runs, it shows each of the twelve views of the dashboard and takes a picture of
+each (`@tour`; `@dashboard 4` opens one view, `Dashboard.h` has the numbers), and three of the
+Scheduler while `load cpu -j 8` runs.  The app keeps a
 view until the test has its picture, which takes 15 seconds on GitHub's Mac.
 It looks with `strsetup -c` whether kappara got the model from the app, and asks the model nothing.
 With `ask` it does only that: it presses the key `tellme`, types a question, and waits until the

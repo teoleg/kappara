@@ -89,6 +89,7 @@ typedef uint32_t dev_t;
 					 * language model, asked with messages */
 #define CDEV_MAJ_PROC_TELLME	32	/* /proc/tellme -- what became of the questions */
 #define CDEV_MAJ_WEIGHTS	33	/* /dev/weights -- the model's weights, to be mapped */
+#define CDEV_MAJ_PROC_DISPQ	34	/* /proc/dispq -- run queues, scheduler steps */
 
 #define CDEV_MAX		40
 

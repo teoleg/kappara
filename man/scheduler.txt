@@ -37,6 +37,10 @@ same time, and it needs few locks.
 A thread that is in the kernel is not interrupted by another thread. The switch happens
 when it returns to its program or when it has to wait.
 
+cat /proc/dispq shows the scheduler at work: which thread went into which queue and which
+core took it, for up to 512 steps since the last look, and who runs and who waits now. The
+screen Scheduler on the dashboard of the phone app plays these steps in slow motion.
+
 Why it is made this way
 
 Choosing by priority, as in SVR4, is simple: nobody has to work out how much time each
@@ -53,4 +57,5 @@ In the source
 The scheduler is in uts/os/proc/sched.c. The switch from one thread to another is
 context_switch in uts/aarch64/switch.S. A thread is a struct kthread, in
 include/kappara/proc/sched.h. The decision about the cores is docs/adr/0006, the one about
-a program that waits for the CPU is docs/adr/0025.
+a program that waits for the CPU is docs/adr/0025, and the one about /proc/dispq is
+docs/adr/0032.

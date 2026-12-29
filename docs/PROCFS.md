@@ -315,6 +315,7 @@ drivers by number:
   17 proc-netif   18 udp          19 tcp
    ...
   29 dl           30 clone        32 proc-tellme
+  34 proc-dispq
 
 disk drivers by number:
    1 ram           3 ramdisk
@@ -440,6 +441,54 @@ the dispatch queue at sample time.  All threads wait in that of the first
 core, so the others show 0.  Single-word reads,
 no locks — the sample may be stale by one instruction, which is
 fine for a diagnostic.
+
+### /proc/dispq
+
+What the scheduler did since the last look, and who runs and who waits now (ADR-0032).  The
+screen Scheduler of the app's dashboard is drawn from it.
+
+```
+kappara:/# load -q -t 5 -j 8 cpu &
+kappara:/# cat - /proc/dispq
+record, begun 1020 ms ago
+       US  STEP     TID  PRI  CPU  USED
+        0  run       23   30    0     0
+        3  queue     14   30    -    10
+      217  end       23   30    0     0
+      218  run       14   30    0    10
+     4177  queue     24   30    -     0
+     4607  sleep     14   30    0    10
+     4608  run       24   30    0     0
+...
+    50897  run       25   30    0    40
+    61363  queue     25   25    -     0
+...
+now
+       US  STEP     TID  PRI  CPU  USED
+        0  run       34   30    0     0
+        2  run       31    0    1    10
+        3  run       32    0    2    20
+        3  run       28    0    3    40
+        4  queue     27    0    -    10
+...
+```
+
+| Column | What it says |
+|---|---|
+| `US` | microseconds since the record began |
+| `STEP` | `queue`: the thread went to the end of the queue of its priority.  `run`: a CPU took it.  `sleep`: it left its CPU and waits for something, or was stopped.  `end`: it is over |
+| `TID`, `PRI` | the thread, and its priority at that step |
+| `CPU` | where it ran, `-` with `queue` |
+| `USED` | how many of the 50 ms of its turn a program's thread had used |
+
+A look at this file begins a record.  First it says who runs and who waits at that moment, as
+under `now`, and then every step.  It ends after 512 steps, or with the next look.  So the first
+look after the start shows only `now`, and when two look at the same time, each gets the steps
+since the look of the other.
+
+When a turn is over, the `run` of the next thread comes first, and the `queue` of the one that
+had the CPU a little later.  A thread that calls the kernel on another CPU than the first has a
+`queue` too: it goes on on the first.
 
 ### /proc/netif
 

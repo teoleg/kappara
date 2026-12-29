@@ -439,6 +439,31 @@ struct sched_cpu_info {
 unsigned        sched_ncpu(void);
 void            sched_get_cpu_info(unsigned i, struct sched_cpu_info *out);
 
+/*
+ * The scheduler's steps, for /proc/dispq (ADR-0032).  A record begins with who runs and who waits at
+ * that moment.  Then comes every step, until the record is full or somebody looks at it.  Solaris has
+ * these steps as probes of DTrace's provider sched.
+ */
+enum disp_what {
+	DISP_QUEUE,		/* a thread goes to the end of the queue of its priority */
+	DISP_RUN,		/* a CPU takes it; who was there has a step of its own */
+	DISP_SLEEP,		/* it leaves its CPU and waits for something, or is stopped */
+	DISP_END,		/* it has ended */
+};
+struct disp_step {
+	uint32_t ds_when;	/* microseconds since the record began */
+	uint16_t ds_tid;
+	int8_t   ds_pri;
+	uint8_t  ds_what : 2;	/* enum disp_what */
+	uint8_t  ds_cpu  : 3;	/* 0 for DISP_QUEUE */
+	uint8_t  ds_used : 3;	/* ticks of its turn that a program's thread has used */
+};
+#define DISP_STEPS	512	/* 4 KB */
+
+/* Both give the first step and say how many there are.  disp_begin's are who runs and who waits now. */
+unsigned disp_end(const struct disp_step **first, uint32_t *us);	/* us: how long ago it began */
+unsigned disp_begin(const struct disp_step **first);
+
 /* What all CPUs together have counted since the start, and the load average.
  * Also for /proc/cpuload, and read in the same way. */
 struct sched_counts {

@@ -1,7 +1,7 @@
 procfs - the files in /proc
 
 The files in /proc show the state of the system as text: ps, meminfo, slabinfo, cpuload,
-tcp, netif, arp, mounts, streams, tellme and others. ll /proc lists them, and cat shows
+dispq, tcp, netif, arp, mounts, streams, tellme and others. ll /proc lists them, and cat shows
 one.
 
 How it works

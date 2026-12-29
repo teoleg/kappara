@@ -71,6 +71,7 @@ static BOOL have_disk(const char *path)
 	NSDate          *_started;
 	NSMutableData   *_waiting;	/* typed, but the serial port was full */
 	dispatch_queue_t _asking;
+	BOOL             _looking;	/* at the scheduler's steps, because of Enter */
 }
 
 static NSString *in_folder(NSString *name)
@@ -202,6 +203,16 @@ static BOOL ask(struct status *s, const char *file, int (*parse)(struct status *
 	});
 }
 
+- (void)steps:(void (^)(NSString *))then
+{
+	dispatch_async(self.asking, ^{
+		char *answer = monitor_ask("dispq");
+		NSString *text = answer ? @(answer) : nil;
+		free(answer);
+		dispatch_async(dispatch_get_main_queue(), ^{ then(text); });
+	});
+}
+
 - (struct model_now)model
 {
 	const struct model_speed m = model_speed();
@@ -255,6 +266,9 @@ static BOOL ask(struct status *s, const char *file, int (*parse)(struct status *
 	BOOL idle = _waiting.length == 0;
 	[_waiting appendData:bytes];
 	if (idle) [self feed:_waiting];
+	if (_looking || !memchr(bytes.bytes, '\r', bytes.length)) return;
+	_looking = YES;
+	[self steps:^(NSString *text) { (void)text; self->_looking = NO; }];
 }
 
 - (void)feed:(NSMutableData *)waiting

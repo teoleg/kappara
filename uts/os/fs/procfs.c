@@ -566,6 +566,66 @@ static int proc_cpu_qopen(queue_t *q)
 	return 0;
 }
 
+/* ---- /proc/dispq ---------------------------------------------------- */
+
+/*
+ * What the scheduler did since the last look, and the run queues now
+ * (ADR-0032; disp_end and disp_begin in uts/os/proc/sched.c).  The app's
+ * screen Scheduler is drawn from the first part.  The text is written where
+ * /proc/cpuload has its own: only the first CPU runs the kernel, and it
+ * writes one text at a time.
+ */
+static void pb_steps(struct procbuf *b, queue_t *q, const struct disp_step *s, unsigned n)
+{
+	static const char *const what[] = { "queue", "run", "sleep", "end" };
+	pb_str(b, "       US  STEP     TID  PRI  CPU  USED\n");
+	for (; n--; s++) {
+		if (b->len > PB_SIZE - 64) pb_send(b, q);
+		pb_pad_dec(b, s->ds_when, 9);
+		pb_str(b, "  ");
+		pb_pad_str(b, what[s->ds_what], 5);
+		pb_pad_dec(b, s->ds_tid, 7);
+		pb_pad_dec(b, (unsigned)s->ds_pri, 5);
+		if (s->ds_what == DISP_QUEUE) pb_str(b, "    -");
+		else pb_pad_dec(b, s->ds_cpu, 5);
+		pb_pad_dec(b, s->ds_used * 10u, 6);
+		pb_putc(b, '\n');
+	}
+}
+
+static int proc_dispq_qopen(queue_t *q)
+{
+	struct procbuf *b = &cpu_pb;
+	const struct disp_step *s;
+	uint32_t us;
+	unsigned n = disp_end(&s, &us);
+	pb_reset(b);
+	pb_about(b,
+	    "dispq -- what the scheduler did since the last look, and the\n"
+	    "run queues now.  A thread that could run but has no core waits\n"
+	    "in the queue of its priority.  A core that is free takes the\n"
+	    "first thread of the highest queue.  USED is how many of the\n"
+	    "50 ms of its turn a program's thread has used; after them it\n"
+	    "goes to the end of a lower queue.\n"
+	    "Each look starts a record: who runs and who waits, then every\n"
+	    "step.  queue: a thread goes to the end of a queue.  run: a core\n"
+	    "takes it.  sleep: it waits for something.  end: it is over.  US\n"
+	    "counts microseconds.  After 512 steps the record is full, and\n"
+	    "nothing is written down until the next look.");
+	if (n) {
+		pb_str(b, "record, begun ");
+		pb_pad_dec(b, us / 1000, 0);
+		pb_str(b, " ms ago\n");
+		pb_steps(b, q, s, n);
+		pb_putc(b, '\n');
+	}
+	n = disp_begin(&s);
+	pb_str(b, "now\n");
+	pb_steps(b, q, s, n);
+	pb_flush_to_q(b, q);
+	return 0;
+}
+
 /* ---- /proc/netif --------------------------------------------------- */
 /*
  * One row per registered netif.  Columns:
@@ -1263,6 +1323,7 @@ PROC_DRIVER(mem,    proc_mem_qopen);
 PROC_DRIVER(slab,   proc_slab_qopen);
 PROC_DRIVER(stream, proc_stream_qopen);
 PROC_DRIVER(cpu,    proc_cpu_qopen);
+PROC_DRIVER(dispq,  proc_dispq_qopen);
 PROC_DRIVER(netif,  proc_netif_qopen);
 PROC_DRIVER(procslip, proc_slip_qopen);
 PROC_DRIVER(proctcp,  proc_tcp_qopen);
@@ -1428,6 +1489,7 @@ void proc_init(void)
 	cdev_register(CDEV_MAJ_PROC_STREAM, "proc-stream", &stream_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_FTRACE, "proc-ftrace", &ftrace_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_CPU,    "proc-cpu",    &cpu_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_DISPQ,  "proc-dispq",  &dispq_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_NETIF,  "proc-netif",  &netif_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_SLIP,   "proc-slip",   &procslip_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_TCP,    "proc-tcp",    &proctcp_streamtab, CDEV_CLONE);
@@ -1446,6 +1508,7 @@ void proc_init(void)
 	vfs_mknod_chrdev(proc, "streams",   MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_STREAM));
 	vfs_mknod_chrdev(proc, "ftrace",    MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_FTRACE));
 	vfs_mknod_chrdev(proc, "cpuload",   MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_CPU));
+	vfs_mknod_chrdev(proc, "dispq",     MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_DISPQ));
 	vfs_mknod_chrdev(proc, "netif",     MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_NETIF));
 	vfs_mknod_chrdev(proc, "slip",      MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_SLIP));
 	vfs_mknod_chrdev(proc, "tcp",       MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_TCP));

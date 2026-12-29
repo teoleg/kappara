@@ -164,7 +164,7 @@ static NSString *used(double seconds)
 	[self showThreads:s changed:c];
 }
 
-/* First programs, then the kernel's threads, then those that stand for an idle core. */
+/* First programs, then the kernel's threads, then the idle threads, one for each core. */
 static int rank(const struct status_thread *t)
 {
 	return t->idle ? 2 : t->kernel ? 1 : 0;
@@ -187,7 +187,7 @@ static int rank(const struct status_thread *t)
 		list[at] = x;
 	}
 	_count.text = [NSString stringWithFormat:@"%d, of these %d of the kernel", n, kernel];
-	NSArray<NSString *> *names = @[@"Programs", @"Of the kernel", @"For an idle core"];
+	NSArray<NSString *> *names = @[@"Programs", @"Of the kernel", @"Idle threads"];
 	for (int kind = 0, from = 0; kind < 3; from += of[kind++]) {
 		_groups[kind].text = [NSString stringWithFormat:@"%@, %d", names[kind], of[kind]];
 		_groupParts[kind].hidden = !of[kind];

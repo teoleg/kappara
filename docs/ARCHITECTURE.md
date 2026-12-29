@@ -2225,6 +2225,15 @@ stay masked throughout.  The outgoing thread goes into the queue only after
 the queue has nothing for this CPU, the current thread goes on if it may, and
 otherwise the idle thread runs.
 
+**The record of the steps (ADR-0032).**  `/proc/dispq` shows what the scheduler did.
+`disp_note` writes a step down where it is made: in `dispq_push_locked` when a
+thread enters a queue, and in `switch_to_next` when one leaves its CPU and when
+one gets it.  Both hold the master's `cpu_disp_lock` there, so the record has no
+lock of its own.  A step is 8 bytes (`struct disp_step`), and the 512 of a record
+are the array in `disp_record`.  Its `on` is 0 until somebody looks, and again
+when the array is full; a step then costs a look at that one word.  `disp_end` and
+`disp_begin` are the two halves of a look.
+
 ### Idle CPUs
 
 `c->cpu_idle` is owned by its CPU and never enters the queue

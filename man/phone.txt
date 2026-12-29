@@ -19,10 +19,16 @@ Under the terminal are two rows of keys. The keys A- and A+ make the letters sma
 bigger, and the app keeps that size. Two fingers on the screen do the same. kappara
 learns how many letters fit, and the command stty prints it.
 
-The key with the wheel opens the dashboard. The dashboard has six screens, with keys at
-the bottom to choose one: Overview, CPU, Memory, Streams, Network and Model. The
-Overview can restart kappara. A tap on the line above the terminal opens the dashboard
+The key with the wheel opens the dashboard. The dashboard has seven screens, with keys at
+the bottom to choose one: Overview, CPU, Scheduler, Memory, Streams, Network and Model.
+The Overview can restart kappara. A tap on the line above the terminal opens the dashboard
 too.
+
+The screen Scheduler of the dashboard shows the threads moving: from the run queue of
+their priority to a core, and back when their 50 ms are over. It is a replay in slow
+motion of what the scheduler did in a part of a second, up to a minute ago. To see
+something, start work first: load cpu -j 8 -t 60, then the key with the wheel, then
+Scheduler. When all cores are idle, nothing moves.
 
 The screen Streams of the dashboard draws the open streams, one drawing for each kind:
 the stream head on top, the modules under it, the driver at the bottom. A module that

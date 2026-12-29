@@ -8,9 +8,9 @@
  *   -type COMMANDS   type these, `;` between them, each when kappara has been silent for a while.
  *                    @restart and @dashboard are not typed but do what the buttons do;
  *                    @dashboard 4 opens it at its screen 4 (Dashboard.h has the numbers);
- *                    @tour shows each of its screens, with a line "screen: 4 Memory, Kernel"
+ *                    @tour shows each of its screens, with a line "screen: 5 Memory, Kernel"
  *                    when one is ready for a picture, and keeps it until the test has left a
- *                    file pictured-4 in the app's folder (tools/test-app.sh);
+ *                    file pictured-5 in the app's folder (tools/test-app.sh);
  *                    @look opens the dashboard for 3 seconds, @open lets other computers in,
  *                    @proc, @dev, @tellme, @bigger and @smaller are the keys under the terminal:
  *                    after @tellme the next one is the question
@@ -340,7 +340,7 @@
 	});
 }
 
-/* A screen of the tour stays until the test has its picture: it then leaves a file pictured-4 in
+/* A screen of the tour stays until the test has its picture: it then leaves a file pictured-5 in
  * the app's folder.  The simulated iPhone on GitHub's Mac needs 15 seconds for a picture, and
  * with a fixed time for each screen the pictures showed a later screen than their names said.
  * Without a test the next screen comes after a minute. */

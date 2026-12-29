@@ -27,16 +27,23 @@
 - (void)showNothing;					/* kappara is off */
 /* Every second while this screen is on the display, for what does not come from kappara. */
 - (void)tick;
+/* It is the one on the display now, or no more. */
+@property (nonatomic) BOOL onDisplay;
+/* For a screen whose `sub` changes between two answers: called then, it is shown at once. */
+@property (nonatomic, copy) void (^told)(void);
 @end
 
 /* In the order of the keys at the bottom. */
-enum { PAGE_OVERVIEW, PAGE_PROCESSOR, PAGE_MEMORY, PAGE_STREAMS, PAGE_NETWORK, PAGE_MODEL, PAGES };
+enum { PAGE_OVERVIEW, PAGE_PROCESSOR, PAGE_SCHEDULER, PAGE_MEMORY, PAGE_STREAMS, PAGE_NETWORK, PAGE_MODEL, PAGES };
 
 @interface OverviewPage : DashboardPage
 @property (nonatomic, copy) void (^go)(int page, int view);	/* a tap on a card leads there */
 @end
 
 @interface ProcessorPage : DashboardPage
+@end
+
+@interface SchedulerPage : DashboardPage
 @end
 
 @interface MemoryPage : DashboardPage

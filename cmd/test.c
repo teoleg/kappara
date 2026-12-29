@@ -4077,6 +4077,158 @@ static int test_slabs(void)
 	return 0;
 }
 
+/* ---- dispq: the scheduler's record can be played (ADR-0032) ----------------
+ *
+ * Six threads compute, more than there are CPUs, so they go round through the
+ * run queues.  Then the record in /proc/dispq is played: each step has to fit
+ * what was before it.  A thread runs only after it has waited, nobody is at
+ * two places, and the first CPU takes the first thread of the highest queue.
+ */
+#define DISPQ_THREADS	6
+#define DISPQ_MS	300
+#define DISPQ_STEPS	512	/* a record has no more */
+#define DISPQ_CPUS	8
+
+static volatile int dispq_stop;
+
+static struct dispq_thread {
+	int tid;		/* 0: from here on the table is empty */
+	enum { DISPQ_AWAY, DISPQ_WAITS, DISPQ_RUNS, DISPQ_LEAVES } is;
+	int cpu, pri, since;	/* since: the step that put it into its queue */
+} dispq_thread[DISPQ_STEPS], *dispq_on[DISPQ_CPUS];
+static int dispq_queued;
+
+struct dispq_step { long us; char what; int tid, pri, cpu; };
+
+static void dispq_worker(long me)
+{
+	while (!dispq_stop) cpu_sum[me % CPU_THREADS] = cpu_work((uint64_t)me, 10000);
+	sys_exit(0);
+}
+
+/* A look at the file.  It ends the record and begins the next. */
+static char *dispq_look(void)
+{
+	static char text[28 * 1024];
+	int fd = open("/proc/dispq", 0), n = 0, got;
+	if (fd < 0) return NULL;
+	while (n < (int)sizeof(text) - 1
+	    && (got = (int)read(fd, text + n, sizeof(text) - 1 - (size_t)n)) > 0) n += got;
+	close(fd);
+	text[n] = 0;
+	return text;
+}
+
+/* The next line of the record.  0: that was the last one, an empty line follows. */
+static int dispq_next(char **at, struct dispq_step *s)
+{
+	char *p = *at;
+	if (*p != '\n' || p[1] == '\n' || !p[1]) return 0;
+	s->us = strtol(p, &p, 10);
+	while (*p == ' ') p++;
+	s->what = *p;
+	while (*p > ' ') p++;
+	s->tid = (int)strtol(p, &p, 10);
+	s->pri = (int)strtol(p, &p, 10);
+	while (*p == ' ') p++;
+	s->cpu = *p == '-' ? -1 : (int)strtol(p, NULL, 10);
+	while (*p && *p != '\n') p++;
+	*at = p;
+	return 1;
+}
+
+static struct dispq_thread *dispq_of(int tid)
+{
+	struct dispq_thread *t = dispq_thread;
+	while (t->tid && t->tid != tid && t < &dispq_thread[DISPQ_STEPS - 1]) t++;
+	t->tid = tid;
+	return t;
+}
+
+/* What does not fit, or NULL. */
+static const char *dispq_play(const struct dispq_step *s, int number)
+{
+	struct dispq_thread *t = dispq_of(s->tid);
+	if (s->what == 'q') {
+		/* Who has waited a second goes into a higher queue. */
+		if (t->is == DISPQ_WAITS && s->pri <= t->pri) return "waited already";
+		if (t->is == DISPQ_RUNS) dispq_on[t->cpu] = NULL;
+		*t = (struct dispq_thread){ s->tid, DISPQ_WAITS, 0, s->pri, number };
+		dispq_queued = 1;
+		return NULL;
+	}
+	if (s->cpu < 0 || s->cpu >= DISPQ_CPUS) return "has no CPU";
+	if (s->what == 'r') {
+		/* The first lines say who runs already. */
+		if (t->is != DISPQ_WAITS && (t->is != DISPQ_AWAY || dispq_queued || dispq_on[s->cpu]))
+			return "had not waited";
+		for (int i = 0; s->cpu == 0 && t->is == DISPQ_WAITS && i < DISPQ_STEPS; i++) {
+			const struct dispq_thread *o = &dispq_thread[i];
+			if (o->is == DISPQ_WAITS
+			 && (o->pri > t->pri || (o->pri == t->pri && o->since < t->since)))
+				return "was not the first";
+		}
+		if (dispq_on[s->cpu]) dispq_on[s->cpu]->is = DISPQ_LEAVES;
+		dispq_on[s->cpu] = t;
+		*t = (struct dispq_thread){ s->tid, DISPQ_RUNS, s->cpu, s->pri, number };
+		return NULL;
+	}
+	if (t->is != DISPQ_RUNS || t->cpu != s->cpu) return "did not run there";
+	dispq_on[s->cpu] = NULL;
+	t->is = DISPQ_AWAY;
+	return NULL;
+}
+
+static int test_dispq(void)
+{
+	long tid[DISPQ_THREADS], first = -1, last = 0;
+	int started = 0, steps = 0, seen = 0, lowest = 63;
+	const char *wrong = NULL;
+	struct dispq_step s = { 0 };
+
+	dispq_stop = dispq_queued = 0;
+	memset(dispq_thread, 0, sizeof(dispq_thread));
+	memset(dispq_on, 0, sizeof(dispq_on));
+	for (; started < DISPQ_THREADS; started++)
+		if ((tid[started] = sys_spawn(dispq_worker, started)) < 0) break;
+	idle_nap(50);
+	char *text = dispq_look();
+	idle_nap(DISPQ_MS);
+	if (text) text = dispq_look();
+	dispq_stop = 1;
+	for (int i = 0; i < started; i++) sys_wait((int)tid[i]);
+	if (!text) { puts("dispq: FAIL no /proc/dispq"); return 1; }
+	if (started < DISPQ_THREADS) { puts("dispq: FAIL spawn"); return 1; }
+
+	char *at = strstr(text, "\nrecord, begun ");
+	for (int i = 0; at && i < 2; i++) at = strchr(at + 1, '\n');	/* behind the names of the columns */
+	while (at && !wrong && dispq_next(&at, &s)) {
+		steps++;
+		wrong = s.tid <= 0 ? "is no thread" : s.us < last ? "comes before the step above it"
+		      : dispq_play(&s, steps);
+		if (first < 0) first = s.us;
+		last = s.us;
+		if (s.pri < lowest) lowest = s.pri;
+	}
+	if (wrong) {
+		printf("dispq: FAIL step %d, at %ld us: thread %d %s (step '%c', priority %d, CPU %d)\n",
+		       steps, s.us, s.tid, wrong, s.what, s.pri, s.cpu);
+		return 1;
+	}
+	for (int i = 0; i < started; i++) {
+		seen += dispq_of((int)tid[i])->is != DISPQ_AWAY;	/* they never sleep */
+	}
+	if (steps < DISPQ_THREADS || seen < DISPQ_THREADS) {
+		printf("dispq: FAIL %d steps, and %d of the %d threads that compute are in them\n",
+		       steps, seen, DISPQ_THREADS);
+		return 1;
+	}
+	printf("dispq: PASS (%d steps in %ld ms fit together; CPUs %ld, threads that compute %d, "
+	       "lowest queue %d)\n", steps, (last - first) / 1000, cpu_counted("cores online: "),
+	       DISPQ_THREADS, lowest);
+	return 0;
+}
+
 static const struct test_entry tests[] = {
 	{ "fork",     test_fork },
 	{ "wait",     test_wait },
@@ -4110,6 +4262,7 @@ static const struct test_entry tests[] = {
 	{ "tcpidle",  test_tcpidle },
 	{ "jobs",     test_jobs },
 	{ "slabs",    test_slabs },
+	{ "dispq",    test_dispq },
 };
 
 #define N_TESTS (sizeof(tests) / sizeof(tests[0]))

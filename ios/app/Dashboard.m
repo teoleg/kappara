@@ -54,10 +54,12 @@ static const CGFloat UNDER = 92;
 	overview.go = ^(int page, int view) { [me go:page view:view]; };
 	_pages = @[overview,
 	           [[ProcessorPage alloc] initWithMachine:machine],
+	           [[SchedulerPage alloc] initWithMachine:machine],
 	           [[MemoryPage alloc] initWithMachine:machine],
 	           [[StreamsPage alloc] initWithMachine:machine],
 	           [[NetworkPage alloc] initWithMachine:machine],
 	           [[ModelPage alloc] initWithMachine:machine model:model]];
+	for (DashboardPage *page in _pages) page.told = ^{ [me showHead]; };
 	return self;
 }
 
@@ -121,10 +123,10 @@ static const CGFloat UNDER = 92;
 			[UIImageSymbolConfiguration configurationWithPointSize:19 weight:UIImageSymbolWeightMedium];
 		picture.contentMode = UIViewContentModeCenter;
 		[picture.heightAnchor constraintEqualToConstant:26].active = YES;
-		/* These letters do not grow with the terminal's: six names must fit in a row. */
+		/* These letters do not grow with the terminal's: seven names must fit in a row. */
 		UILabel *name = [UILabel new];
 		name.text = _pages[i].name;
-		name.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightSemibold];
+		name.font = [UIFont systemFontOfSize:10 weight:UIFontWeightSemibold];
 		name.textAlignment = NSTextAlignmentCenter;
 		name.adjustsFontSizeToFitWidth = YES;
 		name.minimumScaleFactor = 0.7;
@@ -140,8 +142,8 @@ static const CGFloat UNDER = 92;
 		[key addTarget:self action:@selector(keyPressed:) forControlEvents:UIControlEventTouchUpInside];
 		[NSLayoutConstraint activateConstraints:@[
 			[both.centerYAnchor constraintEqualToAnchor:key.centerYAnchor],
-			[both.leadingAnchor constraintEqualToAnchor:key.leadingAnchor constant:2],
-			[both.trailingAnchor constraintEqualToAnchor:key.trailingAnchor constant:-2],
+			[both.leadingAnchor constraintEqualToAnchor:key.leadingAnchor constant:1],
+			[both.trailingAnchor constraintEqualToAnchor:key.trailingAnchor constant:-1],
 		]];
 		[keys addObject:key];
 		[pictures addObject:picture];
@@ -181,7 +183,7 @@ static const CGFloat UNDER = 92;
 	[_views setTitleTextAttributes:@{ NSFontAttributeName: letters, NSForegroundColorAttributeName: text_colour() }
 	                      forState:UIControlStateSelected];
 	[_views addTarget:self action:@selector(viewChosen) forControlEvents:UIControlEventValueChanged];
-	/* The Overview has one view and hides this switch, so its height gives way (Parts.h, hideable). */
+	/* A screen with one view hides this switch, so its height gives way (Parts.h, hideable). */
 	NSLayoutConstraint *high = [_views.heightAnchor constraintEqualToConstant:34];
 	high.priority = UILayoutPriorityRequired - 1;
 	high.active = YES;
@@ -259,10 +261,17 @@ static const CGFloat UNDER = 92;
 		[_views insertSegmentWithTitle:page.views[view] atIndex:view animated:NO];
 	_views.selectedSegmentIndex = _viewOf[_page];
 	_views.hidden = page.views.count < 2;
+	[self showOn:_timer != nil];
 	[page tick];
 	if (!_machine.isOn) [page showNothing];
 	else if (_haveNow) [page show:&_now changed:_haveChange ? &_change : NULL];
 	[self showHead];
+}
+
+/* The screens hear which of them is on the display.  None is when the dashboard is closed. */
+- (void)showOn:(BOOL)open
+{
+	for (NSUInteger i = 0; i < _pages.count; i++) _pages[i].onDisplay = open && (int)i == _page;
 }
 
 - (void)go:(int)page view:(int)view
@@ -276,7 +285,7 @@ static const CGFloat UNDER = 92;
 - (void)keyPressed:(UIControl *)key { [self go:(int)key.tag view:_viewOf[key.tag]]; }
 - (void)viewChosen { [self go:_page view:(int)_views.selectedSegmentIndex]; }
 
-+ (int)screens { return 11; }
++ (int)screens { return 12; }
 
 - (NSString *)goToScreen:(int)n
 {
@@ -316,6 +325,7 @@ static const CGFloat UNDER = 92;
 	_haveBefore = NO;
 	_timer = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES
 	                                           block:^(NSTimer *t) { (void)t; [me look]; }];
+	[self showOn:YES];
 	[self look];
 }
 
@@ -324,6 +334,7 @@ static const CGFloat UNDER = 92;
 	[super viewDidDisappear:animated];
 	[_timer invalidate];
 	_timer = nil;
+	[self showOn:NO];
 }
 
 - (void)look
