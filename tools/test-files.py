@@ -163,8 +163,8 @@ if wrong := [p for p in made_from if theirs.search(p)]:
 in_git = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard",
                          *{p.split("/")[0] for p in made_from}],
                         capture_output=True, text=True).stdout.split()
-# No source: pictures, and what the converter of the model reads and writes.
-not_source = re.compile(r"\.png$|^models/gemma4/(calibration|release|sha256)$")
+# No source: pictures, what the converter of the model reads and writes, and what is retired.
+not_source = re.compile(r"\.png$|^models/gemma4/(calibration|release|sha256)$|^attic/")
 if missing := [p for p in in_git if os.path.exists(p) and p not in made_from
                and not not_source.search(p) and not theirs.search(p)]:
     done(f"these are not in /usr/src: {missing} (SRC_KINDS in the Makefile)")

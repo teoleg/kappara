@@ -37,7 +37,7 @@ enum { UPPER = 7, N_KEYS = sizeof keys / sizeof keys[0] };
 	NSLayoutConstraint *_beside;
 }
 
-static UIColor *key_colour(void) { return [UIColor colorWithWhite:1 alpha:0.16]; }
+UIColor *key_colour(void) { return [UIColor colorWithWhite:1 alpha:0.16]; }
 
 - (UIStackView *)rowFrom:(int)from to:(int)to
 {

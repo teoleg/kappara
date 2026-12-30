@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../ios/app/dots.h"
 #include "../ios/app/vt.h"
 
 static struct vt *t;
@@ -48,6 +49,74 @@ static void check(const char *what, int ok)
 	if (ok) return;
 	printf("test-vt: %s\n", what);
 	exit(1);
+}
+
+static void sign(uint32_t c, const char *what, int ok)
+{
+	char s[80];
+	snprintf(s, sizeof s, "the sign %04x %s", (unsigned)c, what);
+	check(s, ok);
+}
+
+/* The signs of the green look.  All that a keyboard has are made of dots, inside the cell, and no two look
+ * the same.  The signs of a frame go on in the next cell at the same rows and columns. */
+static void dots(void)
+{
+	struct dots p[DOTS_MAX], q[DOTS_MAX];
+	for (uint32_t c = '!'; c <= '~'; c++) {
+		for (int bold = 1; bold >= 0; bold--) {
+			const int n = dots_of(c, bold, p);
+			sign(c, "has no dots", n > 0 && n <= DOTS_MAX);
+			for (int i = 0; i < n; i++)
+				sign(c, "leaves its cell", p[i].x > 0 && p[i].y > 0 && p[i].w > 0 && p[i].h > 0
+				     && p[i].x + p[i].w < 1 && p[i].y + p[i].h < 1);
+		}
+		const int n = dots_of(c, false, p);
+		for (uint32_t d = '!'; d < c; d++)
+			sign(c, "looks like another", dots_of(d, false, q) != n || memcmp(p, q, (size_t)n * sizeof *p));
+	}
+
+	/* The rows that reach the left and the right edge, and the columns at the top and at the bottom. */
+	static const struct { uint32_t sign; unsigned left, right, top, bottom; } frame[] = {
+		{ 0x2500, 0x10, 0x10, 0, 0 },		/* the line of man and tellme */
+		{ 0x2502, 0, 0, 0x04, 0x04 },		/* and thin frames */
+		{ 0x250c, 0, 0x10, 0, 0x04 },
+		{ 0x2510, 0x10, 0, 0, 0x04 },
+		{ 0x2514, 0, 0x10, 0x04, 0 },
+		{ 0x2518, 0x10, 0, 0x04, 0 },
+		{ 0x251c, 0, 0x10, 0x04, 0x04 },
+		{ 0x2524, 0x10, 0, 0x04, 0x04 },
+		{ 0x252c, 0x10, 0x10, 0, 0x04 },
+		{ 0x2534, 0x10, 0x10, 0x04, 0 },
+		{ 0x253c, 0x10, 0x10, 0x04, 0x04 },
+		{ 0x2550, 0x48, 0x48, 0, 0 },		/* the double lines of kc */
+		{ 0x2551, 0, 0, 0x12, 0x12 },
+		{ 0x2554, 0, 0x48, 0, 0x12 },		/* its corners */
+		{ 0x2557, 0x48, 0, 0, 0x12 },
+		{ 0x255a, 0, 0x48, 0x12, 0 },
+		{ 0x255d, 0x48, 0, 0x12, 0 },
+		{ 0x2566, 0x48, 0x48, 0, 0x12 },	/* where three lines meet */
+		{ 0x2569, 0x48, 0x48, 0x12, 0 },
+	};
+	for (size_t f = 0; f < sizeof frame / sizeof frame[0]; f++) {
+		unsigned left = 0, right = 0, top = 0, bottom = 0;
+		const int n = dots_of(frame[f].sign, false, p);
+		for (int i = 0; i < n; i++) {
+			const int row = (int)(p[i].y * 10), from = (int)(p[i].x * 6 + 0.5f), wide = (int)(p[i].w * 6 + 0.5f);
+			if (from == 0) left |= 1u << row;
+			if (from + wide == 6) right |= 1u << row;
+			if (row == 0) top |= ((1u << wide) - 1) << from;
+			if (row == 9) bottom |= ((1u << wide) - 1) << from;
+			sign(frame[f].sign, "leaves its cell", p[i].x >= 0 && p[i].x + p[i].w < 1.0001f
+			     && p[i].y > 0 && p[i].y + p[i].h < 1);
+		}
+		sign(frame[f].sign, "does not meet the next", left == frame[f].left && right == frame[f].right
+		     && top == frame[f].top && bottom == frame[f].bottom);
+	}
+
+	static const uint32_t none[] = { 0, '\n', 0x1f, ' ', 0x7f, 0x80, 0xe9, 0x2019, 0x2503, 0x10ffff };
+	for (size_t i = 0; i < sizeof none / sizeof none[0]; i++)
+		sign(none[i], "has dots", !dots_of(none[i], false, p));
 }
 
 int main(int argc, char **argv)
@@ -190,6 +259,7 @@ int main(int argc, char **argv)
 		                                 (int)(r >> 5 & 255) - 60, (int)(r >> 12 & 255)));
 		if (t->x < 0 || t->x >= t->cols || t->y < 0 || t->y >= t->rows) check("the cursor left", 0);
 	}
+	dots();
 	printf("==> check-vt PASS\n");
 	return 0;
 }

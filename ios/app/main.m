@@ -20,7 +20,7 @@
  *                    file pictured-5 in the app's folder (tools/test-app.sh);
  *                    @look opens the dashboard for 3 seconds, @open lets other computers in,
  *                    @proc, @dev, @tellme, @bigger and @smaller are the keys under the terminal:
- *                    after @tellme the next one is the question
+ *                    after @tellme the next one is the question; @green is the key above it
  */
 #import <UIKit/UIKit.h>
 
@@ -43,6 +43,7 @@
 	UIButton       *_modelButton;
 	UIView         *_dot;		/* the line above the terminal: what the model does */
 	UILabel        *_state, *_speed;
+	UIButton       *_look;		/* at the end of that line: green, or the usual colours */
 	CGFloat         _scale;		/* of its letters */
 	NSTimer        *_timer;
 	NSMutableArray<NSString *> *_toType;
@@ -74,6 +75,7 @@
 		[all.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
 		[all.bottomAnchor constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor],
 	]];
+	[self showLook];
 
 	NSString *commands = [NSUserDefaults.standardUserDefaults stringForKey:@"type"];
 	_toType = [[commands componentsSeparatedByString:@";"] mutableCopy];
@@ -99,7 +101,32 @@
 	if ([NSUserDefaults.standardUserDefaults boolForKey:@"fetch"]) [_model start];
 }
 
-/* The line above the terminal says what the model does.  A tap on it opens the dashboard. */
+/* What is on the key for the look of the terminal: a screen on its foot, with a prompt. */
+static UIImage *screen_sign(void)
+{
+	UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(24, 21)];
+	return [[r imageWithActions:^(UIGraphicsImageRendererContext *context) {
+		(void)context;
+		UIBezierPath *p = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(1.2, 1.2, 21.6, 15)
+		                                             cornerRadius:2.6];
+		[p moveToPoint:CGPointMake(8, 19.6)];		/* the foot */
+		[p addLineToPoint:CGPointMake(16, 19.6)];
+		[p moveToPoint:CGPointMake(12, 16.4)];
+		[p addLineToPoint:CGPointMake(12, 19.4)];
+		[p moveToPoint:CGPointMake(5.6, 6)];		/* > */
+		[p addLineToPoint:CGPointMake(8.4, 8.5)];
+		[p addLineToPoint:CGPointMake(5.6, 11)];
+		[p moveToPoint:CGPointMake(10.8, 11.4)];	/* _ */
+		[p addLineToPoint:CGPointMake(15, 11.4)];
+		p.lineWidth     = 1.7;
+		p.lineCapStyle  = kCGLineCapRound;
+		p.lineJoinStyle = kCGLineJoinRound;
+		[p stroke];
+	}] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+}
+
+/* The line above the terminal says what the model does.  A tap on it opens the dashboard.  At its end
+ * is the key for the look of the terminal, no higher than the line, so that no line of text is lost. */
 - (UIView *)stateLine
 {
 	_dot = [UIView new];
@@ -126,7 +153,38 @@
 	line.accessibilityHint = @"Opens the dashboard";
 	[line addGestureRecognizer:[[UITapGestureRecognizer alloc]
 		initWithTarget:self action:@selector(dashboard)]];
-	return line;
+	_look = [UIButton buttonWithType:UIButtonTypeSystem];
+	[_look setImage:screen_sign() forState:UIControlStateNormal];
+	_look.backgroundColor = key_colour();
+	_look.layer.cornerRadius = 8;
+	_look.accessibilityLabel = @"Green terminal";
+	[_look addTarget:self action:@selector(changeLook) forControlEvents:UIControlEventTouchUpInside];
+	[_look.widthAnchor constraintEqualToConstant:48].active = YES;
+	[_look.heightAnchor constraintEqualToConstant:30].active = YES;
+	UIStackView *both = [[UIStackView alloc] initWithArrangedSubviews:@[line, _look]];
+	both.alignment = UIStackViewAlignmentCenter;
+	both.layoutMarginsRelativeArrangement = YES;
+	both.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(0, 0, 0, 8);
+	return both;
+}
+
+/* The app keeps the look for the next start, as it keeps the size of the letters. */
+static NSString *const green_look = @"greenTerminal";
+
+- (void)showLook
+{
+	const BOOL green = [NSUserDefaults.standardUserDefaults boolForKey:green_look];
+	_terminal.green = green;
+	_look.tintColor = green ? terminal_green() : UIColor.whiteColor;
+	_look.accessibilityValue = green ? @"On" : @"Off";
+	fprintf(stderr, "\nterminal: %s\n", green ? "green" : "usual");
+}
+
+- (void)changeLook
+{
+	fprintf(stderr, "\nterminal: %.2f ms for a picture\n", _terminal.took);
+	[NSUserDefaults.standardUserDefaults setBool:!_terminal.green forKey:green_look];
+	[self showLook];
 }
 
 /* Twice a second. */
@@ -347,6 +405,10 @@
 	if ([next isEqualToString:@"@bigger"] || [next isEqualToString:@"@smaller"]) {
 		[self pressed:next];
 		return [self typeNextIn:1];		/* kappara hears of it a moment later */
+	}
+	if ([next isEqualToString:@"@green"]) {
+		[self changeLook];
+		return [self typeNextIn:1];
 	}
 	if ([next isEqualToString:@"@open"]) {
 		[_machine letGuestsIn:YES];

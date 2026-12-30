@@ -255,11 +255,21 @@ grep -aq '# up [0-9]' "$out/nc.txt" && grep -aq telnetd "$out/nc.txt" && [ "$(cu
     { echo "test-app: guests"; cat "$out/nc.txt"; tail -30 "$out/guests.txt"; exit 1; }
 grep -aq ' cpuload' "$out/guests.txt" && grep -aq ' ksyms' "$out/guests.txt" ||
     { echo "test-app: /proc, /dev"; tail -60 "$out/guests.txt"; exit 1; }
+# The green look of the terminal.  kappara does not notice it: as many letters fit in both.  The app says how
+# long a picture of the terminal took, here of the same text in both looks.  It keeps the look, so the next
+# start is green: kc, with its frames.  After that the test of vi goes back.
+start green 60 '^up [0-9]' "cat - /proc/ps;stty;@green;stty;@green;@green;uptime"
+start green-kc 60 'Quit' "kc"
+grep -ah '^terminal: ' "$out"/{green,green-kc}.txt | tr -d '\r' | tr '\n' ';'
+echo
+[ "$(grep -ac '^rows ' "$out/green.txt")" = 2 ] && [ "$(grep -a '^rows ' "$out/green.txt" | sort -u | grep -c '')" = 1 ] &&
+    [ "$(grep -ac '^terminal: green' "$out/green.txt")" = 2 ] && grep -aq '^terminal: green' "$out/green-kc.txt" ||
+    { echo "test-app: the green look"; tail -30 "$out/green.txt" "$out/green-kc.txt"; exit 1; }
 # Does a bigger model fit into the memory?  The numbers are this Mac's; here it only has to end.
 start room 200 '^room: ' "uptime;@room"
 grep -a '^memory: \|^room: ' "$out/room.txt"
 [ "$(grep -ac '^memory: ' "$out/room.txt")" = 4 ] || { echo "test-app: room"; exit 1; }
-start vi 30 'motd *1:1' "cat /home/kept;cat /home/guest;cat /etc/scheduler.conf;vi /etc/motd"
+start vi 30 'motd *1:1' "@green;cat /home/kept;cat /home/guest;cat /etc/scheduler.conf;vi /etc/motd"
 # The key on Overview chose EEVDF, some starts ago.
 grep -aq '^DEFAULT_SCHEDULER=EEVDF' "$out/vi.txt" || { echo "test-app: the scheduler was not kept"; tail -30 "$out/vi.txt"; exit 1; }
 grep -aq '^from this Mac' "$out/vi.txt" || { echo "test-app: no /home/guest"; exit 1; }

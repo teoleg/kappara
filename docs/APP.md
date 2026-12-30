@@ -30,9 +30,10 @@ real chip.
 - **AI device.**  kappara sees a device on the bus, like an accelerator card.  A program says
   "read these tokens" and "how likely is each next token", and the card answers.  Which texts the
   model reads, and what it is told, stays in `tellme`.
-- **Screen.**  On top a line that says what the model does.  Then the terminal.  Under it two rows of
-  keys: `/proc`, `/dev`, `tellme`, the size of the letters, a wheel for the dashboard and Enter, and
-  Esc, Ctrl, Tab, arrows, `|`, `/`.
+- **Screen.**  On top a line that says what the model does, and at its end a key that makes the
+  terminal green, as in the PDP-11's time, and back; the app keeps the choice.  Then the terminal.
+  Under it two rows of keys: `/proc`, `/dev`, `tellme`, the size of the letters, a wheel for the
+  dashboard and Enter, and Esc, Ctrl, Tab, arrows, `|`, `/`.
 - **Dashboard.**  Six screens beside the terminal, with keys at the bottom to choose one: Overview,
   CPU, Memory, Streams, Network and Model.  kappara's numbers come from `/proc`.
 - **`/home`.**  A disk file in the app's folder.  It stays when the app is updated, and the Files
@@ -253,6 +254,15 @@ before.
   becomes one line again, and what was at the top of the screen stays there.  The view then tells
   kappara the columns and rows (`resized`), 0.15 seconds after the last change.  A long press selects
   a word, or more when the finger moves, and shows the menu with Copy, Paste and Select All.
+- **`dots.c`** has the letters of the other look, green dots on black (the owner, 2026-12-30).  They
+  are kappara's own, from its time on the Raspberry Pi (`attic/raspi3b/font8x8.c`): five dots wide
+  and seven high, and an eighth row for what hangs under the line.  A cell has room for six dots and
+  ten rows, and every row leaves a dark line, as on a tube.  Frames, those of `kc` and of the drawings
+  in the documents, are dots too and meet from cell to cell.  Any other sign comes from the usual
+  font, in green.
+  There is one colour: bold letters and bright colours are brighter, a light ground is reversed, and
+  a dark one is not shown.  `TerminalView.m` draws each sign once for a size of the letters and
+  copies it from then on.  As many letters fit as in the usual look, so kappara does not notice.
 - **`Machine.m`** starts the emulator with 4 CPUs and 256 MB, connects its serial port, and passes on
   the size of the window.
 - **`KeyRow.m`** is the keys under the terminal, in two rows, or side by side when the phone is held
@@ -446,6 +456,9 @@ with code of its own, what has to stand there.
 With a wrong number or name the test fails at its end, and so it does with a sentence that is cut off, or a
 text that the script does not know: who adds one to the dashboard adds it there too.  The version and the
 numbers of the model and of the phone are not compared, because kappara does not say them.
+Two starts show the green look (`@green`), a full page and then `kc`.  `stty` has to say the same rows and
+columns in both looks, and the second start has to be green by itself.  The app writes how long it took to
+draw the terminal in each.
 It looks with `strsetup -c` whether kappara got the model from the app, and asks the model nothing.
 With `ask` it does only that: it presses the key `tellme`, types a question, and waits until the
 dashboard has counted it ([`BUILDING.md`](BUILDING.md), "What a push starts at GitHub").

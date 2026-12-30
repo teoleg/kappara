@@ -6,6 +6,7 @@
 #import "Charts.h"
 #import "KeyRow.h"
 
+#include "dots.h"
 #include "vt.h"
 
 /* That many letters fit across a phone held upright, when nobody chose another size. */
@@ -19,11 +20,18 @@ static const uint32_t colours[] = {
 };
 static const uint32_t usual_text = 0xd8dee4, usual_ground = 0x0e1116;
 
+/* The green look has these four and no other: the ground, the letters, bright letters, and the
+ * ground of what is selected. */
+enum { DARK, GREEN, BRIGHT, CHOSEN };
+static const uint32_t greens[] = { 0x04130a, 0x35e56b, 0x8dffab, 0x17692f };
+
 static UIColor *colour(uint32_t c)
 {
 	return [UIColor colorWithRed:(c >> 16) / 255.0 green:(c >> 8 & 255) / 255.0
 	                        blue:(c & 255) / 255.0 alpha:1];
 }
+
+UIColor *terminal_green(void) { return colour(greens[GREEN]); }
 
 /* ---- the part that is drawn: as big as what can be seen -------------- */
 
@@ -37,9 +45,13 @@ struct place { int line, x; };
 @property (nonatomic) CGFloat shift;			/* how much of that line is gone */
 @property (nonatomic) CGSize cell;
 @property (nonatomic) UIFont *font, *bold;
+@property (nonatomic) BOOL green;
+@property (nonatomic) double took;			/* the last picture: milliseconds */
 @end
 
-@implementation TerminalPage
+@implementation TerminalPage {
+	NSCache<NSNumber *, UIImage *> *_signs;		/* of the green look, for this size of the letters */
+}
 
 static void look(struct cell c, bool cursor, uint32_t *text, uint32_t *ground)
 {
@@ -64,12 +76,22 @@ static bool after(struct place a, struct place b)
 	return a.line != b.line ? a.line > b.line : a.x > b.x;
 }
 
-- (void)look:(int)n :(int)x text:(uint32_t *)text ground:(uint32_t *)ground
+- (bool)cursorAt:(int)n :(int)x
 {
 	const struct vt *t = self.vt;
+	return n == t->y && x == t->x && t->cursor_on;
+}
+
+- (bool)selectedAt:(int)n :(int)x
+{
 	const struct place here = { n, x };
-	look(vt_line(t, n)[x], n == t->y && x == t->x && t->cursor_on, text, ground);
-	if (!self.selected || after(self.from, here) || after(here, self.to)) return;
+	return self.selected && !after(self.from, here) && !after(here, self.to);
+}
+
+- (void)look:(int)n :(int)x text:(uint32_t *)text ground:(uint32_t *)ground
+{
+	look(vt_line(self.vt, n)[x], [self cursorAt:n :x], text, ground);
+	if (![self selectedAt:n :x]) return;
 	*text   = 0xffffff;
 	*ground = 0x2f5d8f;
 }
@@ -117,15 +139,111 @@ static bool after(struct place a, struct place b)
 	}
 }
 
+- (void)setCell:(CGSize)cell
+{
+	_cell  = cell;
+	_signs = nil;
+}
+
+- (void)setGreen:(BOOL)green
+{
+	_green = green;
+	_signs = nil;
+	[self setNeedsDisplay];
+}
+
+/* A sign of the green look, as big as its cell.  It is drawn once, and then only copied.  One that has
+ * no dots comes from the font, in green. */
+- (UIImage *)sign:(uint32_t)sign style:(int)style text:(int)text ground:(int)ground
+{
+	NSNumber *key = @(sign | (uint64_t)style << 32 | (uint64_t)text << 40 | (uint64_t)ground << 48);
+	UIImage *ready = [_signs objectForKey:key];
+	if (ready) return ready;
+	const bool bold = style & VT_BOLD;
+	const CGFloat pixels = self.contentScaleFactor;		/* in a point */
+	const CGSize size = { ceil(self.cell.width * pixels) / pixels, self.cell.height };
+	UIGraphicsImageRendererFormat *format = UIGraphicsImageRendererFormat.preferredFormat;
+	format.scale  = pixels;
+	format.opaque = YES;
+	format.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
+	ready = [[[UIGraphicsImageRenderer alloc] initWithSize:size format:format]
+		imageWithActions:^(UIGraphicsImageRendererContext *context) {
+		struct dots piece[DOTS_MAX];
+		const int n = dots_of(sign, bold, piece);
+		[colour(greens[ground]) setFill];
+		UIRectFill(CGRectMake(0, 0, size.width, size.height));
+		/* First a little light around the dots of a letter, then the dots.  The light of a frame would
+		 * end where its cell ends. */
+		for (int light = sign < 128; light >= 0; light--) {
+			[[colour(greens[text]) colorWithAlphaComponent:light ? 0.2 : 1] setFill];
+			for (int i = 0; i < n; i++) {
+				CGRect r = CGRectMake(piece[i].x * size.width, piece[i].y * size.height,
+				                      piece[i].w * size.width, piece[i].h * size.height);
+				if (light) r = CGRectInset(r, -0.06 * size.width, -0.03 * size.height);
+				UIRectFillUsingBlendMode(r, kCGBlendModeNormal);
+			}
+		}
+		if (style & VT_UNDERLINE)
+			UIRectFill(CGRectMake(0, size.height * 0.914, size.width, size.height * 0.074));
+		if (n || sign <= ' ') return;
+		NSString *s = [[NSString alloc] initWithBytes:&sign length:sizeof sign
+		                                     encoding:NSUTF32LittleEndianStringEncoding];
+		NSDictionary *how = @{
+			NSFontAttributeName: bold ? self.bold : self.font,
+			NSForegroundColorAttributeName: colour(greens[text]),
+		};
+		/* Some are wider than a letter: they are made as narrow as one. */
+		const CGFloat wide = [s sizeWithAttributes:how].width;
+		if (wide > size.width) CGContextScaleCTM(context.CGContext, size.width / wide, 1);
+		[s drawAtPoint:CGPointZero withAttributes:how];
+	}];
+	if (!_signs) _signs = [NSCache new];
+	[_signs setObject:ready forKey:key];
+	return ready;
+}
+
+/* The same line in the green look. */
+- (void)drawGreenLine:(int)n at:(CGFloat)y
+{
+	const struct cell *line = vt_line(self.vt, n);
+	const CGFloat pixels = self.contentScaleFactor, wide = self.cell.width;
+	for (int x = 0; x < self.vt->cols; x++) {
+		const struct cell c = line[x];
+		/* One colour can only be bright, or reversed.  A light ground is reversed: green, yellow, cyan
+		 * and white, whose numbers have the bit of green.  A dark one is none. */
+		const bool light  = c.bg < VT_DEFAULT && c.bg & 2;
+		const bool bright = c.style & VT_BOLD || (c.fg > 8 && c.fg < VT_DEFAULT);
+		int text = light ? DARK : bright ? BRIGHT : GREEN, ground = light ? GREEN : DARK;
+		if (!!(c.style & VT_INVERSE) != [self cursorAt:n :x]) {
+			const int t = text;
+			text   = ground;
+			ground = t;
+		}
+		if ([self selectedAt:n :x]) {
+			text   = BRIGHT;
+			ground = CHOSEN;
+		}
+		if (c.ch <= ' ' && ground == DARK && !(c.style & VT_UNDERLINE)) continue;
+		/* On whole pixels, or the dots get blurred. */
+		[[self sign:c.ch style:c.style & (VT_BOLD | VT_UNDERLINE) text:text ground:ground]
+			drawAtPoint:CGPointMake(round((margin + x * wide) * pixels) / pixels, round(y * pixels) / pixels)];
+	}
+}
+
 - (void)drawRect:(CGRect)rect
 {
-	[colour(usual_ground) setFill];
+	const CFTimeInterval began = CACurrentMediaTime();
+	[colour(self.green ? greens[DARK] : usual_ground) setFill];
 	UIRectFill(rect);
 	CGFloat y = -self.shift;
 	for (int n = self.first; n < self.vt->rows && y < CGRectGetMaxY(rect); n++) {
-		if (y + self.cell.height > CGRectGetMinY(rect)) [self drawLine:n at:y];
+		if (y + self.cell.height > CGRectGetMinY(rect)) {
+			if (self.green) [self drawGreenLine:n at:y];
+			else [self drawLine:n at:y];
+		}
 		y += self.cell.height;
 	}
+	self.took = (CACurrentMediaTime() - began) * 1000;
 }
 
 @end
@@ -179,6 +297,15 @@ static void reply(const char *s)
 }
 
 - (void)dealloc { free(_vt); }
+
+- (BOOL)green { return _page.green; }
+- (double)took { return _page.took; }
+
+- (void)setGreen:(BOOL)green
+{
+	_page.green = green;
+	self.backgroundColor = colour(green ? greens[DARK] : usual_ground);
+}
 
 - (void)useSize:(CGFloat)size
 {

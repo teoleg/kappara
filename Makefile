@@ -822,7 +822,7 @@ emu-speed: $(EMU) $(BUILD)/emu-speed.elf
 check-vt:
 	@mkdir -p $(BUILD)
 	@cc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -o $(BUILD)/test-vt \
-	    tools/test-vt.c ios/app/vt.c && $(BUILD)/test-vt
+	    tools/test-vt.c ios/app/vt.c ios/app/dots.c && $(BUILD)/test-vt
 
 # The numbers of the app's dashboard, asked from a real kappara.
 .PHONY: check-status
@@ -1376,12 +1376,14 @@ $(INDEX): build/manual
 # /usr/src in kappara: the source code and the documents that this kernel is made from, byte for
 # byte as they are here now.  Only these kinds of files, so that a key or a picture that lies in
 # one of the directories does not get in.  Left out is what belongs to Claude or to git: .claude,
-# CLAUDE.md, .github and .gitignore, which are not named here, and NOT_IN_SRC.
+# CLAUDE.md, .github and .gitignore, which are not named here, and NOT_IN_SRC.  Of attic/ only the
+# letters are in use: the app's green terminal draws with them (ios/app/dots.c).
 SRC_KINDS  := %.c %.h %.S %.m %.ld %.py %.sh %.in %.txt %.md \
               %.plist %.json %.xcprivacy %.pbxproj ios/release ios/store %/COPYRIGHT %/LICENSE
 NOT_IN_SRC := tools/adr-gate.py docs/adr/0001-% docs/adr/0017-% \
               tools/ci-changed.sh tools/ci-run.sh docs/releases/%
-USR_SRC := Makefile README.md COPYRIGHT $(filter-out $(NOT_IN_SRC),$(filter $(SRC_KINDS),$(sort $(shell \
+USR_SRC := Makefile README.md COPYRIGHT attic/raspi3b/font8x8.c \
+           $(filter-out $(NOT_IN_SRC),$(filter $(SRC_KINDS),$(sort $(shell \
              find uts lib cmd user include ios tools man docs models -type f ! -name '.*' ! -path '*/xcuserdata/*'))))
 
 # The list is a file, so that a file that is gone starts this too.

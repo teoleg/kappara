@@ -442,7 +442,7 @@ A map of the source.  The files of `/proc` and `/dev` are in [`docs/PROCFS.md`](
 | `lib/libm/`                    | `<math.h>`: Sun's fdlibm, a part of `libc.so`                     |
 | `lib/ld-kappara/`              | User-space dynamic linker (relocates DT_NEEDED + DT_HASH)         |
 | `lib/libdltest/`               | Sample shared library exercised by `test dl`                      |
-| `attic/raspi3b/`               | Retired Raspberry Pi 3 sources (kept for history)                 |
+| `attic/raspi3b/`               | Retired Raspberry Pi 3 sources; the iPhone app's green terminal uses their letters |
 | `tools/gen_kallsyms.sh`        | nm + awk producing the symbol-table .S after pass-1 link          |
 | `tools/kappara-cc.in`          | `kappara-cc`, the compiler command of the SDK                     |
 | `tools/index-manual.c`         | Packs `man/` and the documents, and lets the model make the index of them; the build runs it |

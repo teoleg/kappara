@@ -15,6 +15,10 @@ dashboard of the app, on the screen Network. In UTM that does not work.
 The line above the terminal says what the language model does: ready, reads or writes,
 with its speed in tokens a second. A token is a short word or a part of one.
 
+The key at the right end of that line gives the terminal the look of an old one: green
+letters made of dots on black. Another tap brings the usual look back, and the app keeps
+your choice.
+
 Under the terminal are two rows of keys. The keys A- and A+ make the letters smaller or
 bigger, and the app keeps that size. Two fingers on the screen do the same. kappara
 learns how many letters fit, and the command stty prints it.
