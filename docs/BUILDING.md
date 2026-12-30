@@ -236,12 +236,12 @@ app is built and not beside it: started first, it took the Mac's processors, and
 builds then needed 12 minutes (`tools/test-app.sh`).
 
 **Pictures only of what is new.**  For version 2.0.36 the job took 39 minutes.  11 of them were for the
-build for the App Store, only because `tools/test-app.sh` had changed, and some 9 for pictures, which no
+build for the App Store, only because `tools/test-app.sh` had changed, and some 8 for pictures, which no
 test looks at.  Now that build starts, and all pictures are taken, when the number in `ios/store` is new or
 `tools/store-build.py` changed (`changed`, store), and in a run that somebody starts by hand.  In every
-other run the script takes the few pictures that it names itself, and one of a start that fails.  What
-that leaves out: a screen that looks wrong although every word and number on it is right shows up only
-when somebody looks, on the phone or at such a picture.
+other run the script takes the few pictures that it names itself, and one of a start that fails.  What is
+tested stays the same: each run makes every start of the app, opens every screen of the dashboard, and
+compares its words and numbers with what kappara said.
 
 **The build that is published asks Gemma nothing.**  In the simulated iPhone one question took 9
 of the 31 minutes that `app-on-mac` needed for version 0.25.  So the job now only looks whether

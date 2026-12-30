@@ -26,7 +26,8 @@ set -eu
 out=$1 model=${2:-app} only=${3:-}
 # Pictures are for people: no test looks at one, and GitHub's Mac needs 15 seconds for each, sometimes a
 # minute.  So these are all that it takes.  Whoever changes a screen writes the names of its pictures here,
-# in the place of the ones that are here now.  With `ask` and `store` it takes every picture.
+# in the place of the ones that are here now.  With `ask` and `store` it takes every picture.  Only pictures
+# are left out: every start of the app runs, and every screen is opened and compared, in each run.
 pictures="bold green green-kc"
 [ -z "$only" ] || pictures=all
 id=org.kappara.app
@@ -139,9 +140,6 @@ start() {
 	! grep -a '^app: ' "$out/$1.txt" || { echo "test-app: $1: see above"; exit 1; }
 }
 
-# photo NAME ...: a start that is only there for its picture
-photo() { if wants "$1"; then start "$@"; fi; }
-
 # tour NAME SECONDS COMMANDS SCREENS: for COMMANDS that end in @tour.  The dashboard then shows
 # each of its screens and writes "screen: 5 Memory, Kernel" when one is ready: its picture is
 # NAME-5.  A picture takes 15 seconds on GitHub's Mac, so the app keeps the screen until the
@@ -229,28 +227,26 @@ shows dashboard
 # picture of its own.  Then four threads that write files, which is mostly system
 # calls.  The replay is held (the second @play) for its picture: with four busy cores GitHub's Mac needed
 # more than a minute for one, and a replay is over after 26 seconds.
-photo calm 120 '^scheduler: now' "uptime;@dashboard 3"
-photo scheduler 120 '^scheduler: [0-9]* steps' "load sched nap -t 120;@dashboard 3;@snapshot"
+start calm 120 '^scheduler: now' "uptime;@dashboard 3"
+start scheduler 120 '^scheduler: [0-9]* steps' "load sched nap -t 120;@dashboard 3;@snapshot"
 start replay 120 '^scheduler: plays' "load sched nap -t 120;@dashboard 3;@snapshot;@play;@play"
 start eevdf 180 '^scheduler: plays' \
     "load sched nap -t 120;@dashboard 3;@snapshot;@tab;@tab;@eevdf;@snapshot;@tab;@tab;@play;@play" -texts YES
 shows eevdf Scheduler "Scheduler, EEVDF" "Scheduler, not running"
-photo grey 120 '^scheduler: System V does not run' "load sched nap -t 60;@eevdf;@dashboard 3;@tab"
+start grey 120 '^scheduler: System V does not run' "load sched nap -t 60;@eevdf;@dashboard 3;@tab"
 # The same with Bold Text, a setting of the iPhone under which every word is wider: the owner has it on, and
 # there "kernel" was cut (ADR-0040).  The app gets the setting when it starts.  This is a picture to look at.
 bold() {
 	xcrun simctl spawn "$phone" defaults write com.apple.Accessibility EnhancedTextLegibilityEnabled -bool "$1" ||
 	    echo "test-app: this Mac cannot switch Bold Text"
 }
-if wants bold; then
-	bold true
-	start bold 120 '^scheduler: now' "load sched nap -t 60;@eevdf;@dashboard 3"
-	bold false
-fi
-photo files 120 '^scheduler: plays' "dispadmin -d TS;load fs write -j 4 -t 60;@dashboard 3;@snapshot;@play;@play"
-grep -ash '^scheduler: ' "$out"/{calm,scheduler,replay,eevdf,files}.txt | tr -d '\r'
+bold true
+start bold 120 '^scheduler: now' "load sched nap -t 60;@eevdf;@dashboard 3"
+bold false
+start files 120 '^scheduler: plays' "dispadmin -d TS;load fs write -j 4 -t 60;@dashboard 3;@snapshot;@play;@play"
+grep -ah '^scheduler: ' "$out"/{calm,scheduler,replay,eevdf,files}.txt | tr -d '\r'
 # The keys at the end of Overview.  Scheduler has the name of the one that runs, and asks first.
-photo overview 120 '^dashboard: the last card' "uptime;@dashboard 0;@down"
+start overview 120 '^dashboard: the last card' "uptime;@dashboard 0;@down"
 start switch 120 '^dashboard: asks' "uptime;@eevdf;@dashboard 0;@down;@switch" -texts YES
 shows switch Overview
 # Opening the dashboard again and again: its layout depends on the numbers, and once it never ended.
