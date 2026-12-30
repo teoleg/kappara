@@ -52,6 +52,7 @@ memory of the last one.  A decision that is only in a chat is lost.
 | [0036](adr/0036-the-choice-of-scheduler-is-kept.md) | The choice of scheduler is kept in /etc/scheduler.conf | accepted |
 | [0037](adr/0037-a-full-pipe-makes-its-writer-wait.md) | A full pipe makes its writer wait, or says EAGAIN | accepted |
 | [0038](adr/0038-streams-get-system-v-flow-control-in-small-steps.md) | Streams get System V's flow control, in five small steps | proposed |
+| [0039](adr/0039-a-message-block-comes-first.md) | A message block comes first, as in System V | accepted |
 
 `tools/check-pages.py` ends the build when a file is missing in this table or has another status, so the
 table cannot get old.

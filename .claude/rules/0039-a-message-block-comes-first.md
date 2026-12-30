@@ -1,0 +1,1 @@
+../../docs/adr/0039-a-message-block-comes-first.md
