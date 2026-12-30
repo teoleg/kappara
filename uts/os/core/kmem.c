@@ -198,7 +198,7 @@ static struct slab *grow_cache(struct kmem_cache *c)
 	return s;
 }
 
-/* Every cache that kmem_cache_init has made: 20 today.  /proc/slabinfo
+/* Every cache that kmem_cache_init has made: 18 today.  /proc/slabinfo
  * shows them all, and kmem_reap looks through them. */
 #define KMEM_MAX_REGISTERED	32
 

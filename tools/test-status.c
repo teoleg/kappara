@@ -499,7 +499,7 @@ int main(int argc, char **argv)
 			CHECK(strcmp(s.slab[i].name, "size-64") || s.slab[i].each == 64);
 			objects += s.slab[i].used;
 		}
-		CHECK(s.slabs == 20 && objects > s.objects * 9 / 10 && objects < s.objects * 11 / 10);
+		CHECK(s.slabs == 18 && objects > s.objects * 9 / 10 && objects < s.objects * 11 / 10);
 		/* What kappara has of STREAMS, and the streams that are open: a terminal for each of
 		 * the eight shells, and the network card under IP. */
 		for (int i = 0; i < s.streams; i++) open += s.stream[i].count;
@@ -516,13 +516,14 @@ int main(int argc, char **argv)
 		CHECK(ldterm == 1 && clone == 1 && tty_driver == 1 && ramdisk == 1);
 		CHECK(s.open_streams >= 12 && open == s.open_streams);
 		/* Each has a stream head, and each piece of it a pair of queues.  A listener is a
-		 * TCP connection for the kernel too, and all sizes of messages are added up. */
+		 * TCP connection for the kernel too, and the kinds for longer messages are added up. */
 		int pairs = 0;
 		for (int i = 0; i < s.streams; i++) pairs += s.stream[i].count * s.stream[i].pieces;
 		CHECK(status_objects(&s, "stream_head").used == s.open_streams);
 		CHECK(status_objects(&s, "queue").used == pairs);
 		CHECK(status_objects(&s, "tcp_tcb").used >= 2);
-		CHECK(status_objects(&s, "dblk_").all >= 42 && status_objects(&s, "dblk_").kb >= 4);
+		CHECK(status_objects(&s, "mblk").all >= 28 && status_objects(&s, "mblk").kb >= 4);
+		CHECK(status_objects(&s, "databuf_").all >= 3 && status_objects(&s, "databuf_").kb >= 4);
 		CHECK(!status_objects(&s, "nothing").all);
 		const struct status_stream *tty = stream(&s, "tty"), *card = stream(&s, "eth0_drv");
 		const struct status_stream *ctl = stream(&s, "ip_ctl"), *tcp = stream(&s, "tcp");

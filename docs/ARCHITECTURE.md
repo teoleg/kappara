@@ -252,8 +252,8 @@ STREAMS and TCP need all the time come from caches of their own (ADR-0024):
 
 | Cache | One object is | Taken in |
 |---|---|---|
-| `dblk_16`, `dblk_64`, `dblk_128`, `dblk_256`, `dblk_496`, `dblk_1272`, `dblk_1944`, `dblk_2048` | a message of at most so many bytes, with its heads | `allocb` |
-| `mblk` | one more message block for bytes that another one has | `dupb` |
+| `mblk` | a message block, its data block and room for 64 bytes, `struct mdbblock` (ADR-0039) | `allocb`, `dupb` |
+| `databuf_128`, `databuf_264`, `databuf_576`, `databuf_1352`, `databuf_2024`, `databuf_2048` | the bytes of a longer message | `allocb` |
 | `queue` | the two queues of a stream head, a module or a driver | `allocq` |
 | `stream_head` | the head of a stream, `struct stdata` | `shalloc` |
 | `tcp_tcb` | what TCP knows of a connection, `struct tcp_tcb` | `tcp_qopen` |
@@ -743,24 +743,31 @@ SVR4 vocabulary, intentionally.
 ### Message structure
 
 ```
-   one object of a cache dblk_N
-   +--------------+----------------+---------------------------+
-   |  dblk_t      |  mblk_t        |  N bytes                  |
-   |  db_ref      |  b_next        |                           |
-   |  db_type     |  b_cont        |                           |
-   |  db_base ---------------------->                          |
-   |  db_lim      |  b_rptr -----------> the first to read     |
-   |              |  b_wptr ----------------> the next to write|
-   |              |  b_datap = this dblk_t                     |
-   +--------------+----------------+---------------------------+
+      up to 64 bytes                 more
+   +------------------+          +------------------+
+   |  mblk_t          |          |  mblk_t          |
+   |  b_next, b_cont  |          |  b_next, b_cont  |
+   |  b_rptr, b_wptr  |          |  b_rptr, b_wptr  |
+   |  b_datap ------+ |          |  b_datap ------+ |
+   +----------------|-+          +----------------|-+
+   |  dblk_t  <-----+ |          |  dblk_t  <-----+ |
+   |  db_ref, db_type |          |  db_ref, db_type |     an object of a
+   |  db_base, db_lim |          |  db_base, db_lim |     cache databuf_N
+   |          |       |          |          |       |      +-----------+
+   +----------|-------+          |          +------------->|  N bytes  |
+   |  64 bytes <      |          +------------------+      +-----------+
+   +------------------+          |  not used        |
+                                 +------------------+
 ```
 
-`allocb` takes the data block, its first mblk and the bytes in one piece,
-as Solaris does.  `b_cont` chains continuation pieces of the **same
-message**.  `b_next` chains messages in a queue's deferred list.  `dupb`
-makes a new mblk, from the cache `mblk`, that shares the dblk (db_ref counts
-the sharing).  `freeb` frees one mblk, and the last one gives the object
-back, whichever of them that is; `freemsg` frees a whole chain.
+`allocb` takes the message block, its data block and room for 64 bytes in one
+piece, a `struct mdbblock`, as System V does (ADR-0039).  More bytes lie apart.
+`b_rptr` is the first byte to read and `b_wptr` the next to write.  `b_cont`
+chains continuation pieces of the **same message**.  `b_next` chains messages in
+a queue's deferred list.  `dupb` makes a new mblk that shares the dblk (db_ref
+counts the sharing).  `freeb` frees one mblk, and the last one gives the data
+block and the bytes back, whichever of them that is; `freemsg` frees a whole
+chain.
 
 ### Queues
 

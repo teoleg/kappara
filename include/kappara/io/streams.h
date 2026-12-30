@@ -50,27 +50,30 @@
  * Messages: mblk_t + dblk_t
  * -------------------------
  *
- *   mblk_t     header / linkage (cheap)
+ *   mblk_t     "message block": header / linkage (cheap)
  *   dblk_t     "data block": where the bytes begin and end, their type,
  *              and how many mblks point at them
  *
- * allocb takes the three in one piece (ADR-0024), as Solaris does: the
- * data block, its first mblk inside it, and the bytes behind it.
+ * allocb takes both in one piece, a struct mdbblock, as System V does
+ * (ADR-0039): the message block comes first, its data block behind it.
+ * Then there is room for the bytes of a small message.  More bytes lie
+ * apart, in an object of a cache databuf_N.
  *
- *      +--------------- one object of a cache dblk_N ---------------+
- *      |  dblk_t               mblk #1             N bytes          |
- *      |  db_base, db_lim      (db_mblk)                            |
- *      |  db_ref = 2           b_datap -> dblk_t                    |
- *      +------------------------------------------------------------+
- *           ^
- *           |  b_datap
- *      +----------+
- *      |  mblk #2 |   from the cache mblk (dupb: the same bytes)
- *      +----------+
+ *       up to 64 bytes         more
+ *      +--------------+       +--------------+
+ *      |  mblk_t      |       |  mblk_t      |
+ *      |  b_datap --+ |       |  b_datap --+ |
+ *      +------------|-+       +------------|-+
+ *      |  dblk_t  <-+ |       |  dblk_t  <-+ |       +-----------+
+ *      |  db_base --+ |       |  db_base ----------->|  N bytes  |
+ *      +------------|-+       +--------------+       +-----------+
+ *      |  databuf <-+ |       |  not used    |
+ *      +--------------+       +--------------+
  *
  * Two mblks can share one dblk -- that's how SVR4 does cheap
  * message duplication (dupb / dupmsg).  freeb of the last mblk that
- * points at it gives the object back, whichever of them that is.
+ * points at it gives the data block and the bytes back, whichever of
+ * them that is.
  *
  * b_next chains messages in a queue's deferred-message list.
  * b_cont chains continuation pieces of the SAME message (a long
@@ -158,11 +161,20 @@ struct dblk {
 	unsigned char	*db_lim;	/* one past end of buffer */
 	int		 db_ref;	/* how many mblks point at this dblk */
 	unsigned char	 db_type;	/* M_DATA, M_PROTO, ... */
-	mblk_t		 db_mblk;	/* the one that allocb gives; only
-					 * allocb and freeb look at it */
 };
 
 typedef struct dblk dblk_t;
+
+/* ---- What allocb takes: both blocks and room for a small message ------- */
+
+#define FASTBUF		64		/* with it a piece has 144 bytes, 28 to a page */
+
+struct mdbblock {
+	mblk_t		 msgblk;	/* first: both have one address */
+	dblk_t		 datblk;	/* only allocb and freeb look for it here;
+					 * all others follow b_datap */
+	unsigned char	 databuf[FASTBUF];
+};
 
 /* ---- Module info -------------------------------------------------------- */
 

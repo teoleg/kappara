@@ -12,7 +12,7 @@
  * What's in here
  * --------------
  *   streams_init       create the slab caches for messages and queues
- *   allocb             allocate a message: header, data block and bytes
+ *   allocb             allocate a message: message block, data block and bytes
  *   freeb              drop one mblk's ref to the dblk; free if last
  *   freemsg            walk b_cont, freeb everything
  *   msgdsize           total size of an mblk chain
@@ -34,10 +34,11 @@
  *
  * The slab caches
  * ---------------
- *   dblk_16 ... dblk_2048   messages by the number of their bytes: the
- *                 data block, its first mblk_t and the bytes are one
- *                 object (ADR-0024), so allocb is one allocation
- *   mblk          an mblk_t for each dupb
+ *   mblk          every message block.  The object is System V's struct
+ *                 mdbblock: the message block, its data block and room
+ *                 for 64 bytes (ADR-0039), so a small message is one
+ *                 allocation
+ *   databuf_128 ... databuf_2048   the bytes of longer messages
  *   queue         a pair of queue_t, the read queue first: one for
  *                 each head, module and driver on a stream
  *
@@ -45,9 +46,10 @@
  *
  * Refcount model
  * --------------
- *   allocb       one object of a dblk cache, db_ref = 1.
- *   freeb        --db_ref; the last one gives the object back.  An
- *                mblk that came from dupb goes back to its cache.
+ *   allocb       a piece from the cache mblk, db_ref = 1.
+ *   freeb        --db_ref; the last one gives the bytes and the piece
+ *                with the data block back.  An mblk that came from dupb
+ *                has a piece of its own, which goes back at once.
  *   freemsg      walk b_cont, freeb each link.
  *
  * dupb(mblk) returns a NEW mblk pointing at the
@@ -70,36 +72,33 @@
 static struct kmem_cache mblk_cache;
 static struct kmem_cache queue_cache;
 
-/* The sizes are picked so that 42, 28, 19, 12, 7, 3, 2 and 1 objects fill a
- * slab, each with the 80 bytes of its data block in front. */
+/* The bytes of messages with more than FASTBUF.  The sizes are picked so that
+ * 31, 15, 7, 3, 2 and 1 objects fill a slab. */
 static struct {
 	const char        *name;
-	size_t             size;	/* bytes of the message */
+	size_t             size;
 	struct kmem_cache  cache;
-} dblk_caches[] = {
-	{ .name = "dblk_16",   .size = 16   },
-	{ .name = "dblk_64",   .size = 64   },
-	{ .name = "dblk_128",  .size = 128  },
-	{ .name = "dblk_256",  .size = 256  },
-	{ .name = "dblk_496",  .size = 496  },
-	{ .name = "dblk_1272", .size = 1272 },
-	{ .name = "dblk_1944", .size = 1944 },
-	{ .name = "dblk_2048", .size = 2048 },
+} databuf_caches[] = {
+	{ .name = "databuf_128",  .size = 128  },
+	{ .name = "databuf_264",  .size = 264  },
+	{ .name = "databuf_576",  .size = 576  },
+	{ .name = "databuf_1352", .size = 1352 },
+	{ .name = "databuf_2024", .size = 2024 },
+	{ .name = "databuf_2048", .size = 2048 },
 };
 
-#define N_DBLK_CACHES	(sizeof(dblk_caches) / sizeof(dblk_caches[0]))
+#define N_DATABUF_CACHES	(sizeof(databuf_caches) / sizeof(databuf_caches[0]))
 
 void streams_init(void)
 {
-	kmem_cache_init(&mblk_cache, "mblk", sizeof(mblk_t));
-	for (size_t i = 0; i < N_DBLK_CACHES; i++)
-		kmem_cache_init(&dblk_caches[i].cache, dblk_caches[i].name,
-				sizeof(dblk_t) + dblk_caches[i].size);
+	kmem_cache_init(&mblk_cache, "mblk", sizeof(struct mdbblock));
+	for (size_t i = 0; i < N_DATABUF_CACHES; i++)
+		kmem_cache_init(&databuf_caches[i].cache, databuf_caches[i].name,
+				databuf_caches[i].size);
 	kmem_cache_init(&queue_cache, "queue", 2 * sizeof(queue_t));
 
-	kprintf("streams: caches up  mblk=%lu  dblk=%lu+data  queue=%lu  bytes\n",
-		(unsigned long)sizeof(mblk_t),
-		(unsigned long)sizeof(dblk_t),
+	kprintf("streams: caches up  mblk=%lu with %d for data  queue=%lu  bytes\n",
+		(unsigned long)sizeof(struct mdbblock), FASTBUF,
 		(unsigned long)(2 * sizeof(queue_t)));
 }
 
@@ -110,23 +109,29 @@ mblk_t *allocb(size_t size, unsigned pri)
 	(void)pri;	/* priority bands not honoured yet */
 
 	size_t i = 0;
-	while (i < N_DBLK_CACHES && dblk_caches[i].size < size)
+	while (i < N_DATABUF_CACHES && databuf_caches[i].size < size)
 		i++;
-	if (i == N_DBLK_CACHES) {
+	if (i == N_DATABUF_CACHES) {
 		kprintf("allocb(%lu): too large\n", (unsigned long)size);
 		return NULL;
 	}
 
-	dblk_t *db = kmem_cache_alloc(&dblk_caches[i].cache);
-	if (!db)
+	struct mdbblock *m = kmem_cache_alloc(&mblk_cache);
+	if (!m)
 		return NULL;
 
-	db->db_base = (unsigned char *)(db + 1);
+	dblk_t *db = &m->datblk;
+	db->db_base = size <= FASTBUF ? m->databuf
+		    : kmem_cache_alloc(&databuf_caches[i].cache);
+	if (!db->db_base) {
+		kmem_cache_free(&mblk_cache, m);
+		return NULL;
+	}
 	db->db_lim  = db->db_base + size;	/* what was asked for */
 	db->db_ref  = 1;
 	db->db_type = M_DATA;
 
-	mblk_t *mp = &db->db_mblk;
+	mblk_t *mp = &m->msgblk;
 	mp->b_next  = NULL;
 	mp->b_prev  = NULL;
 	mp->b_cont  = NULL;
@@ -144,12 +149,18 @@ void freeb(mblk_t *mp)
 	if (!mp)
 		return;
 	dblk_t *db = mp->b_datap;
-	if (mp != &db->db_mblk)		/* dupb made it */
+	/* dupb made it: its data block lies in another piece. */
+	if (db != &((struct mdbblock *)mp)->datblk)
 		kmem_cache_free(&mblk_cache, mp);
 	/* An interrupt can free one mblk of a data block while a thread frees
 	 * another.  With only one left, nobody else has it. */
-	if (db->db_ref == 1 || atomic_dec_and_test(&db->db_ref))
-		kfree(db);
+	if (db->db_ref == 1 || atomic_dec_and_test(&db->db_ref)) {
+		struct mdbblock *m = (struct mdbblock *)
+			((char *)db - offsetof(struct mdbblock, datblk));
+		if (db->db_base != m->databuf)
+			kfree(db->db_base);
+		kmem_cache_free(&mblk_cache, m);
+	}
 }
 
 void freemsg(mblk_t *mp)
@@ -177,7 +188,8 @@ size_t msgdsize(const mblk_t *mp)
  * decrements without freeing the shared buffer until the last
  * reference goes away.  b_rptr / b_wptr / b_band / b_flag are
  * copied so the new mblk sees the same window into the data; b_next
- * / b_prev / b_cont are reset.
+ * / b_prev / b_cont are reset.  The new mblk is a whole piece from the
+ * cache mblk, and only its message block is used.
  *
  * Used by stream muxes (IP demux multicast) to fan a single arriving
  * packet out to several bound upper streams without N copies of the

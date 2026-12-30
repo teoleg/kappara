@@ -78,6 +78,8 @@ paths:
    7, 3, 2 and 1 objects fill a slab. `dupb` takes a message block from `mblk`, as today. `freeb`
    gives the object back when the last message block that points to it is freed. The largest
    message stays 2048 bytes.
+   *Replaced by [ADR-0039](0039-a-message-block-comes-first.md) on 2026-12-30: the message block comes
+   first, as in System V, and the bytes of a message with more than 64 lie apart.*
 2. **A queue pair is one object** from the `queue` cache: the read queue first, the write queue
    behind it. `WR`, `RD` and `OTHERQ` find the other queue by its place, with a flag `QREADR` in
    the read queue, as Solaris has them. The pointer `q_link` goes.

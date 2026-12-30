@@ -133,7 +133,7 @@ static void numbered(UIStackView *rows, const struct status_driver *d, int n)
 	NSMutableArray<NSArray<NSString *> *> *rows = [NSMutableArray array];
 	for (NSArray<NSString *> *of in @[@[@"Stream heads in use", @"stream_head"],
 	                                  @[@"Pairs of queues in use", @"queue"],
-	                                  @[@"Messages in use", @"dblk_"],
+	                                  @[@"Messages in use", @"mblk"],
 	                                  @[@"TCP connections in use", @"tcp_tcb"]]) {
 		const struct status_slab sum = status_objects(s, of[1].UTF8String);
 		[rows addObject:@[of[0], [NSString stringWithFormat:@"%ld of %ld", sum.used, sum.all]]];

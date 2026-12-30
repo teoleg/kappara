@@ -3939,15 +3939,16 @@ static int test_jobs(void)
 	return 0;
 }
 
-/* ---- slabs: what a stream takes comes back (ADR-0024) ----------------------
+/* ---- slabs: what a stream takes comes back (ADR-0024, ADR-0039) ------------
  *
  * STREAMS and TCP have caches of their own, so /proc/slabinfo counts stream
- * heads, pairs of queues, messages by size and connections.  Pipes, streams
+ * heads, pairs of queues, message blocks and connections.  Pipes, streams
  * with a module and connections of kappara to itself are opened, used and
  * closed, every second one with data in it that nobody has read.  Afterwards
  * each of these caches has to have as many objects in use as before.
  */
 #define SLABS_ROUNDS	200
+#define SLABS_WAITING	100
 #define SLABS_PINGS	20
 #define SLABS_ROWS	24
 #define SLABS_WAIT_MS	10000	/* how long the last message may be on its way */
@@ -4021,13 +4022,14 @@ static int slabs_back(const struct slabs_row *before, int rows, const char *what
 	return 1;
 }
 
+static char slabs_out[2048], slabs_in[2048];
+
 /* Messages for all the caches that a write can use, up to 1024 bytes, and at
  * the borders between them; more bytes than that go as two messages. */
 static int slabs_pipes(void)
 {
-	static const int size[] = { 1, 16, 17, 64, 65, 128, 129, 256, 257, 496, 497, 1024, 1025,
-	                            2000 };
-	static char out[2000], in[2000];
+	static const int size[] = { 1, 64, 65, 128, 129, 264, 265, 576, 577, 1024, 1025, 2000 };
+	char *const out = slabs_out, *const in = slabs_in;
 	for (int i = 0; i < SLABS_ROUNDS; i++) {
 		int p[2], len = size[i / 2 % (int)(sizeof(size) / sizeof(size[0]))], got = 0, r = 1;
 		if (pipe(p) < 0) return 1;
@@ -4041,6 +4043,50 @@ static int slabs_pipes(void)
 		if (wrong) return 1;
 	}
 	return 0;
+}
+
+/* The control part of putmsg is one message, however long.  So these are the
+ * borders between the caches for the longest. */
+static int slabs_long(void)
+{
+	static const int size[] = { 1352, 1353, 2024, 2025, 2048 };
+	int p[2], wrong = 0;
+	if (pipe(p) < 0) return 1;
+	for (int i = 0; i < SLABS_ROUNDS && !wrong; i++) {
+		int len = size[i % (int)(sizeof(size) / sizeof(size[0]))], flags = 0;
+		struct strbuf to   = { .maxlen = 0, .len = len, .buf = slabs_out };
+		struct strbuf from = { .maxlen = sizeof(slabs_in), .len = 0, .buf = slabs_in };
+		memset(slabs_out, 'a' + i % 26, (size_t)len);
+		wrong = putmsg(p[1], &to, NULL, 0) < 0 || getmsg(p[0], &from, NULL, &flags) < 0
+		     || from.len != len || memcmp(slabs_in, slabs_out, (size_t)len);
+	}
+	close(p[0]);
+	close(p[1]);
+	return wrong;
+}
+
+/* Each message has its message block from the cache mblk, a short one and a
+ * longer one.  So while they wait in a pipe, as many more are in use there.
+ * A message of another program may count for a moment too. */
+static int slabs_waiting(void)
+{
+	struct slabs_row before[SLABS_ROWS], now[SLABS_ROWS];
+	int p[2], rows = slabs_rest(before), mblk = 0, sent = 0, got = 0, r = 1;
+	long more = 0;
+	while (mblk < rows && strcmp(before[mblk].name, "mblk")) mblk++;
+	if (mblk == rows || pipe(p) < 0) return 1;
+	for (int i = 0; i < SLABS_WAITING; i++) sent += (int)write(p[1], slabs_out, i % 2 ? 100 : 1);
+	for (unsigned end = turn_ms() + SLABS_WAIT_MS; ; idle_nap(20)) {
+		if (slabs_read(now) == rows) more = now[mblk].used - before[mblk].used;
+		if (more == SLABS_WAITING || (int)(turn_ms() - end) >= 0) break;
+	}
+	while (got < sent && (r = (int)read(p[0], slabs_in, sizeof(slabs_in))) > 0) got += r;
+	close(p[0]);
+	close(p[1]);
+	if (more != SLABS_WAITING)
+		printf("slabs: %d messages wait in a pipe, and %ld more of mblk are in use\n",
+		       SLABS_WAITING, more);
+	return more != SLABS_WAITING || got != sent;
 }
 
 /* delay keeps a message for its service routine, upper sends it on, and the
@@ -4091,7 +4137,7 @@ static int slabs_connections(void)
 }
 
 /* Two streams of ICMP.  IP gives each of them what comes in: a second message
- * for the same bytes, from the cache mblk. */
+ * block for the same bytes. */
 static int slabs_pings(void)
 {
 	int a = open("/dev/icmp", 2), b = open("/dev/icmp", 2), wrong = a < 0 || b < 0;
@@ -4114,13 +4160,15 @@ static int test_slabs(void)
 		const char *what;
 	} part[] = {
 		{ slabs_pipes,       "200 pipes" },
+		{ slabs_long,        "200 long messages" },
+		{ slabs_waiting,     "100 messages that wait in a pipe" },
 		{ slabs_modules,     "200 streams with a module" },
 		{ slabs_connections, "200 TCP connections" },
 		{ slabs_pings,       "20 pings that two streams get" },
 	};
 	struct slabs_row before[SLABS_ROWS];
 	int rows = slabs_rest(before);
-	if (rows < 12) {
+	if (rows < 10) {
 		printf("slabs: FAIL /proc/slabinfo has %d caches of STREAMS and TCP\n", rows);
 		return 1;
 	}
@@ -4131,8 +4179,10 @@ static int test_slabs(void)
 		}
 		if (slabs_back(before, rows, part[k].what)) return 1;
 	}
-	printf("slabs: PASS (%s, %s, %s and %s: in use as before are", part[0].what, part[1].what,
-	       part[2].what, part[3].what);
+	printf("slabs: PASS (");
+	for (int k = 0; k < (int)(sizeof(part) / sizeof(part[0])); k++)
+		printf("%s%s", part[k].what, k + 1 < (int)(sizeof(part) / sizeof(part[0])) ? ", " : "");
+	printf(": in use as before are");
 	for (int i = 0; i < rows; i++)
 		if (before[i].used) printf(" %ld %s", before[i].used, before[i].name);
 	puts(")");

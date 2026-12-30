@@ -737,7 +737,7 @@ def streams_open(s, now, sec):
         those = [b for b in now.slabs if b["name"].startswith(name)]
         return "%d of %d" % (sum(b["used"] for b in those), sum(b["all"] for b in those))
     for name, kind in (("Stream heads in use", "stream_head"), ("Pairs of queues in use", "queue"),
-                       ("Messages in use", "dblk_"), ("TCP connections in use", "tcp_tcb")):
+                       ("Messages in use", "mblk"), ("TCP connections in use", "tcp_tcb")):
         s.same(name, (s.beside(name) or [None])[0], objects(kind))
 
 

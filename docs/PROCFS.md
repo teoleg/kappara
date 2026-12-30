@@ -225,27 +225,25 @@ slab_bytes_tot:    154720
 ```
 kappara:/# cat /proc/slabinfo
 NAME           OBJSZ   USED   FREE  TOTAL  SLABS    KB
-size-16          16    142    111    253      1     4
-size-32          32    726     30    756      6    24
-size-64          64    655     38    693     11    44
+size-16          16    148    105    253      1     4
+size-32          32    759    123    882      7    28
+size-64          64    688      5    693     11    44
 size-128        128      0      0      0      0     0
-size-256        256     29      1     30      2     8
+size-256        256     31     14     45      3    12
 size-512        512     29      6     35      5    20
 size-1024      1024     10      2     12      4    16
 size-2048      2048      0      0      0      0     0
-mblk             56      0      0      0      0     0
-dblk_16          96      0     42     42      1     4
-dblk_64         144      0     28     28      1     4
-dblk_128        208      0     19     19      1     4
-dblk_256        336      0     12     12      1     4
-dblk_496        576      0      7      7      1     4
-dblk_1272      1352      0      3      3      1     4
-dblk_1944      2024      0      0      0      0     0
-dblk_2048      2128      0      0      0      0     0
-queue           192     44     19     63      3    12
-stream_head     152     16     10     26      1     4
-tcp_tcb         312      4      9     13      1     4
-                                                     40   160  (totals)
+mblk            144      0     28     28      1     4
+databuf_128     128      0     31     31      1     4
+databuf_264     264      0      0      0      0     0
+databuf_576     576      0      7      7      1     4
+databuf_1352   1352      0      3      3      1     4
+databuf_2024   2024      0      0      0      0     0
+databuf_2048   2048      0      0      0      0     0
+queue           192     41      1     42      2     8
+stream_head     168     15      9     24      1     4
+tcp_tcb         312      3     10     13      1     4
+                                                     39   156  (totals)
 ```
 
 One row for each cache of the kernel's slab allocator.  What the objects are and who takes them
@@ -254,8 +252,8 @@ is in [`ARCHITECTURE.md`](ARCHITECTURE.md), "Slab (kmem)".  What the numbers in 
 - `stream_head` — how many streams are open.  A pipe is two.
 - `queue` — how many pairs of queues they have: a terminal with `ldterm` has three, for the head,
   the module and the driver.
-- `dblk_N` — messages on their way, by size.  When nothing moves, they are 0.
-- `mblk` — message blocks that share the bytes of another one, as when two programs get one `ping`.
+- `mblk` — messages on their way.  When nothing moves, it is 0.
+- `databuf_N` — the bytes of those with more than 64, by size.
 - `tcp_tcb` — TCP's connections and listeners.
 - `size-N` — everything that asks `kmalloc` for N bytes or a little less.
 

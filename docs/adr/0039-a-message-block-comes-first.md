@@ -165,6 +165,28 @@ The last two rows compare today's kernel with a throwaway copy of it that only d
 allocation for each bigger message, 4 and 13 runs each. Single runs of `load net send` differ by
 more than that.
 
+*Built on a copy on 2026-12-30 and measured again, five runs each on the same PC. Each run had the
+kernel's code at another place in memory, because in QEMU that alone changes the speed:*
+
+| | before | with this |
+|---|---|---|
+| the app's emulator: `load net send` | 10.6 MB/s | 10.5 |
+| the app's emulator: `load streams pipe` | 33.9 MB/s | 33.5 |
+| QEMU: `load net send` | 16.5 MB/s | 14.7 |
+| QEMU: `load streams pipe` | 40.3 MB/s | 38.7 |
+| QEMU: `load streams push`, times a second | 25,000 to 32,200 | 24,000 to 27,200 |
+| QEMU: `load net open`, connections a second | 4,710 | 4,620 |
+| memory of the messages at the peak of `load net send` | 568 KB | 640 KB |
+
+*So in QEMU the network loses 11% and not 3%. The throwaway copy took one more piece of memory but
+never used it. The kernel executes 1.7% more instructions for each megabyte. The rest comes, most
+likely, from message block and bytes lying in two pages now, which QEMU has to look up again after
+each change to another program. That was not proven. The owner saw these numbers and said "go 39".*
+
+*All self-tests passed with a pattern behind every buffer. During `load net send` the row `mblk`
+said 79 to 596. After the second and third round of `test slabs`, `test pipefull` and `load all` as
+many pages were free as after the first.*
+
 **Done means**, in real QEMU, first on a copy and then in the repository:
 
 - While 100 messages wait in a pipe, the row `mblk` says 100 more than before. After the read it
