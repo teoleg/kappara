@@ -49,6 +49,7 @@ memory of the last one.  A decision that is only in a chat is lost.
 | [0033](adr/0033-once-a-second-busy-programs-go-back-up-to-25.md) | Once a second, busy programs go back up to 25 | accepted |
 | [0034](adr/0034-a-second-scheduler-eevdf-and-a-switch.md) | A second scheduler, EEVDF, and a switch between the two | accepted |
 | [0035](adr/0035-corrections-after-an-outside-review.md) | Corrections after an outside review | accepted |
+| [0036](adr/0036-the-choice-of-scheduler-is-kept.md) | The choice of scheduler is kept in /etc/scheduler.conf | accepted |
 | [0037](adr/0037-a-full-pipe-makes-its-writer-wait.md) | A full pipe makes its writer wait, or says EAGAIN | accepted |
 | [0038](adr/0038-streams-get-system-v-flow-control-in-small-steps.md) | Streams get System V's flow control, in five small steps | proposed |
 
