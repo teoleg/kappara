@@ -155,11 +155,13 @@ tour() {
 
 # shows NAME [SCREEN...], after a start with -texts YES: do the screens show what kappara said?  With that
 # the app writes what kappara answered, and every text on the screen, into the file texts in its folder.
-# If they do not, all of it goes into this log.
+# If they do not, all of it goes into this log, and the test fails at its end: what comes after this is
+# tried first, so that one run says everything.
+wrong=
 shows() {
 	cp "$files/texts" "$out/$1.texts"
 	python3 tools/check-screens.py "$out/$1.texts" "${@:2}" ||
-	    { echo "texts $1 $(gzip -9c "$out/$1.texts" | base64 | tr -d '\n')"; exit 1; }
+	    { echo "texts $1 $(gzip -9c "$out/$1.texts" | base64 | tr -d '\n')"; wrong="$wrong $1"; }
 }
 
 save="cp /etc/motd /home/kept"
@@ -257,4 +259,5 @@ if [ "$only" = store ]; then
 	start pad-overview 60 '^dashboard: 4 cores' "@dashboard 0"
 	start pad-model 60 '^dashboard: 4 cores' "@dashboard 11"
 fi
+[ -z "$wrong" ] || { echo "test-app: wrong texts on the screens, see above:$wrong"; exit 1; }
 echo "test-app: PASS"

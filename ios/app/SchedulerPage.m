@@ -32,12 +32,82 @@
 @implementation SchedulerSnapshot
 @end
 
+/* What stands under the drawing is one of three things, all in the same place, so that nothing moves when
+ * another one comes: how System V chooses, how EEVDF does, or the core time that each thread got in a
+ * snapshot.  The place is as high as the longer sentence.  This view reckons that itself, from the width
+ * that it has.  When rules of the layout held the three together, a sentence of three lines had room for
+ * two. */
+@interface UnderView : UIView {
+@public
+	UILabel     *_rules[2], *_says;
+	ColumnsView *_columns;
+	CGFloat      _wide;
+}
+@end
+
+@implementation UnderView
+
+- (instancetype)initWithFrame:(CGRect)frame
+{
+	self = [super initWithFrame:frame];
+	if (!self) return nil;
+	for (int i = 0; i < 2; i++) [self addSubview:_rules[i] = words(14.5, text_colour())];
+	_rules[0].text = @"After 50 ms of work a program comes back one queue lower. "
+	                 @"Busy ones go back to 25 each second.";
+	_rules[1].text = @"Each thread gets the same core time. "
+	                 @"One that had more climbs back while the others run.";
+	_says = words(12.5, quiet_colour());
+	_says.text = @"Core time\neach got";
+	_columns = [ColumnsView new];
+	_columns.isAccessibilityElement = YES;
+	[self addSubview:_says];
+	[self addSubview:_columns];
+	_wide = 300;		/* as on a narrow phone, until the first layout */
+	return self;
+}
+
+static CGSize needs(UILabel *l, CGFloat wide) { return [l sizeThatFits:CGSizeMake(wide, CGFLOAT_MAX)]; }
+
+- (CGSize)intrinsicContentSize
+{
+	const CGFloat one = needs(_rules[0], _wide).height, other = needs(_rules[1], _wide).height;
+	return CGSizeMake(UIViewNoIntrinsicMetric, ceil(MAX(one, other)));
+}
+
+- (void)layoutSubviews
+{
+	[super layoutSubviews];
+	const CGSize room = self.bounds.size;
+	if (fabs(room.width - _wide) > 0.01) {
+		_wide = room.width;
+		[self invalidateIntrinsicContentSize];
+	}
+	for (int i = 0; i < 2; i++)
+		_rules[i].frame = CGRectMake(0, 0, room.width,
+		                             MIN(needs(_rules[i], room.width).height, room.height));
+	const CGFloat said = ceil(needs(_says, room.width).width);
+	_says.frame    = CGRectMake(0, 0, said, room.height);
+	_columns.frame = CGRectMake(said + 12, 0, MAX(room.width - said - 12, 0), room.height);
+}
+
+- (void)show:(int)eevdf snapshot:(const SchedulerSnapshot *)s
+{
+	const BOOL shares = s && s->_got.count;
+	for (int i = 0; i < 2; i++) _rules[i].hidden = shares || i != eevdf;
+	_says.hidden = _columns.hidden = !shares;
+	if (!shares) return;
+	[_columns show:s->_got names:s->_gotBy full:s->_record.lasts / 2];
+	NSMutableString *all = [NSMutableString stringWithString:@"Core time each thread got"];
+	for (NSUInteger i = 0; i < s->_got.count; i++)
+		[all appendFormat:@", %@: %.0f ms", s->_gotBy[i], s->_got[i].doubleValue];
+	_columns.accessibilityLabel = all;
+}
+@end
+
 @implementation SchedulerPage {
 	UISegmentedControl *_which;		/* System V or EEVDF */
 	SchedulerView *_drawing;
-	UILabel       *_rules[2];		/* how each of them chooses; */
-	UIStackView   *_shares;			/* with a snapshot, in their place, what everybody got */
-	ColumnsView   *_columns;
+	UnderView     *_under;
 	UIView        *_card, *_bar;		/* the bar at its bottom: how far a recording or a replay is */
 	UIStackView   *_player;			/* the round key and two lines: together they are Play */
 	UIButton      *_round, *_snapshot;
@@ -120,10 +190,9 @@ static UIImage *symbol(NSString *name, CGFloat points)
 		means(second_colour(), NO, @"Kernel"), idle, [UIView new],
 	]);
 	[colours setCustomSpacing:0 afterView:idle];
-	_rules[0] = words(14.5, text_colour());
-	UIStackView *all = down(14, @[_drawing, colours, _rules[0]]);
+	_under = [UnderView new];
+	UIStackView *all = down(14, @[_drawing, colours, _under]);
 	[all setCustomSpacing:8 afterView:colours];
-	[self rulesIn:all];
 
 	_round = [UIButton buttonWithType:UIButtonTypeSystem];
 	_round.backgroundColor    = [UIColor colorWithRed:0.188 green:0.188 blue:0.2 alpha:1];
@@ -164,56 +233,6 @@ static UIImage *symbol(NSString *name, CGFloat points)
 	return @[card(@[all]), _card];
 }
 
-/* Under the drawing there is one of three things, all in the same place, so that nothing moves when another
- * one comes.  The rule of System V is the longest, so it makes the room, and is there even when it is not
- * seen.  (In a view of their own that was as high as it had to be, both rules got too little room: two
- * lines, which would do on a wider display, and a "…" for the third.) */
-- (void)rulesIn:(UIStackView *)all
-{
-	_rules[1] = words(14.5, text_colour());
-	_rules[0].text = @"After 50 ms of work a program comes back one queue lower. "
-	                 @"Busy ones go back to 25 each second.";
-	_rules[1].text = @"Each thread gets the same core time. "
-	                 @"One that had more climbs back while the others run.";
-	[_rules[1] setContentCompressionResistancePriority:UILayoutPriorityFittingSizeLevel
-	                                           forAxis:UILayoutConstraintAxisVertical];
-	UILabel *what = label(12.5, UIFontWeightRegular, quiet_colour());
-	what.text = @"Core time\neach got";
-	what.numberOfLines = 2;
-	what.adjustsFontSizeToFitWidth = NO;
-	[what setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
-	[what setContentCompressionResistancePriority:UILayoutPriorityRequired
-	                                      forAxis:UILayoutConstraintAxisHorizontal];
-	_columns = [ColumnsView new];
-	_columns.isAccessibilityElement = YES;
-	_shares = across(@[what, _columns]);
-	for (UIView *part in @[_rules[1], _shares]) {
-		part.translatesAutoresizingMaskIntoConstraints = NO;
-		[all addSubview:part];
-		[NSLayoutConstraint activateConstraints:@[
-			[part.topAnchor constraintEqualToAnchor:_rules[0].topAnchor],
-			[part.bottomAnchor constraintEqualToAnchor:_rules[0].bottomAnchor],
-			[part.leadingAnchor constraintEqualToAnchor:_rules[0].leadingAnchor],
-			[part.trailingAnchor constraintEqualToAnchor:_rules[0].trailingAnchor],
-		]];
-	}
-}
-
-- (void)showRules
-{
-	const SchedulerSnapshot *s = _snapshots[_eevdf];
-	const BOOL shares = s && s->_got.count;
-	_rules[0].alpha  = shares || _eevdf ? 0 : 1;	/* not hidden, which would take its room away */
-	_rules[1].hidden = shares || !_eevdf;
-	_shares.hidden   = !shares;
-	if (!shares) return;
-	[_columns show:s->_got names:s->_gotBy full:s->_record.lasts / 2];
-	NSMutableString *all = [NSMutableString stringWithString:@"Core time each thread got"];
-	for (NSUInteger i = 0; i < s->_got.count; i++)
-		[all appendFormat:@", %@: %.0f ms", s->_gotBy[i], s->_got[i].doubleValue];
-	_columns.accessibilityLabel = all;
-}
-
 /* ---- which scheduler ------------------------------------------------- */
 
 /* kappara says so. */
@@ -221,7 +240,7 @@ static UIImage *symbol(NSString *name, CGFloat points)
 {
 	_eevdf = eevdf;
 	_which.selectedSegmentIndex = eevdf;
-	[self showRules];
+	[_under show:eevdf snapshot:_snapshots[eevdf]];
 	[self showKeys];
 }
 
