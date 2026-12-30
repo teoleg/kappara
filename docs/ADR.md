@@ -50,6 +50,7 @@ memory of the last one.  A decision that is only in a chat is lost.
 | [0034](adr/0034-a-second-scheduler-eevdf-and-a-switch.md) | A second scheduler, EEVDF, and a switch between the two | accepted |
 | [0035](adr/0035-corrections-after-an-outside-review.md) | Corrections after an outside review | accepted |
 | [0037](adr/0037-a-full-pipe-makes-its-writer-wait.md) | A full pipe makes its writer wait, or says EAGAIN | accepted |
+| [0038](adr/0038-streams-get-system-v-flow-control-in-small-steps.md) | Streams get System V's flow control, in five small steps | proposed |
 
 `tools/check-pages.py` ends the build when a file is missing in this table or has another status, so the
 table cannot get old.
