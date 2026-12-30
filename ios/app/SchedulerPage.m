@@ -238,7 +238,8 @@ static const CGFloat DIM = 0.35;		/* so much is left of what cannot be used now 
 {
 	const int tab  = (int)_which.selectedSegmentIndex;
 	const BOOL off = self.off;
-	_drawing.off = off;
+	_drawing.off    = off;
+	_drawing.called = _called;		/* it forgot them when it was made empty for the grey tab */
 	/* Else the lanes get their names with the threads, from the next look or from a replay. */
 	if (off || !_seen) _drawing.eevdf = tab;
 	_colours.alpha = off ? DIM : 1;
