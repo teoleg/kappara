@@ -9,10 +9,11 @@
  *   -fetch YES       fetch the model without waiting for a finger
  *   -type COMMANDS   type these, `;` between them, each when kappara has been silent for a while.
  *                    @restart and @dashboard are not typed but do what the buttons do;
- *                    @dashboard 4 opens it at its screen 4 (Dashboard.h has the numbers);
+ *                    @dashboard 4 opens it at its screen 4 (Dashboard.h has the numbers), and
+ *                    what comes next there waits until that has been seen (`ready`);
  *                    @snapshot and @play are the keys of its screen Scheduler, and a second
- *                    @play holds the replay 8 seconds after it began; @tab goes to its other
- *                    tab;
+ *                    @play holds the replay 8 seconds after it began, or later on a slow Mac;
+ *                    @tab goes to its other tab;
  *                    @down goes to the last card of a screen; @switch is the key of the
  *                    scheduler on Overview, which asks, and @eevdf and @ts are the yes to that;
  *                    @tour shows each of its screens, with a line "screen: 5 Memory, Kernel"
@@ -352,6 +353,10 @@ static NSString *const green_look = @"greenTerminal";
 
 - (void)typeNext
 {
+	/* What the one before began on the dashboard has to be seen first.  By the clock alone a replay was
+	 * held in its first moment, on a slow Mac. */
+	UIViewController *front = self.presentedViewController;
+	if ([front isKindOfClass:Dashboard.class] && !((Dashboard *)front).ready) return [self typeNextIn:0.5];
 	if (!_terminal.showsEnd) fputs("\napp: the last line is not on the screen\n", stderr);
 	NSString *next = _toType.firstObject;
 	[_toType removeObjectAtIndex:0];
@@ -439,18 +444,18 @@ static NSString *const green_look = @"greenTerminal";
 	});
 }
 
-/* A screen of the tour stays until the test has its picture: it then leaves a file pictured-5 in
- * the app's folder.  The simulated iPhone on GitHub's Mac needs 15 seconds for a picture, and
- * with a fixed time for each screen the pictures showed a later screen than their names said.
- * Without a test the next screen comes after a minute. */
+/* A screen of the tour stays until the test is done with it, which then leaves a file pictured-5 in
+ * the app's folder, and until it has been seen (`ready`).  The simulated iPhone on GitHub's Mac
+ * needs 15 seconds for a picture, and with a fixed time for each screen the pictures showed a
+ * later screen than their names said.  Without a test the next screen comes after a minute. */
 - (void)tourWaits:(int)screen since:(NSDate *)since
 {
 	NSString *folder = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,
 	                                                       NSUserDomainMask, YES).firstObject;
 	NSString *taken = [folder stringByAppendingPathComponent:
 		[NSString stringWithFormat:@"pictured-%d", screen]];
-	if ([NSFileManager.defaultManager fileExistsAtPath:taken] || -since.timeIntervalSinceNow > 60)
-		return [self tourNext];
+	const BOOL done = [self openDashboard].ready && [NSFileManager.defaultManager fileExistsAtPath:taken];
+	if (done || -since.timeIntervalSinceNow > 60) return [self tourNext];
 	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(),
 	               ^{ [self tourWaits:screen since:since]; });
 }

@@ -53,8 +53,8 @@ under *App Privacy* change first.
    them as Apple wants them (1284 × 2778).  Good ones: an answer of `tellme`, the dashboard's
    Overview, CPU and Streams, and a file of `/usr/src` in `vi`.  If the page also asks for the size of
    a phone with Dynamic Island: the test on the Mac makes pictures of 1206 × 2622.  They are at the
-   bottom of each run of [iPhone app](https://github.com/teoleg/kappara/actions/workflows/iphone.yml)
-   that built the app, as `pictures`, for 14 days.
+   bottom of the run of [iPhone app](https://github.com/teoleg/kappara/actions/workflows/iphone.yml)
+   that sent this version, and of each that was started by hand, as `pictures`, for 14 days.
 3. Copy the texts below into their fields.
 4. *Build*: the plus sign, and the build with this number.
 5. *App Review Information*: name, phone number and e-mail address of the owner, "Sign-in required"

@@ -188,7 +188,7 @@ other jobs start by that:
 | Linux QEMU | `big`, `phone` | Make the model and publish it with the bundle | hours | when the number in `models/gemma4/release` is new |
 | AWS image | `image` | Builds on a PC, makes the image and runs `make smoke-ami` | | not for documents |
 | iPhone app | `emulator-on-arm` | The app's emulator and the model's numbers on an ARM server | 6 | not for documents |
-| iPhone app | `app-on-mac` | The app in the simulated iPhone, with pictures; waits for no other test.  For the App Store also that build on a simulated iPad, some 8 minutes more | 23 | only when the app changed |
+| iPhone app | `app-on-mac` | The app in the simulated iPhone; waits for no other test.  For the App Store also that build on a simulated iPad, and pictures of all screens, some 20 minutes more | 23 | only when the app changed |
 | iPhone app | `kernel-tests` | Waits for Linux QEMU of the same commit | 3 | when there is something to send |
 | iPhone app | `testflight` | Sends the app to Apple; after the three before | 2 | when the number in `ios/release` is new (`docs/APP.md`), or the one in `ios/store` (`docs/APPSTORE.md`) |
 
@@ -234,6 +234,14 @@ back, 2 to build the app, 5 until the simulated iPhone had started, and 9 for th
 app, 3 of them for the eleven views of the dashboard.  The simulated iPhone starts after the
 app is built and not beside it: started first, it took the Mac's processors, and the two
 builds then needed 12 minutes (`tools/test-app.sh`).
+
+**Pictures only of what is new.**  For version 2.0.36 the job took 39 minutes.  11 of them were for the
+build for the App Store, only because `tools/test-app.sh` had changed, and some 9 for pictures, which no
+test looks at.  Now that build starts, and all pictures are taken, when the number in `ios/store` is new or
+`tools/store-build.py` changed (`changed`, store), and in a run that somebody starts by hand.  In every
+other run the script takes the few pictures that it names itself, and one of a start that fails.  What
+that leaves out: a screen that looks wrong although every word and number on it is right shows up only
+when somebody looks, on the phone or at such a picture.
 
 **The build that is published asks Gemma nothing.**  In the simulated iPhone one question took 9
 of the 31 minutes that `app-on-mac` needed for version 0.25.  So the job now only looks whether

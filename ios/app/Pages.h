@@ -48,6 +48,8 @@ enum { PAGE_OVERVIEW, PAGE_PROCESSOR, PAGE_SCHEDULER, PAGE_MEMORY, PAGE_STREAMS,
 - (void)snapshotPressed;				/* its two keys */
 - (void)playPressed;
 - (void)otherTab;					/* and its tabs */
+@property (nonatomic, readonly) BOOL begins;		/* a snapshot is not there yet, or a replay is in its
+							 * first moment */
 @end
 
 @interface MemoryPage : DashboardPage

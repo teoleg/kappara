@@ -205,7 +205,7 @@ jobs:
               --title "kappara for iPhone (latest build)" --notes ""
           gh release upload phone kappara.index --clobber
 
-  # The app in the simulated iPhone, with pictures.  GitHub has few Macs with an Apple chip:
+  # The app in the simulated iPhone.  GitHub has few Macs with an Apple chip:
   # jobs for them were dropped after 15 minutes in the queue.  An Intel Mac builds the same app.
   # For version 0.20 it took 31 minutes: 2 to build the app, 12 until the simulated iPhone had
   # started and the app had fetched the model, 9 for three questions to the model, which is slow
@@ -219,8 +219,10 @@ jobs:
   # other test: it starts with `emulator-on-arm`, which once had to pass first, 7 minutes.  A Mac
   # is often not free at once, and the model's parts take 2 minutes to come back, so the kernel
   # is there before this job asks for it.
-  # Before a version goes to the App Store the job also starts that build, on a simulated iPad
-  # (`changed`, store).
+  # For version 2.0.36 the job took 39 minutes: 11 for the build for the App Store on a simulated
+  # iPad, and some 9 for pictures, which no test looks at.  Both are left for the runs that need
+  # them, before a version goes to the App Store or by hand (`changed`, store).  Every other run
+  # takes only the pictures that tools/test-app.sh names.
   app-on-mac:
     needs: changed
     if: ${{ !cancelled() && needs.changed.outputs.app != 'no' }}

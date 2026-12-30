@@ -28,4 +28,7 @@ void keep_awake(Machine *machine);
 - (void)otherTab;				/* of the screen Scheduler */
 - (void)schedulerPressed;			/* the key on Overview, which asks first */
 - (void)choose:(BOOL)eevdf;			/* the scheduler, as when one says yes there */
+/* What the last of these began has been seen: kappara was asked some times since, a snapshot is there, and a
+ * replay has got to its second moment.  How long that takes depends on how busy the Mac is. */
+@property (nonatomic, readonly) BOOL ready;
 @end

@@ -14,8 +14,9 @@
 #                iPhone the app fetches the model itself, as on a phone, some 10 minutes
 #     fetch=no   it did not: the model's two parts are put into the app's folder, from what
 #                GitHub kept of an earlier run, or else by curl
-#     store=yes  the number in ios/store is new, or the test of the app is: that test also starts
-#                the build for the App Store, on a simulated iPad, some 8 minutes more
+#     store=yes  the number in ios/store is new, or what makes the build for the App Store is: the
+#                test of the app also starts that build, on a simulated iPad, and takes a picture
+#                of every screen, some 20 minutes more
 #     store=no   neither is
 #
 # A document is a file under docs/ or .claude/, a manual page (man/*.txt), and every file whose
@@ -54,7 +55,7 @@ APP="$APP"'|^attic/raspi3b/font8x8\.c$|^include/kappara/arch/font8x8\.h$'
 APP="$APP"'|^tools/(test-app|send-app|model-parts)\.sh$|^tools/(check-screens|echo-server|store-build)\.py$'
 APP="$APP"'|^models/gemma4/sha256$|^\.github/workflows/iphone\.yml$'
 FETCH='^ios/app/ModelDownload\.[mh]$|^ios/kappara\.xcodeproj/|^models/gemma4/sha256$'
-STORE='^ios/store$|^tools/(test-app\.sh|store-build\.py)$'
+STORE='^ios/store$|^tools/store-build\.py$'
 
 # The file of the workflow that asks: .github/workflows/NAME.yml.  GitHub gives
 # OWNER/REPO/.github/workflows/NAME.yml@REF; away from GitHub, or with a third argument, it is

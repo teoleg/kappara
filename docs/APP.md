@@ -438,18 +438,18 @@ number in `models/gemma4/release` changes (jobs `big` and `phone`;
 `models/gemma4/sha256`.
 
 `tools/test-app.sh OUT [MODEL [ask | store]]` builds the app on a Mac, starts it in the simulated iPhone, types
-commands, and leaves pictures in `OUT`.  It asks kappara with `stty` how many letters fit
+commands, and leaves what kappara wrote in `OUT`.  It asks kappara with `stty` how many letters fit
 in a row: 46, fewer after `A+`, the same after a new start of the app, and 46 again after `A-`.
-While `load net send` keeps 25 connections busy, it shows each of the twelve views of the dashboard and
-takes a picture of each (`@tour`; `@dashboard 4` opens one view, `Dashboard.h` has the numbers).  Of
-the Scheduler it takes some more: with nothing to do, a snapshot of `load sched nap`, and a replay of it
-and of `load fs write`, held in the middle.  In one more start it takes a snapshot, changes to EEVDF, takes
-one of that and plays it (`@eevdf`; `@ts` goes back), and looks twice at the scheduler that does not run
-(`@tab`).  It has a picture of that too, one with Bold Text, a setting of the iPhone that makes every word
-wider, and one of the keys at the end of Overview (`@down`) with the question that Scheduler asks
-(`@switch`).  A later start has to show that kappara kept EEVDF.  The app keeps a view until the test has
-its picture, which takes 15 seconds on GitHub's Mac, and more than a minute
-while kappara keeps four cores busy.  Meanwhile it writes into the file `texts` in its folder what
+While `load net send` keeps 25 connections busy, it shows each of the twelve views of the dashboard
+(`@tour`; `@dashboard 4` opens one view, `Dashboard.h` has the numbers).  On the Scheduler it takes a
+snapshot of `load sched nap` (`@snapshot`) and plays it (`@play`).  In one more start it takes one, changes to
+EEVDF, takes one of that and plays it (`@eevdf`; `@ts` goes back), and looks twice at the scheduler that
+does not run (`@tab`).  Then it goes to the keys at the end of Overview (`@down`), and to the question that
+Scheduler asks (`@switch`).  A later start has to show that kappara kept EEVDF.
+On the dashboard no command waits for a time alone: the next one comes when kappara has answered four
+times since, a snapshot is there, and a replay has got to its second moment.  By the clock alone a replay
+was once held in its first moment, on a slow Mac.
+Meanwhile the app writes into the file `texts` in its folder what
 kappara answered, every text on the screen, and how long the app was busy with it (`-texts YES`).
 `tools/check-screens.py` prints the longest of these times for each view, and works out from the answers,
 with code of its own, what has to stand there.
@@ -464,6 +464,13 @@ With `ask` it does only that: it presses the key `tellme`, types a question, and
 dashboard has counted it ([`BUILDING.md`](BUILDING.md), "What a push starts at GitHub").
 It also builds the app for a real iPhone, unsigned, as the App Store gets it.  With `store` it also
 starts that build, on a simulated iPad ([`APPSTORE.md`](APPSTORE.md)).
+
+No part of the test looks at a picture.  Pictures are for people, and GitHub's Mac needs 15 seconds for one,
+and more than a minute while kappara keeps four cores busy.  So the script takes only those that its line
+`pictures` names: who changes a screen writes their names there.  A start that fails leaves one in any case.
+With `store` it takes all of them, of each start and each view of the dashboard, and more of the Scheduler:
+with nothing to do, a snapshot, replays that are held, also of `load fs write`, the one that does not run,
+and one with Bold Text, a setting of the iPhone that makes every word wider.
 
 `MODEL` says where the model comes from.  With `release`, curl fetches the two published files into
 the app's folder and their sums are checked.  With `app`, or without `MODEL`, the app fetches them

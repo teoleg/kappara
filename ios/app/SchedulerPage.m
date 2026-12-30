@@ -449,6 +449,8 @@ static NSString *about(double times)
 	_seen = YES;
 }
 
+- (BOOL)begins { return _records || (_plays && _drawing.shown->moment < 2); }
+
 - (void)moved
 {
 	if (!_plays) return;

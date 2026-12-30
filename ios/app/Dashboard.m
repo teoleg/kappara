@@ -42,6 +42,7 @@ static const CGFloat UNDER = 92;
 	BOOL            _haveNow, _haveChange, _haveBefore;
 	NSTimeInterval  _beforeAt;
 	int             _answers;
+	int             _looks;			/* since a test last did something here */
 	BOOL            _writes;		/* down what it shows, for a test */
 }
 
@@ -249,6 +250,7 @@ static const CGFloat UNDER = 92;
 - (void)showScreen
 {
 	DashboardPage *page = _pages[(NSUInteger)_page];
+	_looks = 0;
 	for (NSUInteger i = 0; i < _scrolls.count; i++)
 		for (NSUInteger view = 0; view < _scrolls[i].count; view++)
 			_scrolls[i][view].hidden = (int)i != _page || (int)view != _viewOf[i];
@@ -322,7 +324,8 @@ static const CGFloat UNDER = 92;
 - (void)roomPressed     { [(ModelPage *)_pages[PAGE_MODEL] roomPressed]; }
 - (void)snapshotPressed { [(SchedulerPage *)_pages[PAGE_SCHEDULER] snapshotPressed]; }
 - (void)playPressed     { [(SchedulerPage *)_pages[PAGE_SCHEDULER] playPressed]; }
-- (void)otherTab        { [(SchedulerPage *)_pages[PAGE_SCHEDULER] otherTab]; }
+- (void)otherTab        { _looks = 0; [(SchedulerPage *)_pages[PAGE_SCHEDULER] otherTab]; }
+- (BOOL)ready           { return _looks >= 4 && !((SchedulerPage *)_pages[PAGE_SCHEDULER]).begins; }
 
 /* ---- once a second -------------------------------------------------- */
 
@@ -428,6 +431,7 @@ static void add_texts(NSMutableString *to, UIView *of, UIView *in)
 	[self showScheduler];
 	[self showHead];
 	if (_writes) [self writeTexts:c ? took : 0 since:now];
+	_looks++;
 	_before     = _now;
 	_beforeAt   = now;
 	_haveBefore = YES;
@@ -470,6 +474,7 @@ static void add_texts(NSMutableString *to, UIView *of, UIView *in)
 - (void)choose:(BOOL)eevdf
 {
 	__weak Dashboard *me = self;
+	_looks = 0;
 	[_machine use:eevdf then:^(NSString *text) { (void)text; [me look]; }];
 }
 

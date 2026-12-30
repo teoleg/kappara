@@ -3,9 +3,9 @@
 #
 #     tools/test-app.sh OUT [MODEL [ask | store]]
 #
-# Builds the app around build/kernel.img, starts it, types commands, and leaves pictures and
-# what kappara wrote in the folder OUT.  Starts it more than once: files in /home have to be there
-# again.
+# Builds the app around build/kernel.img, starts it, types commands, and leaves what kappara
+# wrote in the folder OUT, and pictures of what is new.  Starts it more than once: files in /home
+# have to be there again.
 #
 # MODEL says where the app's model comes from:
 #     app        the app fetches it itself, as on a phone.  That is the test of
@@ -24,6 +24,11 @@
 # `store` adds the start of the App Store's own build, on a simulated iPad.
 set -eu
 out=$1 model=${2:-app} only=${3:-}
+# Pictures are for people: no test looks at one, and GitHub's Mac needs 15 seconds for each, sometimes a
+# minute.  So these are all that it takes.  Whoever changes a screen writes the names of its pictures here,
+# in the place of the ones that are here now.  With `ask` and `store` it takes every picture.
+pictures="bold green green-kc"
+[ -z "$only" ] || pictures=all
 id=org.kappara.app
 mkdir -p "$out"
 for sum in $(cut -d' ' -f1 models/gemma4/sha256); do
@@ -99,37 +104,50 @@ if [ "$model" != app ]; then
 	echo "the model: $(du -sh "$files" | cut -f1) in the app's folder, from $model"
 fi
 
-# picture NAME: what the phone shows now.  Small, in the log too: whoever can read that sees the
-# picture without a download.
+# wants NAME: shall there be a picture of that name?
+wants() { [ "$pictures" = all ] || [[ " $pictures " == *" $1 "* ]]; }
+
+# picture NAME [ANYWAY]: what the phone shows now, if somebody wants it, or in any case.  Small, in the log
+# too: whoever can read that sees the picture without a download.
 picture() {
+	wants "$1" || [ "${2:-}" ] || return 0
+	sleep 2				# what kappara wrote last has to be on the display
 	xcrun simctl io "$phone" screenshot "$out/$1.png" > /dev/null 2>&1
 	sips -Z 1400 -s format jpeg -s formatOptions 60 "$out/$1.png" --out "$out/$1.jpg" > /dev/null
 	echo "picture $1 $(base64 < "$out/$1.jpg" | tr -d '\n')"
 }
 
-# start NAME SECONDS WHAT COMMANDS [ARGUMENTS]: until kappara has written WHAT, then a picture
+# start NAME SECONDS WHAT COMMANDS [ARGUMENTS]: until kappara has written WHAT, then its picture.  SECONDS
+# is only there to end a test that hangs.  One of GitHub's Macs needed three times as long as another.
 start() {
+	local late=
 	xcrun simctl launch --console --terminate-running-process "$phone" $id \
 	    -log YES -type "$4" "${@:5}" > "$out/$1.txt" 2>&1 &
 	for _ in $(seq "$2"); do
 		grep -aq "$3" "$out/$1.txt" && break
 		sleep 1
 	done
-	# Not there in time: is the app stuck, and where?  What its queues do, the main thread's first.
-	grep -aq "$3" "$out/$1.txt" || sample kappara 2 2>/dev/null |
-	    grep -A40 'DispatchQueue_' | cut -c1-200 | head -160 || true
-	sleep 2
-	picture "$1"
+	# Not there in time: is the app stuck, and where?  What its queues do, the main thread's first, and a
+	# picture in any case.
+	grep -aq "$3" "$out/$1.txt" || {
+		late=yes
+		sample kappara 2 2>/dev/null | grep -A40 'DispatchQueue_' | cut -c1-200 | head -160 || true
+	}
+	picture "$1" $late
 	grep -aq "$3" "$out/$1.txt" ||
 	    { echo "test-app: $1: no '$3'"; tail -30 "$out/$1.txt"; exit 1; }
 	! grep -a '^app: ' "$out/$1.txt" || { echo "test-app: $1: see above"; exit 1; }
 }
 
+# photo NAME ...: a start that is only there for its picture
+photo() { if wants "$1"; then start "$@"; fi; }
+
 # tour NAME SECONDS COMMANDS SCREENS: for COMMANDS that end in @tour.  The dashboard then shows
-# each of its screens and writes "screen: 5 Memory, Kernel" when one is ready: a picture of
-# each, NAME-5.  A picture takes 15 seconds on GitHub's Mac, so the app keeps the screen until
-# the file pictured-5 is in its folder (ios/app/main.m, tourWaits).  When the screens changed
-# by the clock, every 7 seconds, the pictures showed a later screen than their names said.
+# each of its screens and writes "screen: 5 Memory, Kernel" when one is ready: its picture is
+# NAME-5.  A picture takes 15 seconds on GitHub's Mac, so the app keeps the screen until the
+# file pictured-5 is in its folder, and at least for some looks at kappara, which `shows` compares
+# (ios/app/main.m, tourWaits).  When the screens changed by the clock, every 7 seconds, the
+# pictures showed a later screen than their names said.
 tour() {
 	rm -f "$files"/pictured-*
 	xcrun simctl launch --console --terminate-running-process "$phone" $id \
@@ -149,7 +167,7 @@ tour() {
 	grep -a '^screen: ' "$out/$1.txt" | tr -d '\r' | tr '\n' ';'
 	echo
 	[ "$(grep -ac '^screen: ' "$out/$1.txt")" = "$4" ] && grep -aq '^toured' "$out/$1.txt" ||
-	    { echo "test-app: $1: the tour of the dashboard did not end"; tail -30 "$out/$1.txt"; exit 1; }
+	    { echo "test-app: $1: the tour of the dashboard did not end"; picture "$1" anyway; tail -30 "$out/$1.txt"; exit 1; }
 	! grep -a '^app: ' "$out/$1.txt" || { echo "test-app: $1: see above"; exit 1; }
 }
 
@@ -189,9 +207,9 @@ grep -aq '^weights ' "$out/prompt.txt" || { echo "test-app: kappara got no model
 # The size of the letters.  kappara knows how many fit in a row, a key changes that, and the app
 # keeps it until the next start.
 columns() { grep -a '^rows [0-9]*; columns [0-9]*' "$out/$1.txt" | sed 's/.*columns //' | tr -d '\r' | tr '\n' ' '; }
-start bigger 60 '^up [0-9]' "stty;@bigger;stty;uptime"
+start bigger 120 '^up [0-9]' "stty;@bigger;stty;uptime"
 read -r usual big <<< "$(columns bigger)"
-start smaller 60 '^up [0-9]' "stty;@smaller;stty;uptime"
+start smaller 120 '^up [0-9]' "stty;@smaller;stty;uptime"
 read -r kept back <<< "$(columns smaller)"
 echo "letters in a row: $usual, bigger $big, after a new start $kept, smaller again $back"
 [ "$usual" -ge 44 ] && [ "$usual" -le 48 ] && [ "$big" -lt "$usual" ] && [ "$kept" = "$big" ] && [ "$back" = "$usual" ] ||
@@ -209,43 +227,45 @@ shows dashboard
 # more, but there all programs get the scheduler EEVDF while they run, and every text is compared under
 # both schedulers, also where the screen shows the one that does not run.  That one is grey, and has a
 # picture of its own.  Then four threads that write files, which is mostly system
-# calls.  The replay is held in the middle (the second @play): with four busy cores GitHub's Mac needed
-# more than a minute for a picture, and a replay is over after 26 seconds.
-start calm 60 '^scheduler: now' "uptime;@dashboard 3"
-start scheduler 60 '^scheduler: [0-9]* steps' "load sched nap -t 120;@dashboard 3;@snapshot"
-start replay 60 '^scheduler: plays' "load sched nap -t 120;@dashboard 3;@snapshot;@play;@play"
-start eevdf 120 '^scheduler: plays' \
+# calls.  The replay is held (the second @play) for its picture: with four busy cores GitHub's Mac needed
+# more than a minute for one, and a replay is over after 26 seconds.
+photo calm 120 '^scheduler: now' "uptime;@dashboard 3"
+photo scheduler 120 '^scheduler: [0-9]* steps' "load sched nap -t 120;@dashboard 3;@snapshot"
+start replay 120 '^scheduler: plays' "load sched nap -t 120;@dashboard 3;@snapshot;@play;@play"
+start eevdf 180 '^scheduler: plays' \
     "load sched nap -t 120;@dashboard 3;@snapshot;@tab;@tab;@eevdf;@snapshot;@tab;@tab;@play;@play" -texts YES
 shows eevdf Scheduler "Scheduler, EEVDF" "Scheduler, not running"
-start grey 60 '^scheduler: System V does not run' "load sched nap -t 60;@eevdf;@dashboard 3;@tab"
+photo grey 120 '^scheduler: System V does not run' "load sched nap -t 60;@eevdf;@dashboard 3;@tab"
 # The same with Bold Text, a setting of the iPhone under which every word is wider: the owner has it on, and
 # there "kernel" was cut (ADR-0040).  The app gets the setting when it starts.  This is a picture to look at.
 bold() {
 	xcrun simctl spawn "$phone" defaults write com.apple.Accessibility EnhancedTextLegibilityEnabled -bool "$1" ||
 	    echo "test-app: this Mac cannot switch Bold Text"
 }
-bold true
-start bold 60 '^scheduler: now' "load sched nap -t 60;@eevdf;@dashboard 3"
-bold false
-start files 60 '^scheduler: plays' "dispadmin -d TS;load fs write -j 4 -t 60;@dashboard 3;@snapshot;@play;@play"
-grep -ah '^scheduler: ' "$out"/{calm,scheduler,replay,eevdf,files}.txt | tr -d '\r'
+if wants bold; then
+	bold true
+	start bold 120 '^scheduler: now' "load sched nap -t 60;@eevdf;@dashboard 3"
+	bold false
+fi
+photo files 120 '^scheduler: plays' "dispadmin -d TS;load fs write -j 4 -t 60;@dashboard 3;@snapshot;@play;@play"
+grep -ash '^scheduler: ' "$out"/{calm,scheduler,replay,eevdf,files}.txt | tr -d '\r'
 # The keys at the end of Overview.  Scheduler has the name of the one that runs, and asks first.
-start overview 60 '^dashboard: the last card' "uptime;@dashboard 0;@down"
-start switch 60 '^dashboard: asks' "uptime;@eevdf;@dashboard 0;@down;@switch" -texts YES
+photo overview 120 '^dashboard: the last card' "uptime;@dashboard 0;@down"
+start switch 120 '^dashboard: asks' "uptime;@eevdf;@dashboard 0;@down;@switch" -texts YES
 shows switch Overview
 # Opening the dashboard again and again: its layout depends on the numbers, and once it never ended.
 looks=$(printf '@look;%.0s' $(seq 12))
-start looks 120 '^last' "@restart;${looks}uptime;touch /home/last;ls /home"
+start looks 240 '^last' "@restart;${looks}uptime;touch /home/last;ls /home"
 [ "$(grep -ac '^looked' "$out/looks.txt")" = 12 ] || { echo "test-app: looks"; exit 1; }
 # The network: a name, this Mac's own address, and a server on it.
 python3 tools/echo-server.py 7007 & echo=$!
-start net 60 '^HELLO' "ping $(ipconfig getifaddr en0) 2;host github.com;tcpconnect 10.0.2.2 7007;hello"
+start net 120 '^HELLO' "ping $(ipconfig getifaddr en0) 2;host github.com;tcpconnect 10.0.2.2 7007;hello"
 kill $echo
 grep -aq '^2 transmitted, 2 received' "$out/net.txt" && grep -aqE '^([0-9]+[.]){3}[0-9]+.?$' "$out/net.txt" ||
     { echo "test-app: network"; tail -30 "$out/net.txt"; exit 1; }
 # Others come in: this Mac uses the shell (nc shows its lines itself, so an answer follows the
 # prompt) and puts a file there.  And the buttons /proc and /dev.
-start guests 60 '^dashboard: 4 cores' "@open;@proc;@dev;@dashboard 9"
+start guests 120 '^dashboard: 4 cores' "@open;@proc;@dev;@dashboard 9"
 phone_ip=$(sed -n 's/^guests: //p' "$out/guests.txt" | tr -d '\r')
 echo "the app's address for others: $phone_ip"
 ( sleep 1; echo uptime; sleep 1; echo "ps -"; sleep 2 ) | nc -w 5 "$phone_ip" 2323 > "$out/nc.txt" || true
@@ -258,8 +278,8 @@ grep -aq ' cpuload' "$out/guests.txt" && grep -aq ' ksyms' "$out/guests.txt" ||
 # The green look of the terminal.  kappara does not notice it: as many letters fit in both.  The app says how
 # long a picture of the terminal took, here of the same text in both looks.  It keeps the look, so the next
 # start is green: kc, with its frames.  After that the test of vi goes back.
-start green 60 '^up [0-9]' "cat - /proc/ps;stty;@green;stty;@green;@green;uptime"
-start green-kc 60 'Quit' "kc"
+start green 120 '^up [0-9]' "cat - /proc/ps;stty;@green;stty;@green;@green;uptime"
+start green-kc 120 'Quit' "kc"
 grep -ah '^terminal: ' "$out"/{green,green-kc}.txt | tr -d '\r' | tr '\n' ';'
 echo
 [ "$(grep -ac '^rows ' "$out/green.txt")" = 2 ] && [ "$(grep -a '^rows ' "$out/green.txt" | sort -u | grep -c '')" = 1 ] &&
@@ -269,7 +289,7 @@ echo
 start room 200 '^room: ' "uptime;@room"
 grep -a '^memory: \|^room: ' "$out/room.txt"
 [ "$(grep -ac '^memory: ' "$out/room.txt")" = 4 ] || { echo "test-app: room"; exit 1; }
-start vi 30 'motd *1:1' "@green;cat /home/kept;cat /home/guest;cat /etc/scheduler.conf;vi /etc/motd"
+start vi 120 'motd *1:1' "@green;cat /home/kept;cat /home/guest;cat /etc/scheduler.conf;vi /etc/motd"
 # The key on Overview chose EEVDF, some starts ago.
 grep -aq '^DEFAULT_SCHEDULER=EEVDF' "$out/vi.txt" || { echo "test-app: the scheduler was not kept"; tail -30 "$out/vi.txt"; exit 1; }
 grep -aq '^from this Mac' "$out/vi.txt" || { echo "test-app: no /home/guest"; exit 1; }
@@ -283,8 +303,8 @@ if [ "$only" = store ]; then
 	! asks "$app" || { echo "test-app: this is not the build for the App Store"; exit 1; }
 	ready iPad
 	start pad 300 '^up [0-9]' "uptime"
-	start pad-overview 60 '^dashboard: 4 cores' "@dashboard 0"
-	start pad-model 60 '^dashboard: 4 cores' "@dashboard 11"
+	start pad-overview 120 '^dashboard: 4 cores' "@dashboard 0"
+	start pad-model 120 '^dashboard: 4 cores' "@dashboard 11"
 fi
 [ -z "$wrong" ] || { echo "test-app: wrong texts on the screens, see above:$wrong"; exit 1; }
 echo "test-app: PASS"
