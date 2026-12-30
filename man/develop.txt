@@ -32,11 +32,11 @@ A program can have a shared library of its own. kappara-cc -shared makes the lib
 and the program loads it with dlopen and finds a function in it with dlsym. The commands
 nm, ldd and objdump look into a program file.
 
-A new file is made with creat. fopen with "w" on a name that is not there fails. execve
-starts another program beside the one that calls and gives back its number, and wait
-waits for it. wait returns what the program ended with, once: a second wait for the same
-number returns -1, and so does a wait for a number that kappara does not know. waitpid
-says more, and does not have to wait.
+A new file is made with creat. fopen with "w" on a name that is not there fails. rename
+gives a file another name on the same disk. execve starts another program beside the one
+that calls and gives back its number, and wait waits for it. wait returns what the program
+ended with, once: a second wait for the same number returns -1, and so does a wait for a
+number that kappara does not know. waitpid says more, and does not have to wait.
 
 What a program for kappara cannot have: threads from the library, sockets, long double,
 C++, and a file larger than 256 KB. The network is reached as in SVR4: the program opens

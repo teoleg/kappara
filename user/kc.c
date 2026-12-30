@@ -1113,7 +1113,7 @@ static int kc_copy_file(const char *src, const char *dst)
 	long dfd = sys_open(dst, O_TRUNC);
 	if (dfd < 0) { sys_close((int)sfd); return -1; }
 
-	char buf[512];
+	static char buf[16 * 1024];		/* the disk is waited for at each piece */
 	long n;
 	while ((n = sys_read((int)sfd, buf, sizeof(buf))) > 0) {
 		long w = sys_write((int)dfd, buf, (size_t)n);
@@ -1122,6 +1122,25 @@ static int kc_copy_file(const char *src, const char *dst)
 	sys_close((int)sfd);
 	sys_close((int)dfd);
 	return n < 0 ? -1 : 0;
+}
+
+/* Another name for a file, as cmd/mv.c does it: for another disk it is copied, under a name of its own
+ * until all of it is there.  When something goes wrong, both files are as they were. */
+static int kc_move_file(const char *src, const char *dst)
+{
+	long r = sys_rename(src, dst);
+	if (r != -EXDEV) return r < 0 ? -1 : 0;
+
+	static const char part[] = "kc.part";
+	char tmp[128 + sizeof(part)];
+	size_t dir = ustrlen(dst);
+	while (dir && dst[dir - 1] != '/') dir--;
+	for (size_t i = 0; i < dir; i++) tmp[i] = dst[i];
+	kc_copy_str(tmp + dir, part, sizeof(part));
+	if (kc_copy_file(src, tmp) == 0 && sys_rename(tmp, dst) == 0)
+		return sys_unlink(src) < 0 ? -1 : 0;
+	sys_unlink(tmp);
+	return -1;
 }
 
 static void kc_op_copy(void)
@@ -1177,12 +1196,6 @@ static void kc_op_copy(void)
 
 static void kc_op_move(void)
 {
-	/*
-	 * Real Unix rename(2) doesn't exist in our syscall table yet,
-	 * so move = copy + unlink.  Works within and across "directories"
-	 * (we only have one filesystem -- kfs -- so it's all the same
-	 * inode space anyway).
-	 */
 	struct kc_panel *src = &kc_panels[kc_active];
 	struct kc_panel *dst = &kc_panels[1 - kc_active];
 	if (src->cur >= src->n) return;
@@ -1223,13 +1236,8 @@ static void kc_op_move(void)
 	char src_path[128];
 	kc_make_path(src, e->name, src_path, sizeof(src_path));
 
-	if (kc_copy_file(src_path, dst_path) < 0) {
-		kc_flash_msg("kc: move failed (copy step)");
-		kc_render_all();
-		return;
-	}
-	if (sys_unlink(src_path) < 0) {
-		kc_flash_msg("kc: move failed (unlink step)");
+	if (kc_move_file(src_path, dst_path) < 0) {
+		kc_flash_msg("kc: move failed");
 	} else {
 		kc_panel_load(src);
 		kc_panel_load(dst);

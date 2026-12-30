@@ -1055,6 +1055,11 @@ static void kstack_check(const struct kthread *t)
  * this CPU runs, which sleeps in WFI.
  */
 enum { SLEEPS, GOES_ON, GIVES_WAY };
+/* So often a thread of the class EEVDF left its CPU with a priority of the class TS.  Only a clock
+ * tick that ran beside a change of the class could do that, and class_tick keeps the two apart
+ * (ADR-0035).  The next change of the class says it on the console, and make test looks for it. */
+static unsigned wrong_pri;
+
 static void switch_to_next(int requeue_current, spinlock_t *extra_release)
 {
 	struct cpu *c = curcpu();
@@ -1107,6 +1112,7 @@ static void switch_to_next(int requeue_current, spinlock_t *extra_release)
 	struct kthread *stays = NULL;
 	if (eevdf_on()) {
 		eevdf_look();
+		wrong_pri += prev->t_cid == SCLASS_EEVDF && prev->t_pri != EEVDF_PRI;
 		if (prev->t_here && requeue_current == GIVES_WAY)
 			eevdf_yield(prev);
 		if (prev->t_here && requeue_current == GOES_ON
@@ -1314,6 +1320,8 @@ int sched_use(const char *name)
 	}
 	dispq_recompute_max(m);
 
+	const unsigned wrong = wrong_pri;
+	wrong_pri = 0;
 	defaultcid = cid;
 	for (unsigned i = 0; i < KSCHED_NTHREAD; i++) {
 		struct kthread *t = tid_table[i];
@@ -1332,6 +1340,8 @@ int sched_use(const char *name)
 	if (disp_record.on)
 		disp_start();
 	spin_unlock_irq_restore(&m->cpu_disp_lock, f);
+	if (wrong)
+		kprintf("sched: %u times a thread had a wrong priority\n", wrong);
 	return 0;
 }
 
@@ -1728,11 +1738,21 @@ void kthread_stop(unsigned sig)
 	spin_unlock_irq_restore(&stopped_wq.sq_lock, flags);
 }
 
+/* The clock on this CPU, for the thread that runs.  Meanwhile the class cannot change on another
+ * CPU, and with it the priority (sched_use).  Solaris's ts_tick holds the thread's lock too. */
+static int class_tick(struct kthread *t)
+{
+	spin_lock(&MASTER->cpu_disp_lock);
+	const int gone = sclass[t->t_cid]->cl_tick(t);
+	spin_unlock(&MASTER->cpu_disp_lock);
+	return gone;
+}
+
 void sched_tick(void)
 {
 	if (curcpu() != MASTER) {
 		/* A program: give its place up when its time is used. */
-		if (sclass[curthread->t_cid]->cl_tick(curthread))
+		if (class_tick(curthread))
 			kthread_preempt();
 		return;
 	}
@@ -1777,7 +1797,7 @@ void sched_tick(void)
 	struct kthread *cur = curthread;
 	if (!cur)
 		return;
-	int preempt = sclass[cur->t_cid]->cl_tick(cur);
+	int preempt = class_tick(cur);
 	if (!preempt)
 		disp_tick(cur);
 	/* Peers of the class EEVDF do not take turns: cl_tick has compared them. */

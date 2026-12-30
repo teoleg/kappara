@@ -309,7 +309,7 @@ static int blkdev_close(struct file *f)
 {
 	if (f->f_private) kfree(f->f_private);
 	f->f_private = NULL;
-	return 0;
+	return bflush(f->f_inode->i_rdev);
 }
 
 /* Walk arbitrary byte ranges by going block-at-a-time through
@@ -977,6 +977,67 @@ int sys_rmdir_impl(const char *path)
 	if (rc == 0)
 		vfs_remove_child(d, base);
 	return rc;
+}
+
+/*
+ * rename(2), which 4.2BSD had first (ADR-0035).  The file system changes the names on its disk, and
+ * then they change here.  Whoever has one of the two files open keeps it, as with unlink.
+ */
+int sys_rename_impl(const char *from, const char *to)
+{
+	char dir1[128], path1[128], dir2[128], path2[128];
+	const char *name, *as;
+	if (resolve_parent(from, dir1, sizeof(dir1), &name, path1, sizeof(path1)) < 0
+	 || resolve_parent(to, dir2, sizeof(dir2), &as, path2, sizeof(path2)) < 0
+	 || !*name || !*as)
+		return -1;
+	struct dentry *a = vfs_lookup(dir1), *b = vfs_lookup(dir2);
+	struct dentry *d = a ? find_child(a, name, kstrlen(name)) : NULL;
+	if (!d || !b || b->d_inode->i_type != INODE_DIR) return -1;
+	struct dentry *old = find_child(b, as, kstrlen(as));
+	if (d == old) return 0;
+	for (struct dentry *up = b; up != &root_dentry; up = up->d_parent)
+		if (up == d) return -1;		/* a directory cannot go into itself */
+	struct file_ops *ops = a->d_inode->i_fops;
+	if (b->d_inode->i_fops != ops) return -EXDEV;
+	if (!ops || !ops->rename) return -1;
+
+	size_t len  = kstrlen(as) + 1;
+	char  *copy = kmalloc(len);		/* before the disk changes */
+	if (!copy) return -1;
+	kmemcpy(copy, as, len);
+	int rc = ops->rename(a->d_inode, name, b->d_inode, as);
+	if (rc < 0) {
+		kfree(copy);
+		return rc;
+	}
+	if (old) vfs_remove_child(b, as);
+	struct dentry **link = &a->d_child;
+	while (*link != d) link = &(*link)->d_sibling;
+	*link = d->d_sibling;
+	kfree((void *)(uintptr_t)d->d_name);
+	d->d_name    = copy;
+	d->d_parent  = b;
+	d->d_sibling = b->d_child;
+	b->d_child   = d;
+	return 0;
+}
+
+/* The deepest go first, without recursion: a disk can have more directories in each other than
+ * a kernel stack has room for. */
+void vfs_empty(struct dentry *top)
+{
+	struct dentry *d = top;
+	for (;;) {
+		while (d->d_child) d = d->d_child;
+		if (d == top) return;
+		struct dentry *up = d->d_parent;
+		up->d_child = d->d_sibling;
+		vfs_iput(d->d_inode);
+		kfree((void *)(uintptr_t)d->d_name);
+		kfree(d);
+		d = up;
+	}
 }
 
 int vfs_remove_child(struct dentry *parent, const char *name)

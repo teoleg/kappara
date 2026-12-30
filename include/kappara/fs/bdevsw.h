@@ -20,6 +20,13 @@
  *                                     Async drivers enqueue, return,
  *                                     and call biodone() from the
  *                                     completion IRQ.
+ *   d_flush (minor)               -- 0 when everything written so far is
+ *                                     safe, whatever happens to the power.
+ *                                     NULL: the disk keeps nothing back.
+ *                                     Not in SVR4, whose disks kept nothing
+ *                                     back.  Solaris asks for it with the
+ *                                     ioctl DKIOCFLUSHWRITECACHE; a disk
+ *                                     here has no ioctl.  See bflush().
  *
  * bp tells the driver:
  *   bp->b_blkno   block number on the device
@@ -34,9 +41,8 @@
  *          enqueues the buf on the driver's IO queue; iodone(bp)
  *          fires when the transfer finishes.
  *
- * v2 ships strategy as the only entry point.  Sync drivers
- * complete inline; async drivers can plug iodone in when DMA
- * lands on a real backend.
+ * Sync drivers complete inline; async drivers can plug iodone in
+ * when DMA lands on a real backend.
  */
 #ifndef KAPPARA_BDEVSW_H
 #define KAPPARA_BDEVSW_H
@@ -55,6 +61,7 @@ struct bdev_entry {
 	int  (*d_open)    (unsigned minor);
 	int  (*d_close)   (unsigned minor);
 	void (*d_strategy)(unsigned minor, struct buf *bp);
+	int  (*d_flush)   (unsigned minor);
 	unsigned block_size;	/* logical sector size; 512 or 4096 */
 };
 

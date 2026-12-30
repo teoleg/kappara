@@ -6,7 +6,7 @@
  * callers can assign to it and read it back, but nothing in the
  * kernel populates it.  Stage 1 just makes the declaration real
  * so compiling code that mentions `errno` doesn't error out.
- * waitpid is the one call that sets it. */
+ * waitpid and rename are the calls that set it. */
 extern int errno;
 
 #define EPERM       1

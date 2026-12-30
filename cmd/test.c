@@ -991,6 +991,8 @@ static int badptr_calls(const char *what, long bad, int p[2], int file)
 		{ "mkdir",      SYS_mkdir,       { bad } },
 		{ "unlink",     SYS_unlink,      { bad } },
 		{ "rmdir",      SYS_rmdir,       { bad } },
+		{ "rename",     SYS_rename,      { bad, (long)"/home/.badptr2" } },
+		{ "rename to",  SYS_rename,      { (long)"/home/.badptr", bad } },
 		{ "mknod",      46 /* mknod */,  { bad, S_IFCHR, 0 } },
 		{ "chdir",      SYS_chdir,       { bad } },
 		{ "getcwd",     SYS_getcwd,      { bad, 64 } },
@@ -1111,6 +1113,7 @@ static int test_badptr(void)
 }
 
 static int has_sve;
+static int alone;		/* one test was asked for, not all */
 
 /* ---- fp (per-thread FP/SIMD state, ADR-0002) --------------------- */
 
@@ -1759,6 +1762,24 @@ static long meminfo(const char *name)
 	text[n] = 0;
 	const char *p = strstr(text, name);
 	return p ? atol(p + strlen(name)) : -1;
+}
+
+/* The memory that is free and the memory of the kernel's caches together, in KB, or -1.  A cache that
+ * grows takes from the first, and every 15 seconds kmem_reap gives back what the caches do not need,
+ * also in the middle of a test (ADR-0024).  The sum stays the same. */
+static long free_and_caches(void)
+{
+	static char text[4096];
+	int fd = open("/proc/slabinfo", 0), n = 0, r;
+	if (fd < 0) return -1;
+	while (n < (int)sizeof(text) - 1
+	    && (r = (int)read(fd, text + n, sizeof(text) - 1 - (size_t)n)) > 0) n += r;
+	close(fd);
+	text[n] = 0;
+	const char *p = strstr(text, "  (totals)");	/* behind the number of KB in the last row */
+	if (!p) return -1;
+	while (p > text && p[-1] != ' ') p--;
+	return meminfo("pmm_free_KiB:") + atol(p);
 }
 
 /* A number from each page. */
@@ -2550,8 +2571,10 @@ static int test_tid(void)
 		wrong = 1;
 	}
 
-	/* A start that is refused leaves nothing behind: the free memory stays the same. */
+	/* A start that is refused leaves nothing behind: the memory stays the same.  The look before
+	 * them is not used, because the first one of all makes a cache bigger while it counts. */
 	long free1 = 0, free3 = 0;
+	(void)free_and_caches();
 	for (int i = 0; i < 3 && !wrong; i++) {
 		kid = fork();
 		if (kid == 0) _exit(0);
@@ -2560,8 +2583,8 @@ static int test_tid(void)
 			puts("tid: FAIL fork starts a program when all places are taken");
 			wrong = 1;
 		}
-		if (i == 0) free1 = meminfo("pmm_free_KiB:");
-		if (i == 2) free3 = meminfo("pmm_free_KiB:");
+		if (i == 0) free1 = free_and_caches();
+		if (i == 2) free3 = free_and_caches();
 	}
 	if (!wrong && free1 != free3) {
 		printf("tid: FAIL a refused fork takes memory: %ld KB free, then %ld KB\n", free1, free3);
@@ -2831,6 +2854,7 @@ static int test_push(void)
 /* What the free memory may differ by when nothing was lost: a cache of the kernel
  * that grew by some pages meanwhile. */
 #define MAP_SLACK_KB	64
+
 static uint8_t *map_take(size_t n)
 {
 	void *p = mmap(0, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -2999,7 +3023,7 @@ static int test_munmap(void)
 	/* 3. 2.5 GB in sum, where a program had 128 MB in its life. */
 	uint8_t *first = map_take(MAP_BLOCK);
 	if (!first || munmap(first, MAP_BLOCK) < 0) { puts("munmap: FAIL a first block"); return 1; }
-	long before = meminfo("pmm_free_KiB:");
+	long before = free_and_caches();
 	for (int i = 0; i < MAP_ROUNDS; i++) {
 		uint8_t *p = map_take(MAP_BLOCK);
 		if (p != first) {
@@ -3014,7 +3038,7 @@ static int test_munmap(void)
 		}
 		if (munmap(p, MAP_BLOCK) < 0) { printf("munmap: FAIL munmap of block %d\n", i); return 1; }
 	}
-	long after = meminfo("pmm_free_KiB:");
+	long after = free_and_caches();
 	if (before < 0 || after < before - MAP_SLACK_KB || after > before + MAP_SLACK_KB) {
 		printf("munmap: FAIL %ld KB were free before %d blocks, and %ld KB after\n",
 		       before, MAP_ROUNDS, after);
@@ -4380,13 +4404,18 @@ static int test_queues(void)
  * and naps, again and again.  In the class TS this one gets more time than the
  * others.  In the class EEVDF it does not, and the others all get the same.
  *
- * Between the two measurements the class changes 50 times while all of them run.
- * A thread that got lost, or a wrong account, shows in the second one.  At the
- * end the accounts have to add up: what some are owed, others got too much.
+ * Between the two measurements the class changes 50 times while all of them run,
+ * and with several CPUs many times more, as fast as it goes: sooner or later the
+ * clock of another CPU ticks in the middle of a change (ADR-0035).  When that left
+ * a thread with a wrong priority, the kernel says so on the console at the next
+ * change, and `make test` looks for the line.  A thread that got lost, or a wrong
+ * account, shows in the second measurement.  At the end the accounts have to add
+ * up: what some are owed, others got too much.
  */
 #define EEVDF_MS	2000	/* so long each class is measured */
 #define EEVDF_THREADS	(2 * DISPQ_CPUS + 1)
 #define EEVDF_CHANGES	50
+#define EEVDF_FAST	(alone ? 500000 : 50000)	/* 10 seconds, or 1 */
 #define EEVDF_TICK_MS	10
 
 static uint64_t eevdf_clock(void)
@@ -4482,6 +4511,7 @@ static int test_eevdf(void)
 	long tid[EEVDF_THREADS], ts[EEVDF_THREADS], eq[EEVDF_THREADS], owed = 0;
 	const int equal = class_is("EEVDF"), busy = 2 * (int)cpu_count(), all = busy + 1;
 	int started = 0, ok, set = 1;
+	long changes = 1;
 	const char *wrong = eevdf_calls();
 
 	if (all > EEVDF_THREADS) { puts("eevdf: FAIL more CPUs than the test knows"); return 1; }
@@ -4492,10 +4522,12 @@ static int test_eevdf(void)
 	set &= class_is("TS");
 	idle_nap(100);
 	ok = started == all && eevdf_measure(tid, all, ts);
-	for (int i = 0; i < EEVDF_CHANGES; i++) {
+	for (int i = 0; i < EEVDF_CHANGES; i++, changes++) {
 		class_set(i % 2 ? "TS" : "EEVDF");
 		idle_nap(EEVDF_TICK_MS);
 	}
+	for (long i = 0; busy > 2 && i < EEVDF_FAST; i++, changes++)
+		class_set(i % 2 ? "TS" : "EEVDF");
 	class_set("EEVDF");
 	set &= class_is("EEVDF");
 	idle_nap(100);
@@ -4527,10 +4559,77 @@ static int test_eevdf(void)
 	else if (owed <= -100 || owed >= 100)
 		wrong = "the accounts do not add up";
 	printf("eevdf: %s%s (%d threads compute, one naps too, %d ms each; TS: %ld ms, the one that naps %ld; "
-	       "%d changes; EEVDF: %ld to %ld ms, the one that naps %ld; owed together %ld us)\n",
+	       "%ld changes; EEVDF: %ld to %ld ms, the one that naps %ld; owed together %ld us)\n",
 	       wrong ? "FAIL " : "PASS", wrong ? wrong : "",
-	       busy, EEVDF_MS, in_ts, ts[busy], EEVDF_CHANGES + 1, least, most, eq[busy], owed * 10);
+	       busy, EEVDF_MS, in_ts, ts[busy], changes, least, most, eq[busy], owed * 10);
 	return wrong != NULL;
+}
+
+/* ---- rename: another name for a file or a directory (ADR-0035) ------------- */
+
+#define REN	"/home/.r"
+
+/* The file has this text and nothing else. */
+static int file_is(const char *path, const char *want)
+{
+	char got[32];
+	const int fd = open(path, 0);
+	if (fd < 0) return 0;
+	const long n = read(fd, got, sizeof(got));
+	close(fd);
+	return n == (long)strlen(want) && !memcmp(got, want, (size_t)n);
+}
+
+static int file_make(const char *path, const char *text)
+{
+	const size_t n = strlen(text);
+	const int fd = creat(path) < 0 ? -1 : open(path, 0);
+	if (fd < 0) return 0;
+	const int ok = write(fd, text, n) == (long)n;
+	close(fd);
+	return ok;
+}
+
+static const char *rename_names(void)
+{
+	const char *bad = 0;
+	char text[8] = "";
+	if (mkdir(REN) < 0 || mkdir(REN "/d") < 0) return "cannot make " REN;
+
+	JOB_MUST(file_make(REN "/a", "one") && rename(REN "/a", REN "/b") == 0
+	         && file_is(REN "/b", "one") && names_in(REN) == 2, "a file did not get its new name");
+	const int fd = open(REN "/b", 0);
+	JOB_MUST(file_make(REN "/c", "two") && rename(REN "/c", REN "/b") == 0
+	         && file_is(REN "/b", "two") && names_in(REN) == 2, "a file did not get a name that was taken");
+	JOB_MUST(fd >= 0 && read(fd, text, sizeof(text)) == 3 && !memcmp(text, "one", 3),
+	         "whoever had the file open that was there has lost it");
+	if (fd >= 0) close(fd);
+	JOB_MUST(rename(REN "/b", REN "/b") == 0 && file_is(REN "/b", "two"), "the same name again");
+	JOB_MUST(rename(REN "/b", REN "/d/b") == 0 && file_is(REN "/d/b", "two") && names_in(REN) == 1,
+	         "a file did not go into another directory");
+	JOB_MUST(rename(REN "/d", REN "/e") == 0 && file_is(REN "/e/b", "two") && names_in(REN) == 1,
+	         "a directory did not get a new name");
+
+	JOB_MUST(file_make(REN "/f", "three") && rename(REN "/e", REN "/e/e") == -1, "a directory went into itself");
+	JOB_MUST(rename(REN "/f", REN "/e") == -1, "a file went over a directory");
+	JOB_MUST(rename(REN "/e", REN "/f") == -1, "a directory went over a file");
+	JOB_MUST(rename(REN "/none", REN "/f") == -1, "a file that is not there got a name");
+	JOB_MUST(rename(REN "/f", REN "/a-name-that-has-28-letters..") == -1, "a name of 28 letters was taken");
+	JOB_MUST(rename(REN "/f", "/usr/bin/.r") == -1 && errno == EXDEV, "another disk is not told with EXDEV");
+	JOB_MUST(file_is(REN "/f", "three") && file_is(REN "/e/b", "two") && names_in(REN) == 2,
+	         "what was refused changed something");
+	return bad;
+}
+
+static int test_rename(void)
+{
+	const char *bad = rename_names();
+	unlink(REN "/e/b"); unlink(REN "/d/b"); unlink(REN "/a"); unlink(REN "/b"); unlink(REN "/c"); unlink(REN "/f");
+	rmdir(REN "/d"); rmdir(REN "/e");
+	JOB_MUST(rmdir(REN) == 0, REN " cannot be removed");
+	if (bad) printf("rename: FAIL %s\n", bad);
+	else     puts("rename: PASS (a new name, one that was taken, another directory, a directory; 6 refused)");
+	return bad ? 1 : 0;
 }
 
 static const struct test_entry tests[] = {
@@ -4557,6 +4656,7 @@ static const struct test_entry tests[] = {
 	{ "sigcpu",   test_sigcpu },
 	{ "model",    test_model },
 	{ "mknod",    test_mknod },
+	{ "rename",   test_rename },
 	{ "tid",      test_tid },
 	{ "push",     test_push },
 	{ "munmap",   test_munmap },
@@ -4601,6 +4701,7 @@ int main(int argc, char **argv, char **envp)
 		return failed ? 1 : 0;
 	}
 
+	alone = 1;
 	for (unsigned i = 0; i < N_TESTS; i++) {
 		if (strcmp(argv[1], tests[i].name) == 0)
 			return tests[i].fn();

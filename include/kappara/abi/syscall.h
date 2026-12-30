@@ -158,7 +158,20 @@
 #define PC_GETDFLCL	10
 #define PC_CLNMSZ	16	/* room for the name of a class */
 
-#define SYS_MAX		49
+#define SYS_rename	49	/* (from, to) -> 0 / -1 / -EXDEV           *
+				 * Another name for a file or a directory,  *
+				 * also in another directory (ADR-0035).    *
+				 * What has that name already goes: a file  *
+				 * for a file, an empty directory for a     *
+				 * directory.  At every moment, also when   *
+				 * the power goes, the name leads to the    *
+				 * whole old file or to the whole new one.  *
+				 * -EXDEV: to is on another disk, where     *
+				 * the file has to be copied.  The call is  *
+				 * 4.2BSD's.                                */
+#define EXDEV		18
+
+#define SYS_MAX		50
 
 long syscall_dispatch(long num, long a0, long a1, long a2,
 		      long a3, long a4, long a5);

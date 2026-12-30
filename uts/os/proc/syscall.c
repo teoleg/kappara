@@ -206,6 +206,13 @@ static long sys_unlink(long a0, long a1, long a2, long a3, long a4, long a5)
 	return (long)sys_unlink_impl((const char *)(uintptr_t)a0);
 }
 
+static long sys_rename(long a0, long a1, long a2, long a3, long a4, long a5)
+{
+	(void)a2; (void)a3; (void)a4; (void)a5;
+	return (long)sys_rename_impl((const char *)(uintptr_t)a0,
+				     (const char *)(uintptr_t)a1);
+}
+
 static long sys_rmdir(long a0, long a1, long a2, long a3, long a4, long a5)
 {
 	(void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
@@ -708,6 +715,7 @@ static const syscall_fn syscall_table[SYS_MAX] = {
 	[SYS_mknod]       = sys_mknod,
 	[SYS_waitpid]     = sys_waitpid,
 	[SYS_priocntl]    = sys_priocntl,
+	[SYS_rename]      = sys_rename,
 };
 
 /* INDIE.md Path B: Linux syscall translation.

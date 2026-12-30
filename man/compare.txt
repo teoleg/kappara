@@ -12,8 +12,9 @@ compare with.
 
 kappara is different from Linux in its design: it follows SVR4 and Solaris. The network
 and the terminals are STREAMS modules that pass messages, where Linux has direct
-function calls and sockets. The scheduler has priority levels, where Linux gives everyone
-the same time; kappara can do that too. And only one CPU at a time is in the kernel.
+function calls and sockets. The scheduler has priority levels, where Linux shares out the
+time by weight; kappara can give everyone the same. And only one CPU at a time is in the
+kernel.
 
 kappara is different from SVR4 where that would be too much for a small system. Drivers
 do not choose their own number for a clone device, all file names are kept in memory, a
@@ -47,15 +48,17 @@ ICMP are STREAMS modules above the driver IP, as in SVR4, and pass messages to e
 other. So a module such as a packet filter can be pushed in between while it runs. The
 price is speed: each message goes through more steps.
 
-The scheduler is different from the one in Linux. Linux measures how much CPU time each
-program has had and gives it to those that are behind. kappara does it as SVR4: 64
-priorities, the highest runs first, a program that computes sinks, and one that waited
+The scheduler is different from the one in Linux. Linux has several classes of threads. In
+its normal one it measures how much CPU time each thread has had and gives it to those
+that are behind, and a thread with more weight (nice) gets more. kappara does it as SVR4:
+64 priorities, the highest runs first, a program that computes sinks, and one that waited
 rises again. Solaris has 170 priorities and a queue for each CPU; kappara has one queue
 for all.
 
-kappara has a second scheduler, EEVDF, which gives every thread the same time, as Linux
-does since 2023 by the same idea from 1995. The code is kappara's own. A switch changes
-from one scheduler to the other while all programs run (man scheduler).
+kappara has a second scheduler, EEVDF, which gives every thread the same time. The idea is
+from 1995, and Linux has used it since 2023, there with a weight for each thread. The code
+is kappara's own. A switch changes from one scheduler to the other while all programs run
+(man scheduler).
 
 Programs and threads get their numbers as in Unix. kappara counts up to 29999 and begins
 again at 1, and leaves out a number that is in use. Research Unix numbered its processes
@@ -81,10 +84,12 @@ over: the kernel picks the addresses, a program can give back any part, and what
 back is taken again. Those systems keep a list of segments for each program. kappara has
 one window of 128 MB for each program and notes with one bit for a page what is taken.
 
-Vnodes, compared with Linux: a vnode stands for an open file whatever the file system
-behind it. The idea is from SunOS, and SVR4 and BSD have it; Linux calls its own kind
-inode. kappara's structure is called inode too, but it lives like a vnode of SVR4: it is
-counted, and the file system is told when the last user has gone (vop_inactive).
+Vnodes, compared with Linux: a vnode stands for a file, whatever the file system behind
+it, and not for one open of it. When two programs open the same file, there is one
+vnode, and each has its own place where it reads (struct file). The idea is from SunOS,
+and SVR4 and BSD have it; Linux calls its own kind inode. kappara's structure is called
+inode too, but it lives like a vnode of SVR4: it is counted, and the file system is told
+when the last user has gone (vop_inactive).
 
 The disk cache is older in style than that of Linux. kappara has the classic buffer
 cache of Unix, with the calls bread, bwrite, getblk and brelse, and room for 64 blocks.

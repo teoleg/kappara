@@ -26,6 +26,8 @@ paths:
 1. **An editor refuses a file that it cannot hold completely**, and says why.
 2. **A command that replaces a file empties it first** (`O_TRUNC`).
 3. **`mv` removes the old file only after all of it is written.**
+   *2026-12-30: on one disk nothing is written again, the file gets its new name with `rename`
+   (ADR-0035).*
 4. **An editor stays open when saving failed**, and says so.
 
 ## Consequences

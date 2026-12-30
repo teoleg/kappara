@@ -52,6 +52,7 @@
 #define SYS_dup2	43
 #define SYS_waitpid	47
 #define SYS_priocntl	48
+#define SYS_rename	49
 
 #define SIG_BLOCK	0
 #define SIG_UNBLOCK	1
@@ -77,6 +78,9 @@
 #define WUNTRACED	2
 #define WCONTINUED	8
 #define EINTR		4
+
+/* For rename -- mirror include/kappara/abi/syscall.h. */
+#define EXDEV		18
 
 /* For priocntl -- mirror include/kappara/abi/syscall.h. */
 #define PC_SETDFLCL	9
@@ -337,6 +341,11 @@ static inline long sys_wait(int tid)
 static inline long sys_waitpid(int tid, int *status, int options)
 {
 	return _syscall3(SYS_waitpid, (long)tid, (long)(unsigned long)status, (long)options);
+}
+
+static inline long sys_rename(const char *from, const char *to)
+{
+	return _syscall2(SYS_rename, (long)(unsigned long)from, (long)(unsigned long)to);
 }
 
 static inline long sys_priocntl(int idtype, int id, int cmd, void *arg)

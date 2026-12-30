@@ -53,7 +53,7 @@ Each ends with something that can be checked.  After steps 1 and 2 we decide whe
 
 | Step | What | Done when |
 |---|---|---|
-| 1 | The emulator, on a PC | kappara reaches its prompt, `test all` passes 35/35, and it is about as fast as in UTM or faster |
+| 1 | The emulator, on a PC | kappara reaches its prompt, `test all` passes 36/36, and it is about as fast as in UTM or faster |
 | 2 | The model on ARM chips and the AI device | the scores are the same to the last bit as in [`BENCHMARK.md`](BENCHMARK.md), and the speed is measured on a real ARM chip |
 | 3 | The app in the simulated iPhone | a picture of the prompt, made by GitHub |
 | 4 | TestFlight | kappara starts on the owner's iPhone |
@@ -77,7 +77,9 @@ A comparison and the branch after it are one record.  `emu.h` and `cpu.c` explai
   (`start_thread()` in `boot.c`): somebody waits for their work.  An app cannot choose cores, and this
   is how it asks iOS for the fast ones.
 - **Devices** at the addresses of QEMU's `virt`: interrupt controller, timer, serial port, disk,
-  network card.
+  network card.  iOS has each block that kappara writes to the disk at once.  Where kappara's file system
+  asks for it, `disk_flush()` tells iOS that the phone must store what came first before what comes
+  later (`F_BARRIERFSYNC`; `ARCHITECTURE.md`, "kfs").
 - **A line to ask kappara how it is**, a virtio console: `monitor_ask()` gets a file of `/proc` over it
   (`ARCHITECTURE.md`, "The monitor").  An answer has no fixed length: the room for it grows while
   it comes, up to 1 MB.  Ctrl-A s shows what comes.

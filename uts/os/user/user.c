@@ -1439,7 +1439,7 @@ void exec_space_init(void)
 	if (!mounted) {
 		if (home_bd)
 			kprintf("exec: cannot read the filesystem on %s, so /home is "
-				"in memory. The disk was not changed. mkfs erases it.\n",
+				"in memory. No file on the disk was changed. mkfs erases it.\n",
 				home_bd->bd_name);
 		home_bd  = ramdisk_home_get();
 		home_src = "ramdisk1 (volatile)";

@@ -27,8 +27,9 @@ in /proc at that moment, and one in /dev is a device. All are read in the same w
 the virtual file system).
 
 The kernel keeps the last 64 blocks in memory, so reading them again needs no disk (the
-buffer cache). A change goes to the disk at once, so files survive when the machine is
-switched off suddenly. In QEMU without a disk, /home is only in memory and is lost.
+buffer cache). A change goes to the disk at once. A file that was written to its end
+survives when the machine stops suddenly. What was written in the last moment can be lost.
+In QEMU without a disk, /home is only in memory and is lost.
 
 Why it is made this way
 
@@ -37,9 +38,10 @@ file with a few numbers, where the older UFS needs a list of all its blocks. VxF
 system often used with SVR4, did it with extents too. The price: a file fails to grow when the free
 space is in too many small pieces.
 
-There is no journal. Instead a block is written before anything points to it. If the power
-goes in between, some blocks look used but belong to nobody, and the next start
-takes them back.
+There is no journal. Instead a block is written before anything points to it, and the disk
+is told where the order matters. If the power goes in between, some blocks look used but
+belong to nobody, and the next start takes them back. It also ends a rename that was half
+done.
 
 Writing at once is slower than collecting changes and writing them later. But iOS can
 stop the app at any moment, and then little is lost.

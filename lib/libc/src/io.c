@@ -77,7 +77,7 @@ int wait(int tid)
 
 pid_t waitpid(pid_t pid, int *status, int options)
 {
-    /* It says why, unlike the other calls. */
+    /* It says why, unlike most calls. */
     long r = __syscall3(__NR_waitpid, (long)pid, (long)(unsigned long)status, (long)options);
     if (r >= 0) return (pid_t)r;
     errno = r == -EINTR || r == -ECHILD ? (int)-r : EINVAL;
@@ -130,6 +130,15 @@ int rmdir(const char *path)
 int unlink(const char *path)
 {
     return (int)__syscall1(__NR_unlink, (long)(unsigned long)path);
+}
+
+int rename(const char *from, const char *to)
+{
+    /* It says why, like waitpid: a file for another disk has to be copied. */
+    long r = __syscall2(__NR_rename, (long)(unsigned long)from, (long)(unsigned long)to);
+    if (r >= 0) return 0;
+    errno = r == -EXDEV ? EXDEV : EINVAL;
+    return -1;
 }
 
 int mknod(const char *path, mode_t mode, dev_t dev)

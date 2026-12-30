@@ -286,14 +286,11 @@ static void eevdf_cl_wakeup(struct kthread *t) { (void)t; }
 static int eevdf_cl_tick(struct kthread *t)
 {
 	const struct cpu *c = curcpu();
-	spin_lock(&MASTER->cpu_disp_lock);
 	eevdf_look();
 	const int64_t ran = t->t_ran + (int64_t)(all.looked - c->cpu_since);
 	if (ran > t->t_need && ran > all.tick / 2) t->t_need = all.piece;
 	struct kthread *before;
-	const int gone = eevdf_first(c, t, &before) != t;
-	spin_unlock(&MASTER->cpu_disp_lock);
-	return gone;
+	return eevdf_first(c, t, &before) != t;
 }
 
 static void eevdf_cl_fork(struct kthread *t)

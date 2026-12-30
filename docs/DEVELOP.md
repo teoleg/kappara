@@ -80,11 +80,11 @@ other data and gets no fault, as in Unix.
 The library `/lib/libc.so` is 79 KB and has 226 functions, half of them for mathematics.  It is
 how a program gets at what the system has: files, the terminal, memory, other programs, signals,
 the clock, the devices in `/dev` and the state of the kernel in `/proc`.  Where a function needs
-the kernel, it makes one of kappara's 47 system calls (`man syscalls`).
+the kernel, it makes one of kappara's 50 system calls (`man syscalls`).
 
 | Header | What is in it |
 |---|---|
-| `stdio.h` | `printf`, `snprintf`, `puts`, `getchar`, `fopen`, `fgets`, `getline`, `fread`, `fwrite`, `fseek`, `fclose`, `perror`; `proc_cat` prints a file of `/proc` |
+| `stdio.h` | `printf`, `snprintf`, `puts`, `getchar`, `fopen`, `fgets`, `getline`, `fread`, `fwrite`, `fseek`, `fclose`, `perror`; `rename`; `proc_cat` prints a file of `/proc` |
 | `stdlib.h` | `malloc`, `calloc`, `realloc`, `free`, `atoi`, `strtol`, `atof`, `strtod`, `qsort`, `bsearch`, `getenv`, `exit` |
 | `math.h` | the functions of C99 for `double` and `float`: `sqrt`, `pow`, `exp`, `log`, `sin`, `floor`, `fmod` and the others |
 | `string.h`, `ctype.h` | `memcpy`, `memset`, `strlen`, `strcmp`, `strchr`, `strstr`, `strtok`, `strdup` and the others; `isdigit`, `toupper` and the others |

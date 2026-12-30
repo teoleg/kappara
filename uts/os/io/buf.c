@@ -1,7 +1,7 @@
 /*
  * uts/os/io/buf.c -- block-IO buffer cache
  *
- * SVR4 verbs: getblk / brelse / bread / bwrite / bdwrite.  See
+ * SVR4 verbs: getblk / brelse / bread / bwrite / bdwrite / bflush.  See
  * include/kappara/fs/buf.h for the API + flag set.
  *
  * Phase S1.
@@ -330,6 +330,30 @@ void bdwrite(struct buf *bp)
 	if (!bp) return;
 	bp->b_flags |= B_DELWRI | B_VALID;
 	brelse(bp);
+}
+
+/* The next block of this disk that bdwrite has put off, or NULL.  The caller has it then. */
+static struct buf *put_off(dev_t dev)
+{
+	struct buf *bp = NULL;
+	unsigned long flags = spin_lock_irq_save(&buf_lock);
+	for (unsigned i = 0; !bp && i < BUF_POOL_SIZE; i++)
+		if (buf_pool[i].b_dev == dev
+		 && (buf_pool[i].b_flags & (B_DELWRI | B_BUSY)) == B_DELWRI) bp = &buf_pool[i];
+	if (bp) {
+		lru_unlink(bp);
+		bp->b_flags |= B_BUSY;
+	}
+	spin_unlock_irq_restore(&buf_lock, flags);
+	return bp;
+}
+
+int bflush(dev_t dev)
+{
+	for (struct buf *bp; (bp = put_off(dev)); )
+		if (bwrite(bp) < 0) return -1;
+	struct bdev_entry *e = bdev_lookup(MAJOR(dev));
+	return e && e->d_flush ? e->d_flush(MINOR(dev)) : 0;
 }
 
 void bawrite(struct buf *bp)

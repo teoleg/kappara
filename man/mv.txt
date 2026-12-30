@@ -1,5 +1,10 @@
 mv - rename or move a file
 
-mv renames a file or moves it to another directory: mv notes old. The new name must be a
-whole file name, such as work/notes. If that file exists, it is replaced. The old file is
-removed only when all of it has arrived. mv does not move directories.
+mv gives a file or a directory another name: mv notes old. The name can also be in another
+directory: mv notes work/notes. The new name must be whole, not only the directory. If a
+file has that name already, it is replaced.
+
+A file can also go to another disk, for example from /usr/bin to /home. There it is
+copied, and the old file is removed only when all of it has arrived. When something goes
+wrong, for example because the disk is full, both files stay as they were. A directory
+cannot go to another disk.

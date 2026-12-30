@@ -1000,14 +1000,14 @@ i_private and the inode is freed.
 
 `sys_open` does `vfs_iget(ino)` before assigning to the file;
 `file_put` (last close) does `vfs_iput`.  An `unlink` between open
-and close removes only the name; the inode hangs around until the
-last close drops the count — matching Unix removed-but-open
-semantics.
+and close removes only the name, and so does a `rename` that gives the
+name to another file; the inode hangs around until the last close drops
+the count — matching Unix removed-but-open semantics.
 
 ### Device files: `mknod`, `unlink`, and the kernel's own list
 
 A directory says what can be done in it through the directory-side entries
-of its `file_ops`: `creat`, `mkdir`, `unlink`, `rmdir` and `mknod`.  The
+of its `file_ops`: `creat`, `mkdir`, `unlink`, `rmdir`, `rename` and `mknod`.  The
 system call looks the directory up and calls the entry, as SVR4 calls the
 vnode operation of the directory (`VOP_CREATE`).  kfs has all but `mknod`.
 `/dev` has `mknod` and `unlink` and nothing else (`devdir_fops` in
@@ -1135,9 +1135,14 @@ Majors:
 - `BDEV_MAJ_NVME` (4) -- nvme minors 0 (whole disk), 1 (`/home`, from 32 MB on)
 - `BDEV_MAJ_VIOBLK` (5) -- vioblk minor 0 (`/home` in the iPhone bundle)
 
-`uts/virt/virtio_blk.c` does one request of 4 KB at a time and waits for it.  It
-turns down the device's write cache, so a write is on the disk when `bwrite`
-returns: iOS can end the app at any moment.
+`uts/virt/virtio_blk.c` does one request of 4 KB at a time and waits for it.  When
+`bwrite` returns, the host has the block, so nothing is lost when iOS ends the app.  But a
+disk may keep a block back for a while and take blocks in another order, and when the
+phone itself stops, that shows.  So a driver can have an entry `d_flush`: it returns when
+everything written so far is safe.  `bflush` (`uts/os/io/buf.c`) writes what `bdwrite` has
+put off and then calls it (ADR-0035).  SVR4 has no such entry, because its disks kept
+nothing back; Solaris asks its disks with the ioctl `DKIOCFLUSHWRITECACHE`.  A ramdisk
+needs none.  `uts/virt/nvme.c` has none yet, so there kfs has no say in the order.
 
 ## kfs
 
@@ -1158,19 +1163,30 @@ directory is a file of 32-byte entries: inode number and name, up to 27 letters.
 Limits: 64 GB of a disk, one inode per 8 KB of disk and at most 32768, 12 extents per file.
 
 **Order of writing.**  Something is on the disk before anything points to it: data and bitmap, inode,
-directory entry.  When kappara stops in between, blocks may be marked that nobody has.  `kfs_repair`
-takes them back at the next mount.  A file that is removed while a program has it open keeps its blocks
-until the last close.
+directory entry.  kfs calls `bflush` where that matters: before an inode leads to new data, before a
+name leads to a file, and before the blocks of a file that went away get into another one.  When kappara
+stops in between, blocks may be marked that nobody has.  `kfs_repair` takes them back at the next mount.
+A file that is removed while a program has it open keeps its blocks until the last close.
+
+**Another name** (`rename`, system call 49, ADR-0035) takes three writes: the old name gets the mark
+`KFS_LEAVES`, the new name leads to the file, the old name goes.  So the file has a name at every
+moment.  When kappara stops in between, the next mount ends it: the marked name goes when the file has
+the new one, and stays when it has not.  What had the new name before goes, a file for a file and an
+empty directory for a directory.  A name on another disk is refused with `EXDEV`, as in every Unix, and
+`mv` copies the file then.
 
 **Mounting** follows everything from the top directory (`kfs_check`) and only reads.  A disk that
 contradicts itself, or holds something else, is refused and not changed; `/home` is then in memory, and the
-console says so.  Only a disk that starts with 64 KB of zeros is formatted.  `mkfs` writes those zeros.
+console says so.  The same goes for a disk of which not every name can be shown, because the memory ends or
+a block cannot be read: no disk is mounted with files missing.  Only a disk that starts with 64 KB of
+zeros is formatted.  `mkfs` writes those zeros.
 
 **A v2 disk** (512-byte blocks, 32 KB per file) is converted by `kfs_convert`: the new filesystem is
 built behind the 2 MB that v2 uses, and the superblock is written last.
 
 `tools/test-kfs.c` (`make check-kfs`) runs this same file on a PC: random changes against a list of what
-should be there, a disk that stops after every single write, conversion, and damaged disks.
+should be there, a disk that stops after every single write, one that took the last writes in any order,
+conversion, a mount with too little memory, and damaged disks.
 
 `kfs_mkimage` is data-driven: callers pass a `struct kfs_payload[]`
 of `{name, data, size}` tuples and mkimage lays them out at root
@@ -2265,7 +2281,11 @@ start of the login shells: `kthread_create_no_dispatch`, then `kthread_setclass`
 `sched_use` changes it.  Under `cpu_disp_lock` it takes all threads of programs out of the
 rows, gives them and those that run or sleep the other class, begins the accounts when that is
 EEVDF, and puts them back in the order in which they stood.  It is kernel code, so no thread is
-made or ends meanwhile.  It is called by the system call `priocntl` (48) with Solaris's function
+made or ends meanwhile.  The clock on another CPU goes on, though.  So `class_tick` holds the same
+lock while it looks up the class of its thread and calls `cl_tick`: without it, a tick for the old class
+wrote its priority into a thread that had the new one already, 28 times in 500,000 changes (ADR-0035).
+`switch_to_next` counts such threads, and the next change says it on the console, where `make test`
+looks for it.  `sched_use` is called by the system call `priocntl` (48) with Solaris's function
 `PC_SETDFLCL`, which `dispadmin` uses, and by the thread `monitor` for the switch in the app.
 
 `switch_to_next` holds `cpu_disp_lock` while it takes the next thread; IRQs

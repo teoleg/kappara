@@ -398,7 +398,7 @@ struct queue {
 struct virtio {
 	uint32_t     id;		/* 0: nothing here */
 	uint32_t     status, dev_sel, drv_sel, qsel, interrupt;
-	uint64_t     features;
+	uint64_t     features, taken;	/* offered, and what the driver took */
 	uint8_t      config[16];
 	struct queue q[2];
 	void       (*notify)(struct virtio *d, unsigned q);
@@ -442,6 +442,7 @@ static void virtio_write(struct virtio *d, uint64_t at, uint32_t v)
 	struct queue *q = &d->q[d->qsel & 1];
 	switch (at) {
 	case 0x14: d->dev_sel = v; break;
+	case 0x20: half(&d->taken, d->drv_sel, v); break;
 	case 0x24: d->drv_sel = v; break;
 	case 0x30: d->qsel = v; break;
 	case 0x38: q->num = v; break;
@@ -503,6 +504,23 @@ static void done(struct virtio *d, struct queue *q, unsigned first, uint32_t len
 
 static int disk = -1;	/* also -1 after devices_free */
 
+#define DISK_FLUSH	(1UL << 9)	/* the feature: the driver says when the order matters */
+
+/* What the disk got so far reaches it before what comes later, also when the phone stops.  That
+ * takes milliseconds there, so the other devices do not wait for it.  With fsync alone the phone may
+ * still take the writes in any order. */
+static bool disk_flush(void)
+{
+	bool ok = false;
+	unlock();
+#ifdef F_BARRIERFSYNC
+	ok = fcntl(disk, F_BARRIERFSYNC) == 0;
+#endif
+	ok = ok || fsync(disk) == 0;
+	lock();
+	return ok;
+}
+
 static bool disk_transfer(bool write, uint8_t *p, uint64_t len, uint64_t at)
 {
 	while (len) {
@@ -537,7 +555,9 @@ static void disk_notify(struct virtio *d, unsigned which)
 			if (head.type == 0) written += e.len;
 			at += e.len;
 		}
-		if (head.type == 4) ok = fsync(disk) == 0;
+		/* A driver that does not take DISK_FLUSH counts on each write. */
+		if (head.type == 4 || (ok && head.type == 1 && !(d->taken & DISK_FLUSH)))
+			ok = disk_flush();
 		if (status) *status = ok ? 0 : 1;
 		done(d, q, (unsigned)first, written);
 	}
@@ -551,7 +571,7 @@ int disk_open(const char *path)
 	struct virtio *d = &slots[31];
 	uint64_t sectors = (uint64_t)st.st_size / 512;
 	d->id       = 2;
-	d->features = 1UL << 32 | 1UL << 9;	/* VERSION_1, FLUSH */
+	d->features = 1UL << 32 | DISK_FLUSH;	/* bit 32: VERSION_1 */
 	d->notify   = disk_notify;
 	memcpy(d->config, &sectors, 8);
 	return 0;

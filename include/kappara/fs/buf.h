@@ -105,6 +105,11 @@ int  bwrite(struct buf *bp);
 /* Delayed write: mark B_DELWRI; written when it is evicted.  Cheap. */
 void bdwrite(struct buf *bp);
 
+/* Everything written to this disk so far is there before anything that is written from now
+ * on, also what bdwrite has put off.  Returns 0 or -1.  A disk may otherwise keep writes for a
+ * while and take them in another order (ADR-0035). */
+int  bflush(dev_t dev);
+
 /* Optional callback: hint that this buf is unlikely to be reused
  * soon.  Just brelse for now -- the LRU does the work. */
 void bawrite(struct buf *bp);

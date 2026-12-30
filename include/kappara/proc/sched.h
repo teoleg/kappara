@@ -109,7 +109,8 @@ struct sclass_ops {
 	void (*cl_wakeup)(struct kthread *t);
 	/* Called from sched_tick on curthread.  Returns 1 if the
 	 * thread should be preempted (its quantum expired); the
-	 * caller (sched_tick) then yields. */
+	 * caller (sched_tick) then yields.  The master's
+	 * cpu_disp_lock is held. */
 	int  (*cl_tick)(struct kthread *t);
 	/* Called from kthread_create to set initial t_pri,
 	 * t_quantum_left etc. for this class. */

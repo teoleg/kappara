@@ -112,12 +112,22 @@ for i in range(20):
 else:
     done(f"the disk does not get full: {got}")
 print("test-files: a file that does not fit is not copied without a word")
-got = type("mv /home/fill0 /home/big\n")
-check("mv then keeps the old one", got + type("ls /home\n"), "fill0\n")
-type(f"rm /home/fill{i}\n")
-type("rm /home/big /home/fill1 /home/fill2\n")
 type("mv /home/fill0 /home/big\n")
-check("mv keeps it too when there is no such directory",
+if not {"big"} <= (names := set(ls("/home"))) or "fill0" in names:
+    done(f"a new name on a full disk: {sorted(names)}")
+print("test-files: mv gives another name when the disk is full")
+got = type("mv /usr/bin/uptime /home/long\n")
+if "has only the first" not in got or cat("/home/long") != "ab" or set(ls("/home")) != names \
+        or "uptime" not in ls("/usr/bin"):
+    done(f"mv from another disk to a full one: {got}{type('ls /home')}")
+print("test-files: mv from another disk to a full one leaves both files as they were")
+type(f"rm /home/fill{i} /home/fill1 /home/fill2\n")
+got = type("mv /usr/bin/uptime /home/long\n")
+if "uptime" in ls("/usr/bin") or any(".part" in n for n in ls("/home")):
+    done(f"mv from another disk: {got}{type('ls /home')}")
+type("mv /home/long /usr/bin/uptime\n")
+check("mv from one disk to another and back", type("uptime\n"), "load average")
+check("mv keeps the file when there is no such directory",
       type("mv /home/big /nowhere/big\n") + type("ls /home\n"), "big\n")
 
 check("vi refuses a file that is not text", type("vi /home/big\n"), "not a text file")

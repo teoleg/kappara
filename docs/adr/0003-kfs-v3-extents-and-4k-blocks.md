@@ -46,6 +46,8 @@ another filesystem, or a future kfs version, is erased at boot.
    table and data begin.  kappara uses at most 64 GB of a disk (512 blocks of bitmap).
 5. **Directories are ordinary files** of 32-byte entries: a 4-byte inode
    number and a name of up to 27 characters.  They grow like files.
+   *2026-12-30: the highest bit of the number marks a name that goes, because the file gets another
+   one (ADR-0035).*
 6. **Boot formats only a blank disk**, meaning the first 64 KB of the
    `/home` area is all zeros.  A valid kfs is mounted.  Anything else is
    left untouched, `/home` falls back to the ramdisk, and the console says
@@ -58,6 +60,7 @@ another filesystem, or a future kfs version, is erased at boot.
 8. **Metadata is written before it is referenced**: bitmap, then inode,
    then directory entry.  A crash can leak blocks but not share them
    between two files.  Mounting takes leaked blocks back.  There is no journal.
+   *2026-12-30: a flush between the steps keeps this order on a disk that would change it (ADR-0035).*
 9. **Mounting first checks and does not write.**  A disk that contradicts itself is refused and not changed.
 
 ## Consequences

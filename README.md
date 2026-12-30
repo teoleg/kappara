@@ -105,17 +105,37 @@ About three seconds later the prompt `kappara:/#` is there.  A few things to typ
 | `man kappara` | what this system is |
 | `ps` | the threads |
 | `cat /proc/cpuload` | what each core does |
-| `tellme what is a stream` | an answer of the system |
 | `halt` | the machine switched off |
-
-After a plain `make` the language model is not in the file, and `tellme` says so and names
-`man`.  `make fetch-model` takes the published model, 3 GB, and `make run-big` boots
-kappara with it ([`docs/BUILDING.md`](docs/BUILDING.md)).  QEMU computes the model slowly, about
-four tokens a second; the iPhone app is where it is fast.
 
 If the shell does not answer, `Ctrl-A` and then `x` ends QEMU.  Inside `screen` that is
 `Ctrl-A a x`, and inside tmux its own prefix comes first.  `make stop` in another terminal ends
 every QEMU that runs.
+
+### First experiment: two schedulers
+
+Some threads compute without a pause.  One naps now and then.  Who gets more time of the
+processor?  Guess, then try it with both schedulers:
+
+```
+load sched
+dispadmin -d EEVDF
+load sched
+dispadmin -d TS
+```
+
+With System V's scheduler the one that naps gets about twice as much as the others.  With EEVDF
+all get about the same.  `man scheduler` tells why, `cat /proc/dispq` shows the decisions one by
+one, and the code that takes them is in `uts/os/proc/sched.c` and `uts/os/proc/eevdf.c`, also
+inside kappara, under `/usr/src`.  The iPhone app shows them in slow motion.
+
+### With the language model
+
+After a plain `make` the language model is not in the file.  `make fetch-model` takes the
+published model, 3 GB, and `make run-big` boots kappara with it
+([`docs/BUILDING.md`](docs/BUILDING.md)).  Then `tellme what is a stream` gets an answer.  QEMU
+computes the model slowly, about four tokens a second; the iPhone app is where it is fast.
+
+### The tests
 
 To check that the tree is healthy:
 

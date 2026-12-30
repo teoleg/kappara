@@ -1,5 +1,5 @@
 /*
- * cmd/copy.h -- put the contents of one file into another, for cp and mv
+ * cmd/copy.h -- put the contents of one file into another, for cp and for mv to another disk
  *
  * Without a word nothing may get lost (ADR-0011): the old file is emptied first, so
  * that nothing of it stays behind the new text, and a file is never copied onto itself,
@@ -45,18 +45,26 @@ static int whole_path(const char *path, char out[PATH_CAP])
 	return 0;
 }
 
-/* The number of bytes copied, or -1 after saying why not. */
-static long copy_file(const char *me, const char *from, const char *to)
+/* 1, or 0 after saying why not. */
+static int two_files(const char *me, const char *from, const char *to)
 {
-	static char a[PATH_CAP], b[PATH_CAP], buf[1024];
+	static char a[PATH_CAP], b[PATH_CAP];
 	if (whole_path(from, a) < 0 || whole_path(to, b) < 0) {
 		printf("%s: the name is too long\n", me);
-		return -1;
+		return 0;
 	}
 	if (strcmp(a, b) == 0) {
 		printf("%s: '%s' and '%s' are the same file\n", me, from, to);
-		return -1;
+		return 0;
 	}
+	return 1;
+}
+
+/* The number of bytes copied, or -1 after saying why not.  The disk is waited for at each piece. */
+static long copy_file(const char *me, const char *from, const char *to)
+{
+	static char buf[16 * 1024];
+	if (!two_files(me, from, to)) return -1;
 	int src = open(from, 0);
 	if (src < 0) {
 		printf("%s: cannot open '%s'\n", me, from);

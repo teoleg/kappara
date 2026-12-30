@@ -81,6 +81,10 @@ int    feof  (FILE *f);
 int    ferror(FILE *f);
 void   clearerr(FILE *f);
 
+/* Another name for a file or a directory; what has it already goes.  -1 with errno EXDEV: `to`
+ * is on another disk, and the file has to be copied. */
+int    rename(const char *from, const char *to);
+
 #define SEEK_SET 0
 #define SEEK_CUR 1
 #define SEEK_END 2

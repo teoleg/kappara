@@ -84,6 +84,11 @@ struct file_ops {
 	int   (*mkdir) (struct inode *dir, const char *name);
 	int   (*unlink)(struct inode *dir, const char *name);
 	int   (*rmdir) (struct inode *dir, const char *name);
+	/* Give `name` in the directory `from` the name `as` in the directory
+	 * `to`, which has the same operations.  What is there already goes.
+	 * 0, -1, or -EXDEV when that is another disk. */
+	int   (*rename)(struct inode *from, const char *name,
+			struct inode *to, const char *as);
 	/* Make a device file named `name` under `dir`: mode says character
 	 * or block device (S_IFCHR, S_IFBLK), rdev holds its two numbers.
 	 * Only /dev has it (ADR-0018). */
@@ -240,6 +245,7 @@ int   sys_open_impl(const char *path, int flags);
 int   sys_mkdir_impl(const char *path);
 int   sys_mknod_impl(const char *path, unsigned mode, uint32_t dev);
 int   sys_unlink_impl(const char *path);
+int   sys_rename_impl(const char *from, const char *to);
 
 /* Resolve a path (absolute or relative) against the current
  * thread's vm_map->cwd into the supplied buffer.  Returns `out`
@@ -253,6 +259,9 @@ int   sys_rmdir_impl(const char *path);
  * child list.  Does not free the inode/dentry (memory leak for now);
  * just unlinks from the tree so lookups fail. */
 int   vfs_remove_child(struct dentry *parent, const char *name);
+
+/* Take everything below `top` out of the tree.  Nothing on a disk changes. */
+void  vfs_empty(struct dentry *top);
 int   sys_close_impl(int fd);
 int   sys_dup_impl  (int oldfd);
 int   sys_dup2_impl (int oldfd, int newfd);
