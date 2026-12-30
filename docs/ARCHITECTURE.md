@@ -2310,6 +2310,10 @@ of the other two:
   and `cpu_took` is what the clock said when the thread got the CPU.  So the average of
   all accounts is one sum and one division however many threads there are.
 
+  Those clocks stand still while nobody waits.  The piece of a thread on a CPU goes by all
+  the same, in real time since `cpu_since` (`left`), and when it is over the next request
+  begins (ADR-0040).  The deadline of such a thread is its account and what is left.
+
 **The programs change their class at once.**  `defaultcid` is the class that a program's
 new thread gets before it is queued, in `sys_execve`, `sys_fork`, `sys_spawn` and at the
 start of the login shells: `kthread_create_no_dispatch`, then `kthread_setclass`, then

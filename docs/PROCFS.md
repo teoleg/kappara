@@ -477,18 +477,21 @@ kappara:/# load -q -t 6 sched nap &
 kappara:/# cat - /proc/runq
 
        US  STEP     TID  PRI  CPU  USED  MODE      OWED     DUE      SHARE
-        0  run       36   30    0     0  call     -0.14   20.05     440.26
-        0  run       30   30    1     0  user      8.73   10.39     440.26
-        0  run       31   30    2     0  user      8.53   10.10     440.26
-        0  run       34   30    3     0  user     -1.43    9.86     440.26
-        0  queue     32   30    -     0  user      6.29   13.69     440.26
-        0  queue     33   30    -     0  user      5.95   14.03     440.26
-        0  queue     27   30    -     0  user     -6.18   26.18     440.26
-...
+        0  run       35   30    0     0  call     -0.57   19.68     899.46
+        0  run       32   30    1     0  user     -2.94   10.61     899.46
+        0  run       29   30    2     0  user      1.72   15.03     899.46
+        0  run       28   30    3     0  user      2.47   14.15     899.46
+        0  queue     31   30    -     0  user      4.54   15.45     899.46
+        0  queue     26   30    -     0  user      3.00   16.99     899.46
+        0  queue     34   30    -     0  user      1.26   18.73     899.46
+        0  queue     33   30    -     0  user     -1.17   21.10     899.46
+        0  queue     30   30    -     0  user     -1.26   21.25     899.46
+        0  queue     27   30    -     0  user     -7.05   27.03     899.46
 ```
 
 All programs wait in the queue 30, by their deadlines, and the first line is not always the next: a
-thread with `OWED` below 0 waits until it is owed time again.
+thread that computes and has more than 20 in `DUE` had more than its share, and waits until the others
+have caught up.
 
 ### /proc/dispq
 
@@ -533,7 +536,7 @@ now
 | `MODE` | where it was: `user`, in its program; `call`, a program's thread in the kernel, mostly for a system call; `kernel`, a thread of the kernel.  `new`: it was just made, and has not run yet |
 
 | `OWED` | only in the class EEVDF, as the next two, and in milliseconds with two decimals: what the thread should have got by then and did not.  Below 0 it had more than its share |
-| `DUE` | the deadline of its turn: how much more each thread should get until then.  Below 0 that moment is past |
+| `DUE` | how far away the deadline of its turn is: what is left of the turn, less `OWED`.  Below 0 it is past.  On a CPU the turn goes by also when nobody waits, and then the next one begins (ADR-0040) |
 | `SHARE` | what each thread should have got since the record began.  `SHARE` less `OWED` grows by what the thread got, as long as it does not sleep |
 
 For the threads of the kernel, which are in no such account, the three are 0.

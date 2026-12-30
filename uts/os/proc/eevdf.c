@@ -28,7 +28,7 @@
  * four rules more:
  *
  *   - Time counts only while somebody waits who could have had it.  A thread on a CPU that nobody
- *     else wants takes nothing from anybody.
+ *     else wants takes nothing from anybody.  Its pieces go by all the same, one after the other.
  *   - A program does not say how long a piece it needs.  The kernel takes what the thread has needed
  *     before, from waking up until it slept again, and a whole piece for one that goes on longer.
  *     Such a one computes.  The others are not sent away before they sleep.
@@ -88,6 +88,18 @@ static int64_t account(const struct cpu *c, const struct kthread *t)
 	return t->t_got + all.clock[c != MASTER] - c->cpu_took;
 }
 
+/* So much of its piece it has still to get.  That goes by also while its account stands still. */
+static int64_t left(const struct cpu *c, const struct kthread *t)
+{
+	return t->t_till - t->t_got - (int64_t)(all.looked - c->cpu_since);
+}
+
+/* So where its deadline is now. */
+static int64_t deadline(const struct cpu *c, const struct kthread *t)
+{
+	return account(c, t) + left(c, t);
+}
+
 /* It computes: it goes on for a whole piece, as far as is known. */
 static int computes(const struct kthread *t) { return t->t_need == all.piece; }
 
@@ -121,13 +133,13 @@ void eevdf_enter(struct kthread *t)
 	if (!t->t_here) begin_account(t);
 }
 
-/* Is the request over?  Then the next one begins, as long as this one.  A whole piece is over at the
- * clock interrupt that is nearest to its end. */
-static void ask_again(struct kthread *t, int64_t got)
+/* Is the request over, with so much left of it?  Then the next one begins, as long as this one.  A
+ * whole piece is over at the clock interrupt that is nearest to its end. */
+static void ask_again(struct kthread *t, int64_t got, int64_t more)
 {
-	if (t->t_till - got > (computes(t) ? all.tick / 2 : 0)) return;
-	t->t_from = got;
-	t->t_till = got + t->t_need;
+	if (more > (computes(t) ? all.tick / 2 : 0)) return;
+	t->t_from  = got;
+	t->t_till += t->t_need - more;
 }
 
 /* It gets CPU c. */
@@ -143,7 +155,9 @@ static void take(struct cpu *c)
 static void leave(struct cpu *c, struct kthread *t, int sleeps)
 {
 	const int k = c != MASTER;
+	const int64_t more = left(c, t);
 	t->t_got  = account(c, t);
+	t->t_till = t->t_got + more;
 	t->t_ran += (int64_t)(all.looked - c->cpu_since);
 	all.sum  += all.clock[k];
 	all.runs[k]--;
@@ -156,7 +170,7 @@ static void leave(struct cpu *c, struct kthread *t, int sleeps)
 	t->t_till += rest;
 	all.sum   += rest;
 	if (!sleeps) {
-		ask_again(t, t->t_got);
+		ask_again(t, t->t_got, more);
 		return;
 	}
 	t->t_owed = owed - rest;
@@ -187,6 +201,7 @@ void eevdf_begin(void)
 		struct cpu *c = &cpus[i];
 		if (!c->cpu_online || c->cpu_thread->t_cid != SCLASS_EEVDF) continue;
 		begin_account(c->cpu_thread);
+		c->cpu_thread->t_till += (int64_t)(all.looked - c->cpu_since);	/* its piece begins now */
 		take(c);
 	}
 }
@@ -257,13 +272,13 @@ static int goes_on(const struct cpu *c, const struct kthread *t, const struct kt
 	const int mine = has_begun(t), its = has_begun(other);
 	if (c == MASTER && t->t_in_user && !other->t_in_user && (its || another_idles())) return 0;
 	if (mine != its) return mine;
-	return mine ? t->t_till <= other->t_till : t->t_from <= other->t_from;
+	return mine ? deadline(c, t) <= other->t_till : t->t_from <= other->t_from;
 }
 
 struct kthread *eevdf_first(const struct cpu *c, struct kthread *stays, struct kthread **before)
 {
 	if (stays) {
-		ask_again(stays, account(c, stays));
+		ask_again(stays, account(c, stays), left(c, stays));
 		if (!computes(stays)) return stays;
 	}
 	struct kthread *t = first_waiting(c, before);
@@ -273,7 +288,8 @@ struct kthread *eevdf_first(const struct cpu *c, struct kthread *stays, struct k
 void eevdf_yield(struct kthread *t)
 {
 	const struct kthread *last = MASTER->cpu_dispq_tail[EEVDF_PRI];
-	if (last && t->t_till < last->t_till) t->t_till = last->t_till;
+	const int64_t till = deadline(curcpu(), t);
+	if (last && till < last->t_till) t->t_till += last->t_till - till;
 }
 
 /* ---- The class --------------------------------------------------------- */
@@ -328,10 +344,13 @@ static int16_t in_short(int64_t ticks)
 
 void eevdf_says(struct disp_step *s, const struct kthread *t)
 {
-	int64_t got = t->t_got;
-	for (unsigned i = 0; i < KSCHED_NCPU; i++)
-		if (cpus[i].cpu_online && cpus[i].cpu_thread == t) got = account(&cpus[i], t);
+	int64_t got = t->t_got, till = t->t_till;
+	for (unsigned i = 0; i < KSCHED_NCPU; i++) {
+		if (!cpus[i].cpu_online || cpus[i].cpu_thread != t) continue;
+		got  = account(&cpus[i], t);
+		till = deadline(&cpus[i], t);
+	}
 	s->ds_share = in_10us(all.average - all.began);
 	s->ds_owed  = in_short(t->t_here ? all.average - got : t->t_owed);
-	s->ds_due   = t->t_here ? in_short(t->t_till - all.average) : 0;
+	s->ds_due   = t->t_here ? in_short(till - all.average) : 0;
 }

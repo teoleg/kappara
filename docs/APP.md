@@ -298,10 +298,11 @@ before.
     the threads of the kernel.
   - **Scheduler** (`SchedulerPage.m`, `SchedulerView.m`).  The four cores, under them the run queue
     of each priority, and under those the threads that sleep.  A thread is a ball with its number.
-    The screen shows where they are now.  It looks at [`/proc/runq`](PROCFS.md) once a second, and
-    then the balls go on tracks to their new places: out of a queue to a core, and from there back
-    into a queue or to sleep.  A ball has the colour that the screen CPU has for what its thread does
-    at that moment: a program, a system call, a thread of the kernel.  It can change on the first
+    The screen shows where they are now.  It looks at [`/proc/runq`](PROCFS.md) about once a second,
+    each time up to 50 ms later, by chance: else every look could find a turn at the same moment
+    (ADR-0040).  Then the balls go on tracks to their new places: out of a queue to a core, and from
+    there back into a queue or to sleep.  A ball has the colour that the screen CPU has for what its
+    thread does at that moment: a program, a system call, a thread of the kernel.  It can change on the first
     core only, which is the one that runs the kernel.  A core with nothing to do shows its idle
     thread, a grey ring with that thread's number.  The bar in a core is how much of its 50 ms the
     thread has used.
@@ -310,9 +311,10 @@ before.
     nothing in kappara.  The screen opens with the one that runs, and goes to the other when that is
     changed.  The one that does not run is grey, with the words "Not running" and no threads.
     With EEVDF there is only one queue of programs, so the rows are something else: how many
-    milliseconds a thread is owed, from +10 to −20, in steps of 5.  The row on top is that of the
-    kernel's threads.  A thread that had more than its share is low, and climbs while the others run.
-    The bar in a core fills in 20 ms then.
+    milliseconds away the deadline of a thread is, from 0 to 20 in steps of 4, and "later"
+    (ADR-0040).  The row on top is that of the kernel's threads.  A thread climbs while it waits.  In
+    "later" are those that had more than their share.  The bar in a core fills in 20 ms then, again and
+    again, also when nobody waits.
     Between two looks the scheduler makes hundreds of steps.  A tap on Snapshot records them for a
     second, with two looks at [`/proc/dispq`](PROCFS.md) (ADR-0032), and Play shows them in slow
     motion, as often as one likes.  The app keeps the last snapshot of each scheduler until kappara
@@ -433,9 +435,10 @@ takes a picture of each (`@tour`; `@dashboard 4` opens one view, `Dashboard.h` h
 the Scheduler it takes some more: with nothing to do, a snapshot of `load sched nap`, and a replay of it
 and of `load fs write`, held in the middle.  In one more start it takes a snapshot, changes to EEVDF, takes
 one of that and plays it (`@eevdf`; `@ts` goes back), and looks twice at the scheduler that does not run
-(`@tab`).  It has a picture of that too, and of the keys at the end of Overview (`@down`) with the question
-that Scheduler asks (`@switch`).  A later start has to show that kappara kept EEVDF.  The app keeps a
-view until the test has its picture, which takes 15 seconds on GitHub's Mac, and more than a minute
+(`@tab`).  It has a picture of that too, one with Bold Text, a setting of the iPhone that makes every word
+wider, and one of the keys at the end of Overview (`@down`) with the question that Scheduler asks
+(`@switch`).  A later start has to show that kappara kept EEVDF.  The app keeps a view until the test has
+its picture, which takes 15 seconds on GitHub's Mac, and more than a minute
 while kappara keeps four cores busy.  Meanwhile it writes into the file `texts` in its folder what
 kappara answered, every text on the screen, and how long the app was busy with it (`-texts YES`).
 `tools/check-screens.py` prints the longest of these times for each view, and works out from the answers,

@@ -51,7 +51,8 @@ each should have got by now. Who got less is owed time and may run. Who got more
 until the others have caught up. Of those who may run, the one goes whose turn has to be
 over first. A turn is 20 milliseconds, or shorter for a thread that usually needs less
 before it sleeps. So one that needs little comes soon, but in the long run it gets no more
-than the others. One that slept is owed 20 milliseconds at most.
+than the others. One that slept is owed 20 milliseconds at most. While nobody waits, nothing
+is counted: a thread keeps its core, one turn after the other.
 
 With EEVDF all programs keep priority 30 and wait in one queue, in the order of their
 deadlines. The threads of the kernel still go first, and the first core still runs the
@@ -92,5 +93,5 @@ uts/os/proc/eevdf.c. The switch from one thread to another is
 context_switch in uts/aarch64/switch.S. A thread is a struct kthread, in
 include/kappara/proc/sched.h. The decision about the cores is docs/adr/0006, the one about
 a program that waits for the CPU is docs/adr/0025, the one about /proc/dispq is
-docs/adr/0032, the one about busy programs that go back up is docs/adr/0033, and the one
-about EEVDF is docs/adr/0034.
+docs/adr/0032, the one about busy programs that go back up is docs/adr/0033, and those
+about EEVDF are docs/adr/0034 and docs/adr/0040.

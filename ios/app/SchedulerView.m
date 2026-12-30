@@ -170,10 +170,13 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 	[_scene.layer addSublayer:_trails];
 
 	const CGFloat left = RUNQ_LANE_LEFT, right = left + 270;
-	text_at(_scene, CGRectMake(left, 154, 46, 18), 14, UIFontWeightSemibold, text_colour(),
-	        NSTextAlignmentLeft).text = @"Ready";
-	_unit = text_at(_scene, CGRectMake(108, 154.5, right - 108, 18), 13, UIFontWeightRegular, quiet_colour(),
-	                NSTextAlignmentLeft);
+	UILabel *ready = text_at(_scene, CGRectMake(left, 154, 60, 18), 14, UIFontWeightSemibold, text_colour(),
+	                         NSTextAlignmentLeft);
+	ready.text = @"Ready";
+	/* With Bold Text, a setting of the iPhone, all words are wider. */
+	const CGFloat behind = left + ceil(ready.intrinsicContentSize.width) + 4;
+	_unit = text_at(_scene, CGRectMake(behind, 154.5, right - behind, 18), 13, UIFontWeightRegular,
+	                quiet_colour(), NSTextAlignmentLeft);
 	for (int i = 0; i < RUNQ_LANES; i++) {
 		const CGFloat y = runq_lane_y(i);
 		UIView *lane = [[UIView alloc] initWithFrame:CGRectMake(left, y - RUNQ_LANE_HIGH / 2, 270, RUNQ_LANE_HIGH)];
@@ -181,8 +184,10 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 		lane.layer.borderWidth  = 1;
 		[_scene addSubview:lane];
 		_lanes[i] = lane;
-		_priorities[i] = text_at(_scene, CGRectMake(-14, y - 9, 40, 18), 13, UIFontWeightSemibold,
+		_priorities[i] = text_at(_scene, CGRectMake(-14, y - 9, 48, 18), 13, UIFontWeightSemibold,
 		                         text_colour(), NSTextAlignmentRight);
+		_priorities[i].adjustsFontSizeToFitWidth = YES;		/* "kernel" is never cut */
+		_priorities[i].minimumScaleFactor = 0.7;
 		_more[i] = text_at(_scene, CGRectMake(282, y - 9, 40, 18), 12, UIFontWeightRegular, quiet_colour(),
 		                   NSTextAlignmentRight);
 		_light[i] = -1;
@@ -259,7 +264,7 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 {
 	if (eevdf == _eevdf) return;
 	_eevdf = eevdf;
-	_unit.text = eevdf ? @"ms owed" : @"priority";
+	_unit.text = eevdf ? @"ms to its deadline" : @"priority";
 	for (int i = 0; i < RUNQ_LANES; i++) _priorities[i].text = @(runq_lane_name(eevdf, i));
 }
 

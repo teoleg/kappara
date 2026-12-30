@@ -4213,7 +4213,7 @@ static struct dispq_thread {
 } dispq_thread[DISPQ_SEEN], *dispq_on[DISPQ_CPUS];
 static int dispq_queued, dispq_in_turn;	/* in_turn: each queue is first come, first served */
 
-struct dispq_step { long us, owed; char what, mode; int tid, pri, cpu; };
+struct dispq_step { long us, owed, due; char what, mode; int tid, pri, cpu; };
 
 static void dispq_worker(long me)
 {
@@ -4251,6 +4251,19 @@ static char *dispq_record(char *text)
 	return at;
 }
 
+/* A number of ms, "-1.23", in hundredths: -123.  Where a line has no more of them, 0. */
+static long dispq_ms(char **at)
+{
+	char *p = *at;
+	long n = 0;
+	while (*p == ' ') p++;
+	const int minus = *p == '-';
+	for (p += minus; *p == '.' || (*p >= '0' && *p <= '9'); p++)
+		if (*p != '.') n = n * 10 + *p - '0';
+	*at = p;
+	return minus ? -n : n;
+}
+
 /* The next line of the record.  0: that was the last one, an empty line follows. */
 static int dispq_next(char **at, struct dispq_step *s)
 {
@@ -4269,11 +4282,8 @@ static int dispq_next(char **at, struct dispq_step *s)
 	while (*p == ' ') p++;
 	s->mode = *p;				/* user, call, kernel, new */
 	while (*p > ' ') p++;
-	while (*p == ' ') p++;
-	const int minus = *p == '-';		/* in the class EEVDF: what it is owed, "-1.23" */
-	for (s->owed = 0, p += minus; *p == '.' || (*p >= '0' && *p <= '9'); p++)
-		if (*p != '.') s->owed = s->owed * 10 + *p - '0';
-	if (minus) s->owed = -s->owed;
+	s->owed = dispq_ms(&p);			/* in the class EEVDF: what it is owed, */
+	s->due  = dispq_ms(&p);			/* and how far away its deadline is */
 	while (*p && *p != '\n') p++;
 	*at = p;
 	return 1;
@@ -4466,12 +4476,17 @@ static int test_queues(void)
  * change, and `make test` looks for the line.  A thread that got lost, or a wrong
  * account, shows in the second measurement.  At the end the accounts have to add
  * up: what some are owed, others got too much.
+ *
+ * Then one computes alone, and is looked at ten times.  Its turn goes by, though
+ * nobody waits: its deadline is near, and then far away again (ADR-0040).  A turn
+ * lasts 20 ms, and the looks come 7 ms apart, so they find it at different moments.
  */
 #define EEVDF_MS	2000	/* so long each class is measured */
 #define EEVDF_THREADS	(2 * DISPQ_CPUS + 1)
 #define EEVDF_CHANGES	50
 #define EEVDF_FAST	(alone ? 500000 : 50000)	/* 10 seconds, or 1 */
 #define EEVDF_TICK_MS	10
+#define EEVDF_LOOK_MS	7	/* between two looks at a turn of 20 ms */
 
 static uint64_t eevdf_clock(void)
 {
@@ -4539,16 +4554,47 @@ static int eevdf_measure(const long *tid, int n, long *ms)
 	return 1;
 }
 
+/* Who runs and who waits now: the end of the line with the names of the columns, or NULL. */
+static char *eevdf_now(void)
+{
+	char *text = dispq_look("/proc/runq"), *at = text ? strstr(text, "  US  STEP") : NULL;
+	return at ? strchr(at, '\n') : NULL;
+}
+
 /* What all are owed together, in hundredths of a ms: 0, but for the rounding. */
 static long eevdf_owed(void)
 {
 	struct dispq_step s = { 0 };
 	long sum = 0;
-	char *text = dispq_look("/proc/runq"), *at = text ? strstr(text, "  US  STEP") : NULL;
-	at = at ? strchr(at, '\n') : NULL;
+	char *at = eevdf_now();
 	if (!at) return -1000000;
 	while (dispq_next(&at, &s)) sum += s.owed;
 	return sum;
+}
+
+/* One computes alone.  From how far to how near its deadline is seen, in hundredths of a ms; -1: no thread. */
+static long eevdf_alone(void)
+{
+	long near = 1000000, far = -1000000;
+	uint64_t hz;
+	__asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(hz));
+	dispq_stop = 0;
+	const long tid = sys_spawn(dispq_worker, 0);
+	if (tid < 0) return -1;
+	idle_nap(100);
+	const uint64_t begin = eevdf_clock();
+	for (uint64_t i = 1; i <= 10; i++) {
+		struct dispq_step s = { 0 };
+		for (char *at = eevdf_now(); at && dispq_next(&at, &s); ) {
+			if (s.tid != tid) continue;
+			if (s.due < near) near = s.due;
+			if (s.due > far)  far  = s.due;
+		}
+		while (eevdf_clock() - begin < i * EEVDF_LOOK_MS * hz / 1000) { }	/* a nap ends at a tick */
+	}
+	dispq_stop = 1;
+	sys_wait((int)tid);
+	return far - near;
 }
 
 static const char *eevdf_calls(void)
@@ -4592,6 +4638,7 @@ static int test_eevdf(void)
 		if ((owed = eevdf_owed()) > -100 && owed < 100) break;
 	dispq_stop = 1;
 	for (int i = 0; i < started; i++) sys_wait((int)tid[i]);
+	const long moves = eevdf_alone();
 	class_set(equal ? "EEVDF" : "TS");
 	if (wrong) { printf("eevdf: FAIL %s\n", wrong); return 1; }
 	if (!set) { puts("eevdf: FAIL the class did not change"); return 1; }
@@ -4613,10 +4660,13 @@ static int test_eevdf(void)
 		wrong = "in EEVDF the one that naps got more";
 	else if (owed <= -100 || owed >= 100)
 		wrong = "the accounts do not add up";
+	else if (moves < 100 * EEVDF_TICK_MS / 2)
+		wrong = "the turn of one that computes alone does not go by";
 	printf("eevdf: %s%s (%d threads compute, one naps too, %d ms each; TS: %ld ms, the one that naps %ld; "
-	       "%ld changes; EEVDF: %ld to %ld ms, the one that naps %ld; owed together %ld us)\n",
+	       "%ld changes; EEVDF: %ld to %ld ms, the one that naps %ld; owed together %ld us; "
+	       "one alone: its deadline moves by %ld ms)\n",
 	       wrong ? "FAIL " : "PASS", wrong ? wrong : "",
-	       busy, EEVDF_MS, in_ts, ts[busy], changes, least, most, eq[busy], owed * 10);
+	       busy, EEVDF_MS, in_ts, ts[busy], changes, least, most, eq[busy], owed * 10, moves / 100);
 	return wrong != NULL;
 }
 

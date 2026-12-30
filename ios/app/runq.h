@@ -69,7 +69,7 @@ int runq_times(const struct runq_record *r, struct runq_time to[RUNQ_THREADS]);
 float runq_core_x(int core);		/* the middle of its box */
 float runq_lane_y(int lane);		/* the middle of a lane, */
 /* System V has a lane for each priority that kappara uses.  EEVDF has one queue: there the first lane is
- * for the kernel's threads, and the others say how much time a thread is owed. */
+ * for the kernel's threads, and the others say how far away the deadline of a thread is, in ms. */
 const char *runq_lane_name(int eevdf, int lane);	/* what stands before it */
 
 struct runq_path {
@@ -140,7 +140,7 @@ struct runq {
 	struct runq_wait {
 		int tid, priority, lane;
 		enum runq_kind kind;
-		double got, till;	/* with EEVDF: its account and its deadline, on the scale of `share` */
+		double till;		/* with EEVDF: its deadline, on the scale of `share` */
 	} wait[RUNQ_THREADS], waited[RUNQ_THREADS];
 	int    had;
 	struct runq_visit { int tid, core, lane, before; enum runq_kind kind; } visit[RUNQ_STEPS];

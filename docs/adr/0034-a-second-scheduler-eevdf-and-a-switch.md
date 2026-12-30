@@ -49,7 +49,8 @@ the text said FAIR, `load fair` and `test fair`.*
    one that only computes, within its share. One that only computes leaves when another core is idle.
 7. **The record says more** (`/proc/dispq`, ADR-0032): what a thread is owed, how far its deadline is,
    and the average. It takes 32 KB instead of 16.
-8. **The screen** as in the moving picture. It keeps one snapshot of each scheduler.
+8. **The screen** as in the moving picture. It keeps one snapshot of each scheduler.  *Changed by
+   ADR-0040: with EEVDF the rows are by the deadline, and a turn goes by also when nobody waits.*
 9. **`load sched`** shows the difference: twice as many busy threads as cores, and one that naps. The
    other kinds of `load` stay as they are.  *Since 2026-12-30 this test is `load sched nap`.*
 10. The code is written for kappara. Linux's source was not opened.

@@ -218,6 +218,15 @@ start eevdf 120 '^scheduler: plays' \
     "load sched nap -t 120;@dashboard 3;@snapshot;@tab;@tab;@eevdf;@snapshot;@tab;@tab;@play;@play" -texts YES
 shows eevdf Scheduler "Scheduler, EEVDF" "Scheduler, not running"
 start grey 60 '^scheduler: System V does not run' "load sched nap -t 60;@eevdf;@dashboard 3;@tab"
+# The same with Bold Text, a setting of the iPhone under which every word is wider: the owner has it on, and
+# there "kernel" was cut (ADR-0040).  The app gets the setting when it starts.  This is a picture to look at.
+bold() {
+	xcrun simctl spawn "$phone" defaults write com.apple.Accessibility EnhancedTextLegibilityEnabled -bool "$1" ||
+	    echo "test-app: this Mac cannot switch Bold Text"
+}
+bold true
+start bold 60 '^scheduler: now' "load sched nap -t 60;@eevdf;@dashboard 3"
+bold false
 start files 60 '^scheduler: plays' "dispadmin -d TS;load fs write -j 4 -t 60;@dashboard 3;@snapshot;@play;@play"
 grep -ah '^scheduler: ' "$out"/{calm,scheduler,replay,eevdf,files}.txt | tr -d '\r'
 # The keys at the end of Overview.  Scheduler has the name of the one that runs, and asks first.

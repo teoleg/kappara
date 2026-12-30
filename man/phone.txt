@@ -34,8 +34,8 @@ queue lower when their 50 ms are over. Bars show how long each thread had a core
 The tabs at the top of that screen, System V and EEVDF, choose which scheduler you see. The
 one that does not run is grey. To change the scheduler, tap the key Scheduler at the end of
 the Overview. It asks first, and then all programs go over at once, while they run (man
-scheduler). With EEVDF the rows show how much time each thread is owed. The app keeps one
-snapshot of each, so you can compare.
+scheduler). With EEVDF the rows show how many milliseconds away the deadline of each thread
+is. The app keeps one snapshot of each, so you can compare.
 
 The screen Streams of the dashboard draws the open streams, one drawing for each kind:
 the stream head on top, the modules under it, the driver at the bottom. A module that

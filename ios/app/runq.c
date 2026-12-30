@@ -116,15 +116,14 @@ static const int priority_of[RUNQ_LANES] = { 60, 30, 25, 20, 15, 10, 5, 0 };
 float runq_core_x(int core) { return 84 + 76 * (float)core; }
 float runq_lane_y(int lane) { return 190 + 28.4f * (float)lane; }
 
-/* EEVDF: lane 1 is for those that are owed so many ms or more, and each one below it for STEP ms less. */
-#define MOST_OWED	10.0
-#define STEP		5.0
+/* EEVDF: lane 1 is for those whose turn has to be over now, and each one below it for STEP ms later. */
+#define STEP		4.0
 #define PIECE		20.0		/* the turn of a thread that computes; with System V it has 50 */
 
 const char *runq_lane_name(int eevdf, int lane)
 {
 	static const char *const name[2][RUNQ_LANES] = { { "60", "30", "25", "20", "15", "10", "5", "0" },
-	                                                 { "kernel", "+10", "+5", "0", "−5", "−10", "−15", "−20" } };
+	                                                 { "kernel", "0", "4", "8", "12", "16", "20", "later" } };
 	return name[!!eevdf][lane];
 }
 
@@ -144,26 +143,15 @@ static int has_account(const struct runq *f, int priority) { return f->record.ee
 static int lane_for(const struct runq *f, const struct runq_wait *w)
 {
 	if (!has_account(f, w->priority)) return lane_of(w->priority);
-	const double lane = 1 + (MOST_OWED - (f->share - w->got)) / STEP;
+	const double lane = 1 + (w->till - f->share) / STEP;
 	return lane < 1.5 ? 1 : lane > RUNQ_LANES - 1.5 ? RUNQ_LANES - 1 : (int)(lane + 0.5);
 }
 
-/* Does the turn of the thread on this core count now?  With EEVDF it does only while somebody waits who
- * could have had the core: the first one runs everybody, the others only programs. */
-static int counts(const struct runq *f, int core)
-{
-	if (!f->record.eevdf) return 1;
-	for (int i = 0; i < f->waits; i++)
-		if (!core || f->wait[i].kind == RUNQ_PROGRAM) return 1;
-	return 0;
-}
-
-/* The record goes on to this step.  With EEVDF those that wait are owed more than before when others had
- * a core meanwhile, and climb. */
+/* The record goes on to this step.  With EEVDF the deadlines of those that wait come nearer while others
+ * have a core, and they climb. */
 static void go_on(struct runq *f, const struct runq_step *s)
 {
-	for (int i = 0; i < RUNQ_CORES; i++)
-		if (counts(f, i)) f->on[i].used += s->ms - f->at;
+	for (int i = 0; i < RUNQ_CORES; i++) f->on[i].used += s->ms - f->at;
 	f->at = s->ms;
 	if (!has_account(f, s->priority)) return;
 	f->share = s->share;
@@ -360,7 +348,6 @@ static void enter(struct runq *f, const struct runq_step *s)
 	w.tid      = s->tid;
 	w.priority = s->priority;
 	w.kind     = s->kind;
-	w.got      = s->share - s->owed;
 	w.till     = s->share + s->due;
 	w.lane     = lane_for(f, &w);
 	v->lane    = w.lane;
@@ -613,7 +600,7 @@ static double show(struct runq *f, double from, double until)
 		f->box[i].comes  = b && before != tid && b->moves ? b->start + b->takes * 0.9 : f->now;
 		f->box[i].ends   = f->now + lasts;
 		f->box[i].from   = (float)f->on[i].used;
-		f->box[i].to     = (float)(f->on[i].used + (counts(f, i) ? leaves(f, i, until) - from : 0));
+		f->box[i].to     = (float)(f->on[i].used + leaves(f, i, until) - from);
 	}
 	for (int i = 0; i < RUNQ_LANES; i++) {
 		f->lane[i].waits = of[i];
@@ -770,7 +757,7 @@ void runq_now(struct runq *f, const struct runq_record *r, const struct runq_thr
 		if (s->what == RUNQ_QUEUE) enter(f, s);
 		if (s->what != RUNQ_RUN) continue;
 		/* That queue it came from.  With EEVDF one that waited comes from where it is. */
-		const struct runq_wait came = { .priority = s->priority, .got = s->share - s->owed };
+		const struct runq_wait came = { .priority = s->priority, .till = s->share + s->due };
 		struct runq_visit *v = visit(f, s->tid, s->kind);
 		if (!r->eevdf || !waited(f, s->tid)) v->lane = lane_for(f, &came);
 		f->on[s->core].tid  = s->tid;

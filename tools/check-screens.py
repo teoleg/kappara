@@ -462,7 +462,7 @@ def cpu_threads(s, now, sec):
 # mean, these names, what stands in some of the lanes, and the rule under the drawing.
 CORE_Y, SLEEP_Y, SMALL = 76, 462, 0.72
 SYSTEM_V = "priority", ["60", "30", "25", "20", "15", "10", "5", "0"]
-EEVDF = "ms owed", ["kernel", "+10", "+5", "0", "\u22125", "\u221210", "\u221215", "\u221220"]
+EEVDF = "ms to its deadline", ["kernel", "0", "4", "8", "12", "16", "20", "later"]
 
 
 def core_x(core):
@@ -549,9 +549,9 @@ def scheduler(s, now, sec):
     eevdf = is_eevdf(runq)
     s.name += ", EEVDF" if eevdf else ""
     unit, names = EEVDF if eevdf else SYSTEM_V
-    steps = re.findall(r"^ +0  (run|queue) +(\d+) +(\d+) +(-|\d+) +\d+  \w+(?: +(\S+) +\S+ +\S+)?$", runq, re.M)
+    steps = re.findall(r"^ +0  (run|queue) +(\d+) +(\d+) +(-|\d+) +\d+  \w+(?: +\S+ +(\S+) +\S+)?$", runq, re.M)
     runs = {int(core): int(tid) for step, tid, _, core, _ in steps if step == "run"}
-    waits = [(int(tid), pri, owed) for step, tid, pri, _, owed in steps if step == "queue"]
+    waits = [(int(tid), pri, due) for step, tid, pri, _, due in steps if step == "queue"]
     idle = [t["tid"] for t in rows if t["idle"]]
     awake = set(runs.values()) | {tid for tid, _, _ in waits}
     people = sorted({t["tid"] for t in rows if not t["idle"]} | awake)
@@ -573,12 +573,12 @@ def scheduler(s, now, sec):
                    if abs(x - (left - 14 * scale)) <= 2 and t in names and i not in s.seen)
     s.same("the lanes", [s.take(i) for _, i in lanes], names)
 
-    def lane_of(tid, pri, owed):
-        """With EEVDF the one whose name is nearest to what the thread is owed.  Two may be as near:
-        then its number on the screen says which of them it is."""
+    def lane_of(tid, pri, due):
+        """With EEVDF the one whose name is nearest to the time that is left to the thread's deadline;
+        "later" is for 24 ms.  Two may be as near: then its number on the screen says which of them it is."""
         if not eevdf or pri != "30":
             return 0 if eevdf else names.index(pri)
-        far = [abs(10 - 5 * (lane - 1) - float(owed)) for lane in range(1, len(names))]
+        far = [abs(4 * (lane - 1) - float(due)) for lane in range(1, len(names))]
         near = [lane for lane, d in enumerate(far, 1) if d < min(far) + 0.02]
         at = [y for y, _, t in s.texts if t == str(tid)]
         return min(near, key=lambda lane: min((abs(top + scale * (190 + 28.4 * lane) - y) for y in at), default=0))

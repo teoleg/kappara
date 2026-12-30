@@ -421,14 +421,19 @@ static NSString *about(double times)
 }
 
 /* Who runs and who waits now?  While balls still go to where they were a moment ago, that is asked
- * a second later.  A replay that was ended before its time does not count. */
+ * a second later.  A replay that was ended before its time does not count.
+ * A turn lasts 20 or 50 ms, and a second is a whole number of those.  So the question comes up to 50 ms
+ * later, now more and now less: else each look could find a turn at the same moment (ADR-0040). */
 - (void)look
 {
 	const struct runq *is = _drawing.shown;
 	if (!self.onDisplay || self.off || _asked || _plays || (!is->moments && runq_left(is) > 0)) return;
 	_asked = YES;
 	__weak SchedulerPage *me = self;
-	[self.machine now:^(NSString *text) { [me got:text]; }];
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, arc4random_uniform(50) * (int64_t)NSEC_PER_MSEC),
+	               dispatch_get_main_queue(), ^{
+		[me.machine now:^(NSString *text) { [me got:text]; }];
+	});
 }
 
 - (void)got:(NSString *)text

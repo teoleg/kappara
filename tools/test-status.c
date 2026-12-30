@@ -182,15 +182,16 @@ static int lane_with(int priority)
 	exit(1);
 }
 
-/* Those of EEVDF, but for the first: the one whose number is nearest to what the thread is owed.  Where two
- * are as near, it is the one that the drawing took. */
-static int lane_owed(double owed, const struct runq_ball *b)
+/* Those of EEVDF, but for the first: the one whose number is nearest to the time that is left to the thread's
+ * deadline.  "later" begins as far below 20 as 20 does below 16.  Where two are as near, it is the one that
+ * the drawing took. */
+static int lane_due(double due, const struct runq_ball *b)
 {
-	static const double owes[RUNQ_LANES] = { 1e9, 10, 5, 0, -5, -10, -15, -20 };
+	static const double left[RUNQ_LANES] = { 1e9, 0, 4, 8, 12, 16, 20, 24 };
 	int best = 1;
 	for (int i = 2; i < RUNQ_LANES; i++)
-		if (fabs(owes[i] - owed) < fabs(owes[best] - owed)) best = i;
-	return b && fabs(fabs(owes[b->place.where] - owed) - fabs(owes[best] - owed)) < 0.03 ? b->place.where : best;
+		if (fabs(left[i] - due) < fabs(left[best] - due)) best = i;
+	return b && fabs(fabs(left[b->place.where] - due) - fabs(left[best] - due)) < 0.03 ? b->place.where : best;
 }
 
 /* The most that a ball goes in a ms.  It starts slowly, is twice as fast in the middle, and ends slowly. */
@@ -251,9 +252,9 @@ static void now(void)
 	CHECK(picture());
 	for (const char *at = strstr(text, " MODE"); at && (at = strchr(at, '\n')) && at[1]; at++) {
 		char step[8], core[8];
-		double owed = 0;
+		double due = 0;
 		int tid, priority;
-		CHECK(sscanf(at + 1, "%*d %7s %d %d %7s %*d %*s %lf", step, &tid, &priority, core, &owed) >= 4 + eevdf);
+		CHECK(sscanf(at + 1, "%*d %7s %d %d %7s %*d %*s %*f %lf", step, &tid, &priority, core, &due) >= 4 + eevdf);
 		const struct runq_ball *b = ball(tid);
 		if (!strcmp(step, "run")) {
 			CHECK(b && b->place.kind == RUNQ_RUNS && b->place.where == atoi(core));
@@ -261,7 +262,7 @@ static void now(void)
 			runs++;
 			continue;
 		}
-		const int lane = eevdf && priority == 30 ? lane_owed(owed, b) : lane_with(priority);
+		const int lane = eevdf && priority == 30 ? lane_due(due, b) : lane_with(priority);
 		CHECK(!strcmp(step, "queue") && *core == '-');
 		if (b) CHECK(b->place.kind == RUNQ_WAITS && b->place.where == lane && b->place.nth == nth[lane]);
 		else   CHECK(nth[lane] >= 8);		/* the drawing shows eight, and how many more there are */
@@ -415,9 +416,33 @@ static void use(int which)
 	free(text);
 }
 
+/* One thread computes alone: nobody waits, and still its turn goes by.  Ten looks find the bar over its core
+ * at different heights (ADR-0040). */
+static void alone(void)
+{
+	static const char load[] = "load -q -t 4 -j 1 cpu &\r";
+	double least = 1, most = 0;
+	serial_input((const uint8_t *)load, sizeof load - 1);
+	for (int i = 0; i < 50 && loads() < 2; i++) usleep(100000);
+	for (int i = 0; i < 10; i++) {
+		usleep(107000);
+		now();
+		for (int k = 0; k < 4; k++) {
+			if (!f.core[k].tid || f.core[k].kind != RUNQ_PROGRAM) continue;
+			least = fmin(least, f.core[k].used);
+			most  = fmax(most, f.core[k].used);
+		}
+	}
+	printf("check-status: %s, one thread computes alone: in ten looks its bar was between %.0f%% and %.0f%%\n",
+	       eevdf ? "EEVDF" : "System V", 100 * least, 100 * most);
+	CHECK(most - least > 0.25);
+	for (int i = 0; i < 150 && loads(); i++) usleep(100000);
+	CHECK(!loads());
+}
+
 /* With each of the two: a program that naps, beside eight that compute.  With System V it gets more time
- * than they do, for who slept goes first.  With EEVDF the eight get the same, and it gets no more.  What
- * those that wait are owed is more than nothing for some and less for others. */
+ * than they do, for who slept goes first.  With EEVDF the eight get the same, and it gets no more.  Of
+ * those that wait some are near their deadline, and others have time. */
 static void scheduler(void)
 {
 	static const char load[] = "load -q -t 7 -j 8 sched nap &\r";
@@ -438,6 +463,9 @@ static void scheduler(void)
 	now();
 	for (int i = 0; i < 150 && loads(); i++) usleep(100000);
 	CHECK(!loads());
+	use(1);
+	alone();
+	use(0);
 	runq_clear(&f);
 }
 
