@@ -81,6 +81,27 @@
   - The calling program decides whether a call waits (`O_NONBLOCK`).
     No wait and no limit is hidden from it.
 
+- **Code of the operating system stands outside `ios/`, and only
+  there** (the owner, 2026-12-30: "make rule in claude that all code
+  changes related to os componets must be in outside of ios folder u
+  have created some files dups of core to support emu for iphone not
+  good").  `ios/` holds the iPhone app and nothing else: its screens,
+  and the emulator that plays the machine.
+  - Whatever is part of kappara (kernel, drivers, files, network,
+    terminal, scheduler, libraries, commands) is changed in `uts/`,
+    `include/`, `lib/`, `cmd/` and `user/`.  A fault there is repaired
+    there, never worked around in `ios/`.
+  - No file in `ios/` does again what a part of kappara does already.
+    Where the app needs such a part, it compiles kappara's own file, as
+    `ios/emu/model.c` does with `cmd/bigmodel.h`.
+  - Nothing from `ios/` is used on another platform ("none of the code
+    in ios folder should be use on non ios platfroms").  Only the tests
+    of the app build it on a PC.
+  - Two doubles are there today: the terminal in `ios/app/vt.c`
+    (kappara's is `uts/os/io/vt.c`) and the TCP in `ios/emu/net.c`
+    (`uts/os/net/tcp.c`).  Nothing is added to them.  Whether and how
+    they go, the owner decides.
+
 - **Linux was not the model; the whole history of Unix is** (the
   owner, 2026-12-26).  kappara takes from Research Unix, BSD, SVR4,
   SunOS and Solaris what the owner judges the best answer.  The docs
