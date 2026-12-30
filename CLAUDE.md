@@ -61,8 +61,25 @@
   qinit/streamtab, M_HANGUP / M_PROTO / M_DATA message types, vnode
   v_count + vop_inactive lifecycle, DEC/BSD reliable signals with
   sigaction).  Diverge only when SVR4's shape is genuinely more
-  complex AND the gain doesn't justify it; if you do, note it
-  explicitly in the commit body.
+  complex AND the gain doesn't justify it, and only after the owner
+  has said yes to it (the next rule).  Then note it explicitly in
+  the commit body.
+
+- **Kernel code follows the standard, without improvisation** (the
+  owner, 2026-12-30: "when it comes to kernel code espqcially
+  implementing standards no improvisatin unless discussed and
+  approved!!").  Where System V, POSIX or an RFC says how something
+  works, kappara does it that way, and all of it.  Before Claude
+  writes such code, it reads the text of the standard (the manual
+  page, the RFC), not its own memory, and names it in the ADR or the
+  commit.  What would be left out, made shorter or done in another
+  way is told to the owner first, in plain words, and is built only
+  after a yes.  The same goes for what is found different in the code
+  that is there already: it is told, and not worked around.  Always:
+  - Nothing waits by the clock for what somebody else does ("no fake
+    pauses").  A thread sleeps until what it waits for wakes it.
+  - The calling program decides whether a call waits (`O_NONBLOCK`).
+    No wait and no limit is hidden from it.
 
 - **Linux was not the model; the whole history of Unix is** (the
   owner, 2026-12-26).  kappara takes from Research Unix, BSD, SVR4,
