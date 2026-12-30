@@ -9,6 +9,7 @@ paths:
   - "include/kappara/proc/sched.h"
   - "cmd/dispadmin.c"
   - "ios/app/runq.c"
+  - "ios/app/Dashboard.m"
   - "ios/app/SchedulerPage.m"
   - "ios/app/SchedulerView.m"
 ---
@@ -41,7 +42,9 @@ the text said FAIR, `load fair` and `test fair`.*
 4. **The switch works at once.** Nothing restarts, running programs carry on.
 5. **Three ways to switch:** the Scheduler screen, the command `dispadmin -d EEVDF`, and the system
    call `priocntl`, number 48, with two of Solaris's functions: 9 sets the class, 10 tells it. In
-   Solaris the command is for the next start.
+   Solaris the command is for the next start.  *Changed by the owner on 2026-12-30: in the app, a key on
+   the screen Overview switches, beside Restart and Switch off, and asks first. The Scheduler screen
+   only shows, and the tab of the scheduler that does not run is grey.*
 6. Only the first core runs the kernel (ADR-0006). There a thread that needs the kernel goes before
    one that only computes, within its share. One that only computes leaves when another core is idle.
 7. **The record says more** (`/proc/dispq`, ADR-0032): what a thread is owed, how far its deadline is,

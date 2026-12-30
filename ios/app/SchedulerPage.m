@@ -6,9 +6,10 @@
  * the drawing go there.  A tap on Snapshot takes all steps that the scheduler makes in one second, and
  * a tap on Play shows them in slow motion.  Without a tap kappara writes nothing down.
  *
- * The switch at the top gives all programs another scheduler while they run (ADR-0034).  It shows what
- * kappara says, whoever has changed it.  Each of the two schedulers has a snapshot of its own here, so
- * that one can go from one to the other and compare.
+ * The tabs at the top choose which of the two schedulers one sees (ADR-0034).  The screen opens with the
+ * one that kappara uses, and goes there when that changes, whoever changed it: the key on the screen
+ * Overview does, and the command dispadmin.  The other one does not run, so it is grey and nobody is in it.
+ * Each of the two has a snapshot of its own here, so that one can compare them.
  */
 #import "Pages.h"
 #import "Charts.h"
@@ -80,8 +81,9 @@
 @end
 
 @implementation SchedulerPage {
-	UISegmentedControl *_which;		/* System V or EEVDF */
+	UISegmentedControl *_which;		/* the tabs: System V, EEVDF */
 	SchedulerView *_drawing;
+	UIView        *_colours;		/* what they mean, under it */
 	SharesView    *_shares;
 	UIView        *_card, *_bar;		/* the bar at its bottom: how far a recording or a replay is */
 	UIStackView   *_player;			/* the round key and a word: together they are Play */
@@ -93,7 +95,6 @@
 	NSDictionary<NSNumber *, NSString *> *_called;	/* and their names */
 	SchedulerSnapshot *_snapshots[2];	/* of each scheduler, or nil */
 	int            _eevdf;			/* the programs have: 1 EEVDF, 0 System V */
-	BOOL           _chosen;			/* the switch was used, and no answer yet */
 	BOOL           _asked;			/* how it is now, and no answer yet */
 	BOOL           _records, _plays;
 	BOOL           _seen;			/* something, since this screen was opened */
@@ -103,7 +104,7 @@
 - (UIView *)beside
 {
 	if (!_which) {
-		_which = switch_of(@[@"System V", @"EEVDF"], self, @selector(whichPressed));
+		_which = switch_of(@[@"System V", @"EEVDF"], self, @selector(tabPressed));
 		_which.selectedSegmentIndex = _eevdf;
 	}
 	return _which;
@@ -165,7 +166,8 @@ static UIImage *symbol(NSString *name, CGFloat points)
 		means(second_colour(), NO, @"Kernel"), idle, [UIView new],
 	]);
 	[colours setCustomSpacing:0 afterView:idle];
-	_shares = [SharesView new];
+	_colours = colours;
+	_shares  = [SharesView new];
 	UIStackView *all = down(14, @[_drawing, colours, _shares]);
 	[all setCustomSpacing:8 afterView:colours];
 
@@ -209,41 +211,45 @@ static UIImage *symbol(NSString *name, CGFloat points)
 
 /* ---- which scheduler ------------------------------------------------- */
 
-/* kappara says so. */
+static const CGFloat DIM = 0.35;		/* so much is left of what cannot be used now */
+
+/* kappara says so, and the screen goes to it. */
 - (void)has:(int)eevdf
 {
 	_eevdf = eevdf;
 	_which.selectedSegmentIndex = eevdf;
-	[_shares show:_snapshots[eevdf]];
+	[self showTab];
+}
+
+/* The tab is that of the scheduler that does not run. */
+- (BOOL)off { return _which.selectedSegmentIndex != _eevdf; }
+
+/* A tab only chooses what one sees.  A replay ends. */
+- (void)tabPressed
+{
+	if (_plays) [self backToNow];
+	[self showTab];
+	if (self.off)				/* for tools/test-app.sh */
+		fprintf(stderr, "\nscheduler: %s does not run\n", _eevdf ? "System V" : "EEVDF");
+	[self look];
+}
+
+- (void)showTab
+{
+	const int tab  = (int)_which.selectedSegmentIndex;
+	const BOOL off = self.off;
+	_drawing.off = off;
+	/* Else the lanes get their names with the threads, from the next look or from a replay. */
+	if (off || !_seen) _drawing.eevdf = tab;
+	_colours.alpha = off ? DIM : 1;
+	[_shares show:off ? nil : _snapshots[tab]];
 	[self showKeys];
 }
 
-/* All programs go over at once, while they run.  A replay ends.  The threads go to their new places when
- * they have arrived where they go now. */
-- (void)whichPressed
+- (void)otherTab
 {
-	__weak SchedulerPage *me = self;
-	_chosen = YES;
-	if (_plays) [self backToNow];
-	[self.machine use:_which.selectedSegmentIndex == 1 then:^(NSString *text) { [me went:text]; }];
-}
-
-- (void)went:(NSString *)text
-{
-	static struct runq_record r;
-	_chosen = NO;
-	[self has:text && runq_read_now(&r, text.UTF8String) ? r.eevdf : _eevdf];
-	const struct runq *is = _drawing.shown;
-	const double wait = is->moments ? 0 : runq_left(is);
-	__weak SchedulerPage *me = self;
-	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(),
-	               ^{ [me look]; });
-}
-
-- (void)choose:(BOOL)eevdf
-{
-	_which.selectedSegmentIndex = eevdf;
-	[self whichPressed];
+	_which.selectedSegmentIndex = !_which.selectedSegmentIndex;
+	[self tabPressed];
 }
 
 /* ---- the keys -------------------------------------------------------- */
@@ -265,23 +271,25 @@ static NSString *about(double times)
 - (void)showKeys
 {
 	const SchedulerSnapshot *s = _snapshots[_eevdf];
-	const BOOL can = _plays || (s && !_records);
+	const BOOL off = self.off, can = _plays || (s && !_records && !off);
 	_which.enabled = self.machine.isOn && !_records;	/* a snapshot is of one scheduler */
 	[_round setImage:symbol(_plays && !_drawing.stands ? @"pause.fill" : @"play.fill", 14)
 	        forState:UIControlStateNormal];
-	_round.alpha = can ? 1 : 0.35;
+	_round.alpha = can ? 1 : DIM;
 	_round.accessibilityLabel  = _plays && !_drawing.stands ? @"Pause" : @"Play";
 	_round.accessibilityTraits = UIAccessibilityTraitButton | (can ? 0 : UIAccessibilityTraitNotEnabled);
 	/* How long the snapshot is, and that kappara's record was full before the second was over.
 	 * While it plays: how much slower than kappara was. */
-	_what.text = _records || !s ? nil
+	_what.text = _records || !s || off ? nil
 	           : _plays ? [about(_drawing.shown->times) stringByAppendingString:@"× slower"]
 	           : [seconds(s->_record.lasts) stringByAppendingString:s->_record.full ? @", full" : @""];
 	UIButtonConfiguration *look = _snapshot.configuration;
-	look.baseForegroundColor = _records ? red() : blue();
+	look.baseForegroundColor = _records ? red() : off ? quiet_colour() : blue();
 	look.baseBackgroundColor = _records ? [UIColor colorWithRed:0.227 green:0.125 blue:0.125 alpha:1]
 	                                    : [UIColor colorWithRed:0.173 green:0.173 blue:0.188 alpha:1];
 	_snapshot.configuration = look;
+	_snapshot.alpha = off ? DIM : 1;
+	_snapshot.accessibilityTraits = UIAccessibilityTraitButton | (off ? UIAccessibilityTraitNotEnabled : 0);
 }
 
 - (void)showBar:(double)part colour:(UIColor *)colour
@@ -301,7 +309,7 @@ static NSString *about(double times)
  * that happened since. */
 - (void)snapshotPressed
 {
-	if (_records || _chosen || !self.onDisplay || !self.machine.isOn) return;
+	if (_records || self.off || !self.onDisplay || !self.machine.isOn) return;
 	if (_plays) [self backToNow];
 	_records = YES;
 	[self showKeys];
@@ -353,7 +361,7 @@ static NSString *about(double times)
 	const SchedulerSnapshot *s = _snapshots[_eevdf];
 	if (_plays) {
 		_drawing.stands = !_drawing.stands;
-	} else if (s && !_records && !_chosen && self.onDisplay) {
+	} else if (s && !_records && !self.off && self.onDisplay) {
 		_drawing.called = s->_called;
 		[_drawing play:&s->_record threads:s->_there count:s->_count];
 		_plays = _drawing.shown->moments > 0;
@@ -387,7 +395,7 @@ static NSString *about(double times)
 	_drawing.stands = NO;
 	[_drawing clear];
 	if (!_records) [self showBar:0 colour:red()];
-	[self showKeys];
+	[self has:_eevdf];
 }
 
 - (void)show:(const struct status *)s changed:(const struct status_change *)c
@@ -407,6 +415,7 @@ static NSString *about(double times)
 	_called = called;
 	if (!_plays) _drawing.called = called;
 	self.sub = nil;
+	if (!_plays && s->eevdf != _eevdf) [self has:s->eevdf];
 	[self look];
 }
 
@@ -415,7 +424,7 @@ static NSString *about(double times)
 - (void)look
 {
 	const struct runq *is = _drawing.shown;
-	if (!self.onDisplay || _asked || _chosen || _plays || (!is->moments && runq_left(is) > 0)) return;
+	if (!self.onDisplay || self.off || _asked || _plays || (!is->moments && runq_left(is) > 0)) return;
 	_asked = YES;
 	__weak SchedulerPage *me = self;
 	[self.machine now:^(NSString *text) { [me got:text]; }];
@@ -425,9 +434,9 @@ static NSString *about(double times)
 {
 	static struct runq_record r;
 	_asked = NO;
-	if (!self.onDisplay || _chosen || _plays || !text || !runq_read_now(&r, text.UTF8String)) return;
+	if (!self.onDisplay || self.off || _plays || !text || !runq_read_now(&r, text.UTF8String)) return;
 	[_drawing now:&r threads:_thread count:_threads];
-	if (r.eevdf != _eevdf) [self has:r.eevdf];	/* somebody used dispadmin, or kappara began anew */
+	if (r.eevdf != _eevdf) [self has:r.eevdf];	/* it changed since the list of the threads */
 	if (!_seen)				/* for tools/test-app.sh */
 		fprintf(stderr, "\nscheduler: now %d run, %d wait, %d sleep\n", _drawing.shown->running,
 		        _drawing.shown->waiting, _drawing.shown->asleep);
@@ -455,9 +464,8 @@ static NSString *about(double times)
 {
 	_snapshots[0] = _snapshots[1] = nil;
 	self.sub = @"kappara is off";
+	_eevdf = 0;				/* it starts with System V */
 	[self empty];
-	[self has:0];				/* it starts with System V */
-	_drawing.eevdf = 0;
 }
 
 @end

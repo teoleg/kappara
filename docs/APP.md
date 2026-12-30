@@ -269,8 +269,7 @@ before.
   0.15, 0.9 GB, is deleted.
 - **`Dashboard.m`** is the frame of the screens behind the key with the wheel, and behind the line on
   top: a head that stays, seven keys at the bottom that choose a screen, and in all screens but
-  Overview a switch.  It chooses between two views, and on the screen Scheduler between two
-  schedulers.  It asks kappara once a second for `cpuload`,
+  Overview a switch between two views.  It asks kappara once a second for `cpuload`,
   `ps`, `meminfo`, `mounts`, `netif`, `tcp`, `slabinfo`, `streams`, `arp` and `tellme`, and not at
   all while nobody looks.  `status.c` reads the answers, and says what happened between two of them
   (`status_changed`); `make check-status` tests it on a PC with a real kappara.  Every screen hears
@@ -279,8 +278,11 @@ before.
   - **Overview** (`OverviewPage.m`) has a little of everything: the model, the load with a bar for
     each core, memory and `/home` ("in memory" when it has no disk: then it is gone when kappara
     stops), the traffic of all interfaces together, the threads and the services.  A tap on a card
-    leads to its screen.  At the bottom is the link to
-    [`PRIVACY.md`](PRIVACY.md), which Apple wants in the app.  Restart and Switch off are here.
+    leads to its screen.  At the bottom is the link to [`PRIVACY.md`](PRIVACY.md), which Apple wants
+    in the app, and under it are the keys Scheduler, Restart and Switch off.  Each asks before it does
+    something.  The key Scheduler has the name of the scheduler that the programs use, from their class
+    in `ps`, and changes it (ADR-0034).  For that the app asks for `ts` or `eevdf`: the thread `monitor`
+    then gives all programs that scheduler while they run, and answers with `/proc/runq`.
   - **CPU** (`ProcessorPage.m`).  *Load*: the last minute, who uses the cores now, each core with
     what it runs, and what the kernel did in the last second: thread switches, system calls,
     interrupts, the ready threads in the run queues, the load average.  Who uses the cores has four
@@ -303,9 +305,9 @@ before.
     thread, a grey ring with that thread's number.  The bar in a core is how much of its 50 ms the
     thread has used.
     There are few words on it: how the two schedulers choose is told by `man scheduler`.
-    The switch in the head, "System V" or "EEVDF", gives all programs the other scheduler while they
-    run (ADR-0034), and it always shows the one that kappara said it uses.  The app asks for that with
-    the words `ts` and `eevdf`, which the thread `monitor` answers with `/proc/runq` as it is then.
+    The switch in the head, "System V" and "EEVDF", chooses which scheduler one sees, and changes
+    nothing in kappara.  The screen opens with the one that runs, and goes to the other when that is
+    changed.  The one that does not run is grey, with the words "Not running" and no threads.
     With EEVDF there is only one queue of programs, so the rows are something else: how many
     milliseconds a thread is owed, from +10 to −20, in steps of 5.  The row on top is that of the
     kernel's threads.  A thread that had more than its share is low, and climbs while the others run.
@@ -313,7 +315,7 @@ before.
     Between two looks the scheduler makes hundreds of steps.  A tap on Snapshot records them for a
     second, with two looks at [`/proc/dispq`](PROCFS.md) (ADR-0032), and Play shows them in slow
     motion, as often as one likes.  The app keeps the last snapshot of each scheduler until kappara
-    is switched off, so one can go from one to the other and compare.  Under the drawing are bars
+    is switched off, so that one can compare them.  Under the drawing are bars
     then: how long each program thread had a core in that second.  With more than about 14 threads
     only some of the bars have a number.
     kappara's record has room for 2,048 steps.  Eight threads that compute make about 1,250 in a
@@ -428,8 +430,10 @@ in a row: 46, fewer after `A+`, the same after a new start of the app, and 46 ag
 While `load net send` keeps 25 connections busy, it shows each of the twelve views of the dashboard and
 takes a picture of each (`@tour`; `@dashboard 4` opens one view, `Dashboard.h` has the numbers).  Of
 the Scheduler it takes some more: with nothing to do, a snapshot of `load sched nap`, and a replay of it
-and of `load fs write`, held in the middle.  In one more start it takes a snapshot, uses the switch, takes
-one of EEVDF and plays that (`@eevdf`; `@ts` goes back).  The app keeps a view until the test has its
+and of `load fs write`, held in the middle.  In one more start it takes a snapshot, changes to EEVDF, takes
+one of that and plays it (`@eevdf`; `@ts` goes back), and looks twice at the scheduler that does not run
+(`@tab`).  It has a picture of that too, and of the keys at the end of Overview (`@down`) with the question
+that Scheduler asks (`@switch`).  The app keeps a view until the test has its
 picture, which takes 15 seconds on GitHub's Mac, and more than a minute while kappara keeps four cores
 busy.  Meanwhile it writes into the file `texts` in its folder what kappara answered, every text on the
 screen, and how long the app was busy with it (`-texts YES`).  `tools/check-screens.py` prints the longest

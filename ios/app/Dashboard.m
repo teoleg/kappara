@@ -35,7 +35,7 @@ static const CGFloat UNDER = 92;
 	NSArray<UIControl *>   *_keys;
 	NSArray<UIImageView *> *_keyPictures;
 	NSArray<UILabel *>     *_keyNames;
-	UIButton       *_restart, *_power;
+	UIButton       *_scheduler, *_restart, *_power;
 
 	struct status   _now, _before;		/* kappara's last answer, and the one before it */
 	struct status_change _change;		/* what changed between them */
@@ -192,14 +192,16 @@ static const CGFloat UNDER = 92;
 	top.translatesAutoresizingMaskIntoConstraints = NO;
 	[self.view addSubview:top];
 
-	_restart = button(@"Restart", self, @selector(restartPressed));
-	_power   = button(@"Switch off", self, @selector(powerPressed));
+	_scheduler = button(@"Scheduler", self, @selector(schedulerPressed));
+	_restart   = button(@"Restart", self, @selector(restartPressed));
+	_power     = button(@"Switch off", self, @selector(powerPressed));
 	NSMutableArray<NSArray<UIScrollView *> *> *scrolls = [NSMutableArray array];
 	for (NSUInteger i = 0; i < _pages.count; i++) {
 		NSMutableArray<UIScrollView *> *of = [NSMutableArray array];
 		for (NSUInteger view = 0; view < _pages[i].views.count; view++) {
 			NSArray<UIView *> *cards = [_pages[i] cards:view];
-			if (i == PAGE_OVERVIEW) cards = [cards arrayByAddingObject:tiles(@[_restart, _power])];
+			if (i == PAGE_OVERVIEW)
+				cards = [cards arrayByAddingObjectsFromArray:@[_scheduler, tiles(@[_restart, _power])]];
 			[of addObject:[self scrollWith:cards under:top fits:_pages[i].fits]];
 		}
 		[scrolls addObject:of];
@@ -320,7 +322,7 @@ static const CGFloat UNDER = 92;
 - (void)roomPressed     { [(ModelPage *)_pages[PAGE_MODEL] roomPressed]; }
 - (void)snapshotPressed { [(SchedulerPage *)_pages[PAGE_SCHEDULER] snapshotPressed]; }
 - (void)playPressed     { [(SchedulerPage *)_pages[PAGE_SCHEDULER] playPressed]; }
-- (void)choose:(BOOL)eevdf { [(SchedulerPage *)_pages[PAGE_SCHEDULER] choose:eevdf]; }
+- (void)otherTab        { [(SchedulerPage *)_pages[PAGE_SCHEDULER] otherTab]; }
 
 /* ---- once a second -------------------------------------------------- */
 
@@ -353,11 +355,19 @@ static const CGFloat UNDER = 92;
 		for (DashboardPage *p in _pages) [p showNothing];
 		_haveBefore = _haveNow = _haveChange = NO;
 	}
+	[self showScheduler];
 	[self showHead];
 	if (!_machine.isOn || _asked) return;
 	_asked = YES;
 	__weak Dashboard *me = self;
 	[_machine status:^(BOOL ok, struct status s) { [me got:&s ok:ok]; }];
+}
+
+/* Its key on Overview has the name of the one that the programs use, as kappara said last. */
+- (void)showScheduler
+{
+	name_button(_scheduler, !_haveNow ? @"Scheduler: –" : _now.eevdf ? @"Scheduler: EEVDF" : @"Scheduler: System V");
+	_scheduler.enabled = _haveNow;
 }
 
 /* A sentence with too little room ends with "…" on the display. */
@@ -415,6 +425,7 @@ static void add_texts(NSMutableString *to, UIView *of, UIView *in)
 	/* All screens hear of it, for their pictures of the last minute; one shows it. */
 	for (DashboardPage *p in _pages) [p keep:&_now changed:c];
 	[_pages[(NSUInteger)_page] show:&_now changed:c];
+	[self showScheduler];
 	[self showHead];
 	if (_writes) [self writeTexts:c ? took : 0 since:now];
 	_before     = _now;
@@ -426,34 +437,53 @@ static void add_texts(NSMutableString *to, UIView *of, UIView *in)
 		        s->home_kb - s->home_free_kb, s->home_kb);
 }
 
-/* ---- power ----------------------------------------------------------- */
+/* ---- the keys on Overview -------------------------------------------- */
 
 - (void)done { [self dismissViewControllerAnimated:YES completion:nil]; }
 
-- (void)sure:(NSString *)question button:(NSString *)button from:(UIView *)from then:(void (^)(void))then
+/* `ends`: the programs that run now. */
+- (void)sure:(NSString *)question ends:(BOOL)ends button:(NSString *)button from:(UIView *)from
+        then:(void (^)(void))then
 {
 	UIAlertController *a = [UIAlertController
 		alertControllerWithTitle:question
-		                 message:@"Programs that run now end.  Your files stay."
+		                 message:ends ? @"Programs that run now end.  Your files stay."
+		                              : @"Programs keep running."
 		          preferredStyle:UIAlertControllerStyleActionSheet];
-	[a addAction:[UIAlertAction actionWithTitle:button style:UIAlertActionStyleDestructive
+	[a addAction:[UIAlertAction actionWithTitle:button
+	                                      style:ends ? UIAlertActionStyleDestructive : UIAlertActionStyleDefault
 	                                    handler:^(UIAlertAction *x) { (void)x; then(); }]];
 	[a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
 	a.popoverPresentationController.sourceView = from;
 	[self presentViewController:a animated:YES completion:nil];
 }
 
+/* All programs get the other scheduler at once, while they run (ADR-0034). */
+- (void)schedulerPressed
+{
+	const BOOL eevdf = !_now.eevdf;
+	__weak Dashboard *me = self;
+	[self sure:eevdf ? @"Switch to EEVDF?" : @"Switch to System V?" ends:NO button:@"Switch" from:_scheduler
+	      then:^{ [me choose:eevdf]; }];
+}
+
+- (void)choose:(BOOL)eevdf
+{
+	__weak Dashboard *me = self;
+	[_machine use:eevdf then:^(NSString *text) { (void)text; [me look]; }];
+}
+
 - (void)restartPressed
 {
 	Machine *machine = _machine;
-	[self sure:@"Restart kappara?" button:@"Restart" from:_restart then:^{ [machine restart]; }];
+	[self sure:@"Restart kappara?" ends:YES button:@"Restart" from:_restart then:^{ [machine restart]; }];
 }
 
 - (void)powerPressed
 {
 	Machine *machine = _machine;
 	if (!machine.isOn) [machine restart];
-	else [self sure:@"Switch kappara off?" button:@"Switch off" from:_power
+	else [self sure:@"Switch kappara off?" ends:YES button:@"Switch off" from:_power
 	           then:^{ [machine switchOff]; }];
 }
 

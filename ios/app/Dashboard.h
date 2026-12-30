@@ -25,5 +25,7 @@ void keep_awake(Machine *machine);
 - (void)roomPressed;
 - (void)snapshotPressed;
 - (void)playPressed;
-- (void)choose:(BOOL)eevdf;			/* the scheduler, as with the switch */
+- (void)otherTab;				/* of the screen Scheduler */
+- (void)schedulerPressed;			/* the key on Overview, which asks first */
+- (void)choose:(BOOL)eevdf;			/* the scheduler, as when one says yes there */
 @end

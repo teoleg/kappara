@@ -4,7 +4,8 @@
  * The cores are at the top, under them the lanes of those that are ready, and at the bottom those that
  * sleep.  With the scheduler of System V a lane is the queue of a priority, and with EEVDF it says how much
  * time those in it are owed.  A thread is a ball with its number, and a core with nothing to do shows
- * its idle thread as a ring.  What is where, and how it gets there, is in runq.c.
+ * its idle thread as a ring.  A scheduler that does not run is grey, with nobody in it.  What is where, and
+ * how it gets there, is in runq.c.
  */
 #import <UIKit/UIKit.h>
 
@@ -25,6 +26,7 @@
 @property (nonatomic, copy) NSDictionary<NSNumber *, NSString *> *called;
 @property (nonatomic) int eevdf;		/* the lanes have the names for this scheduler: that of the last now:
 						 * or play: */
+@property (nonatomic) BOOL off;			/* the scheduler with these lanes does not run */
 - (void)idle:(int)tid on:(int)core;		/* the thread of a core with nothing to do */
 - (void)clear;					/* nothing to see, and it costs nothing */
 @end

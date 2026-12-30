@@ -36,7 +36,7 @@ static int next_line(struct lines *l)
 int status_ps(struct status *s, const char *text)
 {
 	struct lines l = { .rest = text };
-	s->threads = 0;
+	s->threads = s->eevdf = 0;
 	while (s->threads < STATUS_THREADS && next_line(&l)) {
 		struct status_thread t = { 0 };
 		char pri[8], class[8], time[16];
@@ -46,6 +46,7 @@ int status_ps(struct status *s, const char *text)
 		t.idle     = !strcmp(pri, "-");
 		t.priority = atoi(pri);
 		t.seconds  = atof(time);
+		s->eevdf  |= !strcmp(class, "EEVDF");
 		s->thread[s->threads++] = t;
 	}
 	return s->threads > 0;

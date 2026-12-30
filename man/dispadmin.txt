@@ -7,8 +7,8 @@ dispadmin -d EEVDF gives every thread of a program the same time of the processo
 dispadmin -d TS goes back to time sharing as in Unix System V, with which kappara starts.
 
 The change comes at once and for all programs. Nothing restarts, and the programs that
-run go on. After a restart of kappara it is TS again. The phone app has the same switch on
-the screen Scheduler of its dashboard.
+run go on. After a restart of kappara it is TS again. The phone app has a key for it too, on
+the screen Overview of its dashboard.
 
 load sched nap shows the difference in 5 seconds. All its threads compute, but one of them
 naps now and then. With TS that one gets more time than the others, with EEVDF it does not.

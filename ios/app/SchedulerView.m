@@ -83,7 +83,7 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 	UILabel      *_rings[RUNQ_CORES], *_names[RUNQ_CORES];
 	int           _runs[RUNQ_CORES];
 	enum runq_kind _barKinds[RUNQ_CORES];
-	UILabel      *_unseen;
+	UILabel      *_unseen, *_notRunning;
 	NSMutableArray<BallView *> *_balls;	/* the first is for the first ball of runq.c */
 
 	struct runq  *_is;
@@ -100,7 +100,6 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 	_is     = calloc(1, sizeof *_is);
 	_balls  = [NSMutableArray array];
 	self.isAccessibilityElement = YES;
-	self.accessibilityLabel = @"The cores, and the threads in the run queues";
 	/* As high as it is wide on a phone, but no bigger than it was drawn.  On a short display it gives
 	 * way to what is under it (the 740 in Dashboard.m), until its letters would be too small. */
 	NSLayoutConstraint *high = [self.heightAnchor constraintEqualToAnchor:self.widthAnchor
@@ -111,6 +110,7 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 		[self.heightAnchor constraintGreaterThanOrEqualToConstant:RUNQ_HIGH * 0.74],
 	]];
 	[self build];
+	[self say];
 	return self;
 }
 
@@ -123,6 +123,10 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 	const CGFloat scale = MIN(room.width / RUNQ_WIDE, room.height / RUNQ_HIGH);
 	_scene.transform = CGAffineTransformMakeScale(scale, scale);
 	_scene.center    = CGPointMake(room.width / 2, room.height / 2);
+	/* In the middle of the lanes. */
+	_notRunning.transform = _scene.transform;
+	_notRunning.center    = [_scene convertPoint:CGPointMake(RUNQ_LANE_LEFT + 135, runq_lane_y(3) + 14.2)
+	                                      toView:self];
 }
 
 /* ---- what does not move ---------------------------------------------- */
@@ -177,7 +181,7 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 		lane.layer.borderWidth  = 1;
 		[_scene addSubview:lane];
 		_lanes[i] = lane;
-		_priorities[i] = text_at(_scene, CGRectMake(-2, y - 9, 28, 18), 13, UIFontWeightSemibold,
+		_priorities[i] = text_at(_scene, CGRectMake(-14, y - 9, 40, 18), 13, UIFontWeightSemibold,
 		                         text_colour(), NSTextAlignmentRight);
 		_more[i] = text_at(_scene, CGRectMake(282, y - 9, 40, 18), 12, UIFontWeightRegular, quiet_colour(),
 		                   NSTextAlignmentRight);
@@ -226,9 +230,29 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 		_bars[i].layer.cornerRadius = 2;
 		[groove addSubview:_bars[i]];
 	}
+	/* Not in the scene, which gets dim then. */
+	_notRunning = text_at(self, CGRectMake(0, 0, 270, 30), 23, UIFontWeightSemibold, text_colour(),
+	                      NSTextAlignmentCenter);
+	_notRunning.text   = @"Not running";
+	_notRunning.hidden = YES;
 	_eevdf = -1;
 	self.eevdf = 0;
 	[self draw];
+}
+
+- (void)say
+{
+	self.accessibilityLabel = _off ? _notRunning.text : @"The cores, and the threads in the run queues";
+}
+
+- (void)setOff:(BOOL)off
+{
+	if (off == _off) return;
+	_off = off;
+	_scene.alpha       = off ? 0.4 : 1;
+	_notRunning.hidden = !off;
+	[self say];
+	[self clear];
 }
 
 - (void)setEevdf:(int)eevdf

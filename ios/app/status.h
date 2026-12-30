@@ -83,6 +83,7 @@ struct status_answers {
 
 struct status {
 	int    cores, threads;
+	int    eevdf;			/* the programs have the scheduler EEVDF, and not that of System V */
 	double busy[STATUS_CORES];	/* seconds that each core has worked, */
 	double kernel;			/* and how many of those of all cores it was in the kernel */
 	int    waiting[STATUS_CORES];	/* ready threads in its queue */

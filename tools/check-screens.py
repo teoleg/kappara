@@ -13,7 +13,8 @@ The replay of a snapshot is not in this file: `make check-status` looks at each 
 
 It prints one line for each screen, and each fault with what was expected.  Every screen has to be in
 the file, or only those that are named.  With the other scheduler the screen Scheduler is a screen of
-its own here, "Scheduler, EEVDF", and is asked for by that name.
+its own here, "Scheduler, EEVDF", and so is the tab of the one that does not run, "Scheduler, not
+running".  They are asked for by these names.
 """
 import os.path
 import re
@@ -24,6 +25,7 @@ NAMES = {(0, 0): "Overview", (1, 0): "CPU, Load", (1, 1): "CPU, Threads", (2, 0)
          (3, 0): "Memory", (3, 1): "Memory, Kernel", (4, 0): "Streams, Open",
          (4, 1): "Streams, Modules and drivers", (5, 0): "Network, Traffic",
          (5, 1): "Network, Connections", (6, 0): "Model", (6, 1): "Model, This iPhone"}
+MORE_NAMES = {"Scheduler, EEVDF", "Scheduler, not running"}
 KEYS = ["Overview", "CPU", "Scheduler", "Memory", "Streams", "Network", "Model"]
 VIEWS = ["Load", "Threads", "Memory", "Kernel", "Open", "Modules and drivers", "Traffic",
          "Connections", "Model", "This iPhone"]
@@ -75,7 +77,7 @@ def looks(log):
             answers[m[1].decode()] = body
             if m[1] == b"dispq":
                 record = body
-            elif m[1] in (b"runq", b"eevdf", b"ts"):	# the last two are the switch at the top
+            elif m[1] in (b"runq", b"eevdf", b"ts"):	# the last two are the switch on Overview
                 newest = body
             continue
         texts = [(int(y), int(x), t) for y, x, t in re.findall(r"^(-?\d+) (-?\d+) (.*)$", body, re.M)]
@@ -123,6 +125,7 @@ class Told:
         self.kernel = float(self.number(load, "kernel time"))
         self.average = re.search(r"^load average: (\S+) (\S+) (\S+)$", load, re.M).groups()
         self.threads = threads(self.files["ps"])
+        self.eevdf = any(t["cls"] == "EEVDF" for t in self.threads)
         mem = self.files["meminfo"]
         self.ram, self.pages, self.free, self.model, self.used, self.unused, self.slab_bytes = (
             int(self.number(mem, n)) for n in ("ram_total_KiB", "pmm_free_pages", "pmm_free_KiB", "model_KiB",
@@ -355,6 +358,7 @@ def overview(s, now, sec):
     s.same("services", there[0] if there else None, str(len(listens)))
     n = sum(t["state"] == "ESTABLISHED" and t["port"] in listens for t in now.tcp)
     s.text("no connection now" if not n else "1 connection now" if n == 1 else "%d connections now" % n)
+    s.text("Scheduler: " + ("EEVDF" if now.eevdf else "System V"))
 
 
 def busy(s, now, sec):
@@ -458,7 +462,7 @@ def cpu_threads(s, now, sec):
 # mean, these names, what stands in some of the lanes, and the rule under the drawing.
 CORE_Y, SLEEP_Y, SMALL = 76, 462, 0.72
 SYSTEM_V = "priority", ["60", "30", "25", "20", "15", "10", "5", "0"]
-EEVDF = "ms owed", ["", "+10", "+5", "0", "\u22125", "\u221210", "\u221215", "\u221220"]
+EEVDF = "ms owed", ["kernel", "+10", "+5", "0", "\u22125", "\u221210", "\u221215", "\u221220"]
 
 
 def core_x(core):
@@ -511,9 +515,20 @@ def under_the_drawing(s, record):
         s.value("thread %s, core time" % tid, ms, got.get(tid, 0))
 
 
+def not_running(s, now):
+    """The tab of the other scheduler: its lanes, and nobody in them."""
+    s.name += ", not running"
+    unit, names = SYSTEM_V if now.eevdf else EEVDF
+    s.take_all(s.find("Not running"))		# the words, and what VoiceOver says of the drawing
+    for wanted in ("System V", "EEVDF", "Ready", unit, "Sleep", *names, *("Core %d" % core for core in range(4))):
+        s.text(wanted)
+
+
 def scheduler(s, now, sec):
     """What kappara said of its run queues after the look before: since then every thread has gone to
     its place.  A look at which one is still on its way is not compared, and s.moving says so."""
+    if s.find("Not running"):
+        return not_running(s, now)
     # Or the screen was just opened and no thread is drawn yet, or the switch was used: then the lanes
     # are those of the new scheduler already, and the threads still stand where the old one had them.
     ready = s.find("Ready")
@@ -555,8 +570,8 @@ def scheduler(s, now, sec):
     scale = (x3 - x0) / (core_x(3) - core_x(0))
     left, top = x0 - scale * (core_x(0) - 32), y0 - scale * 51.5
     lanes = sorted((y, i) for i, (y, x, t) in enumerate(s.texts)
-                   if abs(x - (left - 2 * scale)) <= 2 and t in names and i not in s.seen)
-    s.same("the lanes", [s.take(i) for _, i in lanes], [name for name in names if name])
+                   if abs(x - (left - 14 * scale)) <= 2 and t in names and i not in s.seen)
+    s.same("the lanes", [s.take(i) for _, i in lanes], names)
 
     def lane_of(tid, pri, owed):
         """With EEVDF the one whose name is nearest to what the thread is owed.  Two may be as near:
@@ -848,7 +863,7 @@ FIXED = re.compile("|".join([
 
 def main():
     names = sys.argv[2:] or list(NAMES.values())
-    if len(sys.argv) < 2 or not set(names) <= {*NAMES.values(), "Scheduler, EEVDF"}:
+    if len(sys.argv) < 2 or not set(names) <= {*NAMES.values(), *MORE_NAMES}:
         sys.exit(__doc__)
     done, bad, many, left_out, moving = {}, 0, 0, 0, 0
     for page, view, took, ms, texts, menu, now, was in looks(open(sys.argv[1], "rb").read()):

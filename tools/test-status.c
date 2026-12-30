@@ -402,13 +402,16 @@ static void two_loads(void)
 	}
 }
 
-/* The switch of the screen: all programs go over to the other scheduler while they run, and the answer is
- * who runs and who waits then (ADR-0034). */
+/* The key on the screen Overview: all programs go over to the other scheduler while they run, and the
+ * answer is who runs and who waits then (ADR-0034).  The list of the threads says it too, and the name on
+ * that key comes from there. */
 static void use(int which)
 {
+	static struct status s;
 	char *text = monitor_ask(which ? "eevdf" : "ts");
 	eevdf = which;
 	CHECK(text && runq_read_now(&r, text) && r.eevdf == eevdf && r.steps > 0);
+	CHECK(ask(&s, "ps", status_ps) && s.eevdf == which);
 	free(text);
 }
 
@@ -465,7 +468,7 @@ int main(int argc, char **argv)
 			runners  += !strcmp(t->state, "RUN");
 			CHECK(!t->idle || !t->priority);
 		}
-		CHECK(s.cores == 4);
+		CHECK(s.cores == 4 && !s.eevdf);	/* it starts with System V */
 		CHECK(shells == 8 && monitors == 1 && sleepers >= 8 && runners == 4);
 		/* The thread that answers here runs on the first core at that moment, and
 		 * the row of that core leaves it out. */

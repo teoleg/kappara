@@ -124,7 +124,7 @@ float runq_lane_y(int lane) { return 190 + 28.4f * (float)lane; }
 const char *runq_lane_name(int eevdf, int lane)
 {
 	static const char *const name[2][RUNQ_LANES] = { { "60", "30", "25", "20", "15", "10", "5", "0" },
-	                                                 { "", "+10", "+5", "0", "−5", "−10", "−15", "−20" } };
+	                                                 { "kernel", "+10", "+5", "0", "−5", "−10", "−15", "−20" } };
 	return name[!!eevdf][lane];
 }
 

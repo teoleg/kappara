@@ -206,18 +206,24 @@ shows dashboard
 # The scheduler.  First who runs and who waits now, with nothing to do.  Then `load sched nap`: eight threads
 # that compute on four cores, and one that naps.  A snapshot of one second with what each of them got,
 # and its replay in slow motion, with threads in the queues, on the cores and on their way.  The same once
-# more, but there the switch gives all programs the scheduler EEVDF while they run, and every text is
-# compared under both schedulers.  Then four threads that write files, which is mostly system
+# more, but there all programs get the scheduler EEVDF while they run, and every text is compared under
+# both schedulers, also where the screen shows the one that does not run.  That one is grey, and has a
+# picture of its own.  Then four threads that write files, which is mostly system
 # calls.  The replay is held in the middle (the second @play): with four busy cores GitHub's Mac needed
 # more than a minute for a picture, and a replay is over after 26 seconds.
 start calm 60 '^scheduler: now' "uptime;@dashboard 3"
 start scheduler 60 '^scheduler: [0-9]* steps' "load sched nap -t 120;@dashboard 3;@snapshot"
 start replay 60 '^scheduler: plays' "load sched nap -t 120;@dashboard 3;@snapshot;@play;@play"
-start eevdf 90 '^scheduler: plays' "load sched nap -t 120;@dashboard 3;@snapshot;@eevdf;@snapshot;@play;@play" \
-    -texts YES
-shows eevdf Scheduler "Scheduler, EEVDF"
+start eevdf 120 '^scheduler: plays' \
+    "load sched nap -t 120;@dashboard 3;@snapshot;@tab;@tab;@eevdf;@snapshot;@tab;@tab;@play;@play" -texts YES
+shows eevdf Scheduler "Scheduler, EEVDF" "Scheduler, not running"
+start grey 60 '^scheduler: System V does not run' "load sched nap -t 60;@eevdf;@dashboard 3;@tab"
 start files 60 '^scheduler: plays' "load fs write -j 4 -t 60;@dashboard 3;@snapshot;@play;@play"
 grep -ah '^scheduler: ' "$out"/{calm,scheduler,replay,eevdf,files}.txt | tr -d '\r'
+# The keys at the end of Overview.  Scheduler has the name of the one that runs, and asks first.
+start overview 60 '^dashboard: the last card' "uptime;@dashboard 0;@down"
+start switch 60 '^dashboard: asks' "uptime;@eevdf;@dashboard 0;@down;@switch" -texts YES
+shows switch Overview
 # Opening the dashboard again and again: its layout depends on the numbers, and once it never ended.
 looks=$(printf '@look;%.0s' $(seq 12))
 start looks 120 '^last' "@restart;${looks}uptime;touch /home/last;ls /home"

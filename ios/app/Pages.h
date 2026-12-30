@@ -47,7 +47,7 @@ enum { PAGE_OVERVIEW, PAGE_PROCESSOR, PAGE_SCHEDULER, PAGE_MEMORY, PAGE_STREAMS,
 @interface SchedulerPage : DashboardPage
 - (void)snapshotPressed;				/* its two keys */
 - (void)playPressed;
-- (void)choose:(BOOL)eevdf;				/* its switch */
+- (void)otherTab;					/* and its tabs */
 @end
 
 @interface MemoryPage : DashboardPage

@@ -21,8 +21,8 @@ learns how many letters fit, and the command stty prints it.
 
 The key with the wheel opens the dashboard. The dashboard has seven screens, with keys at
 the bottom to choose one: Overview, CPU, Scheduler, Memory, Streams, Network and Model.
-The Overview can restart kappara. A tap on the line above the terminal opens the dashboard
-too.
+The Overview can restart kappara, switch it off, and change its scheduler. A tap on the line
+above the terminal opens the dashboard too.
 
 The screen Scheduler of the dashboard shows where the threads are now, with a new look
 each second: on a core, in the run queue of their priority, or asleep. To see something,
@@ -31,10 +31,11 @@ Snapshot, and the app records what the scheduler does for a second. Tap Play to 
 in slow motion, as often as you like: threads go from a queue to a core, and back one
 queue lower when their 50 ms are over. Bars show how long each thread had a core.
 
-The switch at the top of that screen, System V or EEVDF, gives all programs the other
-scheduler at once, while they run (man scheduler). With EEVDF the rows show how much time
-each thread is owed. The app keeps one snapshot of each, so you can go from one to the
-other and compare.
+The tabs at the top of that screen, System V and EEVDF, choose which scheduler you see. The
+one that does not run is grey. To change the scheduler, tap the key Scheduler at the end of
+the Overview. It asks first, and then all programs go over at once, while they run (man
+scheduler). With EEVDF the rows show how much time each thread is owed. The app keeps one
+snapshot of each, so you can compare.
 
 The screen Streams of the dashboard draws the open streams, one drawing for each kind:
 the stream head on top, the modules under it, the driver at the bottom. A module that

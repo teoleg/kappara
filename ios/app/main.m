@@ -11,8 +11,10 @@
  *                    @restart and @dashboard are not typed but do what the buttons do;
  *                    @dashboard 4 opens it at its screen 4 (Dashboard.h has the numbers);
  *                    @snapshot and @play are the keys of its screen Scheduler, and a second
- *                    @play holds the replay 8 seconds after it began; @eevdf and @ts are its
- *                    switch;
+ *                    @play holds the replay 8 seconds after it began; @tab goes to its other
+ *                    tab;
+ *                    @down goes to the last card of a screen; @switch is the key of the
+ *                    scheduler on Overview, which asks, and @eevdf and @ts are the yes to that;
  *                    @tour shows each of its screens, with a line "screen: 5 Memory, Kernel"
  *                    when one is ready for a picture, and keeps it until the test has left a
  *                    file pictured-5 in the app's folder (tools/test-app.sh);
@@ -311,6 +313,20 @@
 	if ([next isEqualToString:@"@eevdf"] || [next isEqualToString:@"@ts"]) {
 		[[self openDashboard] choose:[next isEqualToString:@"@eevdf"]];
 		return [self typeNextIn:3];
+	}
+	if ([next isEqualToString:@"@tab"]) {
+		[[self openDashboard] otherTab];
+		return [self typeNextIn:3];
+	}
+	if ([next isEqualToString:@"@down"]) {
+		[[self openDashboard] scrollBy:99];
+		fputs("\ndashboard: the last card\n", stderr);
+		return [self typeNextIn:3];
+	}
+	if ([next isEqualToString:@"@switch"]) {
+		[[self openDashboard] schedulerPressed];
+		fputs("\ndashboard: asks\n", stderr);
+		return;
 	}
 	if ([next isEqualToString:@"@tour"]) {
 		_tour = 0;
