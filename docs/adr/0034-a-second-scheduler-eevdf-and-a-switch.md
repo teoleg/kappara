@@ -103,7 +103,8 @@ them code: 6 KB of code and 19 KB of memory.*
 - With EEVDF, threads that only pass bytes to each other are 14% slower, and files 10%.
 - The same time is for each thread, not for each program. One with 8 threads gets 8 shares. All count
   the same: kappara has no `nice` yet.
-- After a restart it is System V again.
+- After a restart it is System V again.  *Changed by ADR-0036: kappara starts with the one that was
+  chosen last.*
 - About 450 lines more in the kernel, 5 KB of code and 19 KB of memory. While TS is on, EEVDF costs a
   few comparisons at each step.
 

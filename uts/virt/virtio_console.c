@@ -7,8 +7,8 @@
  *     ps          the name of a file in /proc.  The answer is the file and a 0 byte;
  *                 only the 0 byte if there is no such file
  *     halt        switch off, as the command halt does
- *     ts, eevdf   all programs go over to this scheduling class (ADR-0034), and the answer
- *                 is /proc/runq as it is then
+ *     ts, eevdf   the command dispadmin changes the scheduler and saves that (ADR-0036), and the
+ *                 answer is /proc/runq as it is then
  *
  * The kernel thread `monitor` answers, one question after the other.  It sleeps until one
  * comes, so a dashboard that nobody looks at costs nothing.
@@ -30,6 +30,8 @@
 #include "kappara/fs/vfs.h"
 #include "kappara/io/tty.h"
 #include "kappara/proc/sched.h"
+#include "kappara/proc/signal.h"
+#include "kappara/proc/user.h"
 #include "platform.h"
 #include "virtio_mmio.h"
 
@@ -117,6 +119,14 @@ static void send_file(const char *name)
 	send(1);
 }
 
+/* One way to change the scheduler, for the app as for everybody: the command. */
+static void dispadmin(const char *cls)
+{
+	const char *const argv[] = { "/bin/dispadmin", "-d", cls };
+	if (sys_wait_impl((int)sys_execve_impl(argv[0], 3, argv)))
+		kprintf("monitor: dispadmin -d %s failed\n", cls);
+}
+
 static void monitor(void *unused)
 {
 	(void)unused;
@@ -133,7 +143,7 @@ static void monitor(void *unused)
 		name[n] = 0;
 		if (!kstrcmp(name, "halt")) machine_off();
 		const char *cls = !kstrcmp(name, "ts") ? "TS" : !kstrcmp(name, "eevdf") ? "EEVDF" : NULL;
-		if (cls) sched_use(cls);
+		if (cls) dispadmin(cls);
 		send_file(cls ? "runq" : name);
 	}
 }

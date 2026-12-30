@@ -656,7 +656,7 @@ $(BUILD)/test-kfs: tools/test-kfs.c uts/os/fs/kfs.c $(wildcard include/kappara/f
 	    -Iinclude -include stdint.h -include stdarg.h -o $@ $<
 
 check-kfs: $(BUILD)/test-kfs
-	@P=; for part in random full stops convert damage rename phone incomplete; do $< $$part & P="$$P $$!"; done; \
+	@P=; for part in random full stops convert damage rename phone incomplete settings; do $< $$part & P="$$P $$!"; done; \
 	 for p in $$P; do wait $$p || BAD=1; done; [ -z "$$BAD" ] && echo "==> check-kfs PASS"
 
 smoke-disk: $(UTM_ZIP) check-kfs
@@ -665,9 +665,9 @@ smoke-disk: $(UTM_ZIP) check-kfs
 	 python3 tools/make-utm.py --args $(UTM_ZIP) $$D | tr '\n' '\0' > $$D/args; \
 	 boot() { ( sleep 4; for c in "$$@"; do echo "$$c"; sleep 1; done; sleep 1 ) \
 	     | xargs -0 -a $$D/args timeout -s KILL $$((6 + $$#)) $(QEMU) 2>&1 | tr -d '\0'; }; \
-	 boot "teach who is rex = A dog that survives." "cp /etc/motd /home/m2" \
+	 boot "teach who is rex = A dog that survives." "cp /etc/motd /home/m2" "dispadmin -d EEVDF" \
 	     "vi /home/v" "iTyped in vi" "$$(printf '\033'):wq" > $$D/1 || true; \
-	 boot "teach -l" "ls /home" "cat /home/v" > $$D/2 || true; \
+	 boot "teach -l" "ls /home" "cat /home/v" "dispadmin -d" > $$D/2 || true; \
 	 python3 -c "open('$$D/other', 'w').write('Somebody\'s files. ' * 100000)"; \
 	 cp $$D/other $$D/$(UTM_NAME).utm/Data/home.qcow2; \
 	 boot "touch /home/x" "mount" > $$D/3 || true; \
@@ -676,6 +676,8 @@ smoke-disk: $(UTM_ZIP) check-kfs
 	     || { echo "smoke-disk: files did not survive"; tail -8 $$D/1 $$D/2; exit 1; }; \
 	 grep -q '^Typed in vi' $$D/2 \
 	     || { echo "smoke-disk: vi did not save a new file"; tail -8 $$D/2; exit 1; }; \
+	 grep -q '^EEVDF' $$D/2 \
+	     || { echo "smoke-disk: the scheduler is not the one of /etc/scheduler.conf"; tail -8 $$D/2; exit 1; }; \
 	 grep -q '^ramdisk1  on  /home' $$D/3 && cmp $$D/other $$D/$(UTM_NAME).utm/Data/home.qcow2 \
 	     || { echo "smoke-disk: the unknown disk was used"; tail -8 $$D/3; exit 1; }; \
 	 raw() { F=$$1; shift; ( sleep 4; for c in "$$@"; do echo "$$c"; sleep 1; done ) \
@@ -766,9 +768,10 @@ smoke-ami: $(AMI_IMG)
 	         -device nvme,drive=home,serial=kappara-home \
 	         -netdev user,id=n0 -device virtio-net-device,netdev=n0 > $$1 2>&1; }; \
 	 : > $$D/1; ( seen 'kappara:/# ' 180 $$D/1; sleep 2; echo "cp /etc/motd /home/kept"; sleep 1; \
-	     echo "test all"; seen '^test: ' 240 $$D/1; echo halt; sleep 3 ) | boot $$D/1; \
+	     echo "test all"; seen '^test: ' 240 $$D/1; echo "dispadmin -d EEVDF"; sleep 1; echo halt; sleep 3 ) \
+	     | boot $$D/1; \
 	 : > $$D/2; ( seen 'kappara:/# ' 180 $$D/2; sleep 2; echo "ls /home"; sleep 1; echo "mount"; \
-	     sleep 1; echo halt; sleep 3 ) | boot $$D/2; \
+	     sleep 1; echo "dispadmin -d"; sleep 1; echo halt; sleep 3 ) | boot $$D/2; \
 	 bad=0; \
 	 grep -aq 'kappara: efi_main' $$D/1 && grep -aq 'kappara: ExitBootServices' $$D/1 \
 	     || { echo "smoke-ami: the firmware did not start the kernel"; tr -d '\0\r' < $$D/1 | tail -20; exit 1; }; \
@@ -778,6 +781,8 @@ smoke-ami: $(AMI_IMG)
 	 grep -aq '^kept' $$D/2 && grep -aq '^nvme0n1p1  on  /home' $$D/2 \
 	     && ! grep -aq 'nvme0n1p1 formatted\|new format' $$D/2 \
 	     || { echo "smoke-ami: the file in /home did not survive"; tr -d '\0\r' < $$D/2 | tail -20; bad=1; }; \
+	 grep -aq '^EEVDF' $$D/2 \
+	     || { echo "smoke-ami: the scheduler is not the one of /etc/scheduler.conf"; bad=1; }; \
 	 grep -a '^test: ' $$D/1 | tail -1; \
 	 grep -aq '$(ALL_PASSED)' $$D/1 \
 	     || { echo "smoke-ami: test all did not pass"; tr -d '\0\r' < $$D/1 | grep -a 'FAIL' | cut -c1-300; bad=1; }; \

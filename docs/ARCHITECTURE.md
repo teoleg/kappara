@@ -92,7 +92,7 @@ programs is a courtesy to programs that exist.  kappara's ideas do not come from
 | Network, terminals | STREAMS modules that pass messages; TPI and DLPI | SVR4 | Linux, BSD: sockets and direct calls.  Solaris 10 joined TCP and IP |
 | Setting up the network | `dhcpagent` over the raw card, then plumbing | Solaris | Linux: a program too, with packet sockets |
 | Devices | `cdevsw[major]`, clone devices; `mknod` and `strsetup` for the files in `/dev` (ADR-0018) | the first Unix for the switch and `mknod`; SVR4 for STREAMS drivers in it, clone devices and the arguments of the `mknod` call; Digital UNIX for `strsetup` | Linux: `file_operations` for each device, and `/dev` filled by the kernel (devtmpfs) and `udev` |
-| Scheduler | 64 priorities, one queue for all CPUs, three classes.  Programs are in TS or in EEVDF, and all of them change over at once with `dispadmin` (ADR-0034) | SVR4 for the classes, TS and `priocntl`; Solaris for `dispadmin`; EEVDF is a rule of Stoica and Abdel-Wahab, 1995 | Solaris: a queue per CPU, and a class FSS that gives shares to groups of programs.  Linux: since 2023 a class of its own by the idea of EEVDF |
+| Scheduler | 64 priorities, one queue for all CPUs, three classes.  Programs are in TS or in EEVDF, and all of them change over at once with `dispadmin` (ADR-0034), and `/etc/scheduler.conf` keeps the choice (ADR-0036) | SVR4 for the classes, TS and `priocntl`; Solaris for `dispadmin`; EEVDF is a rule of Stoica and Abdel-Wahab, 1995 | Solaris: a queue per CPU, and a class FSS that gives shares to groups of programs.  Linux: since 2023 a class of its own by the idea of EEVDF |
 | Numbers of threads | count up to 29999 and begin again, one in use is skipped; what a thread ended with is kept until `wait` asks (ADR-0020) | Research Unix (`newproc`); the 30000 is of its Seventh Edition, and SVR4 kept it | SVR4: finds a number through a chain, kappara through one place.  Linux: counts up and begins again too |
 | CPUs in the kernel | the first only (ADR-0006) | the first Unix systems with two CPUs | Linux, Solaris: all, with many locks |
 | Files | inodes that live like vnodes, and a cache of names | SVR4, BSD | Linux: inodes and dentries |
@@ -153,6 +153,7 @@ switched off until `kmain` asks for them; see [SMP](#smp).
 12. `exec_space_init` — create `/bin`, `/etc`, `/lib` and `/usr/share` from
     blobs in the kernel image, copy the cmd ELFs into a kfs on `/usr/bin`,
     and mount `/home` from the NVMe disk, the virtio disk, or `ramdisk1`.
+    `/etc` gets its place on the same disk.
 13. `process_init`, `sched_init` (make `main` tid 0), `timer_init(100)`.
 14. Self-tests for the tty, buffer cache, multiplexor, UDP and TCP, with
     `ip_init` in between, and the threads `tcp_rtx` and `kmem_reap`.
@@ -400,7 +401,8 @@ Where the programs come from:
 | `/bin` | blobs in the kernel image | `hello`, `modeld`, `load`, `mknod`, `strsetup`, `dispadmin`, `vi`, `ked`, and `tellme`, `teach` and `man` (one program with three names) |
 | `/usr/share/man` | blobs | `manual`: the manual pages, the documents and the source code, packed.  `index`: the model's index of their pieces, 4 MB (`docs/TELLME.md`) |
 | `/usr/src` | blobs | the source code and the documents that this kernel was made from, each file in its place (`docs/BUILDING.md`, "The source in the image") |
-| `/lib`, `/etc` | blobs | shared libraries; `motd` and `readme` |
+| `/lib` | blobs | shared libraries |
+| `/etc` | the directory `etc` of the disk of `/home`, and three blobs | settings: `scheduler.conf`; the blobs are `motd`, `readme` and `strsetup.conf` |
 
 A blob is a read-only file served straight from the kernel image through
 `blob_fops`, without a copy, so it takes no room in the ramdisk of `/usr/bin`.  The exec loader doesn't care which kind it
@@ -1201,6 +1203,12 @@ contradicts itself, or holds something else, is refused and not changed; `/home`
 console says so.  The same goes for a disk of which not every name can be shown, because the memory ends or
 a block cannot be read: no disk is mounted with files missing.  Only a disk that starts with 64 KB of
 zeros is formatted.  `mkfs` writes those zeros.
+
+**`/etc` is a directory of the same disk** (ADR-0036).  After the mount `kfs_show_as` takes the
+directory `etc` out of the tree at `/home`, or makes it, and hangs what is in it into `/etc`, beside
+the three files that the kernel has there.  From then on `/etc` is a directory of kfs like any other.
+Nobody can make a file with the name of one of the kernel's three, or a second `etc` in `/home`
+(`taken`).
 
 **A v2 disk** (512-byte blocks, 32 KB per file) is converted by `kfs_convert`: the new filesystem is
 built behind the 2 MB that v2 uses, and the superblock is written last.
@@ -2307,7 +2315,12 @@ lock while it looks up the class of its thread and calls `cl_tick`: without it, 
 wrote its priority into a thread that had the new one already, 28 times in 500,000 changes (ADR-0035).
 `switch_to_next` counts such threads, and the next change says it on the console, where `make test`
 looks for it.  `sched_use` is called by the system call `priocntl` (48) with Solaris's function
-`PC_SETDFLCL`, which `dispadmin` uses, and by the thread `monitor` for the switch in the app.
+`PC_SETDFLCL`, which `dispadmin` uses.
+
+**The choice is kept in `/etc/scheduler.conf`** (ADR-0036).  `dispadmin -d` writes the file: all of
+it under another name, then `rename`.  At the start the first shell runs `dispadmin -u`, which takes
+the class from the file, and waits for it before it starts the daemons.  For the key in the app the
+thread `monitor` runs `dispadmin -d`, so there is one way to change the scheduler and to keep it.
 
 `switch_to_next` holds `cpu_disp_lock` while it takes the next thread; IRQs
 stay masked throughout.  The outgoing thread goes into the queue only after

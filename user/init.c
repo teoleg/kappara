@@ -1725,6 +1725,10 @@ void _start(long my_tty)
 	 * Each in a group of its own: the shell's gets the Ctrl-C that is
 	 * typed at its prompt. */
 	if (my_tty == 0) {
+		/* First the settings in /etc, and they are waited for: what System V's init does with
+		 * its lines of the kind sysinit. */
+		const char *sched[] = { "/bin/dispadmin", "-u", 0 };
+		(void)sys_waitpid((int)sys_execve(sched[0], sched), 0, 0);
 		static const char *const daemons[] = { "/usr/bin/dhcpagent", "/usr/bin/ftpd" };
 		for (int i = 0; i < 2; i++) {
 			const char *argv[] = { daemons[i], 0 };

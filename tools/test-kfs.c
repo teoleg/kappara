@@ -20,6 +20,8 @@
  *               lost, and no file may have bytes that were never written into it
  *   incomplete  no memory for all the names, or a block that cannot be read: the disk is not
  *               mounted, or all names are there
+ *   settings    the directory etc is /etc, beside files that the disk does not have.  A file that is
+ *               saved there while the phone stops has all of its old text or all of the new one
  */
 #include <assert.h>
 #include <setjmp.h>
@@ -185,6 +187,7 @@ struct dentry *vfs_mknod_regfile(struct dentry *dir, const char *name, struct fi
 /* ---- using it ------------------------------------------------------ */
 
 static struct dentry *top;
+static struct dentry *etc;			/* the part `settings` has it, with a file of the kernel's */
 
 static void gone(struct dentry *d)
 {
@@ -222,6 +225,8 @@ static int start(void)
 	const long fails = fail_at;
 	fail_at = -1;
 	if (top) forget(top);
+	if (etc) forget(etc);
+	etc = NULL;
 	top = node(NULL, "home", INODE_DIR);
 	bufs    = 0;
 	asked   = 0;
@@ -261,6 +266,16 @@ static void out(struct dentry *dir, struct dentry *c)
 	*l = c->d_sibling;
 }
 
+int vfs_remove_child(struct dentry *dir, const char *name)
+{
+	struct dentry *c = child(dir, name);
+	if (!c) return -1;
+	out(dir, c);
+	c->d_inode->i_fops->inactive(c->d_inode);
+	gone(c);
+	return 0;
+}
+
 static int removed(struct dentry *dir, const char *name)
 {
 	struct dentry *c = child(dir, name);
@@ -268,10 +283,7 @@ static int removed(struct dentry *dir, const char *name)
 	struct inode *i = dir->d_inode;
 	if ((c->d_inode->i_type == INODE_DIR ? i->i_fops->rmdir : i->i_fops->unlink)(i, name) < 0)
 		return -1;
-	out(dir, c);
-	c->d_inode->i_fops->inactive(c->d_inode);
-	gone(c);
-	return 0;
+	return vfs_remove_child(dir, name);
 }
 
 /* As sys_rename_impl() does it. */
@@ -279,11 +291,7 @@ static int moved(struct dentry *from, const char *name, struct dentry *to, const
 {
 	struct dentry *d = child(from, name), *old = child(to, as);
 	if (from->d_inode->i_fops->rename(from->d_inode, name, to->d_inode, as) < 0) return -1;
-	if (old) {
-		out(to, old);
-		old->d_inode->i_fops->inactive(old->d_inode);
-		gone(old);
-	}
+	if (old) vfs_remove_child(to, as);
 	out(from, d);
 	kfree((void *)d->d_name);
 	d->d_name    = strcpy(kmalloc(KFS_NAME_MAX), as);
@@ -408,7 +416,7 @@ static void no_space_lost(void)
 	}
 	for (uint32_t b = 0; b < m->sb.nblocks; b++) set += bit(m->bitmap, b);
 	CHECK(set == used && m->nfree == m->sb.nblocks - used);
-	CHECK((int)inodes == 1 + count(top));
+	CHECK((int)inodes == 1 + count(top) + (etc ? count(etc) : 0));
 	for (uint32_t i = 0; i < m->sb.bitmap_blocks; i++)
 		CHECK(!memcmp(m->bitmap[i], disk[m->sb.bitmap_start + i], BLK_SIZE));
 }
@@ -845,6 +853,100 @@ static void incomplete(void)
 	printf("test-kfs: all names or none (%d refused)      ok\n", refused);
 }
 
+/* ---- /etc ---------------------------------------------------------- */
+
+/* kappara starts, and /etc is there before the disk is. */
+static int start_etc(void)
+{
+	static struct file_ops kernels;
+	CHECK(start() == 0);
+	struct dentry *d = node(NULL, strcpy(kmalloc(8), "etc"), INODE_DIR);
+	CHECK(vfs_mknod_regfile(d, strcpy(kmalloc(8), "motd"), &kernels, NULL));
+	if (kfs_show_as(top, "etc", d) == 0) etc = d;
+	else forget(d);
+	return etc ? 0 : -1;
+}
+
+/* As dispadmin does it: all of the new text is there before it gets the name. */
+static int save_text(struct dentry *dir, const char *text)
+{
+	(void)removed(dir, "c.new");
+	if (dir->d_inode->i_fops->creat(dir->d_inode, "c.new") < 0) return -1;
+	struct file *f = opened(child(dir, "c.new"), 0);
+	long n = f->f_ops->write(f, text, strlen(text));
+	closed(f);
+	return n == (long)strlen(text) ? moved(dir, "c.new", dir, "c") : -1;
+}
+
+static void settings(void)
+{
+	static const char *const text[] = { "=TS", "=EEVDF", "=TS and more", "=EEVDF, again" };
+	enum { TEXTS = sizeof(text) / sizeof(text[0]) };
+	uint8_t got[64];
+	struct inode *t, *e;
+
+	/* An older kappara made the directory, with a file in it. */
+	empty_disk(256);
+	t = top->d_inode;
+	CHECK(t->i_fops->mkdir(t, "etc") == 0 && save_text(child(top, "etc"), "old") == 0);
+	CHECK(start_etc() == 0);
+	CHECK(!count(top) && count(etc) == 2 && contents(child(etc, "c"), got, sizeof(got)) == 3);
+	no_space_lost();
+	/* Nobody gets the name of the kernel's file, or the name etc. */
+	t = top->d_inode, e = etc->d_inode;
+	CHECK(e->i_fops->creat(e, "motd") < 0 && e->i_fops->mkdir(e, "motd") < 0);
+	CHECK(e->i_fops->unlink(e, "motd") < 0 && e->i_fops->rename(e, "motd", e, "m") < 0);
+	CHECK(e->i_fops->rename(e, "c", e, "motd") < 0 && e->i_fops->rename(e, "c", t, "etc") < 0);
+	CHECK(t->i_fops->creat(t, "etc") < 0 && t->i_fops->mkdir(t, "etc") < 0 && t->i_fops->rmdir(t, "etc") < 0);
+	/* Everything else works as at any other place of the disk. */
+	CHECK(e->i_fops->mkdir(e, "d") == 0 && moved(etc, "c", child(etc, "d"), "c") == 0);
+	CHECK(moved(etc, "d", top, "d") == 0 && save_text(etc, "new") == 0);
+	no_space_lost();
+	CHECK(start_etc() == 0 && count(top) == 2 && count(etc) == 2 && child(child(top, "d"), "c"));
+	CHECK(removed(etc, "c") == 0 && start_etc() == 0 && count(etc) == 1);
+	no_space_lost();
+	/* A file with the name etc stays, and there is no /etc on this disk. */
+	empty_disk(256);
+	CHECK(top->d_inode->i_fops->creat(top->d_inode, "etc") == 0);
+	CHECK(start_etc() < 0 && count(top) == 1);
+	no_space_lost();
+
+	/* The phone stops at any write, from the first start on. */
+	static long tried, n, all;	/* static: longjmp leaves them alone */
+	static int any_order, done;
+	for (any_order = 0; any_order < 8; any_order++)
+		for (n = 0, all = 0; !all; n++) {
+			srand((unsigned)(any_order * 1000 + n));
+			empty_disk(256);
+			memcpy(medium, disk, bd.bd_nblocks * BLK_SIZE);
+			window  = any_order ? ON_THE_WAY : 0;
+			stop_at = writes + n;
+			done = -1;
+			all = 1;
+			if (setjmp(stopped)) all = 0;
+			else {
+				CHECK(start_etc() == 0);
+				while (done + 1 < TEXTS) {
+					CHECK(save_text(etc, text[done + 1]) == 0);
+					done++;
+				}
+			}
+			stop_at = -1;
+			if (any_order) phone_stops();
+			CHECK(start_etc() == 0);
+			no_space_lost();
+			struct dentry *c = child(etc, "c");
+			long len = c ? contents(c, got, sizeof(got)) : 0;
+			int is = -1;
+			for (int i = 0; i < TEXTS; i++)
+				if (c && len == (long)strlen(text[i]) && !memcmp(got, text[i], (size_t)len)) is = i;
+			CHECK(c ? is >= 0 : any_order || done < 0);
+			CHECK(any_order || is == done || is == done + 1);
+			tried++;
+		}
+	printf("test-kfs: settings (stopped %ld times)        ok\n", tried);
+}
+
 /* ---- v2 ------------------------------------------------------------ */
 
 static uint8_t *v2_block(uint32_t b) { return &disk[0][0] + b * SECTOR_SIZE; }
@@ -980,7 +1082,7 @@ int main(int argc, char **argv)
 	static const struct { const char *name; void (*run)(void); } part[] = {
 		{ "random", random_changes }, { "full", full }, { "stops", stops },
 		{ "convert", convert }, { "damage", damage }, { "rename", renames }, { "phone", phone },
-		{ "incomplete", incomplete },
+		{ "incomplete", incomplete }, { "settings", settings },
 	};
 	for (unsigned i = 0; i < sizeof(part) / sizeof(part[0]); i++)
 		if (argc < 2 || !strcmp(argv[1], part[i].name)) part[i].run();

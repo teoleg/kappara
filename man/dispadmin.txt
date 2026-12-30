@@ -1,33 +1,58 @@
 dispadmin - show or change the scheduler that the programs use
 
-dispadmin -d shows which of its two schedulers kappara uses for programs, TS or EEVDF. The
-answer is one line: TS (time sharing: who slept goes before who computes).
+SYNOPSIS
+     dispadmin -d [class]
+     dispadmin -u
 
-dispadmin -d EEVDF gives every thread of a program the same time of the processor cores.
-dispadmin -d TS goes back to time sharing as in Unix System V, with which kappara starts.
+DESCRIPTION
+     dispadmin shows or changes the scheduler that the programs use. A change works at once: nothing restarts, and the programs that run go on. The choice is kept in /etc/scheduler.conf, and kappara starts with it.
 
-The change comes at once and for all programs. Nothing restarts, and the programs that
-run go on. After a restart of kappara it is TS again. The phone app has a key for it too, on
-the screen Overview of its dashboard.
+OPTIONS
+     -d            show which scheduler runs
+     -d class      change to this one and keep it
+     -u            take the one that /etc/scheduler.conf names. kappara does this at every start.
 
-load sched nap shows the difference in 5 seconds. All its threads compute, but one of them
-naps now and then. With TS that one gets more time than the others, with EEVDF it does not.
+OPERANDS
+     class is one of these:
 
-How it works
+     TS            time sharing, as in System V: who slept goes before who computes
+     EEVDF         every thread gets the same time
 
-dispadmin asks the kernel with the system call priocntl. The kernel takes all threads of
-programs out of the queues, gives them the new class, and puts them back. A thread that
-sleeps gets the class too. The threads of the kernel keep their class, SYS, and go first
-as before. How the two schedulers choose is told by man scheduler.
+EXAMPLES
+     Example 1 Which scheduler runs?
 
-Why it is made this way
+          dispadmin -d
 
-The command and its option -d are those of Solaris, and priocntl is a call of System V
-Release 4. In Solaris the class that dispadmin -d sets is the one for the next start.
-kappara changes it at once, so that both can be compared with the same programs.
+     Example 2 Change to EEVDF
 
-In the source
+          dispadmin -d EEVDF
 
-The command is cmd/dispadmin.c. The call is sys_priocntl in uts/os/proc/syscall.c, and the
-change is made by sched_use in uts/os/proc/sched.c. The class EEVDF is uts/os/proc/eevdf.c.
-The decision is docs/adr/0034.
+     Example 3 Go back to System V
+
+          dispadmin -d TS
+
+     Example 4 Change the file by hand
+
+          vi /etc/scheduler.conf
+          dispadmin -u
+
+EXIT STATUS
+     0             done
+     1             no such class, or the file is wrong or cannot be written
+     2             dispadmin was used wrongly
+
+FILES
+     /etc/scheduler.conf
+     It has one line that counts:
+
+          DEFAULT_SCHEDULER=TS
+
+     or DEFAULT_SCHEDULER=EEVDF. Lines with # are for people.
+
+SEE ALSO
+     load, phone, scheduler
+
+NOTES
+     disp is short for dispatcher, the word of System V for the scheduler. The command and the line in the file are from Solaris. There a change waits for the next start.
+
+     /etc is on the same disk as /home. Without a disk both are in memory, and a restart begins with TS.

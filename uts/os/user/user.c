@@ -1309,7 +1309,7 @@ void exec_space_init(void)
 			"  /bin       in-kernel blob ELFs\n"
 			"  /usr/bin   user programs on the kfs ramdisk\n"
 			"  /usr/src   the source code of this kernel, and its documents\n"
-			"  /etc       this directory (motd, readme, strsetup.conf)\n"
+			"  /etc       this directory: settings, kept on the disk of /home\n"
 			"  /proc      kernel state via STREAMS cdevs\n"
 			"  /dev       tty0..3, lo0, icmp, console, klog, null\n";
 		static const char motd_buf[] =
@@ -1448,6 +1448,9 @@ void exec_space_init(void)
 	}
 	if (mounted) kprintf("exec: /home mounted from %s\n", home_src);
 	else         kprintf("exec: kfs_mount /home failed\n");
+	/* The settings are on the same disk (ADR-0036). */
+	if (mounted && kfs_show_as(home, "etc", vfs_lookup("/etc")) < 0)
+		kprintf("exec: /etc has no place on the disk, so no setting is kept\n");
 }
 
 /* ---- ELF loader ---- */

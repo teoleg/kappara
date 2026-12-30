@@ -282,7 +282,8 @@ before.
     in the app, and under it are the keys Scheduler, Restart and Switch off.  Each asks before it does
     something.  The key Scheduler has the name of the scheduler that the programs use, from their class
     in `ps`, and changes it (ADR-0034).  For that the app asks for `ts` or `eevdf`: the thread `monitor`
-    then gives all programs that scheduler while they run, and answers with `/proc/runq`.
+    then runs `dispadmin`, which changes it while the programs run and keeps it for the next start
+    (ADR-0036), and answers with `/proc/runq`.
   - **CPU** (`ProcessorPage.m`).  *Load*: the last minute, who uses the cores now, each core with
     what it runs, and what the kernel did in the last second: thread switches, system calls,
     interrupts, the ready threads in the run queues, the load average.  Who uses the cores has four
@@ -433,11 +434,12 @@ the Scheduler it takes some more: with nothing to do, a snapshot of `load sched 
 and of `load fs write`, held in the middle.  In one more start it takes a snapshot, changes to EEVDF, takes
 one of that and plays it (`@eevdf`; `@ts` goes back), and looks twice at the scheduler that does not run
 (`@tab`).  It has a picture of that too, and of the keys at the end of Overview (`@down`) with the question
-that Scheduler asks (`@switch`).  The app keeps a view until the test has its
-picture, which takes 15 seconds on GitHub's Mac, and more than a minute while kappara keeps four cores
-busy.  Meanwhile it writes into the file `texts` in its folder what kappara answered, every text on the
-screen, and how long the app was busy with it (`-texts YES`).  `tools/check-screens.py` prints the longest
-of these times for each view, and works out from the answers, with code of its own, what has to stand there.
+that Scheduler asks (`@switch`).  A later start has to show that kappara kept EEVDF.  The app keeps a
+view until the test has its picture, which takes 15 seconds on GitHub's Mac, and more than a minute
+while kappara keeps four cores busy.  Meanwhile it writes into the file `texts` in its folder what
+kappara answered, every text on the screen, and how long the app was busy with it (`-texts YES`).
+`tools/check-screens.py` prints the longest of these times for each view, and works out from the answers,
+with code of its own, what has to stand there.
 With a wrong number or name the test fails at its end, and so it does with a sentence that is cut off, or a
 text that the script does not know: who adds one to the dashboard adds it there too.  The version and the
 numbers of the model and of the phone are not compared, because kappara does not say them.

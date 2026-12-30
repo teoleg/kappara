@@ -416,16 +416,22 @@ static int show(struct kfs_node *dir, const char *name, struct kfs_node *n)
 	return -1;
 }
 
+/* Is this name in use, on the disk or by somebody else?  /etc also has files of the kernel's own
+ * (kfs_show_as). */
+static int taken(struct kfs_node *dir, const char *name)
+{
+	struct dentry *c = dir->dentry->d_child;
+	while (c && !same_name(c->d_name, name)) c = c->d_sibling;
+	unsigned k;
+	struct buf *bp = c ? NULL : dir_find(dir, name, &k);
+	if (bp) brelse(bp);
+	return c || bp;
+}
+
 static int dir_make(struct inode *parent, const char *name, int type)
 {
 	struct kfs_node *dir = parent->i_private;
-	unsigned k;
-	if (!dir || too_long(name)) return -1;
-	struct buf *bp = dir_find(dir, name, &k);
-	if (bp) {
-		brelse(bp);
-		return -1;
-	}
+	if (!dir || too_long(name) || taken(dir, name)) return -1;
 	struct kfs_node *n = node_new(dir->m, type);
 	if (!n) {
 		kprintf("kfs: no room for another file\n");
@@ -487,7 +493,7 @@ static int kfs_dir_rename(struct inode *from, const char *name, struct inode *to
 	if (!a || !b || too_long(as)) return -1;
 	if (a->m != b->m) return -EXDEV;
 	struct dentry *c = dir_has(a, name), *there = dir_has(b, as);
-	if (!c) return -1;
+	if (!c || (!there && taken(b, as))) return -1;
 	struct kfs_node *n = c->d_inode->i_private, *old = there ? there->d_inode->i_private : NULL;
 	if (old && (old->d.type != n->d.type || there->d_child)) return -1;
 
@@ -1120,6 +1126,27 @@ int kfs_mount(struct block_device *bd, struct dentry *mountpoint)
 	}
 	m->mountpoint = mountpoint;
 	return 0;
+}
+
+int kfs_show_as(struct dentry *mountpoint, const char *name, struct dentry *place)
+{
+	struct inode *top = mountpoint->d_inode;
+	struct dentry *d = dir_has(top->i_private, name);
+	if (!d && dir_make(top, name, KFS_DIR) == 0) d = dir_has(top->i_private, name);
+	if (!d || d->d_inode->i_type != INODE_DIR) return -1;
+
+	struct dentry **last = &d->d_child;
+	for (; *last; last = &(*last)->d_sibling) (*last)->d_parent = place;
+	*last = place->d_child;			/* what is there already comes last */
+	place->d_child = d->d_child;
+	d->d_child = NULL;
+
+	struct kfs_node *n = d->d_inode->i_private;
+	d->d_inode->i_private = NULL;		/* the place has it now */
+	n->dentry = place;
+	place->d_inode->i_fops    = &kfs_dir_fops;
+	place->d_inode->i_private = n;
+	return vfs_remove_child(mountpoint, name);
 }
 
 int kfs_space(struct block_device *bd, uint64_t *total, uint64_t *unused)

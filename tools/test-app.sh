@@ -218,7 +218,7 @@ start eevdf 120 '^scheduler: plays' \
     "load sched nap -t 120;@dashboard 3;@snapshot;@tab;@tab;@eevdf;@snapshot;@tab;@tab;@play;@play" -texts YES
 shows eevdf Scheduler "Scheduler, EEVDF" "Scheduler, not running"
 start grey 60 '^scheduler: System V does not run' "load sched nap -t 60;@eevdf;@dashboard 3;@tab"
-start files 60 '^scheduler: plays' "load fs write -j 4 -t 60;@dashboard 3;@snapshot;@play;@play"
+start files 60 '^scheduler: plays' "dispadmin -d TS;load fs write -j 4 -t 60;@dashboard 3;@snapshot;@play;@play"
 grep -ah '^scheduler: ' "$out"/{calm,scheduler,replay,eevdf,files}.txt | tr -d '\r'
 # The keys at the end of Overview.  Scheduler has the name of the one that runs, and asks first.
 start overview 60 '^dashboard: the last card' "uptime;@dashboard 0;@down"
@@ -250,7 +250,9 @@ grep -aq ' cpuload' "$out/guests.txt" && grep -aq ' ksyms' "$out/guests.txt" ||
 start room 200 '^room: ' "uptime;@room"
 grep -a '^memory: \|^room: ' "$out/room.txt"
 [ "$(grep -ac '^memory: ' "$out/room.txt")" = 4 ] || { echo "test-app: room"; exit 1; }
-start vi 30 'motd *1:1' "cat /home/kept;cat /home/guest;vi /etc/motd"
+start vi 30 'motd *1:1' "cat /home/kept;cat /home/guest;cat /etc/scheduler.conf;vi /etc/motd"
+# The key on Overview chose EEVDF, some starts ago.
+grep -aq '^DEFAULT_SCHEDULER=EEVDF' "$out/vi.txt" || { echo "test-app: the scheduler was not kept"; tail -30 "$out/vi.txt"; exit 1; }
 grep -aq '^from this Mac' "$out/vi.txt" || { echo "test-app: no /home/guest"; exit 1; }
 grep -aq '^no soup for you' "$out/vi.txt" || { echo "test-app: /home was lost"; tail -30 "$out/vi.txt"; exit 1; }
 # The build for the App Store, and an iPad: Apple's reviewers often try iPhone apps on one.  It
