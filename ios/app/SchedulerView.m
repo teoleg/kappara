@@ -13,7 +13,6 @@
 #include <stdlib.h>
 
 static const CGFloat BALL = 34, GROOVE = 43;	/* the bar in the box of a core is so long when it is full */
-static const CGFloat LANE_END = 320;		/* a text in a lane ends here */
 
 static UIColor *grey(CGFloat red, CGFloat green, CGFloat blue)
 {
