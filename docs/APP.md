@@ -317,7 +317,7 @@ before.
     then: how long each program thread had a core in that second.  With more than about 14 threads
     only some of the bars have a number.
     kappara's record has room for 2,048 steps.  Eight threads that compute make about 1,250 in a
-    second, but `load fs` or `load net` can fill it in 0.03 s, so the card under the drawing says how
+    second, but work with files or TCP can fill it in 0.03 s, so the card under the drawing says how
     long the snapshot is, and "full" when the record ended before the second was over.
     Its two keys must not be under the menu.  So on a short display the drawing gets smaller, down to
     three quarters of its size.  Only on an iPhone SE that is not enough, and one scrolls.
@@ -357,7 +357,7 @@ before.
     processor's, with one line for the bytes a second that came in and one for those that went out,
     on a scale that follows the traffic; under it both numbers of now, and the totals with the
     packets.  `eth0` is the network card.  `lo0` carries what kappara sends to itself, to
-    `127.0.0.1`: `load net` and `load all` work there, and the network card stays quiet
+    `127.0.0.1`: the `net` tests of `load` work there, and the network card stays quiet
     meanwhile.  One sum of all interfaces would not say which of them works.  The totals are
     kappara's own counters, four numbers for each interface (`/proc/netif`).  The app stores
     none, so they begin at 0 when kappara starts.  A line parts each interface from the one
@@ -425,10 +425,10 @@ number in `models/gemma4/release` changes (jobs `big` and `phone`;
 `tools/test-app.sh OUT [MODEL [ask | store]]` builds the app on a Mac, starts it in the simulated iPhone, types
 commands, and leaves pictures in `OUT`.  It asks kappara with `stty` how many letters fit
 in a row: 46, fewer after `A+`, the same after a new start of the app, and 46 again after `A-`.
-While `load net` keeps 25 connections busy, it shows each of the twelve views of the dashboard and
+While `load net send` keeps 25 connections busy, it shows each of the twelve views of the dashboard and
 takes a picture of each (`@tour`; `@dashboard 4` opens one view, `Dashboard.h` has the numbers).  Of
-the Scheduler it takes some more: with nothing to do, a snapshot of `load sched`, and a replay of it
-and of `load fs`, held in the middle.  In one more start it takes a snapshot, uses the switch, takes
+the Scheduler it takes some more: with nothing to do, a snapshot of `load sched nap`, and a replay of it
+and of `load fs write`, held in the middle.  In one more start it takes a snapshot, uses the switch, takes
 one of EEVDF and plays that (`@eevdf`; `@ts` goes back).  The app keeps a view until the test has its
 picture, which takes 15 seconds on GitHub's Mac, and more than a minute while kappara keeps four cores
 busy.  Meanwhile it writes into the file `texts` in its folder what kappara answered, every text on the

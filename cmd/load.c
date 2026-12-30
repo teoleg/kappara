@@ -1,23 +1,22 @@
 /*
- * cmd/load.c -- put kappara under load, and check that every answer is still right
+ * cmd/load.c -- one test for each kind of work that kappara does
  *
- *     load all                           each scenario once, 2 seconds each
- *     load cpu -t 10                     threads that compute, one for each core
- *     load fs -t 30 -j 8 -s 1m           files: 8 threads for 30 seconds, pieces of 1 MB
- *     load net -t 60 -j 8                TCP: 8 connections of kappara to itself
- *     load net -h 192.168.1.5 -p 7777    TCP to another machine, which only takes the data
- *     load mix -t 120                    all scenarios at the same time
- *     load sched                         who gets how much of the cores
+ *     load                               the names of all tests
+ *     load net                           those of the network
+ *     load net open                      open TCP connections and close them, 5 seconds
+ *     load fs write -t 30 -j 8           write files: 8 threads for 30 seconds
+ *     load net send -h 192.168.1.5       send data to another machine
+ *     load all                           each test, one after the other, 2 seconds each
+ *     load mix net send fs write         these two at the same time
  *
- * The scenarios: cpu, mem (pages mapped, written and given back), fs (files written, read
- * back and removed), net (TCP), proc (programs, pipes, signals), mix and all, which are these
- * five, and sched (threads that want more time than there is).  Every scenario checks what it
- * gets back.  A wrong byte or number is WRONG, and load then ends with 1.
+ * A test does one kind of work and nothing else.  Before it starts it says what it will do, with
+ * how many threads, what it checks and for how long (about()).  What it has to do first, such as
+ * writing the file that it is going to read, stands there too.  A wrong byte or number is WRONG,
+ * and load then ends with 1.
  *
- * Each scenario is a program of its own (fork), whose first thread starts the others,
- * watches them and stops them.  So a fault in one scenario ends only that one, and each
- * has all the threads that kappara gives a program: 31 at one time beside the first
- * (SPAWN_MAX in uts/os/user/user.c).
+ * Each test is a program of its own (fork), whose first thread starts the others, watches them and
+ * stops them.  So a fault in one test ends only that one, and each has all the threads that kappara
+ * gives a program: 31 at one time beside the first (SPAWN_MAX in uts/os/user/user.c).
  *
  * load is written with the C library that the SDK has (docs/DEVELOP.md).  Two things it
  * takes from kappara's source, because the SDK has no threads and no messages of TCP yet:
@@ -41,20 +40,20 @@
 #include "kappara/net/tcp.h"
 
 #define MAX_J		31	/* threads of one program */
-#define NET_J		15	/* connections: each has a thread that sends and one that reads */
+#define PAIRS		15	/* two threads work together: one that sends and one that reads */
 #define STUCK_MS	30000	/* nothing has moved for so long: something hangs */
 #define PAGE		4096ul
 
-/* What the command line said.  0: the scenario chooses. */
+/* What the command line said.  0: the test chooses. */
 static unsigned      opt_t, opt_j, opt_n, opt_port = 7777, opt_q;
 static unsigned long opt_s;
 static uint32_t      opt_host;
 static const char   *opt_dir = "/home/load";
 
 static unsigned cores;
-static int in_mix;		/* the scenarios run at the same time */
+static int in_mix;		/* several tests run at the same time */
 
-/* One for each thread of a scenario.  A thread writes only its own. */
+/* One for each thread of a test.  A thread writes only its own. */
 static struct work {
 	volatile uint64_t rounds, out, in;
 	volatile int      ended;	/* 1: ended, 2: ended and something was wrong */
@@ -176,31 +175,115 @@ static uint64_t a_second(uint64_t count, uint64_t us)
 	return us ? count * 1000000u / us : 0;
 }
 
-/* The result of a scenario, in one write: scenarios of a mix write at the same time.
- * Further lines of the text are moved in, below the first.  Returns what the scenario
- * ends with: 0 when all was right, 1 when something was wrong. */
-static int say(const char *name, const char *why, const char *text)
+/* ---- what a test says ---------------------------------------------------- */
+
+/* A line of a phone has some 45 places.  Everything goes out in one write, because the tests of a
+ * mix write at the same time. */
+#define WIDE	44
+#define HEAD	8
+struct text { char s[700]; int n; };
+
+static void put(struct text *t, char c) { if (t->n < (int)sizeof(t->s)) t->s[t->n++] = c; }
+
+static void add(struct text *t, const char *head, const char *words)
 {
-	char out[480];
-	int n = snprintf(out, sizeof(out), "%-5s %s", name, why ? "WRONG  " : "ok  ");
-	for (const char *t = why ? why : text; *t && n < (int)sizeof(out) - 12; t++) {
-		out[n++] = *t;
-		if (*t == '\n') {
-			memcpy(out + n, "          ", 10);
-			n += 10;
-		}
+	int at = 0, n;
+	for (; *head; at++) put(t, *head++);
+	for (; at < HEAD; at++) put(t, ' ');
+	while (*words) {
+		for (n = 0; words[n] && words[n] != ' '; n++) ;
+		if (at > HEAD && at + 1 + n > WIDE)
+			for (put(t, '\n'), at = 0; at < HEAD; at++) put(t, ' ');
+		else if (at > HEAD) { put(t, ' '); at++; }
+		for (; n; n--, at++) put(t, *words++);
+		while (*words == ' ') words++;
 	}
-	out[n++] = '\n';
-	(void)write(1, out, (size_t)n);
+	put(t, '\n');
+}
+
+static const struct kind {
+	const char *of, *type;		/* load net open.  A subsystem with one test has no type. */
+	int       (*fn)(unsigned seconds);
+	const char *list;		/* in the list of all */
+	const char *does, *checks;	/* before it starts */
+} *kind;				/* the one that runs */
+static unsigned number, numbers;	/* it is the third of 16 */
+static const char *does, *checks;	/* else than usual, because of an option */
+
+static char with[160];		/* with how many threads, and so on */
+
+/* So many threads as -j says, or `usual`, and `most` at most. */
+static unsigned how_many(unsigned usual, unsigned most, const char *what)
+{
+	const unsigned want = opt_j ? opt_j : usual, n = want < most ? want : most;
+	snprintf(with, sizeof(with), "%u %s%s%s", n, what, s_of(n), want > most ? ", the most there can be" : "");
+	return n;
+}
+
+static void also(const char *fmt, ...)
+{
+	const size_t n = strlen(with);
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(with + n, sizeof(with) - n, fmt, ap);
+	va_end(ap);
+}
+
+static const char *name_of(const struct kind *k)
+{
+	static char name[24];
+	snprintf(name, sizeof(name), "%s%s%s", k->of, *k->type ? " " : "", k->type);
+	return name;
+}
+
+/* What the test is about to do.  It says so before it starts. */
+static void about(unsigned seconds)
+{
+	struct text t = { .n = 0 };
+	char line[80];
+	if (opt_q) return;
+	if (numbers > 1) snprintf(line, sizeof(line), "%s, %u of %u", name_of(kind), number, numbers);
+	else             snprintf(line, sizeof(line), "%s", name_of(kind));
+	if (number > 1 && !in_mix) put(&t, '\n');
+	add(&t, "Test:", line);
+	add(&t, "Does:", does ? does : kind->does);
+	add(&t, "With:", with);
+	add(&t, "Checks:", checks ? checks : kind->checks);
+	if (opt_n) snprintf(line, sizeof(line), "%u round%s each. Ctrl-C ends it", opt_n, s_of(opt_n));
+	else       snprintf(line, sizeof(line), "%u second%s. Ctrl-C ends it", seconds, s_of(seconds));
+	add(&t, "Time:", line);
+	(void)write(1, t.s, (size_t)t.n);
+}
+
+/* The result.  Returns what the test ends with: 0 when all was right, 1 when something was
+ * wrong.  In a mix the name stands in front, because the results come in any order. */
+static int say(const char *why, const char *fmt, ...)
+{
+	struct text t = { .n = 0 };
+	char line[300];
+	int n = opt_q || in_mix ? snprintf(line, sizeof(line), "%s: ", name_of(kind)) : 0;
+	n += snprintf(line + n, sizeof(line) - (size_t)n, why ? "WRONG, " : "ok, ");
+	va_list ap;
+	va_start(ap, fmt);
+	if (why) snprintf(line + n, sizeof(line) - (size_t)n, "%s", why);
+	else     vsnprintf(line + n, sizeof(line) - (size_t)n, fmt, ap);
+	va_end(ap);
+	if (opt_q || in_mix) {
+		for (const char *c = line; *c; c++) put(&t, *c);
+		put(&t, '\n');
+	} else {
+		add(&t, "Result:", line);
+	}
+	(void)write(1, t.s, (size_t)t.n);
 	return why != 0;
 }
 
 /* ---- Ctrl-C, and Ctrl-Z with fg ------------------------------------------- */
 
-/* Ctrl-C reaches load and the scenarios, which are programs of the same job.  In each the
- * first thread tells the others to end their round.  Each scenario still says what it
+/* Ctrl-C reaches load and the tests, which are programs of the same job.  In each the
+ * first thread tells the others to end their round.  Each test still says what it
  * found.  A signal that comes from kill reaches load alone, so load passes it on. */
-#define BELOW	8
+#define BELOW	20
 static long below[BELOW];	/* the programs that this one has started and waits for */
 static volatile int ctrl_c, went_on;
 static volatile unsigned stops;		/* so often it went on after a Ctrl-Z */
@@ -239,7 +322,7 @@ static int wait_for(long pid)
 	return rc;
 }
 
-/* ---- the threads of a scenario --------------------------------------------- */
+/* ---- the threads of a test ------------------------------------------------- */
 
 /*
  * Start n threads with fn(0) .. fn(n-1), say after `ms` milliseconds that the time is up
@@ -297,7 +380,7 @@ static uint64_t run(void (*fn)(long), unsigned n, uint64_t ms)
 	return took;
 }
 
-/* What was wrong in the threads of a scenario; 0 when nothing was. */
+/* What was wrong in the threads of a test; 0 when nothing was. */
 static const char *verdict(uint64_t took, unsigned threads)
 {
 	if (!took) return "nothing moved for 30 seconds: something hangs";
@@ -306,6 +389,26 @@ static const char *verdict(uint64_t took, unsigned threads)
 	for (unsigned i = 0; i < threads; i++)
 		if (w[i].ended != 1) return "a thread did not end";
 	return 0;
+}
+
+
+static uint64_t rounds_of(unsigned n)
+{
+	uint64_t rounds = 0;
+	for (unsigned i = 0; i < n; i++) rounds += w[i].rounds;
+	return rounds;
+}
+
+static uint64_t ms_of(unsigned seconds) { return opt_n ? 0 : seconds * 1000u; }
+
+/* The bytes of one piece: what -s says or `usual`, and `most` at most. */
+static void piece_of(unsigned long usual, unsigned long most)
+{
+	const unsigned long want = opt_s ? opt_s : usual;
+	const char *more = opt_s > most ? ", the most there can be" : "";
+	piece = want < most ? want : most;
+	if (piece < 1024) also(" of %lu bytes%s", piece, more);
+	else              also(" of %lu KB%s", piece >> 10, more);
 }
 
 /* ---- cpu: threads that compute ------------------------------------------ */
@@ -331,43 +434,37 @@ static void cpu_thread(long me)
 	end(me);
 }
 
-static int load_cpu(unsigned seconds)
+static int test_cpu(unsigned seconds)
 {
-	unsigned n = opt_j ? opt_j : cores;
-	char text[200];
+	const unsigned n = how_many(cores, MAX_J, "thread");
+	also(" on %u core%s", cores, s_of(cores));
+	if (in_mix) does = "each thread computes";	/* the others work too: nothing to compare */
+	about(seconds);
 
-	/* One thread alone does the rounds first: what is right, and, in a fifth of a second,
-	 * how fast one is. */
 	for (unsigned i = 0; i < n; i++) cpu_want[i] = cpu_steps((uint64_t)i + 1, CPU_STEPS);
-	uint64_t t0 = now_us(), alone, alone_rounds = 0;
+	uint64_t t0 = now_us(), alone_rounds = 0;
 	volatile uint64_t sum = 0;
-	do {
+	while (!in_mix && !stop && now_us() - t0 < 200000u) {
 		sum += cpu_steps(1, CPU_STEPS);
 		alone_rounds++;
-	} while (!in_mix && !stop && now_us() - t0 < 200000u);
-	alone = now_us() - t0;
+	}
+	const uint64_t alone = now_us() - t0;
 
-	limit = opt_n;
-	uint64_t took = run(cpu_thread, n, opt_n ? 0 : seconds * 1000u), rounds = 0;
-	for (unsigned i = 0; i < n; i++) rounds += w[i].rounds;
-	uint64_t times10 = took && rounds ? rounds * alone * 10u / (alone_rounds * took) : 0;
-	unsigned long millions = (unsigned long)a_second(rounds * (CPU_STEPS / 1000u), took) / 1000u;
-	/* In a mix the others took a part of the time in which one thread was measured, and
-	 * a run of less than half a second is mostly the start of its threads. */
-	if (in_mix || took < 500000u) snprintf(text, sizeof(text), "%u thread%s\n%lu million steps a second", n, s_of(n), millions);
-	else snprintf(text, sizeof(text), "%u thread%s\n%s times one thread\n%lu million steps a second",
-	              n, s_of(n), tenths(times10), millions);
-	return say("cpu", verdict(took, n), text);
+	const uint64_t took = run(cpu_thread, n, ms_of(seconds)), rounds = rounds_of(n);
+	const unsigned long speed = (unsigned long)a_second(rounds * (CPU_STEPS / 1000u), took) / 1000u;
+	if (!alone_rounds) return say(verdict(took, n), "%lu million steps a second", speed);
+	return say(verdict(took, n), "%s times as much as one thread, %lu million steps a second",
+	           tenths(took ? rounds * alone * 10u / (alone_rounds * took) : 0), speed);
 }
 
-/* ---- sched: who gets how much of the cores (ADR-0034) --------------------- */
+/* ---- sched: who gets how much of the cores, and how fast they change -------- */
 
 #define SCHED_LOOKS	1000u	/* in one round */
 #define SCHED_WORKS_MS	40	/* the last thread computes for so long, naps and goes on */
 
 /* How long each thread had a core, and how long it waited for one at most, in ticks of the clock. */
 static struct { uint64_t had, waited; } sched_got[MAX_J];
-static long sched_naps;		/* the number of the thread that naps */
+static long sched_naps;		/* the number of the thread that naps; -1: none does */
 
 static uint64_t ticks(void)
 {
@@ -430,189 +527,201 @@ static const char *seconds_of(uint64_t t)
 	return s;
 }
 
-/* Twice as many threads as cores that only compute, and one that naps now and then. */
-static int load_sched(unsigned seconds)
+/* "System V" is what the phone app calls the class TS. */
+static const char *scheduler(void)
 {
-	unsigned n = opt_j ? opt_j : 2 * cores;
-	char text[240], name[PC_CLNMSZ] = "?";
-	if (n > MAX_J - 1) n = MAX_J - 1;
-	sched_naps = (long)n;
-	for (unsigned i = 0; i <= n; i++) cpu_want[i] = cpu_steps((uint64_t)i + 1, CPU_STEPS);
+	char name[PC_CLNMSZ] = "?";
 	(void)sys_priocntl(0, 0, PC_GETDFLCL, name);
-
-	uint64_t took = run(sched_thread, n + 1, seconds * 1000u);
-	uint64_t least = ~0ull, most = 0, waited = 0;
-	for (unsigned i = 0; i < n; i++) {
-		if (sched_got[i].had < least) least = sched_got[i].had;
-		if (sched_got[i].had > most)  most  = sched_got[i].had;
-		if (sched_got[i].waited > waited) waited = sched_got[i].waited;
-	}
-	snprintf(text, sizeof(text), "%s: %u busy thread%s\n"
-	         "%s to %s s of a core each\n"
-	         "one that naps: %s s\n"
-	         "longest wait: %lu ms", name, n, s_of(n), seconds_of(least), seconds_of(most),
-	         seconds_of(sched_got[n].had), (unsigned long)(waited * 1000u / ticks_a_second()));
-	return say("sched", verdict(took, n + 1), text);
+	return strcmp(name, "TS") ? "EEVDF" : "System V";
 }
 
-/* ---- mem: pages mapped, written, checked and given back ------------------ */
+/* n busy threads, and one more that naps when `naps` is set. */
+static uint64_t sched_run(unsigned n, int naps, unsigned seconds, uint64_t *least, uint64_t *most, uint64_t *waited)
+{
+	for (unsigned i = 0; i <= n; i++) cpu_want[i] = cpu_steps((uint64_t)i + 1, CPU_STEPS);
+	sched_naps = naps ? (long)n : -1;
+	const uint64_t took = run(sched_thread, n + (unsigned)naps, seconds * 1000u);
+	*least = ~0ull;
+	*most = *waited = 0;
+	for (unsigned i = 0; i < n; i++) {
+		if (sched_got[i].had < *least)     *least  = sched_got[i].had;
+		if (sched_got[i].had > *most)      *most   = sched_got[i].had;
+		if (sched_got[i].waited > *waited) *waited = sched_got[i].waited;
+	}
+	return took;
+}
 
-#define MEM_HELD	4		/* blocks that a thread has at the same time */
-/* The addresses that a program has for mmap at one time.  What it gives back with munmap
- * it can take again (ADR-0021), so the scenario stays in one program however long it
- * runs.  Before, it went on in a new program for every 96 MB. */
+static int test_share(unsigned seconds)
+{
+	const unsigned n = how_many(2 * cores, MAX_J, "thread");
+	uint64_t least, most, waited;
+	also(" on %u core%s, scheduler %s", cores, s_of(cores), scheduler());
+	about(seconds);
+	const uint64_t took = sched_run(n, 0, seconds, &least, &most, &waited);
+	return say(verdict(took, n), "each thread had a core for %s to %s seconds, and the longest wait was %lu ms",
+	           seconds_of(least), seconds_of(most), (unsigned long)(waited * 1000u / ticks_a_second()));
+}
+
+static int test_nap(unsigned seconds)
+{
+	const unsigned n = how_many(2 * cores, MAX_J - 1, "busy thread");
+	uint64_t least, most, waited;
+	also(" and 1 that naps, on %u core%s, scheduler %s", cores, s_of(cores), scheduler());
+	about(seconds);
+	const uint64_t took = sched_run(n, 1, seconds, &least, &most, &waited);
+	return say(verdict(took, n + 1), "the one that naps had a core for %s seconds, each of the others for %s to %s",
+	           seconds_of(sched_got[n].had), seconds_of(least), seconds_of(most));
+}
+
+/* Two threads work together.  The first, number me, makes the pipes and starts the second, number
+ * me + PAIRS.  A thread that is started gets a copy of the open files. */
+static int pair_pipe[PAIRS][2][2];	/* there and back */
+
+static int start_other(long me, void (*fn)(long))
+{
+	tid_of[me + PAIRS] = sys_spawn(fn, me + PAIRS);
+	if (tid_of[me + PAIRS] < 0) wrong(me, "kappara did not start the second thread of pair %ld", me);
+	return tid_of[me + PAIRS] >= 0;
+}
+
+static void wait_for_other(long me)
+{
+	sys_wait((int)tid_of[me + PAIRS]);
+	while (!w[me + PAIRS].ended) sys_yield();
+}
+
+static void switch_back(long me)
+{
+	const long k = me - PAIRS;
+	unsigned char c;
+	close(pair_pipe[k][0][1]);		/* so that the read ends when the other one has ended */
+	while (read(pair_pipe[k][0][0], &c, 1) == 1) {
+		c++;
+		if (write(pair_pipe[k][1][1], &c, 1) != 1) break;
+	}
+	end(me);
+}
+
+static void switch_thread(long me)
+{
+	unsigned char c = 0, back = 0;
+	if (pipe(pair_pipe[me][0]) < 0 || pipe(pair_pipe[me][1]) < 0) {
+		wrong(me, "pair %ld got no pipe", me);
+	} else if (start_other(me, switch_back)) {
+		for (unsigned r = 0; more(me, r); r++) {
+			if (write(pair_pipe[me][0][1], &c, 1) != 1 || read(pair_pipe[me][1][0], &back, 1) != 1)
+				wrong(me, "pair %ld: the byte did not come back, pass %u", me, r);
+			else if (back != (unsigned char)(c + 1))
+				wrong(me, "pair %ld: %u went and %u came back, pass %u", me, c, back, r);
+			else
+				w[me].rounds++;
+			c = back;
+		}
+		close(pair_pipe[me][0][1]);
+		wait_for_other(me);
+	}
+	end(me);
+}
+
+static int test_switch(unsigned seconds)
+{
+	const unsigned n = how_many(cores, PAIRS, "pair");
+	also(" of threads, scheduler %s", scheduler());
+	about(seconds);
+	const uint64_t took = run(switch_thread, n, ms_of(seconds));
+	return say(verdict(took, n), "%lu wake-ups a second", (unsigned long)a_second(2 * rounds_of(n), took));
+}
+
+/* ---- mem: pages of memory --------------------------------------------------- */
+
+/* All threads together hold at most half of the addresses that a program has for mmap at one
+ * time, and at most half of the memory that is free. */
 #define MEM_WINDOW	(128ul << 20)
 
-/* Eight numbers in each page.  Returns 0 when a page of a new block was not empty. */
-static int mem_write(unsigned char *p, unsigned long len, unsigned who, unsigned round)
+static void mem_piece(unsigned n, unsigned long usual)
 {
-	for (unsigned long at = 0; at < len; at += PAGE / 8) {
-		uint64_t *x = (uint64_t *)(void *)(p + at);
-		if (*x) return 0;
-		*x = ((uint64_t)who << 48 | (uint64_t)round << 24 | at / (PAGE / 8)) + 1;
-	}
-	return 1;
+	const long room = free_kb();
+	unsigned long most = MEM_WINDOW / 2 / n;
+	if (room > 0 && most > (unsigned long)room * 1024 / 2 / n) most = (unsigned long)room * 1024 / 2 / n;
+	most = most / PAGE * PAGE;
+	if (opt_s) opt_s = (opt_s + PAGE - 1) / PAGE * PAGE;
+	also(", block%s", s_of(n));
+	piece_of(usual, most);
 }
 
-static long mem_differs(const unsigned char *p, unsigned long len, unsigned who, unsigned round)
+/* A number is left in each page, so that a page that comes again without being emptied shows. */
+static void take_thread(long me)
 {
-	for (unsigned long at = 0; at < len; at += PAGE / 8)
-		if (*(const uint64_t *)(const void *)(p + at)
-		    != ((uint64_t)who << 48 | (uint64_t)round << 24 | at / (PAGE / 8)) + 1)
-			return (long)at;
-	return -1;
+	for (unsigned r = 0; more(me, r); r++) {
+		volatile uint64_t *p = pages(piece);
+		if (!p) { wrong(me, "thread %ld: no memory for block %u", me, r); break; }
+		for (unsigned long at = 0; at < piece / 8; at += PAGE / 8) {
+			if (p[at]) wrong(me, "thread %ld: a page of block %u was not empty", me, r);
+			p[at] = ~0ull;
+		}
+		if (munmap((void *)p, piece) < 0) wrong(me, "thread %ld: block %u could not be given back", me, r);
+		w[me].rounds++;
+	}
+	end(me);
+}
+
+static int test_take(unsigned seconds)
+{
+	const unsigned n = how_many(cores, MAX_J, "thread");
+	mem_piece(n, 256 * 1024);
+	about(seconds);
+	const uint64_t took = run(take_thread, n, ms_of(seconds));
+	return say(verdict(took, n), "%lu blocks a second", (unsigned long)a_second(rounds_of(n), took));
 }
 
 static void mem_thread(long me)
 {
-	unsigned char *held[MEM_HELD] = { 0 };
-	unsigned r;
-
-	for (r = 0; more(me, r); r++) {
-		unsigned k = r % MEM_HELD;
-		if (held[k]) {
-			long at = mem_differs(held[k], piece, (unsigned)me, r - MEM_HELD);
-			if (at >= 0) {
-				wrong(me, "thread %ld: memory changed by itself, block %u at %ld", me, r - MEM_HELD, at);
+	volatile uint64_t *p = pages(piece);
+	if (!p) wrong(me, "thread %ld: no memory for its block", me);
+	for (unsigned r = 0; more(me, r); r++) {
+		const uint64_t first = ((uint64_t)me << 48) + ((uint64_t)r << 24);
+		for (unsigned long i = 0; i < piece / 8; i++) p[i] = first + i;
+		for (unsigned long i = 0; i < piece / 8; i++)
+			if (p[i] != first + i) {
+				wrong(me, "thread %ld: number %lu changed by itself, round %u", me, i, r);
 				break;
 			}
-			if (munmap(held[k], piece) < 0) {
-				wrong(me, "thread %ld: munmap said no", me);
-				break;
-			}
-		}
-		held[k] = pages(piece);
-		if (!held[k]) {
-			wrong(me, "thread %ld: no memory for block %u of %lu KB", me, r, piece >> 10);
-			break;
-		}
-		if (!mem_write(held[k], piece, (unsigned)me, r)) {
-			wrong(me, "thread %ld: a new page was not empty, block %u", me, r);
-			break;
-		}
 		w[me].rounds++;
-		w[me].out += piece;
 	}
-	for (unsigned k = 0; k < MEM_HELD; k++)
-		if (held[k]) munmap(held[k], piece);
+	if (p) munmap((void *)p, piece);
 	end(me);
 }
 
-static int load_mem(unsigned seconds)
+static int test_write(unsigned seconds)
 {
-	unsigned n = opt_j ? opt_j : cores;
-	uint64_t blocks = 0, bytes = 0;
-	char text[200];
-
-	/* All threads together hold at most half of the addresses that a program has, and
-	 * at most half of the memory that is free. */
-	long room = free_kb();
-	unsigned long most = MEM_WINDOW / 2 / (n * MEM_HELD);
-	if (room > 0 && most > (unsigned long)room * 1024 / 2 / (n * MEM_HELD))
-		most = (unsigned long)room * 1024 / 2 / (n * MEM_HELD);
-	piece = opt_s ? opt_s : 256 * 1024;
-	if (piece > most) piece = most;
-	piece = piece / PAGE * PAGE;
-	if (!piece) piece = PAGE;
-
-	limit = opt_n;
-	uint64_t took = run(mem_thread, n, opt_n ? 0 : seconds * 1000u);
-	for (unsigned i = 0; i < n; i++) {
-		blocks += w[i].rounds;
-		bytes  += w[i].out;
-	}
-	snprintf(text, sizeof(text), "%u thread%s, blocks of %lu KB\n%lu blocks a second, %s MB/s",
-	         n, s_of(n), piece >> 10, (unsigned long)a_second(blocks, took), tenths(mb_s10(bytes, took)));
-	return say("mem", verdict(took, n), text);
+	const unsigned n = how_many(cores, MAX_J, "thread");
+	mem_piece(n, 1024 * 1024);
+	about(seconds);
+	const uint64_t took = run(mem_thread, n, ms_of(seconds));
+	return say(verdict(took, n), "%s MB/s written, and as much read back", tenths(mb_s10(rounds_of(n) * piece, took)));
 }
 
-/* ---- fs: files written, read back and removed ---------------------------- */
+/* ---- fs: files --------------------------------------------------------------- */
 
-#define FS_PIECES	4	/* in a file */
+#define FILE_MOST	256	/* pieces of a file */
+static unsigned file_pieces;
+static int fs_made;		/* opt_dir was not there */
 
-static void fs_thread(long me)
+/* Each thread has a directory of its own, with one file. */
+static void fs_names(long me, char *dir, char *path)
 {
-	char dir[64], path[80];
-	unsigned char *buf = pages((piece + PAGE - 1) / PAGE * PAGE);
-	unsigned r;
-
-	snprintf(dir, sizeof(dir), "%s/load-t%ld", opt_dir, me);
-	snprintf(path, sizeof(path), "%s/load-data", dir);
-	if (!buf) wrong(me, "thread %ld: no memory for a piece of %lu KB", me, piece >> 10);
-	else if (mkdir(dir) < 0) wrong(me, "thread %ld: cannot make %s", me, dir);
-
-	for (r = 0; more(me, r); r++) {
-		unsigned who = (unsigned)me * 1000u + r;
-		if (creat(path) < 0) { wrong(me, "cannot create %s, round %u", path, r); break; }
-		int fd = open(path, 2);
-		if (fd < 0) { wrong(me, "cannot open %s, round %u", path, r); break; }
-		for (unsigned p = 0; p < FS_PIECES && !w[me].why[0]; p++) {
-			fill(buf, piece, who, (uint64_t)p * piece);
-			long n = write(fd, buf, piece);
-			if (n != (long)piece)
-				wrong(me, "%s: wrote %ld of %lu bytes, piece %u, round %u", path, n, piece, p, r);
-			else
-				w[me].out += piece;
-		}
-		close(fd);
-		if (w[me].why[0]) break;
-
-		fd = open(path, 0);
-		if (fd < 0) { wrong(me, "cannot open %s again, round %u", path, r); break; }
-		for (unsigned p = 0; p < FS_PIECES && !w[me].why[0]; p++) {
-			unsigned long got = 0;
-			long n;
-			while (got < piece && (n = read(fd, buf + got, piece - got)) > 0) got += (unsigned long)n;
-			long at = got < piece ? (long)got : differs(buf, piece, who, (uint64_t)p * piece);
-			if (got < piece)
-				wrong(me, "%s ends after %lu bytes of piece %u, round %u", path, got, p, r);
-			else if (at >= 0)
-				wrong(me, "%s: byte %lu is %u and not %u, round %u", path,
-				      (unsigned long)p * piece + (unsigned long)at, buf[at],
-				      pattern(who, (uint64_t)p * piece + (uint64_t)at), r);
-			else
-				w[me].in += piece;
-		}
-		if (!w[me].why[0] && read(fd, buf, 1) > 0) wrong(me, "%s is longer than what was written, round %u", path, r);
-		close(fd);
-		if (w[me].why[0]) break;
-		if (unlink(path) < 0) { wrong(me, "cannot remove %s, round %u", path, r); break; }
-		w[me].rounds++;
-	}
-	unlink(path);
-	rmdir(dir);
-	end(me);
+	snprintf(dir, 64, "%s/load-t%ld", opt_dir, me);
+	snprintf(path, 80, "%s/load-data", dir);
 }
 
-/* What a run that was cut off has left: the directories of the threads, with one file each. */
+/* Also what a run that was cut off has left. */
 static void fs_sweep(void)
 {
-	char path[80];
-	for (unsigned i = 0; i < MAX_J; i++) {
-		snprintf(path, sizeof(path), "%s/load-t%u/load-data", opt_dir, i);
+	char dir[64], path[80];
+	for (long i = 0; i < MAX_J; i++) {
+		fs_names(i, dir, path);
 		unlink(path);
-		snprintf(path, sizeof(path), "%s/load-t%u", opt_dir, i);
-		rmdir(path);
+		rmdir(dir);
 	}
 }
 
@@ -645,41 +754,186 @@ static long fs_free_kb(const char *dir)
 	return best;
 }
 
-static int load_fs(unsigned seconds)
+/* The directories of the threads, and how big a file may be: all together take half of what is
+ * free at most.  Returns what is wrong, or 0. */
+static const char *fs_begin(unsigned n, unsigned long usual, unsigned pieces)
 {
-	unsigned n = opt_j ? opt_j : cores;
-	char text[200];
-	long room = fs_free_kb(opt_dir);
-	int made = mkdir(opt_dir) == 0;
-
+	static char text[100];
+	char dir[64], path[80];
+	const long room = fs_free_kb(opt_dir);
+	fs_made = mkdir(opt_dir) == 0;
 	if (room < 0) {
-		if (made) rmdir(opt_dir);
 		snprintf(text, sizeof(text), "%s is not on a disk (see mount)", opt_dir);
-		return say("fs", text, 0);
+		return text;
 	}
 	fs_sweep();
-	/* All files together take at most half of what is free. */
-	piece = opt_s ? opt_s : 4096;
-	unsigned long most = (unsigned long)room * 1024 / 2 / (n * FS_PIECES);
+	piece = opt_s ? opt_s : usual;
+	const unsigned long most = (unsigned long)room * 1024 / 2 / n;
 	if (piece > most) piece = most / 512 * 512;
-	if (!piece) {
-		if (made) rmdir(opt_dir);
-		snprintf(text, sizeof(text), "%s has no room: %ld KB free", opt_dir, room);
-		return say("fs", text, 0);
+	file_pieces = piece ? (unsigned)(most / piece) : 0;
+	if (file_pieces > pieces) file_pieces = pieces;
+	for (unsigned i = 0; file_pieces && i < n; i++) {
+		fs_names(i, dir, path);
+		if (mkdir(dir) == 0) continue;
+		snprintf(text, sizeof(text), "cannot make %s", dir);
+		return text;
 	}
+	if (file_pieces) return 0;
+	snprintf(text, sizeof(text), "%s has no room: %ld KB free", opt_dir, room);
+	return text;
+}
 
-	limit = opt_n;
-	uint64_t took = run(fs_thread, n, opt_n ? 0 : seconds * 1000u), files = 0, out = 0, in = 0;
-	for (unsigned i = 0; i < n; i++) {
-		files += w[i].rounds;
-		out   += w[i].out;
-		in    += w[i].in;
-	}
+static void fs_end(void)
+{
 	fs_sweep();
-	if (made) rmdir(opt_dir);
-	snprintf(text, sizeof(text), "%u thread%s, files of %lu KB\n%lu files a second\n%s MB/s written and read",
-	         n, s_of(n), piece * FS_PIECES >> 10, (unsigned long)a_second(files, took), tenths(mb_s10(out + in, took)));
-	return say("fs", verdict(took, n), text);
+	if (fs_made) rmdir(opt_dir);
+}
+
+static void create_thread(long me)
+{
+	char dir[64], path[80], list[80];
+	fs_names(me, dir, path);
+	for (unsigned r = 0; more(me, r); r++) {
+		if (creat(path) < 0) wrong(me, "cannot create %s, round %u", path, r);
+		else if (ls(dir, list, sizeof(list)) <= 0) wrong(me, "%s was created and is not there, round %u", path, r);
+		else if (unlink(path) < 0) wrong(me, "cannot remove %s, round %u", path, r);
+		else if (ls(dir, list, sizeof(list)) != 0) wrong(me, "%s was removed and is still there, round %u", path, r);
+		w[me].rounds++;
+	}
+	end(me);
+}
+
+static int test_create(unsigned seconds)
+{
+	const unsigned n = how_many(cores, MAX_J, "thread");
+	const char *why = fs_begin(n, 4096, 1);
+	also(", in %s", opt_dir);
+	about(seconds);
+	const uint64_t took = why ? 0 : run(create_thread, n, ms_of(seconds));
+	fs_end();
+	return say(why ? why : verdict(took, n), "%lu files a second", (unsigned long)a_second(rounds_of(n), took));
+}
+
+/* Piece number p of the file, as it has to be when it was written for the who-th time. */
+static int write_piece(long me, int fd, unsigned char *buf, unsigned long len, unsigned who, uint64_t at)
+{
+	fill(buf, len, who, at);
+	const long n = write(fd, buf, len);
+	if (n != (long)len) wrong(me, "thread %ld: %ld of %lu bytes were written, at %lu", me, n, len, (unsigned long)at);
+	return n == (long)len;
+}
+
+/* The whole file is read once, and each byte compared. */
+static void read_file(long me, const char *path, unsigned char *buf, unsigned long len, unsigned who, int count)
+{
+	const uint64_t all = (uint64_t)piece * file_pieces;
+	uint64_t at = 0;
+	long n = 0;
+	const int fd = open(path, 0);
+	if (fd < 0) { wrong(me, "cannot open %s", path); return; }
+	while (at < all && (n = read(fd, buf, all - at < len ? all - at : len)) > 0) {
+		const long bad = differs(buf, (unsigned long)n, who, at);
+		if (bad >= 0) {
+			wrong(me, "%s: byte %lu is %u and not %u", path, (unsigned long)(at + (uint64_t)bad), buf[bad],
+			      pattern(who, at + (uint64_t)bad));
+			break;
+		}
+		at += (uint64_t)n;
+		if (count) w[me].in += (uint64_t)n;
+	}
+	if (at < all && !w[me].why[0]) wrong(me, "%s ends after %lu of %lu bytes", path, (unsigned long)at, (unsigned long)all);
+	else if (!w[me].why[0] && read(fd, buf, 1) > 0) wrong(me, "%s is longer than what was written", path);
+	close(fd);
+}
+
+static void write_thread(long me)
+{
+	char dir[64], path[80];
+	unsigned char *buf = pages((piece + PAGE - 1) / PAGE * PAGE);
+	unsigned r;
+	fs_names(me, dir, path);
+	if (!buf) wrong(me, "thread %ld: no memory for a piece", me);
+	else if (creat(path) < 0) wrong(me, "cannot create %s", path);
+	for (r = 0; more(me, r); r++) {
+		const int fd = open(path, O_TRUNC);
+		if (fd < 0) { wrong(me, "cannot open %s, round %u", path, r); break; }
+		for (unsigned p = 0; p < file_pieces; p++) {
+			if (!write_piece(me, fd, buf, piece, (unsigned)me * 1000u + r, (uint64_t)p * piece)) break;
+			w[me].out += piece;
+		}
+		close(fd);
+	}
+	if (r && !w[me].why[0]) read_file(me, path, buf, piece, (unsigned)me * 1000u + r - 1, 0);
+	end(me);
+}
+
+static void file_text(void)
+{
+	const unsigned long all = piece * file_pieces;
+	also(", in %s", opt_dir);
+	if (!all) return;			/* fs_begin says why */
+	also(", each with a file of %lu KB, in pieces of ", (all + 1023) >> 10);
+	if (piece < 1024) also("%lu bytes", piece);
+	else              also("%lu KB", piece >> 10);
+}
+
+static uint64_t sum_of(unsigned n, int in)
+{
+	uint64_t sum = 0;
+	for (unsigned i = 0; i < n; i++) sum += in ? w[i].in : w[i].out;
+	return sum;
+}
+
+static int test_fwrite(unsigned seconds)
+{
+	const unsigned n = how_many(cores, MAX_J, "thread");
+	const char *why = fs_begin(n, 4096, FILE_MOST);
+	file_text();
+	about(seconds);
+	const uint64_t took = why ? 0 : run(write_thread, n, ms_of(seconds));
+	fs_end();
+	return say(why ? why : verdict(took, n), "%s MB/s written", tenths(mb_s10(sum_of(n, 0), took)));
+}
+
+static void read_thread(long me)
+{
+	char dir[64], path[80];
+	unsigned char *buf = pages((piece + PAGE - 1) / PAGE * PAGE);
+	fs_names(me, dir, path);
+	if (!buf) wrong(me, "thread %ld: no memory for a piece", me);
+	for (unsigned r = 0; more(me, r); r++) read_file(me, path, buf, piece, (unsigned)me * 1000u, 1);
+	end(me);
+}
+
+/* The files are there before the clock runs.  Big pieces: a write waits for the disk. */
+static const char *files_to_read(unsigned n)
+{
+	const unsigned long all = piece * file_pieces, big = 64 * 1024;
+	unsigned char *buf = pages(big);
+	char dir[64], path[80];
+	memset(w, 0, sizeof(w));
+	for (unsigned i = 0; buf && i < n && !stop; i++) {
+		fs_names(i, dir, path);
+		int fd = creat(path) < 0 ? -1 : open(path, 2);
+		if (fd < 0) return "cannot write the files that it is going to read";
+		for (unsigned long at = 0; at < all; at += big)
+			if (!write_piece(i, fd, buf, all - at < big ? all - at : big, i * 1000u, at)) break;
+		close(fd);
+		if (w[i].why[0]) return w[i].why;
+	}
+	return buf ? 0 : "no memory for the files that it is going to read";
+}
+
+static int test_fread(unsigned seconds)
+{
+	const unsigned n = how_many(cores, MAX_J, "thread");
+	const char *why = fs_begin(n, 4096, FILE_MOST);
+	file_text();
+	about(seconds);
+	if (!why) why = files_to_read(n);
+	const uint64_t took = why ? 0 : run(read_thread, n, ms_of(seconds));
+	fs_end();
+	return say(why ? why : verdict(took, n), "%s MB/s read", tenths(mb_s10(sum_of(n, 1), took)));
 }
 
 /* ---- net: TCP ------------------------------------------------------------ */
@@ -804,12 +1058,12 @@ static int tcp_pair(int listener, unsigned port, int *to, int *from)
 static int net_listener, net_turn[2];
 static unsigned net_port;
 static volatile int net_broken;
-static struct conn { int to, from; } conn[NET_J];
+static struct conn { int to, from; } conn[PAIRS];
 
 /* The end that was asked: it reads until the other end has finished, and checks. */
 static void net_reader(long me)
 {
-	long c = me - NET_J;
+	long c = me - PAIRS;
 	unsigned char *buf = pages(64 * 1024);
 	uint64_t at = 0;
 
@@ -846,13 +1100,13 @@ static void net_writer(long me)
 	char turn = 0;
 
 	if (read(net_turn[0], &turn, 1) != 1) {
-		wrong(me, "connection %ld: the pipe that says whose turn\nit is gave nothing", me);
+		wrong(me, "connection %ld: the pipe that says whose turn it is gave nothing", me);
 		step = -1;
 	} else {
 		if (!buf) wrong(me, "connection %ld: no memory", me);
 		else if (net_broken) step = -1;		/* another one has said why */
 		else if ((step = tcp_pair(net_listener, net_port, &c->to, &c->from)))
-			wrong(me, "connection %ld could not be made:\n%s", me, pair_step[step]);
+			wrong(me, "connection %ld could not be made: %s", me, pair_step[step]);
 		if (step > 0) net_broken = 1;
 		(void)write(net_turn[1], &turn, 1);
 	}
@@ -860,9 +1114,9 @@ static void net_writer(long me)
 	if (buf && !step) {
 		/* The reader waits for data as long as it takes; run() sees it when nothing moves. */
 		ioctl(c->from, I_SRDTMO, 0);
-		long reader = tid_of[me + NET_J] = sys_spawn(net_reader, me + NET_J);
+		long reader = tid_of[me + PAIRS] = sys_spawn(net_reader, me + PAIRS);
 		if (reader < 0) wrong(me, "kappara did not start the reader of connection %ld", me);
-		for (unsigned r = 0; reader >= 0 && more(me, r) && !w[me + NET_J].why[0]; r++) {
+		for (unsigned r = 0; reader >= 0 && more(me, r) && !w[me + PAIRS].why[0]; r++) {
 			fill(buf, piece, (unsigned)me, at);
 			if (tcp_put(c->to, &data, sizeof(data), buf, piece) < 0) {
 				wrong(me, "connection %ld: cannot send after %lu bytes", me, (unsigned long)at);
@@ -880,12 +1134,12 @@ static void net_writer(long me)
 				tcp_put(c->to, &cut, sizeof(cut), 0, 0);
 			}
 			sys_wait((int)reader);
-			while (!w[me + NET_J].ended) sys_yield();
-			if (w[me].why[0] || w[me + NET_J].why[0]) ;
+			while (!w[me + PAIRS].ended) sys_yield();
+			if (w[me].why[0] || w[me + PAIRS].why[0]) ;
 			else if (!ended) wrong(me, "connection %ld did not end in 15 seconds", me);
-			else if (w[me + NET_J].in != at)
+			else if (w[me + PAIRS].in != at)
 				wrong(me, "connection %ld: %lu bytes sent, %lu arrived", me, (unsigned long)at,
-				      (unsigned long)w[me + NET_J].in);
+				      (unsigned long)w[me + PAIRS].in);
 		}
 		close(c->to);
 		close(c->from);
@@ -905,7 +1159,7 @@ static void net_away(long me)
 	if (!buf) {
 		wrong(me, "connection %ld: no memory", me);
 	} else if (fd < 0) {
-		wrong(me, "connection %ld could not be made:\n%s", me, pair_step[fd == -2 ? 2 : 1]);
+		wrong(me, "connection %ld could not be made: %s", me, pair_step[fd == -2 ? 2 : 1]);
 	} else if (tcp_connect(fd, opt_host, opt_port) < 0) {
 		wrong(me, "connection %ld: nobody answers at port %u there", me, opt_port);
 	} else {
@@ -926,185 +1180,363 @@ static void net_away(long me)
 	end(me);
 }
 
-static int load_net(unsigned seconds)
+/* Each thread has a listening end of its own, so nobody waits for another one. */
+static void open_thread(long me)
 {
-	unsigned n = opt_j ? opt_j : opt_host ? 1 : cores, made = 0;
-	char text[240];
-
-	piece = opt_s ? opt_s : 1024;
-	if (piece > 32 * 1024) piece = 32 * 1024;	/* one message of TCP */
-	limit = opt_n;
-
-	if (opt_host) {
-		uint64_t took = run(net_away, n, opt_n ? 0 : seconds * 1000u), out = 0;
-		for (unsigned i = 0; i < n; i++) out += w[i].out;
-		snprintf(text, sizeof(text), "%u connection%s to %u.%u.%u.%u\nport %u, %s MB/s\n%lu bytes sent, not checked",
-		         n, s_of(n), opt_host >> 24, opt_host >> 16 & 255, opt_host >> 8 & 255, opt_host & 255, opt_port,
-		         tenths(mb_s10(out, took)), (unsigned long)out);
-		return say("net", verdict(took, n), text);
-	}
-
-	/* First, for a quarter of the time: connections made and ended, one after the other. */
-	if (n > NET_J) n = NET_J;
-	uint64_t t0 = now_us(), quarter = (uint64_t)seconds * 250000u, made_us;
-	net_listener = tcp_listen(&net_port);
-	if (net_listener < 0) return say("net", "kappara gave no port to listen at (man load: how many it has)", 0);
-	while (!stop && (opt_n ? made < opt_n : now_us() - t0 < quarter)) {
-		int to, from, step = tcp_pair(net_listener, net_port, &to, &from);
+	unsigned port = 0;
+	const int listener = tcp_listen(&port);
+	if (listener < 0) wrong(me, "thread %ld: kappara gave no port to listen at (man load: how many it has)", me);
+	for (unsigned r = 0; more(me, r); r++) {
+		int to, from;
+		const int step = tcp_pair(listener, port, &to, &from);
 		if (step) {
-			snprintf(text, sizeof(text), "connection %u could not be made:\n%s", made, pair_step[step]);
-			close(net_listener);
-			return say("net", text, 0);
+			wrong(me, "connection %u of thread %ld could not be made: %s", r, me, pair_step[step]);
+			break;
 		}
-		int ok = tcp_say_end(to) == 0 && tcp_wait(from, T_TCP_ORDREL_IND) == 0
-		      && tcp_say_end(from) == 0 && tcp_wait(to, T_TCP_ORDREL_IND) == 0;
+		if (tcp_say_end(to) < 0 || tcp_wait(from, T_TCP_ORDREL_IND) < 0
+		 || tcp_say_end(from) < 0 || tcp_wait(to, T_TCP_ORDREL_IND) < 0)
+			wrong(me, "connection %u of thread %ld did not end as it has to", r, me);
 		close(to);
 		close(from);
-		if (!ok) {
-			snprintf(text, sizeof(text), "connection %u did not end as it has to", made);
-			close(net_listener);
-			return say("net", text, 0);
-		}
-		made++;
+		w[me].rounds++;
 	}
-	made_us = now_us() - t0;
-
-	if (pipe(net_turn) < 0 || write(net_turn[1], "t", 1) != 1) {
-		close(net_listener);
-		return say("net", "no pipe", 0);
-	}
-	uint64_t took = run(net_writer, n, opt_n ? 0 : seconds * 750u), bytes = 0;
-	close(net_listener);
-	for (unsigned i = 0; i < n; i++) bytes += w[i + NET_J].in;
-	snprintf(text, sizeof(text), "%u connection%s at once, %s MB/s\n%lu connections a second\nmade and ended",
-	         n, s_of(n), tenths(mb_s10(bytes, took)), (unsigned long)a_second(made, made_us));
-	return say("net", verdict(took, n), text);
+	if (listener >= 0) close(listener);
+	end(me);
 }
 
-/* ---- proc: programs, pipes and signals ------------------------------------ */
+static int test_open(unsigned seconds)
+{
+	const unsigned n = how_many(cores, PAIRS, "thread");
+	about(seconds);
+	const uint64_t took = run(open_thread, n, ms_of(seconds));
+	return say(verdict(took, n), "%lu connections a second", (unsigned long)a_second(rounds_of(n), took));
+}
 
-static void proc_caught(int sig) { (void)sig; _exit(42); }
+/* To another machine.  nc -l PORT > /dev/null is enough there; it does not send the data back. */
+static int send_away(unsigned seconds)
+{
+	const unsigned n = how_many(1, MAX_J, "connection");
+	static char text[120];
+	also(", pieces");
+	piece_of(1024, 32 * 1024);
+	snprintf(text, sizeof(text), "sends data through TCP to %u.%u.%u.%u, port %u", opt_host >> 24, opt_host >> 16 & 255,
+	         opt_host >> 8 & 255, opt_host & 255, opt_port);
+	does = text;
+	checks = "the other side takes all of it";
+	about(seconds);
+	const uint64_t took = run(net_away, n, ms_of(seconds)), out = sum_of(n, 0);
+	return say(verdict(took, n), "%s MB/s, %lu bytes sent", tenths(mb_s10(out, took)), (unsigned long)out);
+}
 
-/* Each round starts four programs. */
-static void proc_thread(long me)
+static int test_send(unsigned seconds)
+{
+	if (opt_host) return send_away(seconds);
+	const unsigned n = how_many(cores, PAIRS, "connection");
+	also(", pieces");
+	piece_of(1024, 32 * 1024);		/* one message of TCP at most */
+	about(seconds);
+	net_listener = tcp_listen(&net_port);
+	if (net_listener < 0) return say("kappara gave no port to listen at (man load: how many it has)", 0);
+	if (pipe(net_turn) < 0 || write(net_turn[1], "t", 1) != 1) return say("no pipe", 0);
+	const uint64_t took = run(net_writer, n, ms_of(seconds));
+	uint64_t bytes = 0;
+	close(net_listener);
+	for (unsigned i = 0; i < n; i++) bytes += w[i + PAIRS].in;
+	return say(verdict(took, n), "%s MB/s", tenths(mb_s10(bytes, took)));
+}
+
+/* ---- streams: a pipe is a stream in kappara, as in System V ------------------- */
+
+static void pipe_reader(long me)
+{
+	const long k = me - PAIRS;
+	unsigned char *buf = pages(64 * 1024);
+	uint64_t at = 0;
+	long n;
+	close(pair_pipe[k][0][1]);
+	if (!buf) wrong(me, "pipe %ld: no memory", k);
+	while (!w[me].why[0] && (n = read(pair_pipe[k][0][0], buf, 64 * 1024)) > 0) {
+		const long bad = differs(buf, (unsigned long)n, (unsigned)k, at);
+		if (bad >= 0) wrong(me, "pipe %ld: byte %lu is %u and not %u", k, (unsigned long)(at + (uint64_t)bad),
+		                    buf[bad], pattern((unsigned)k, at + (uint64_t)bad));
+		at += (uint64_t)n;
+		w[me].in = at;
+	}
+	end(me);
+}
+
+static void pipe_writer(long me)
+{
+	unsigned char *buf = pages((piece + PAGE - 1) / PAGE * PAGE);
+	uint64_t at = 0;
+	if (!buf || pipe(pair_pipe[me][0]) < 0) {
+		wrong(me, "pipe %ld: kappara gave none", me);
+	} else if (start_other(me, pipe_reader)) {
+		close(pair_pipe[me][0][0]);
+		for (unsigned r = 0; more(me, r) && !w[me + PAIRS].why[0]; r++) {
+			fill(buf, piece, (unsigned)me, at);
+			const long n = write(pair_pipe[me][0][1], buf, piece);
+			if (n != (long)piece) wrong(me, "pipe %ld took %ld of %lu bytes", me, n, piece);
+			if (n > 0) at += (uint64_t)n;
+			w[me].out = at;
+		}
+		close(pair_pipe[me][0][1]);
+		wait_for_other(me);
+		if (!w[me].why[0] && !w[me + PAIRS].why[0] && w[me + PAIRS].in != at)
+			wrong(me, "pipe %ld: %lu bytes went in, %lu came out", me, (unsigned long)at,
+			      (unsigned long)w[me + PAIRS].in);
+	}
+	end(me);
+}
+
+static int test_pipe(unsigned seconds)
+{
+	const unsigned n = how_many(cores, PAIRS, "pipe");
+	also(", pieces");
+	piece_of(4096, 1024 * 1024);
+	about(seconds);
+	const uint64_t took = run(pipe_writer, n, ms_of(seconds));
+	return say(verdict(took, n), "%s MB/s", tenths(mb_s10(sum_of(n, 0), took)));
+}
+
+/* A letter goes through the stream and comes back from the driver loop. */
+static int through(int fd, char c)
+{
+	char back = 0;
+	return write(fd, &c, 1) == 1 && read(fd, &back, 1) == 1 ? back : -1;
+}
+
+static void push_thread(long me)
+{
+	const long upper = (long)(unsigned long)"upper";
+	const int fd = open("/dev/loop", 2);
+	if (fd < 0) wrong(me, "thread %ld: cannot open /dev/loop", me);
+	else ioctl(fd, I_SRDTMO, 2000);
+	for (unsigned r = 0; more(me, r); r++) {
+		const char c = (char)('a' + r % 26);
+		int back;
+		if (ioctl(fd, I_PUSH, upper) < 0) wrong(me, "thread %ld: the module did not go on, round %u", me, r);
+		else if ((back = through(fd, c)) != c - 'a' + 'A') wrong(me, "with the module %c came back as %d, round %u", c, back, r);
+		else if (ioctl(fd, I_POP, 0) < 0) wrong(me, "thread %ld: the module did not come off, round %u", me, r);
+		else if ((back = through(fd, c)) != c) wrong(me, "without the module %c came back as %d, round %u", c, back, r);
+		w[me].rounds++;
+	}
+	if (fd >= 0) close(fd);
+	end(me);
+}
+
+static int test_push(unsigned seconds)
+{
+	const unsigned n = how_many(cores, MAX_J, "thread");
+	also(", each with its own stream");
+	about(seconds);
+	const uint64_t took = run(push_thread, n, ms_of(seconds));
+	return say(verdict(took, n), "%lu times a second on and off", (unsigned long)a_second(rounds_of(n), took));
+}
+
+/* ---- proc: programs and signals -------------------------------------------------- */
+
+/* Ctrl-C reaches the programs that were started too, and ends them. */
+static const char *proc_verdict(uint64_t took, unsigned n)
+{
+	for (unsigned i = 0; ctrl_c && i < n; i++) {
+		w[i].why[0] = 0;
+		w[i].ended  = 1;
+	}
+	return verdict(took, n);
+}
+
+static void fork_thread(long me)
 {
 	for (unsigned r = 0; more(me, r); r++) {
-		/* A copy of this program, which ends with a number of its own. */
-		int want = 1 + (int)((unsigned)me * 7 + r) % 100, p[2], rc;
-		long pid = fork();
+		const int want = 1 + (int)((unsigned)me * 7 + r) % 100;
+		const long pid = fork();
 		if (pid == 0) _exit(want);
 		if (pid < 0) { wrong(me, "thread %ld: fork said no, round %u", me, r); break; }
-		if ((rc = wait((int)pid)) != want) {
-			wrong(me, "thread %ld: a program ended with %d and not %d, round %u", me, rc, want, r);
-			break;
-		}
-
-		/* A program that is started, and what it writes comes back through a pipe. */
-		char word[24], got[32];
-		const char *argv[] = { "echo", word, 0 };
-		int n = 0, k;
-		snprintf(word, sizeof(word), "load-%ld-%u", me, r);
-		if (pipe(p) < 0) { wrong(me, "thread %ld: pipe said no, round %u", me, r); break; }
-		pid = fork();
-		if (pid == 0) {
-			dup2(p[1], 1);
-			close(p[0]);
-			close(p[1]);
-			int echo = execve("/usr/bin/echo", argv);
-			_exit(echo < 0 ? 99 : wait(echo));
-		}
-		close(p[1]);
-		while (pid > 0 && n < (int)sizeof(got) - 1 && (k = (int)read(p[0], got + n, sizeof(got) - 1 - (size_t)n)) > 0)
-			n += k;
-		close(p[0]);
-		got[n] = 0;
-		if (n && got[n - 1] == '\n') got[n - 1] = 0;
-		if (pid < 0) { wrong(me, "thread %ld: fork said no, round %u", me, r); break; }
-		if ((rc = wait((int)pid)) != 0 || strcmp(got, word)) {
-			wrong(me, "echo %s wrote \"%s\" and ended with %d", word, got, rc);
-			break;
-		}
-
-		/* A program that waits is told to end by a signal, and ends as its handler says.
-		 * It waits in sigsuspend in one round and in a read in the next. */
-		char c;
-		if (pipe(p) < 0) { wrong(me, "thread %ld: pipe said no, round %u", me, r); break; }
-		pid = fork();
-		if (pid == 0) {
-			struct sigaction sa = { .sa_handler = proc_caught };
-			int q[2];
-			sys_sigaction(SIGTERM, &sa, 0);
-			if (r & 1 && pipe(q) < 0) _exit(98);
-			(void)write(p[1], "r", 1);
-			for (;;)
-				if (r & 1) (void)read(q[0], &c, 1);
-				else       sys_sigsuspend(0);
-		}
-		close(p[1]);		/* or this would wait for ever for a program that Ctrl-C ended */
-		if (pid < 0) wrong(me, "thread %ld: fork said no, round %u", me, r);
-		else if (read(p[0], &c, 1) != 1) wrong(me, "thread %ld: a program did not say that it is ready, round %u", me, r);
-		else if (sys_kill((int)pid, SIGTERM) < 0) wrong(me, "thread %ld: kill said no, round %u", me, r);
-		close(p[0]);
-		if (pid > 0 && (rc = wait((int)pid)) != 42 && !w[me].why[0])
-			wrong(me, "thread %ld: a program ended with %d after the signal and not with 42, round %u", me, rc, r);
-		if (w[me].why[0]) break;
+		const int rc = wait((int)pid);
+		if (rc != want) wrong(me, "thread %ld: a copy ended with %d and not %d, round %u", me, rc, want, r);
 		w[me].rounds++;
 	}
 	end(me);
 }
 
-static int load_proc(unsigned seconds)
+static int test_fork(unsigned seconds)
 {
-	unsigned n = opt_j ? opt_j : cores;
-	char text[200];
-
-	limit = opt_n;
-	uint64_t took = run(proc_thread, n, opt_n ? 0 : seconds * 1000u), rounds = 0;
-	for (unsigned i = 0; i < n; i++) {
-		rounds += w[i].rounds;
-		if (!ctrl_c) continue;
-		/* It ended the program that this thread was waiting for, too. */
-		w[i].why[0] = 0;
-		w[i].ended  = 1;
-	}
-	snprintf(text, sizeof(text), "%u thread%s\n%lu programs a second\nstarted and ended", n, s_of(n),
-	         (unsigned long)a_second(rounds * 4, took));
-	return say("proc", verdict(took, n), text);
+	const unsigned n = how_many(cores, MAX_J, "thread");
+	about(seconds);
+	const uint64_t took = run(fork_thread, n, ms_of(seconds));
+	return say(proc_verdict(took, n), "%lu copies a second", (unsigned long)a_second(rounds_of(n), took));
 }
 
-/* ---- the command ---------------------------------------------------------- */
+/* The program gets this thread's open files, so what it writes goes into the pipe. */
+static void exec_thread(long me)
+{
+	for (unsigned r = 0; more(me, r); r++) {
+		char word[24], got[32];
+		const char *argv[] = { "echo", word, 0 };
+		int p[2], n = 0, k;
+		snprintf(word, sizeof(word), "load-%ld-%u", me, r);
+		if (pipe(p) < 0) { wrong(me, "thread %ld: no pipe, round %u", me, r); break; }
+		dup2(p[1], 1);
+		close(p[1]);
+		const int pid = execve("/usr/bin/echo", argv);
+		dup2(2, 1);			/* the pipe ends when echo does */
+		while (pid >= 0 && n < (int)sizeof(got) - 1 && (k = (int)read(p[0], got + n, sizeof(got) - 1 - (size_t)n)) > 0)
+			n += k;
+		close(p[0]);
+		got[n] = 0;
+		if (n && got[n - 1] == '\n') got[n - 1] = 0;
+		if (pid < 0) { wrong(me, "thread %ld: echo did not start, round %u", me, r); break; }
+		const int rc = wait(pid);
+		if (rc || strcmp(got, word)) wrong(me, "echo %s wrote \"%s\" and ended with %d", word, got, rc);
+		w[me].rounds++;
+	}
+	end(me);
+}
 
-static const struct scenario {
-	const char *name;
-	int       (*fn)(unsigned seconds);
-} scenarios[] = {
-	{ "cpu", load_cpu }, { "mem", load_mem }, { "fs", load_fs }, { "net", load_net }, { "proc", load_proc },
-	{ "sched", load_sched },
+static int test_exec(unsigned seconds)
+{
+	const unsigned n = how_many(cores, MAX_J, "thread");
+	about(seconds);
+	const uint64_t took = run(exec_thread, n, ms_of(seconds));
+	return say(proc_verdict(took, n), "%lu programs a second", (unsigned long)a_second(rounds_of(n), took));
+}
+
+/* SIGPIPE, which nobody else sends here: both ends of the two pipes stay open. */
+#ifndef SIG_IGN
+#define SIG_IGN		((void (*)(int))1)	/* <signal.h> */
+#endif
+static int answer_to;
+static void answers(int sig) { char c = (char)sig; (void)write(answer_to, &c, 1); }
+
+static void signal_thread(long me)
+{
+	int to[2], from[2];	/* the program waits at `to`, and its handler writes into `from` */
+	long pid = -1;
+	char c = 0;
+	if (pipe(to) < 0 || pipe(from) < 0) {
+		wrong(me, "thread %ld: no pipe", me);
+		end(me);
+	}
+	pid = fork();
+	if (pid == 0) {
+		struct sigaction sa = { .sa_handler = answers };
+		answer_to = from[1];
+		close(to[1]);
+		sys_sigaction(SIGPIPE, &sa, 0);
+		sa.sa_handler = SIG_IGN;
+		sys_sigaction(SIGINT, &sa, 0);
+		(void)write(from[1], "r", 1);
+		while (read(to[0], &c, 1) != 0) ;	/* a signal ends the read.  0: the other end is closed */
+		_exit(42);
+	}
+	close(to[0]);
+	close(from[1]);
+	if (pid < 0) wrong(me, "thread %ld: fork said no", me);
+	else if (read(from[0], &c, 1) != 1 || c != 'r') wrong(me, "thread %ld: the program did not say that it is ready", me);
+	for (unsigned r = 0; more(me, r); r++) {
+		if (sys_kill((int)pid, SIGPIPE) < 0) wrong(me, "thread %ld: signal %u could not be sent", me, r);
+		else if (read(from[0], &c, 1) != 1 || c != SIGPIPE) wrong(me, "thread %ld: signal %u got no answer", me, r);
+		w[me].rounds++;
+	}
+	close(to[1]);
+	if (pid > 0) {
+		const int rc = wait((int)pid);
+		if (rc != 42) wrong(me, "thread %ld: the program ended with %d and not 42", me, rc);
+	}
+	end(me);
+}
+
+static int test_signal(unsigned seconds)
+{
+	const unsigned n = how_many(cores, MAX_J, "thread");
+	also(", each with its own program");
+	about(seconds);
+	const uint64_t took = run(signal_thread, n, ms_of(seconds));
+	return say(proc_verdict(took, n), "%lu signals a second", (unsigned long)a_second(rounds_of(n), took));
+}
+
+/* ---- the command ------------------------------------------------------------------ */
+
+static const struct kind kinds[] = {
+	{ "cpu",     "",       test_cpu,    "threads compute",
+	  "each thread computes. First one alone, 0.2 seconds, to compare",
+	  "each thread gets the right number" },
+	{ "sched",   "share",  test_share,  "more threads than cores",
+	  "more threads compute than there are cores, so they share",
+	  "each thread gets the right number" },
+	{ "sched",   "nap",    test_nap,    "a thread that naps",
+	  "threads compute. One naps for 10 ms after each 40 ms of work",
+	  "each thread gets the right number" },
+	{ "sched",   "switch", test_switch, "threads wake each other",
+	  "two threads wake each other in turn, with a byte",
+	  "the byte comes back one higher" },
+	{ "mem",     "take",   test_take,   "take memory, give it back",
+	  "takes a block of memory and gives it back",
+	  "each page of a new block is empty" },
+	{ "mem",     "write",  test_write,  "write and read memory",
+	  "fills a block of memory and reads it back",
+	  "each number is what was written" },
+	{ "fs",      "create", test_create, "create and remove files",
+	  "creates an empty file and removes it",
+	  "it is there, and then it is gone" },
+	{ "fs",      "write",  test_fwrite, "write files",
+	  "writes a file, again and again",
+	  "the last one is read back, each byte" },
+	{ "fs",      "read",   test_fread,  "read files",
+	  "reads a file that it wrote before the start",
+	  "each byte" },
+	{ "net",     "open",   test_open,   "open and close TCP",
+	  "opens and closes TCP connections to kappara itself",
+	  "both ends see it open and close" },
+	{ "net",     "send",   test_send,   "send data through TCP",
+	  "sends data through open TCP connections to kappara itself",
+	  "each byte, at the other end" },
+	{ "streams", "pipe",   test_pipe,   "send data through a pipe",
+	  "one thread writes into a pipe, another reads",
+	  "each byte, at the other end" },
+	{ "streams", "push",   test_push,   "put a module on and off",
+	  "puts the module upper on a stream and takes it off",
+	  "a letter comes back as a capital with it, unchanged without" },
+	{ "proc",    "fork",   test_fork,   "copy a program",
+	  "copies itself with fork. The copy ends at once",
+	  "each copy ends with its own number" },
+	{ "proc",    "exec",   test_exec,   "start a program",
+	  "starts the program echo and waits for its end",
+	  "what echo writes, and how it ends" },
+	{ "proc",    "signal", test_signal, "send signals to a program",
+	  "sends signals to a program that waits for them",
+	  "its handler answers each one" },
 };
-#define N_SCENARIOS	(sizeof(scenarios) / sizeof(scenarios[0]))
-#define N_ALL		5	/* the first ones: mix and all run them */
+#define KINDS	(sizeof(kinds) / sizeof(kinds[0]))
 
-/* A scenario as a program of its own. */
+static unsigned chosen[BELOW], n_chosen;
+
+/* A test as a program of its own. */
 static void start(unsigned k, unsigned seconds)
 {
+	kind   = &kinds[chosen[k]];
+	number = k + 1;
+	limit  = opt_n;
 	long pid = fork();
 	if (pid == 0) {
 		listen_to_signals();
-		_exit(scenarios[k].fn(seconds));
+		_exit(kind->fn(seconds));
 	}
 	below[k] = pid;
 }
 
-/* 0: it was right.  A scenario that ends in another way than by itself is wrong too. */
+/* 0: it was right.  A test that ends in another way than by itself is wrong too. */
 static int finish(unsigned k)
 {
 	char text[80];
-	long pid = below[k];
-	int rc = pid > 0 ? wait_for(pid) : -1;
+	const long pid = below[k];
+	const int rc = pid > 0 ? wait_for(pid) : -1;
 	below[k] = 0;
+	kind = &kinds[chosen[k]];
 	if (rc == 0 || rc == 1) return rc;
-	snprintf(text, sizeof(text), "the scenario itself ended with %d", rc);
-	return say(scenarios[k].name, pid < 0 ? "fork said no" : text, 0);
+	snprintf(text, sizeof(text), "the test itself ended with %d", rc);
+	return say(pid < 0 ? "fork said no" : text, 0);
 }
 
 static unsigned long size(const char *s)
@@ -1114,29 +1546,66 @@ static unsigned long size(const char *s)
 	return *end == 'k' || *end == 'K' ? n << 10 : *end == 'm' || *end == 'M' ? n << 20 : n;
 }
 
-static int usage(void)
+/* The names of the tests: all, or those of one subsystem.  Nothing runs. */
+static int names(const char *of, const char *unknown)
 {
-	puts("usage: load [-t seconds] [-j threads]\n"
-	     "            [-s size] [-n rounds]\n"
-	     "            [-h address] [-p port]\n"
-	     "            [-d directory] [-q]\n"
-	     "            scenario ...\n"
-	     "scenarios: cpu mem fs net proc sched\n"
-	     "  mix  the first five, all at once\n"
-	     "  all  the first five, one by one\n"
-	     "man load tells more.");
+	if (of)           printf("load %s needs one of these:\n\n", of);
+	else if (unknown) printf("load: there is no test %s. The names:\n\n", unknown);
+	else              puts("load NAME runs one test. The names:\n");
+	for (unsigned k = 0; k < KINDS; k++)
+		if (!of || !strcmp(of, kinds[k].of)) printf("%-13s %s\n", name_of(&kinds[k]), kinds[k].list);
+	if (!of) puts("all           each of them, one by one\n\n"
+	              "man load tells the options.");
 	return 1;
+}
+
+static int wrong_option(const char *a, const char *what)
+{
+	printf("load: %s %s\nman load tells the options.\n", a, what);
+	return 1;
+}
+
+/* The tests that the words name.  net open is one, cpu is one, all is all of them. */
+static int choose(const char **word, unsigned n)
+{
+	for (unsigned i = 0; i < n; i++) {
+		const char *of = 0;
+		unsigned k;
+		if (!strcmp(word[i], "all")) {
+			for (k = 0; k < KINDS && n_chosen < BELOW; k++) chosen[n_chosen++] = k;
+			if (!opt_t) opt_t = 2;
+			continue;
+		}
+		for (k = 0; k < KINDS; k++) {
+			if (strcmp(word[i], kinds[k].of)) continue;
+			of = kinds[k].of;
+			if (!*kinds[k].type || (i + 1 < n && !strcmp(word[i + 1], kinds[k].type))) break;
+		}
+		if (k == KINDS) return names(of, word[i]);
+		if (*kinds[k].type) i++;
+		if (n_chosen == BELOW) {
+			printf("load: %u tests at one time at most\n", BELOW);
+			return 1;
+		}
+		chosen[n_chosen++] = k;
+	}
+	return n_chosen ? 0 : names(0, 0);
 }
 
 int main(int argc, char **argv)
 {
-	int chosen[N_SCENARIOS] = { 0 }, mix = 0, any = 0, bad = 0, i;
-	const char *err;
+	const char *word[BELOW * 2], *err;
+	unsigned n_words = 0;
+	int bad = 0;
 
-	for (i = 1; i < argc; i++) {
+	for (int i = 1; i < argc; i++) {
 		const char *a = argv[i];
-		if (a[0] == '-' && a[1] && !a[2] && a[1] != 'q') {
-			if (++i >= argc) return usage();
+		if (!strcmp(a, "-q")) {
+			opt_q = 1;
+		} else if (a[0] == '-') {
+			if (!a[1] || a[2] || !strchr("tjnspdh", a[1])) return wrong_option(a, "is no option");
+			if (++i >= argc) return wrong_option(a, "needs a value");
+			if (strchr("tjnsp", a[1]) && !size(argv[i])) return wrong_option(a, "needs a number");
 			switch (a[1]) {
 			case 't': opt_t = (unsigned)atoi(argv[i]); break;
 			case 'j': opt_j = (unsigned)atoi(argv[i]); break;
@@ -1150,25 +1619,14 @@ int main(int argc, char **argv)
 					return 1;
 				}
 				break;
-			default: return usage();
 			}
-		} else if (!strcmp(a, "-q")) {
-			opt_q = 1;
-		} else if (!strcmp(a, "mix")) {
-			mix = any = 1;
-		} else if (!strcmp(a, "all")) {
-			for (unsigned k = 0; k < N_ALL; k++) chosen[k] = 1;
-			any = 1;
-			if (!opt_t) opt_t = 2;
-		} else {
-			unsigned k;
-			for (k = 0; k < N_SCENARIOS && strcmp(a, scenarios[k].name); k++)
-				;
-			if (k == N_SCENARIOS) return usage();
-			chosen[k] = any = 1;
+		} else if (!n_words && !in_mix && !strcmp(a, "mix")) {
+			in_mix = 1;
+		} else if (n_words < BELOW * 2) {
+			word[n_words++] = a;
 		}
 	}
-	if (!any) return usage();
+	if (choose(word, n_words)) return 1;
 	if (strlen(opt_dir) > 40) {
 		puts("load: the name of the directory is too long");
 		return 1;
@@ -1176,35 +1634,22 @@ int main(int argc, char **argv)
 
 	cores = (unsigned)number_after("/proc/cpuload", "cores online: ");
 	if (!cores || cores > MAX_J) cores = 1;
-	if (opt_j > MAX_J) {
-		printf("load: %u threads, the most that kappara gives a program\n", MAX_J);
-		opt_j = MAX_J;
-	}
-	unsigned seconds = opt_t ? opt_t : 5;
-	long before = free_kb();
+	const unsigned seconds = opt_t ? opt_t : 5;
+	const long before = free_kb();
 	listen_to_signals();
-	if (!opt_q) {
-		if (opt_n) printf("load: %u cores, %u rounds each\n", cores, opt_n);
-		else       printf("load: %u cores, %u seconds each\n", cores, seconds);
-	}
+	numbers = n_chosen;
+	if (!opt_q && numbers > 1) printf("load: %u tests, %s\n", numbers, in_mix ? "all at the same time" : "one after the other");
 
-	for (unsigned k = 0; k < N_SCENARIOS && !stop; k++)
-		if (chosen[k]) {
-			start(k, seconds);
-			if (finish(k)) bad++;
-		}
-	if (mix && !stop) {
-		if (!opt_q) puts("load: all at the same time");
-		in_mix = 1;
-		for (unsigned k = 0; k < N_ALL; k++) start(k, seconds);
-		for (unsigned k = 0; k < N_ALL; k++)
-			if (finish(k)) bad++;
+	for (unsigned k = 0; k < n_chosen && !stop; k++) {
+		start(k, seconds);
+		if (!in_mix && finish(k)) bad++;
 	}
+	for (unsigned k = 0; in_mix && k < n_chosen; k++)
+		if (below[k] && finish(k)) bad++;
 
-	long after = free_kb();
-	if (!opt_q) printf("load: memory free: %ld MB before,\n      %ld MB after\n", before >> 10, after >> 10);
+	if (!opt_q) printf("Memory: %ld MB free before, %ld MB after\n", before >> 10, free_kb() >> 10);
 	if (stop) puts("load: stopped");
-	if (bad) printf("load: %d WRONG\n", bad);
-	else     puts("load: all ok");
+	if (numbers > 1 && bad) printf("load: %d WRONG\n", bad);
+	else if (numbers > 1)   puts("load: all ok");
 	return bad != 0;
 }

@@ -119,7 +119,7 @@ A shallow clone cannot count commits and gives `0.0`; run
 | `make run`      | Boots `build/kernel.img` in QEMU `virt`, networking forwarded (FTP 2121, telnet 2323, FTP-PASV 30000-30007).  4 CPUs; `SMP=1` gives it one, for the tests too |
 | `make test`     | Full health check: smoke-ftp + smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-telnet + smoke-loss + smoke-tellme + smoke-disk + smoke-files + smoke-load + smoke-model + smoke-jobs + smoke-emu + `test all`, every self-test of `cmd/test` |
 | `make smoke-ftp` | One smoke test alone; also `smoke-sdk`, `smoke-linux`, `smoke-linux-mmap`, `smoke-tcp`, `smoke-telnet`, `smoke-loss`, `smoke-tellme`, `smoke-disk`, `smoke-files`, `smoke-load`, `smoke-model`, `smoke-jobs`, `smoke-emu` |
-| `make smoke-load` | `load all` (`man load`) on a fresh disk: every scenario has to pass, and a scenario that cannot work has to say WRONG |
+| `make smoke-load` | `load all` (`man load`) on a fresh disk: every test has to pass, and a test that cannot work has to say WRONG |
 | `make smoke-jobs` | `&`, Ctrl-Z, `jobs`, `fg` and `bg` (`tools/test-jobs.py`), at the same time in QEMU, over telnet and in the app's emulator |
 | `make check-text` | The text that `vi` and `ked` work on (`cmd/text.h`), on the PC: the biggest one that is allowed, one that is bigger by a byte, and random changes.  Part of `smoke-files` |
 | `make check-kfs` | The filesystem alone, on the PC: random changes, a disk that stops after every write or takes the last writes in any order, `rename` stopped half-way, a mount with too little memory, conversion of old disks, damaged disks.  Part of `smoke-disk` |

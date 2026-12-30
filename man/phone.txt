@@ -26,7 +26,7 @@ too.
 
 The screen Scheduler of the dashboard shows where the threads are now, with a new look
 each second: on a core, in the run queue of their priority, or asleep. To see something,
-start work first: load sched -t 60, then the key with the wheel, then Scheduler. Tap
+start work first: load sched nap -t 60, then the key with the wheel, then Scheduler. Tap
 Snapshot, and the app records what the scheduler does for a second. Tap Play to see that
 in slow motion, as often as you like: threads go from a queue to a core, and back one
 queue lower when their 50 ms are over. Bars show how long each thread had a core.

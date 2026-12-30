@@ -373,11 +373,11 @@ static struct status_change second(void)
 
 /* First nothing to do.  Then eight threads that compute, twice as many as there are cores: all of them
  * run or wait, at any moment, and on their way down they are seen in every queue from 25 to 0
- * (ADR-0033).  Then four that write and read files: most of that is the kernel's work, in their
- * system calls. */
+ * (ADR-0033).  Then four that write files: most of that is the kernel's work, in their system
+ * calls. */
 static void two_loads(void)
 {
-	static const char *const load[] = { "load -q -t 5 -j 8 cpu &\r", "load -q -t 5 -j 4 fs &\r" };
+	static const char *const load[] = { "load -q -t 5 -j 8 cpu &\r", "load -q -t 5 -j 4 fs write &\r" };
 	now();
 	struct seen see = snapshot();
 	CHECK(see.fewest <= 1 && see.most <= 2);
@@ -417,7 +417,7 @@ static void use(int which)
  * those that wait are owed is more than nothing for some and less for others. */
 static void scheduler(void)
 {
-	static const char load[] = "load -q -t 7 -j 8 sched &\r";
+	static const char load[] = "load -q -t 7 -j 8 sched nap &\r";
 	two_loads();
 	serial_input((const uint8_t *)load, sizeof load - 1);
 	for (int i = 0; i < 50 && loads() < 11; i++) usleep(100000);
@@ -620,7 +620,7 @@ int main(int argc, char **argv)
 		 * end.  Until the kernel sent it in pieces, it ended after some 46 streams.  All threads
 		 * and all connections have room here too. */
 		if (time) {
-			static const char many[] = "load -q -t 6 -j 15 net &\rload -q -t 6 -j 10 net &\r";
+			static const char many[] = "load -q -t 6 -j 15 net send &\rload -q -t 6 -j 10 net send &\r";
 			int most = 0, now = 0, threads = 0, ends = 0, connected = 0;
 			size_t longest = 0;
 			serial_input((const uint8_t *)many, sizeof many - 1);

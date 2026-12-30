@@ -117,9 +117,9 @@ Some threads compute without a pause.  One naps now and then.  Who gets more tim
 processor?  Guess, then try it with both schedulers:
 
 ```
-load sched
+load sched nap
 dispadmin -d EEVDF
-load sched
+load sched nap
 dispadmin -d TS
 ```
 
@@ -377,7 +377,7 @@ No soup for you.
 | `cmd/wording.h`, `cmd/rules.h`, `cmd/manual.h` | What the model is asked and told, and the format of the texts and their index (ADR-0028, ADR-0029) |
 | `cmd/modeld.c`, `cmd/completions.h` | The language model for other machines, over HTTP (`docs/BENCHMARK.md`) |
 | `cmd/tpi.h`                    | TCP for programs, shared by `ftpd` and `modeld`                  |
-| `cmd/load.c`                   | `load`: puts the cores, memory, files, TCP and programs under load, and checks every answer (`man load`) |
+| `cmd/load.c`                   | `load`: a test for each part of the system, under load, which checks every answer (`man load`) |
 | `cmd/dispadmin.c`              | `dispadmin`: which scheduler the programs use (ADR-0034)          |
 | `cmd/mknod.c`, `cmd/strsetup.c` | `mknod` makes a device file in `/dev`; `strsetup` shows the drivers and makes or removes their device files (ADR-0018) |
 | `uts/os/io/modeldev.c`         | `/dev/weights`: the language model, mapped by programs; the module `model` |

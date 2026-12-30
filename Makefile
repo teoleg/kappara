@@ -705,21 +705,21 @@ check-text:
 smoke-files: $(KERNEL) check-text
 	@echo "==> cp, mv, vi and ked do not lose anything"; python3 tools/test-files.py $(KERNEL)
 
-# load (man load) on a fresh disk: every scenario passes, and a scenario that cannot work
-# says WRONG.  `load all` starts some thousand programs, more than kappara could find
-# before their numbers were used again (ADR-0020).
+# load (man load) on a fresh disk: every test passes, and one that cannot work says WRONG.
+# `load all` starts some thousand programs, more than kappara could find before their
+# numbers were used again (ADR-0020), and it writes into pipes faster than anybody could
+# read without a limit (ADR-0037).
 smoke-load: $(KERNEL)
-	@echo "==> load: every scenario passes, and a wrong one is told"; \
+	@echo "==> load: every test passes, and a wrong one is told"; \
 	 D=$$(mktemp -d); trap "rm -rf $$D" EXIT; truncate -s 64M $$D/home; : > $$D/out; \
 	 seen() { i=0; while [ $$i -lt $$2 ] && ! grep -aq "$$1" $$D/out; do sleep 1; i=$$((i + 1)); done; }; \
 	 ( sleep 5; echo "load all"; seen '^load: \(all ok\|[0-9]* WRONG\)' 120; \
-	   echo "load -q fs -d /nodisk"; seen '^load: 1 WRONG' 30; echo halt; sleep 2 ) \
+	   echo "load -q fs write -d /nodisk"; seen '^fs write: WRONG' 30; echo halt; sleep 2 ) \
 	 | timeout 200 $(QEMU) -M virt,gic-version=3 -cpu cortex-a72 -smp $(SMP) -nographic -m 256 \
 	     -netdev user,id=n0 -device virtio-net-device,netdev=n0 -global virtio-mmio.force-legacy=false \
 	     -drive if=none,id=h,format=raw,file=$$D/home -device virtio-blk-device,drive=h \
 	     -kernel $(KERNEL) > $$D/out 2>&1; \
-	 grep -aq '^load: all ok' $$D/out && grep -aq '^fs    WRONG  /nodisk is not on a disk' $$D/out \
-	     && grep -aq '^load: 1 WRONG' $$D/out \
+	 grep -aq '^load: all ok' $$D/out && grep -aq '^fs write: WRONG, /nodisk is not on a disk' $$D/out \
 	     || { echo "smoke-load: FAIL"; tr -d '\0\r' < $$D/out | tail -40; exit 1; }; \
 	 echo "==> smoke-load PASS"
 

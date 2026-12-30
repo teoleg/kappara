@@ -48,7 +48,7 @@ the text said FAIR, `load fair` and `test fair`.*
    and the average. It takes 32 KB instead of 16.
 8. **The screen** as in the moving picture. It keeps one snapshot of each scheduler.
 9. **`load sched`** shows the difference: twice as many busy threads as cores, and one that naps. The
-   other kinds of `load` stay as they are.
+   other kinds of `load` stay as they are.  *Since 2026-12-30 this test is `load sched nap`.*
 10. The code is written for kappara. Linux's source was not opened.
 
 *Tried on a copy outside the repository, in the app's emulator on a PC with four cores, one run each:*

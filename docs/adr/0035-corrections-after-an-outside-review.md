@@ -79,7 +79,7 @@ wrong priority.  `make test` checks both.
 
 ## Consequences
 
-- Files are written more slowly on the phone.  `load fs` will show how much.
+- Files are written more slowly on the phone.  `load fs write` will show how much.
 - The last moment before a stop can still be lost.
 - `cp`, `vi`, `ked` and uploads can still cost the old file on a full disk.
 - 2.0.34 and older refuse a disk that stopped in the middle of a `rename`.

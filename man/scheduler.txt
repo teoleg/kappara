@@ -74,7 +74,7 @@ much as its busy neighbours.
 EEVDF gives equal shares, and has another price: the first core changes its thread more
 often, so work with files, memory or pipes is 5 to 7 percent slower. Calculations are as
 fast. Both schedulers are there, so that they can be compared with the same programs:
-load sched does it, and the screen Scheduler of the phone app shows it.
+load sched nap does it, and the screen Scheduler of the phone app shows it.
 
 The rule of EEVDF is from Ion Stoica and Hussein Abdel-Wahab, 1995. Unix had fair shares
 before, by other rules: AT&T in 1984, the University of Sydney in 1988, and Solaris has the

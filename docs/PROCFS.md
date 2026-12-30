@@ -475,7 +475,7 @@ While the programs are in the class EEVDF (`man scheduler`) there are three colu
 
 ```
 kappara:/# dispadmin -d EEVDF
-kappara:/# load -q -t 6 sched &
+kappara:/# load -q -t 6 sched nap &
 kappara:/# cat - /proc/runq
 
        US  STEP     TID  PRI  CPU  USED  MODE      OWED     DUE      SHARE

@@ -10,9 +10,8 @@ The change comes at once and for all programs. Nothing restarts, and the program
 run go on. After a restart of kappara it is TS again. The phone app has the same switch on
 the screen Scheduler of its dashboard.
 
-load sched shows the difference in 5 seconds: how much time each of its threads got. One
-of them naps now and then. With TS it gets more time than the busy ones, with EEVDF it
-does not.
+load sched nap shows the difference in 5 seconds. All its threads compute, but one of them
+naps now and then. With TS that one gets more time than the others, with EEVDF it does not.
 
 How it works
 

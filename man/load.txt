@@ -1,98 +1,82 @@
-load - put the system under load and check that it still works right
+load - test one part of the system
 
-load all tests the system under load: the processor cores, memory, files, the network and
-programs, one after the other, 2 seconds each. Every scenario checks what it gets back. A
-line says ok and how fast it was, or WRONG and what was wrong.
+SYNOPSIS
+     load [-q] [-t seconds] [-n rounds]
+          [-j number] [-s size]
+          [-d directory] [-h address]
+          [-p port] test ...
+     load [options] all
+     load [options] mix test test ...
 
-load cpu, load mem, load fs, load net and load proc run one scenario, for 5 seconds when
-nothing else is said. Several can be named: load fs net. load mix runs these five at the
-same time, which is the hardest test. load sched shows how the scheduler shares the cores.
+DESCRIPTION
+     load puts one part of the system to work for 5 seconds and checks every result. Each test does one kind of work. It says what it is going to do before it starts.
 
-The options of load: -t 30 runs each scenario for 30 seconds. -j 8 uses 8 threads and not
-one for each core. -s 1m makes the pieces 1 MB big, -s 64k makes them 64 KB. -n 100 runs
-100 rounds and not a time. -d /home/x puts the files of load fs there. -q prints only the
-results.
+OPTIONS
+     -t seconds    how long, instead of 5
+     -n rounds     how many rounds, instead of a time
+     -j number     how many threads
+     -s size       size of a piece: 64k, 1m
+     -d directory  where fs works, instead of /home/load
+     -h address    net send: to this machine, not to itself
+     -p port       net send: the port, instead of 7777
+     -q            print only the results
 
-Ctrl-C ends load. Each scenario ends the round it is in and still says what it found, and
-load prints "load: stopped". Ctrl-Z stops load for a while (man jobs), and that time does
-not count.
+OPERANDS
+     test is one of these:
 
-load cpu lets threads compute, one for each core. Each thread computes a number whose
-right value is known, so a wrong number means that the kernel mixed up what belongs to a
-thread. The result says how many times as much all threads together do as one thread
-alone: near the number of cores when every core works.
+     cpu           threads compute
+     sched share   more threads than cores
+     sched nap     a thread that naps
+     sched switch  threads wake each other
+     mem take      take memory, give it back
+     mem write     write and read memory
+     fs create     create and remove files
+     fs write      write files
+     fs read       read files
+     net open      open and close TCP
+     net send      send data through TCP
+     streams pipe  send data through a pipe
+     streams push  put a module on and off
+     proc fork     copy a program
+     proc exec     start a program
+     proc signal   send signals to a program
 
-load mem takes memory in blocks, writes numbers into every page, checks later that the
-numbers are still there, and gives the blocks back. A new block has to be empty. The last
-line of load shows the free memory before and after: when much less is free after, the
-kernel has lost memory.
+     all           every test, one by one, 2 seconds each
+     mix           the tests after it run at the same time
 
-load fs writes files into /home/load, reads them back, compares every byte and removes
-them. Each thread has a directory of its own. load fs needs a disk: mount shows whether
-/home is on one. The files take at most half of the free space of the disk.
+EXAMPLES
+     Example 1 Open and close connections
 
-load net makes TCP connections from kappara to itself, sends data through them and checks
-every byte at the other end. Before that it counts how many connections a second can be
-made and ended. No packet leaves the machine.
+          load net open
 
-load net -h 192.168.1.5 -p 7777 sends data to another machine, over the real network. On
-that machine nc -l 7777 | wc -c takes the data and counts it (some systems want
-nc -l -p 7777). load says how many bytes it sent, and the other machine has to count the
-same number. With -h there is one connection when -j does not say more.
+     Example 2 30 seconds, with 8 threads
 
-load proc starts programs: a copy of itself with fork, then echo with what it writes
-coming back through a pipe, then a program that waits and is ended by a signal. Each has
-to end with the right number.
+          load net open -t 30 -j 8
 
-load sched lets twice as many threads compute as there are cores, and one more that computes
-40 milliseconds, naps 10, and so on. The result says how long the busy ones had a core, how
-long the one that naps had one, and the longest time that a busy one waited. Run it once
-with each scheduler: man dispadmin. With load sched, -j is the number of busy threads, at
-most 30, and -n is not used.
+     Example 3 Write in pieces of 64 KB
 
-load ends with 0 when all was ok, and with 1 when something was WRONG. A scenario in which
-nothing moves for 30 seconds is WRONG too.
+          load fs write -s 64k
 
-load proc -j 1 -n 7800 starts more than 31000 programs one after the other, which takes
-some minutes. kappara gives programs and threads the numbers 1 to 29999 and begins again
-at 1 after the last, so this run takes the numbers round once, and ps shows low numbers
-again afterwards.
+     Example 4 Two tests at the same time
 
-load net has at most 15 connections at once, because it uses two threads for each.
-kappara itself has no fixed number of TCP connections. They end where memory ends, or the
-open files of a thread, which are 16.
+          load mix net send fs write
 
-A program in kappara has at most 31 threads at one time beside its first, so -j is at
-most 31. A program also has 128 MB of
-addresses for the memory it asks for, and takes them again after it gave the memory back:
-load mem stays in one program however long it runs, and holds at most 64 MB at one time.
+     Example 5 Send to another machine
 
-How it works
+          load net send -h 192.168.1.5
 
-Each scenario of load is a program of its own, started with fork. Its first thread starts
-the other threads, looks at their counters 50 times a second, tells them when the time is
-up and waits for them. So a fault in one scenario ends only that one, and each scenario
-has all the threads that a program gets.
+     There, nc -l 7777 | wc -c counts the bytes.
 
-Every byte that load writes into a file or sends through a connection is computed from
-its place and from the number of its thread. A byte that arrives in the wrong place, in
-the wrong file or in the wrong connection is found that way, and not only a damaged one.
+     Example 6 Run every test
 
-load net lets all its connections come in through one listening port, as a server does.
-Each connection has a thread that sends and a thread that reads at the other end and
-checks. The end that reads says how many bytes came, and the end that sends compares
-that with what it sent.
+          load all
 
-Why it is made this way
+EXIT STATUS
+     0             every result was right
+     1             a result was wrong, or load was used wrongly
 
-A test of single calls, as test all is, shows that each call works alone. Faults of a
-kernel mostly show when several threads do the same thing at the same time on several
-cores, for some time. load does that, and still knows for every answer what is right.
-The price: while load runs, kappara is slow for everything else, and a load that passes
-does not prove that no fault is left.
+SEE ALSO
+     dispadmin, scheduler, test
 
-In the source
-
-load is cmd/load.c. The function run starts the threads of a scenario and watches them;
-cpu_thread, mem_thread, fs_thread, net_writer, net_reader, proc_thread and sched_thread are
-what the threads do. The limit that load meets is SPAWN_MAX in uts/os/user/user.c.
+NOTES
+     A program has at most 31 threads, so there are at most 15 pairs or connections. The files of fs take at most half of the free disk.
