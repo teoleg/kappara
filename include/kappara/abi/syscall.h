@@ -171,7 +171,35 @@
 				 * 4.2BSD's.                                */
 #define EXDEV		18
 
-#define SYS_MAX		50
+#define SYS_fcntl	50	/* (fd, cmd, arg) -> 0 or more / -EBADF /   *
+				 * -EINVAL                                  *
+				 * System V's fcntl(2), with four of its    *
+				 * commands (ADR-0037):                     *
+				 *   F_SETFL  with O_NONBLOCK: read, write, *
+				 *            getmsg and putmsg on this     *
+				 *            file never wait.  Where they  *
+				 *            would, they say -EAGAIN.      *
+				 *            With 0 they wait again        *
+				 *   F_GETFL  tells it                      *
+				 *   F_SETFD  with FD_CLOEXEC: a program    *
+				 *            that is started does not get  *
+				 *            this file                     *
+				 *   F_GETFD  tells it                      */
+#define F_GETFD		1
+#define F_SETFD		2
+#define F_GETFL		3
+#define F_SETFL		4
+#define FD_CLOEXEC	1
+
+/* Why a call failed, given back below zero: System V's numbers. */
+#define EINTR		4	/* a signal came first */
+#define EBADF		9
+#define EAGAIN		11	/* it would have to wait, and O_NONBLOCK is set */
+#define EINVAL		22
+#define EMFILE		24	/* no descriptor is free */
+#define EPIPE		32	/* nobody can read this pipe any more */
+
+#define SYS_MAX		51
 
 long syscall_dispatch(long num, long a0, long a1, long a2,
 		      long a3, long a4, long a5);

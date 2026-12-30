@@ -311,6 +311,9 @@ struct kthread {
 	 * struct file * whose f_refs counts how many fd slots (across
 	 * all threads) still point at it.  See uts/os/fs/vfs.c. */
 	struct file   *fdt[KT_FD_MAX];
+	/* One bit for each of them: a program that this thread starts does
+	 * not get it (FD_CLOEXEC, ADR-0037).  An empty place has no bit. */
+	uint16_t       fd_cloexec;
 };
 
 /*

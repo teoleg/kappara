@@ -18,6 +18,7 @@
 
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -2799,7 +2800,10 @@ static int test_push(void)
 
 	/* 5. A pipe whose reading end is closed.  Before, the writing end
 	 *    went on pointing at the queues of the closed end, and the write
-	 *    stopped the kernel.  It has to answer -1. */
+	 *    stopped the kernel.  It has to answer -1, and SIGPIPE would end
+	 *    this program (ADR-0037). */
+	struct sigaction ign = { .sa_handler = SIG_IGN_PTR }, old;
+	sys_sigaction(SIGPIPE, &ign, &old);
 	if (!wrong && pipe(p) == 0) {
 		close(p[0]);
 		for (int k = 0; k < 3 && !wrong; k++)
@@ -2835,6 +2839,7 @@ static int test_push(void)
 		}
 		close(p[1]);
 	}
+	sys_sigaction(SIGPIPE, &old, 0);
 
 	if (wrong) return 1;
 	printf("push: PASS (%d closes and %d pops of a module that held a byte, in %d of the pops a "
@@ -4632,6 +4637,299 @@ static int test_rename(void)
 	return bad ? 1 : 0;
 }
 
+/* ---- pipefull: a full pipe, and the caller decides whether it waits (ADR-0037) --
+ *
+ * A pipe is full with 16 KB, and it takes data again when 8 KB are left.  A write
+ * waits meanwhile, or with O_NONBLOCK it says EAGAIN at once.  When nobody can
+ * read any more it says EPIPE, and SIGPIPE ends a program that has not said
+ * anything else.
+ */
+#define FULL_AT		(16 * 1024)
+#define FULL_BYTES	(256 * 1024)
+
+static unsigned char *full_data;
+static volatile long full_answer;		/* 0: the thread is still at it */
+static volatile int full_told;
+
+static void full_tell(int sig)
+{
+	(void)sig;
+	full_told++;
+}
+
+/* Writes everything with one call.  It gives up its own copy of the reader's end,
+ * or the pipe would still have a reader when the real one has gone. */
+static void full_writer(long ends)
+{
+	struct sigaction ign = { .sa_handler = SIG_IGN_PTR }, tell = { .sa_handler = full_tell };
+	sys_sigaction(SIGPIPE, &ign, 0);	/* a new thread has none of its starter's */
+	sys_sigaction(SIGHUP, &tell, 0);
+	sys_close((int)(ends >> 16));
+	full_answer = sys_write((int)(ends & 0xffff), full_data, FULL_BYTES);
+	sys_exit(0);
+}
+
+static long full_start(const int *p)
+{
+	full_answer = 0;
+	const long tid = sys_spawn(full_writer, (long)p[0] << 16 | p[1]);
+	idle_nap(50);
+	return tid;
+}
+
+static int full_again(long answer)
+{
+	const int why = errno;
+	errno = 0;
+	return answer == -1 && why == EAGAIN;
+}
+
+/* n bytes come out of fd, each as it went in. */
+static int full_take(int fd, unsigned long from, unsigned long n)
+{
+	unsigned char buf[1024];
+	while (n) {
+		const long got = read(fd, buf, n < sizeof(buf) ? n : sizeof(buf));
+		if (got <= 0 || memcmp(buf, full_data + from, (size_t)got)) return 0;
+		from += (unsigned long)got;
+		n    -= (unsigned long)got;
+	}
+	return 1;
+}
+
+static const char *full_pipe(void)
+{
+	const char *bad = 0;
+	struct strbuf one = { .maxlen = 0, .len = 1, .buf = full_data };
+	char c;
+	long tid;
+	int p[2], d;
+	if (pipe(p) < 0 || (d = dup(p[0])) < 0) return "no pipe";
+
+	JOB_MUST(fcntl(p[0], F_GETFL) == 0, "a new pipe does not wait");
+	JOB_MUST(fcntl(d, F_SETFL, O_NONBLOCK) == 0 && fcntl(p[0], F_GETFL) == O_NONBLOCK,
+	         "the flag set through dup is not there");
+	JOB_MUST(fcntl(p[1], F_GETFL) == 0, "the other end changed as well");
+	JOB_MUST(full_again(read(p[0], &c, 1)), "O_NONBLOCK: an empty pipe does not say EAGAIN");
+
+	(void)fcntl(p[1], F_SETFL, O_NONBLOCK);
+	JOB_MUST(write(p[1], full_data, FULL_BYTES) == FULL_AT, "O_NONBLOCK: a pipe does not take 16 KB");
+	JOB_MUST(full_again(write(p[1], full_data, 1)) && full_again(putmsg(p[1], NULL, &one, 0)),
+	         "O_NONBLOCK: a full pipe does not say EAGAIN");
+	JOB_MUST(full_take(p[0], 0, FULL_AT / 4) && full_again(write(p[1], full_data, 1)),
+	         "a pipe goes on before it is half empty");
+	JOB_MUST(full_take(p[0], FULL_AT / 4, FULL_AT / 4) && write(p[1], full_data, 1) == 1,
+	         "a pipe that is half empty takes nothing");
+	JOB_MUST(full_take(p[0], FULL_AT / 2, FULL_AT / 2) && full_take(p[0], 0, 1)
+	         && full_again(read(p[0], &c, 1)), "other bytes came out than went in");
+
+	close(d);
+	(void)fcntl(p[0], F_SETFL, 0);
+	(void)fcntl(p[1], F_SETFL, 0);
+	tid = full_start(p);
+	JOB_MUST(tid > 0 && !full_answer, "the writer did not wait at a full pipe");
+	JOB_MUST(full_take(p[0], 0, FULL_BYTES), "the writer that waited sent something else");
+	JOB_MUST(sys_wait((int)tid) == 0 && full_answer == FULL_BYTES, "its write did not say 256 KB");
+
+	tid = full_start(p);
+	JOB_MUST(tid > 0 && !full_answer, "the second writer did not wait");
+	if (tid > 0) (void)sys_kill((int)tid, SIGTERM);
+	(void)sys_wait((int)tid);
+	JOB_MUST(!full_answer, "a signal did not end the wait");
+	JOB_MUST(full_take(p[0], 0, FULL_AT), "what it wrote before the signal is not there");
+
+	/* A signal with a handler: the program goes on.  The first writer has sent 16 KB before it,
+	 * the second one nothing. */
+	full_told = 0;
+	for (int i = 0; i < 2; i++) {
+		tid = full_start(p);
+		JOB_MUST(tid > 0 && !full_answer, "a writer did not wait for the signal");
+		if (tid > 0) (void)sys_kill((int)tid, SIGHUP);
+		(void)sys_wait((int)tid);
+		JOB_MUST(full_told == i + 1, "the handler was not called");
+		JOB_MUST(full_answer == (i ? -EINTR : FULL_AT),
+		         i ? "a signal before the first byte does not say EINTR"
+		           : "a signal after 16 KB does not say 16 KB");
+	}
+	JOB_MUST(full_take(p[0], 0, FULL_AT), "the bytes before the signal are not there");
+
+	tid = full_start(p);
+	JOB_MUST(tid > 0 && !full_answer, "the third writer did not wait");
+	close(p[0]);
+	(void)sys_wait((int)tid);
+	JOB_MUST(full_answer == FULL_AT, "the writer still waits, and its reader has gone");
+	JOB_MUST(write(p[1], full_data, 1) == -1 && errno == EPIPE, "a pipe without a reader does not say EPIPE");
+	close(p[1]);
+
+	/* A program that has said nothing about SIGPIPE. */
+	const int pid = fork();
+	if (pid == 0) {
+		struct sigaction dfl = { .sa_handler = SIG_DFL_PTR };
+		sys_sigaction(SIGPIPE, &dfl, 0);
+		if (pipe(p) < 0) _exit(1);
+		close(p[0]);
+		(void)write(p[1], full_data, 1);
+		_exit(2);
+	}
+	int word = 0;
+	JOB_MUST(pid > 0 && waitpid(pid, &word, 0) == pid && (word & 0x7f) == SIGPIPE,
+	         "SIGPIPE does not end a program that writes for nobody");
+	return bad;
+}
+
+/* Two threads write at one time, each its own letter: one PIPE_BUF bytes with each call, the other
+ * 3000, so that the pipe is full in the middle of a piece.  No piece may have bytes of the other
+ * writer in it (write(2)). */
+#define FULL_PIECES	64
+
+static const int full_size[2] = { 4096, 3000 };
+static char full_letters[2][4096];
+
+static void full_letter(long ends)
+{
+	const int who = (int)(ends >> 24);
+	sys_close((int)(ends >> 16 & 0xff));
+	for (int i = 0; i < FULL_PIECES; i++)
+		(void)sys_write((int)(ends & 0xffff), full_letters[who], (size_t)full_size[who]);
+	sys_exit(0);
+}
+
+static const char *full_two(void)
+{
+	static char piece[4096];
+	const char *bad = 0;
+	int p[2], had[2] = { 0, 0 };
+	long tid[2], got;
+	if (pipe(p) < 0) return "no pipe";
+	for (long i = 0; i < 2; i++) {
+		memset(full_letters[i], 'a' + (int)i, sizeof(full_letters[i]));
+		tid[i] = sys_spawn(full_letter, i << 24 | (long)p[0] << 16 | p[1]);
+	}
+	close(p[1]);
+	while (!bad && read(p[0], piece, 1) == 1) {
+		const int who = piece[0] == 'b', len = full_size[who];
+		int n = 1, same = 1;
+		while (n < len && (got = read(p[0], piece + n, (size_t)(len - n))) > 0) n += (int)got;
+		for (int i = 0; i < n; i++) same &= piece[i] == piece[0];
+		JOB_MUST(same && n == len, "pieces of two writers are mixed");
+		had[who]++;
+	}
+	close(p[0]);
+	for (int i = 0; i < 2; i++) (void)sys_wait((int)tid[i]);
+	JOB_MUST(had[0] == FULL_PIECES && had[1] == FULL_PIECES, "a piece of one of two writers is missing");
+	return bad;
+}
+
+/* With one descriptor left there is no pipe, and all of it is given back. */
+static const char *full_files(void)
+{
+	const char *bad = 0;
+	int fd[16], n = 0, p[2];
+	while (n < 16 && (fd[n] = dup(0)) >= 0) n++;
+	JOB_MUST(n > 0 && n < 16, "there is no end of descriptors");
+	if (n > 0) close(fd[--n]);
+	const long before = meminfo("pmm_free_KiB:");
+	for (int i = 0; i < 4000 && !bad; i++)
+		JOB_MUST(pipe(p) == -1 && errno == EMFILE, "a pipe with one descriptor does not say EMFILE");
+	JOB_MUST(before - meminfo("pmm_free_KiB:") < 512, "pipes that failed keep memory");
+	JOB_MUST((fd[n] = dup(0)) >= 0, "a pipe that failed keeps a descriptor");
+	if (!bad) n++;
+	while (n > 0) close(fd[--n]);
+	return bad;
+}
+
+/* The same on other streams: the driver loop, and a TCP connection to itself. */
+static const char *full_streams(void)
+{
+	const char *bad = 0;
+	struct t_tcp_data_req dreq = { .prim = T_TCP_DATA_REQ };
+	struct strbuf ctl = { .maxlen = 0, .len = sizeof(dreq), .buf = &dreq };
+	struct strbuf dat = { .maxlen = 0, .len = FIND_PIECE, .buf = full_data };
+	char c = 0;
+	uint16_t port = 0;
+	int a = -1, b = -1, sent = 0;
+
+	const int fd = open("/dev/loop", O_NONBLOCK);
+	JOB_MUST(fd >= 0 && fcntl(fd, F_GETFL) == O_NONBLOCK, "open does not take O_NONBLOCK");
+	JOB_MUST(full_again(read(fd, &c, 1)), "O_NONBLOCK: /dev/loop does not say EAGAIN");
+	JOB_MUST(write(fd, "x", 1) == 1 && read(fd, &c, 1) == 1 && c == 'x', "/dev/loop does not send it back");
+	if (fd >= 0) close(fd);
+
+	int L = find_listen(&port);
+	JOB_MUST(L >= 0 && !find_pair(L, port, &a, &b, NULL), "no TCP connection");
+	if (!bad) {
+		(void)fcntl(a, F_SETFL, O_NONBLOCK);
+		JOB_MUST(full_again(getmsg(a, NULL, &dat, &(int){ 0 })), "O_NONBLOCK: TCP without data does not say EAGAIN");
+		while (sent < 100 && putmsg(a, &ctl, &dat, 0) == 0) sent++;
+		JOB_MUST(sent > 0 && sent < 100 && errno == EAGAIN, "O_NONBLOCK: a full TCP stream does not say EAGAIN");
+	}
+	find_close(&a);
+	find_close(&b);
+	find_close(&L);
+	return bad;
+}
+
+/* A program that is started gets every open file but the marked ones.  head reads until nobody can
+ * write any more, so it stays until this program closes `in`. */
+static const char *full_exec(void)
+{
+	static const char *const argv[] = { "head", 0 };
+	const char *bad = 0;
+	char said[8] = "";
+	int in[2], out[2], a[2], b[2], had[2] = { dup(0), dup(1) };
+	if (pipe(in) < 0 || pipe(out) < 0 || pipe(a) < 0 || pipe(b) < 0) return "no pipes";
+
+	JOB_MUST(fcntl(a[1], F_GETFD) == 0 && fcntl(a[1], F_SETFD, FD_CLOEXEC) == 0
+	         && fcntl(a[1], F_GETFD) == FD_CLOEXEC, "F_SETFD was not kept");
+	(void)fcntl(in[1], F_SETFD, FD_CLOEXEC);
+	(void)dup2(in[0], 0);
+	(void)dup2(out[1], 1);
+	const int tid = execve("/usr/bin/head", argv);
+	(void)dup2(had[0], 0);
+	(void)dup2(had[1], 1);
+	JOB_MUST(tid > 0, "head did not start");
+	JOB_MUST(fcntl(a[1], F_GETFD) == FD_CLOEXEC, "the starter lost the mark, or the file");
+	close(in[0]); close(out[1]); close(a[1]); close(b[1]); close(had[0]); close(had[1]);
+	(void)fcntl(a[0], F_SETFL, O_NONBLOCK);
+	(void)fcntl(b[0], F_SETFL, O_NONBLOCK);
+	JOB_MUST(read(a[0], said, 1) == 0, "FD_CLOEXEC: the program has the marked file");
+	JOB_MUST(full_again(read(b[0], said, 1)), "the program does not have the file without a mark");
+	(void)ioctl(out[0], I_SRDTMO, 3000);
+	JOB_MUST(write(in[1], "abc", 3) == 3 && read(out[0], said, sizeof(said)) == 3
+	         && !memcmp(said, "abc", 3), "head does not send on what it gets");
+	JOB_MUST(full_again(read(b[0], said, 1)), "head has ended too early");
+	close(in[1]);
+	JOB_MUST(read(out[0], said, 1) == 0, "FD_CLOEXEC: head waits for itself");
+	if (bad && tid > 0) (void)sys_kill(tid, SIGKILL);
+	if (tid > 0) (void)wait(tid);
+	JOB_MUST(read(b[0], said, 1) == 0, "head has ended, and its file is still open");
+	close(out[0]); close(a[0]); close(b[0]);
+	return bad;
+}
+
+static int test_pipefull(void)
+{
+	const char *bad = "no memory";
+	struct sigaction ign = { .sa_handler = SIG_IGN_PTR }, old;
+	sys_sigaction(SIGPIPE, &ign, &old);
+	if ((full_data = malloc(FULL_BYTES))) {
+		for (unsigned long i = 0; i < FULL_BYTES; i++) full_data[i] = find_byte(9, i);
+		bad = full_pipe();
+		if (!bad) bad = full_two();
+		if (!bad) bad = full_streams();
+		if (!bad) bad = full_exec();
+		if (!bad) bad = full_files();
+		JOB_MUST(fcntl(15, F_GETFL) == -1 && errno == EBADF && fcntl(0, 77) == -1 && errno == EINVAL,
+		         "a wrong file or a wrong command is not refused");
+		free(full_data);
+	}
+	sys_sigaction(SIGPIPE, &old, 0);
+	if (bad) printf("pipefull: FAIL %s\n", bad);
+	else     printf("pipefull: PASS (16 KB fill a pipe; then a write waits, or with O_NONBLOCK it says "
+	                "EAGAIN; without a reader EPIPE and SIGPIPE)\n");
+	return bad ? 1 : 0;
+}
+
 static const struct test_entry tests[] = {
 	{ "fork",     test_fork },
 	{ "wait",     test_wait },
@@ -4669,6 +4967,7 @@ static const struct test_entry tests[] = {
 	{ "dispq",    test_dispq },
 	{ "queues",   test_queues },
 	{ "eevdf",    test_eevdf },
+	{ "pipefull", test_pipefull },
 };
 
 #define N_TESTS (sizeof(tests) / sizeof(tests[0]))

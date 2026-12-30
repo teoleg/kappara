@@ -1,20 +1,44 @@
 #include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
 #include <stropts.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include "../aarch64/internal.h"
 
+/* The kernel says why a call went no further, and errno gets that: EAGAIN, it would have to wait
+ * and may not (O_NONBLOCK); EINTR, a signal came first; EPIPE, nobody can read the pipe any more.
+ * A plain -1 is everything else. */
+static long said(long r)
+{
+    if (r >= 0) return r;
+    errno = r == -1 ? EIO : (int)-r;
+    return -1;
+}
+
 ssize_t write(int fd, const void *buf, size_t n)
 {
-    return (ssize_t)__syscall3(__NR_write, (long)fd,
-                               (long)(unsigned long)buf, (long)n);
+    return (ssize_t)said(__syscall3(__NR_write, (long)fd,
+                                    (long)(unsigned long)buf, (long)n));
 }
 
 ssize_t read(int fd, void *buf, size_t n)
 {
-    return (ssize_t)__syscall3(__NR_read, (long)fd,
-                               (long)(unsigned long)buf, (long)n);
+    return (ssize_t)said(__syscall3(__NR_read, (long)fd,
+                                    (long)(unsigned long)buf, (long)n));
+}
+
+int fcntl(int fd, int cmd, ...)
+{
+    long arg = 0;
+    if (cmd == F_SETFD || cmd == F_SETFL) {
+        va_list ap;
+        va_start(ap, cmd);
+        arg = va_arg(ap, int);
+        va_end(ap);
+    }
+    return (int)said(__syscall3(__NR_fcntl, (long)fd, (long)cmd, arg));
 }
 
 int open(const char *path, int flags)
@@ -86,25 +110,25 @@ pid_t waitpid(pid_t pid, int *status, int options)
 
 int pipe(int fds[2])
 {
-    return (int)__syscall1(__NR_pipe, (long)(unsigned long)fds);
+    return (int)said(__syscall1(__NR_pipe, (long)(unsigned long)fds));
 }
 
 int putmsg(int fd, const struct strbuf *ctl,
            const struct strbuf *data, int flags)
 {
-    return (int)__syscall4(__NR_putmsg, (long)fd,
-                           (long)(unsigned long)ctl,
-                           (long)(unsigned long)data,
-                           (long)flags);
+    return (int)said(__syscall4(__NR_putmsg, (long)fd,
+                                (long)(unsigned long)ctl,
+                                (long)(unsigned long)data,
+                                (long)flags));
 }
 
 int getmsg(int fd, struct strbuf *ctl,
            struct strbuf *data, int *flagsp)
 {
-    return (int)__syscall4(__NR_getmsg, (long)fd,
-                           (long)(unsigned long)ctl,
-                           (long)(unsigned long)data,
-                           (long)(unsigned long)flagsp);
+    return (int)said(__syscall4(__NR_getmsg, (long)fd,
+                                (long)(unsigned long)ctl,
+                                (long)(unsigned long)data,
+                                (long)(unsigned long)flagsp));
 }
 
 int ioctl(int fd, int cmd, long arg)

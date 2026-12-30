@@ -450,17 +450,17 @@ so it has no host-OS dependencies.
 | `src/stdlib.c`          | `exit`, `_exit`, `atoi`, `atol`, `strtol`, `abs`, `labs`, `qsort` (insertion sort), `bsearch`, `getenv` (stub). |
 | `../libm/`              | The functions of `<math.h>`: fdlibm, which Sun wrote in 1993, as FreeBSD has corrected it, and `tgamma` from 4.4BSD.  `one.c`, `float.c` and `c99.c` are kappara's own.  The only part with floating point, beside `strtod.c`. |
 | `src/ctype.c`           | `isdigit`/`isalpha`/`isalnum`/`isspace`/`isupper`/`islower`/`isxdigit`/`isprint`/`iscntrl`/`ispunct` + `toupper`/`tolower`. |
-| `src/errno.c`           | Global `int errno;` (TLS deferred; kernel doesn't populate it yet -- writes work, reads return the last write or zero). |
+| `src/errno.c`           | Global `int errno;`, one for all threads of a program (TLS deferred).  `read`, `write`, `pipe`, `fcntl`, `putmsg`, `getmsg`, `rename` and `waitpid` set it from what the kernel answers; the other calls do not. |
 | `src/time.c`            | `clock_gettime(CLOCK_MONOTONIC, ts)` + `time(NULL)` via `SYS_clock_gettime`. |
 | `src/malloc.c`          | `malloc`, `free`, `calloc`, `realloc` — free-list allocator backed by `SYS_brk`.  `heap_grow()` calls `brk(0)` + `brk(cur+n)` (rounded up to 4 KB) to extend the heap on demand. |
 | `src/file.c`            | `FILE*` layer: `fopen/fclose/fread/fwrite/fgets/fputs/fputc/fgetc`, `vfprintf`, `puts/putchar/getchar`, `getline`, `perror`, `fflush` (no-op).  `stdin/stdout/stderr` backed by fd 0/1/2. |
 | `src/dlfcn.c`           | `dlopen`, `dlsym`, `dlclose`, `dlerror`.                      |
 | `src/signal.c`          | `sigaction`, `sigprocmask`, `sigsuspend`, `kill` wrappers.    |
 | `src/resolv.c`          | `dns_lookup`, `host_to_ip`: DNS over `/dev/udp`.              |
-| `src/io.c`              | `read`, `write`, `open`, `close`, `pipe`, `_exit`.            |
+| `src/io.c`              | `read`, `write`, `open`, `close`, `fcntl`, `pipe`, `rename`, `_exit` and the others that are one system call. |
 | `src/proc.c`            | `proc_cat`: print a file of `/proc`, fitted to the window (`PROCFS.md`). |
 | `aarch64/setjmp.S`      | `setjmp`/`longjmp` — saves x19-x30, SP and d8-d15 (see "FP/SIMD state"). |
-| `include/`              | `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<ctype.h>`, `<errno.h>`, `<setjmp.h>`, `<time.h>`, `<unistd.h>`, `<signal.h>`, `<stropts.h>`,
+| `include/`              | `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<ctype.h>`, `<errno.h>`, `<setjmp.h>`, `<time.h>`, `<unistd.h>`, `<fcntl.h>`, `<signal.h>`, `<stropts.h>`,
 `<netdb.h>`, `<dlfcn.h>`, `<termios.h>`, `<math.h>`, `<sys/types.h>`, `<sys/mman.h>`, `<sys/auxv.h>`;
 `<stddef.h>` and `<stdarg.h>` come from the compiler. |
 
@@ -957,14 +957,35 @@ sandwiched between STREAMS endpoints.
 `sys_pipe` takes two stream heads (`shalloc`, as an open does) and
 cross-wires `a->sd_wq->q_next = b->sd_rq` (and vice versa).  Each end has
 `sd_peer` pointing at the other.  Closing one end signals
-`SD_EOF` on the peer and wakes its readers.
+`SD_EOF` on the peer and wakes its readers and its writers.
+
+**A full pipe makes its writer wait** (ADR-0037).  What is written stands
+in the read queue of the other end.  With 16 KB in it, its high-water mark,
+`putq` calls the queue full (`QFULL`).  The next `write` or `putmsg` then
+sleeps on `sd_writewait` and leaves `QWANTW` on the queue.  When a reader has
+left 8 KB or less in it, the low-water mark, `getq` takes `QFULL` away and
+`made_room` wakes the writers.  A long `write` goes in pieces of 4096 bytes
+(`PIPE_BUF`), and each piece needs room.  A piece never has bytes of another
+writer in it.
+
+The program decides whether its calls wait.  `O_NONBLOCK` stands in the open
+file: `open` sets it, or the system call `fcntl` (50).  `read`, `write`,
+`getmsg` and `putmsg` then answer `EAGAIN` where they would wait, on every
+stream.  A signal ends the wait with `EINTR`.  When nobody can read the pipe
+any more, a writer gets `EPIPE` and the signal `SIGPIPE`.  All this is System
+V's: `write(2)`, `read(2)`, `fcntl(2)`, and `getq(9F)` for the waking.
+`fcntl` has four of its commands: `F_GETFL`, `F_SETFL`, `F_GETFD` and
+`F_SETFD`.
+
+In kappara `execve` gives the new program all open files of its starter.  So
+the shell marks both ends of the pipe in `a | b` with `FD_CLOEXEC`: with a
+copy of the reader's end of its own, `a` would wait for ever after `b` has
+ended.
 
 The end that is closed takes its own pair off with `qdetach`, and that
-is where the other end stops pointing at it.  A `write` into a pipe
-whose other end is closed answers -1.  (Unix also sends SIGPIPE to the
-writer.  kappara does not.)  Before ADR-0023 the other end went on
-pointing at the freed queues, and such a write stopped the kernel.  A
-module that was pushed on one end goes with that end, and the other end
+is where the other end stops pointing at it.  Before ADR-0023 the other end
+went on pointing at the freed queues, and a write into it stopped the kernel.
+A module that was pushed on one end goes with that end, and the other end
 cannot pop it.
 
 ### Stream-read interlock (phase 7)

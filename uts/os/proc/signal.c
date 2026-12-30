@@ -39,7 +39,6 @@
 #include "kappara/abi/syscall.h"	/* WNOHANG and the others */
 
 /* What waitpid answers beside a number and 0.  libc makes errno out of it. */
-#define EINTR	4	/* a signal has to be dealt with first */
 #define ECHILD	10	/* there is no such program */
 
 /* SPSR bits a user may set through a signal frame: the N Z C V flags.

@@ -48,6 +48,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "kappara/abi/syscall.h"	/* why a call failed */
 #include "kappara/io/cdevsw.h"
 #include "kappara/io/fbcon.h"
 #include "kappara/core/kallsyms.h"
@@ -131,6 +132,18 @@ void streams_for_each_open(void (*cb)(struct stdata *sd, void *arg),
 }
 
 /* ---- Stream-head queue procedures ------------------------------------- */
+
+/* Something was taken from this end of a pipe.  Whoever waits at the other end for
+ * room goes on when the queue is down to its low mark: getq has taken QFULL away.
+ * System V's getq wakes the queue behind in the same way (getq(9F)). */
+static void made_room(struct stdata *sd)
+{
+	if ((sd->sd_rq->q_flag & (QWANTW | QFULL)) != QWANTW)
+		return;
+	sd->sd_rq->q_flag &= ~QWANTW;
+	if (sd->sd_peer)
+		kthread_wake_all(&sd->sd_peer->sd_writewait);
+}
 
 static int sh_rq_putp(queue_t *q, mblk_t *mp)
 {
@@ -1015,6 +1028,7 @@ static struct stdata *shalloc(const char *name, unsigned minor)
 	sd->sd_name  = name;
 	sd->sd_minor = minor;
 	sd->sd_readwait = (struct wait_queue)WAIT_QUEUE_INIT;
+	sd->sd_writewait = (struct wait_queue)WAIT_QUEUE_INIT;
 	sd->sd_ioc_wq   = (struct wait_queue)WAIT_QUEUE_INIT;
 
 	/* Backref so sh_rq_putp can wake readers without a global
@@ -1184,6 +1198,7 @@ static int stream_close(struct file *f)
 		peer->sd_peer   = NULL;
 		sd->sd_peer     = NULL;
 		kthread_wake_all(&peer->sd_readwait);
+		kthread_wake_all(&peer->sd_writewait);	/* nobody will read */
 	}
 
 	f->f_private = NULL;
@@ -1277,15 +1292,18 @@ static long stream_read(struct file *f, void *buf, size_t len)
 			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock, flags);
 			return 0;	/* EOF -- no more writers */
 		}
+		if (f->f_flags & O_NONBLOCK) {
+			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock, flags);
+			return -EAGAIN;
+		}
 		/* A signal that ends the program or has a handler
 		 * short-circuits the read, so that check_signals deals
-		 * with it on the way back out of the syscall.  Mirrors
-		 * EINTR on real Unix (we don't surface errno yet). */
+		 * with it on the way back out of the syscall. */
 		{ struct kthread *me = curthread;
 		  if (me && signal_interrupts(me)) {
 			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock,
 					        flags);
-			return -1;
+			return -EINTR;
 		  }
 		}
 		if (rd_deadline) {
@@ -1319,7 +1337,7 @@ static long stream_read(struct file *f, void *buf, size_t len)
 		  if (me && signal_interrupts(me)) {
 			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock,
 					        flags);
-			return -1;
+			return -EINTR;
 		  }
 		}
 	}
@@ -1389,6 +1407,7 @@ static long stream_read(struct file *f, void *buf, size_t len)
 	 * has materially re-opened. */
 	if (copied > 0 && sd->sd_on_drain)
 		sd->sd_on_drain(sd, sd->sd_on_drain_arg);
+	made_room(sd);
 	return bad ? -1 : (long)copied;
 }
 
@@ -1403,16 +1422,36 @@ static long stream_putmsg(struct file *f, const struct strbuf *ctl,
  *
  * The single deviation: write() returns the byte count on success
  * (POSIX), putmsg() returns 0 (SVR4).  We translate on the boundary.
+ *
+ * Into a pipe go PIPE_BUF bytes at a time, and each piece needs room, or one long
+ * write would fill the memory.  A piece stays whole between those of other writers.
+ * When one cannot go, the answer is what went before it.  Nothing at all sends no
+ * message and does not wait (write(2), ADR-0037).
  */
+#define PIPE_BUF	4096
+
 static long stream_write(struct file *f, const void *buf, size_t len)
 {
-	struct strbuf data = {
-		.maxlen = 0,
-		.len    = (int)len,
-		.buf    = (void *)(uintptr_t)buf,
-	};
-	long r = stream_putmsg(f, NULL, &data, 0);
-	return r < 0 ? r : (long)len;
+	const struct stdata *sd = f->f_private;
+	const int is_pipe = sd && !sd->sd_drv_wq;
+	const size_t most = is_pipe ? PIPE_BUF : len;
+	size_t done = 0;
+
+	if (is_pipe && !len)
+		return 0;
+	do {
+		const size_t n = len - done < most ? len - done : most;
+		struct strbuf data = {
+			.maxlen = 0,
+			.len    = (int)n,
+			.buf    = (char *)(uintptr_t)buf + done,
+		};
+		long r = stream_putmsg(f, NULL, &data, 0);
+		if (r < 0)
+			return done ? (long)done : r;
+		done += n;
+	} while (done < len);
+	return (long)done;
 }
 
 /* ---- M_IOCTL strioctl glue --------------------------------------------- */
@@ -1621,12 +1660,13 @@ static long stream_ioctl(struct file *f, int cmd, long arg)
 /*
  * SVR4 canputnext(): data waits while the module below has QFULL on its write
  * queue.  It clears that by itself, and we look once a tick, so there is no
- * wake-up to miss.  Pipes are left out: their other end does not tell when it
- * goes, and it has never limited the writer.
+ * wake-up to miss.
  */
-static int wait_for_room(struct stdata *sd)
+static int wait_for_driver(const struct file *f, struct stdata *sd)
 {
-	while (sd->sd_drv_wq && (*(volatile unsigned *)&sd->sd_wq->q_next->q_flag & QFULL)) {
+	while (*(volatile unsigned *)&sd->sd_wq->q_next->q_flag & QFULL) {
+		if (f->f_flags & O_NONBLOCK)
+			return -EAGAIN;
 		if (curthread && (curthread->sig_pending & SIG_FATAL_MASK))
 			return -1;
 		kthread_sleep_sig_tick();
@@ -1634,15 +1674,52 @@ static int wait_for_room(struct stdata *sd)
 	return 0;
 }
 
+/*
+ * A pipe: what is written fills the read queue of its other end.  When that is full
+ * the program has decided what happens (ADR-0037).  The call waits until the reader
+ * wakes it (made_room), or with O_NONBLOCK it says -EAGAIN at once.
+ */
+static int wait_for_reader(const struct file *f, struct stdata *sd)
+{
+	int no = 0;
+	unsigned long flags = spin_lock_irq_save(&sd->sd_writewait.sq_lock);
+
+	while (sd->sd_peer && (sd->sd_peer->sd_rq->q_flag & QFULL)) {
+		no = f->f_flags & O_NONBLOCK ? -EAGAIN
+		   : signal_interrupts(curthread) ? -EINTR : 0;
+		if (no)
+			break;
+		sd->sd_peer->sd_rq->q_flag |= QWANTW;
+		kthread_sleep_sig(&sd->sd_writewait, flags);
+		flags = spin_lock_irq_save(&sd->sd_writewait.sq_lock);
+	}
+	if (!sd->sd_peer)
+		no = -EPIPE;
+	spin_unlock_irq_restore(&sd->sd_writewait.sq_lock, flags);
+
+	/* A program that writes for nobody ends, unless it has said what else is to
+	 * happen with SIGPIPE. */
+	if (no == -EPIPE && curthread->t_proc)
+		(void)kthread_signal(curthread, SIGPIPE);
+	return no;
+}
+
 static long stream_putmsg(struct file *f, const struct strbuf *ctl,
 			  const struct strbuf *data, int flags)
 {
 	struct stdata *sd = f->f_private;
-	if (!sd || !sd->sd_wq->q_next)
+	int no = 0;
+	if (!sd)
 		return -1;
 	(void)flags;
-	if (data && data->len > 0 && wait_for_room(sd) < 0)
-		return -1;
+	if (!sd->sd_drv_wq)
+		no = wait_for_reader(f, sd);
+	else if (!sd->sd_wq->q_next)
+		no = -1;
+	else if (data && data->len > 0)
+		no = wait_for_driver(f, sd);
+	if (no < 0)
+		return no;
 
 	mblk_t *ctlmp = NULL, *datamp = NULL;
 
@@ -1726,6 +1803,11 @@ static long stream_getmsg(struct file *f, struct strbuf *ctl,
 			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock,
 			                        wflags);
 			return -1;
+		}
+		if (f->f_flags & O_NONBLOCK) {
+			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock,
+			                        wflags);
+			return -EAGAIN;
 		}
 		{ struct kthread *me = curthread;
 		  if (me && (me->sig_pending & SIG_FATAL_MASK)) {
@@ -1843,6 +1925,7 @@ static long stream_getmsg(struct file *f, struct strbuf *ctl,
 		if (sd->sd_on_drain)
 			sd->sd_on_drain(sd, sd->sd_on_drain_arg);
 	}
+	made_room(sd);
 	return 0;
 
 bad:	/* the message stays, as if nobody had asked */
@@ -1880,10 +1963,30 @@ long sys_pipe_impl(int fds[2])
 {
 	struct stdata *a = shalloc("pipe-a", 0);
 	struct stdata *b = shalloc("pipe-b", 0);
-	if (!a || !b) {
+	struct file *fa = kmalloc(sizeof(*fa));
+	struct file *fb = kmalloc(sizeof(*fb));
+	const int memory = a && b && fa && fb;
+	int rd = -1, wr = -1;
+
+	if (memory) {
+		kmemset(fa, 0, sizeof(*fa));
+		fa->f_ops = &stream_fops;
+		fa->f_private = a;
+		fa->f_refs = 1;
+		kmemset(fb, 0, sizeof(*fb));
+		fb->f_ops = &stream_fops;
+		fb->f_private = b;
+		fb->f_refs = 1;
+		rd = fd_alloc(fa);
+		wr = rd < 0 ? -1 : fd_alloc(fb);
+	}
+	if (wr < 0) {		/* not both: nothing of it stays */
+		if (rd >= 0) fd_free(rd);
+		kfree(fa);
+		kfree(fb);
 		if (a) stream_destroy(a);
 		if (b) stream_destroy(b);
-		return -1;
+		return memory ? -EMFILE : -1;
 	}
 
 	/* Cross-wire: writes on A land on B's rq, and vice versa. */
@@ -1895,24 +1998,6 @@ long sys_pipe_impl(int fds[2])
 	 * writes were the only thing feeding the peer's read queue). */
 	a->sd_peer = b;
 	b->sd_peer = a;
-
-	struct file *fa = kmalloc(sizeof(*fa));
-	struct file *fb = kmalloc(sizeof(*fb));
-	if (!fa || !fb)
-		return -1;
-	fa->f_ops = &stream_fops;
-	fa->f_inode = NULL;
-	fa->f_private = a;
-	fa->f_refs = 1;
-	fb->f_ops = &stream_fops;
-	fb->f_inode = NULL;
-	fb->f_private = b;
-	fb->f_refs = 1;
-
-	int rd = fd_alloc(fa);
-	int wr = fd_alloc(fb);
-	if (rd < 0 || wr < 0)
-		return -1;
 
 	fds[0] = rd;	/* convention: fds[0] = read end, fds[1] = write */
 	fds[1] = wr;

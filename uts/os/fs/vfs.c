@@ -714,6 +714,7 @@ void fd_free(int fd)
 	if (!me || fd < 0 || fd >= KT_FD_MAX)
 		return;
 	me->fdt[fd] = NULL;
+	me->fd_cloexec &= (uint16_t)~(1u << fd);
 }
 
 struct file *fd_get(int fd)
@@ -779,6 +780,20 @@ void kthread_inherit_fds(struct kthread *child, const struct kthread *parent)
 		child->fdt[i] = f;
 		file_get(f);		/* no-op on NULL */
 	}
+	child->fd_cloexec = parent->fd_cloexec;
+}
+
+/* The files that a new program does not get.  Its starter has them all still,
+ * so none of them is closed for good here. */
+void vfs_close_on_exec(struct kthread *t)
+{
+	for (int i = 0; i < KT_FD_MAX; i++) {
+		if (!(t->fd_cloexec & (1u << i))) continue;
+		struct file *f = t->fdt[i];
+		t->fdt[i] = NULL;
+		if (f) file_put(f);
+	}
+	t->fd_cloexec = 0;
 }
 
 /* Called from kthread_exit on the dying thread.  Releases every fd
@@ -1157,6 +1172,33 @@ int sys_dup2_impl(int oldfd, int newfd)
 	me->fdt[newfd] = f;
 	file_get(f);
 	return newfd;
+}
+
+/*
+ * System V's fcntl.  Whether the calls wait belongs to the open file, so every
+ * descriptor that dup made of it, and a child, sees the same.  FD_CLOEXEC
+ * belongs to one descriptor.
+ */
+long sys_fcntl_impl(int fd, int cmd, long arg)
+{
+	struct file *f = fd_get(fd);
+	struct kthread *me = curthread;
+	if (!f) return -EBADF;
+	const uint16_t bit = (uint16_t)(1u << fd);
+	switch (cmd) {
+	case F_GETFD:
+		return me->fd_cloexec & bit ? FD_CLOEXEC : 0;
+	case F_SETFD:
+		if (arg & FD_CLOEXEC) me->fd_cloexec |= bit;
+		else                  me->fd_cloexec &= (uint16_t)~bit;
+		return 0;
+	case F_GETFL:
+		return f->f_flags & O_NONBLOCK;
+	case F_SETFL:
+		f->f_flags = (f->f_flags & ~O_NONBLOCK) | ((int)arg & O_NONBLOCK);
+		return 0;
+	}
+	return -EINVAL;
 }
 
 long sys_read_impl(int fd, void *buf, size_t len)

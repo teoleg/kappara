@@ -2131,6 +2131,7 @@ long sys_execve_impl(const char *path, int argc, const char *const argv[])
 
 	/* Inherit fd table so the exec'd program has /dev/console on fd 1. */
 	kthread_inherit_fds(t, curthread);
+	vfs_close_on_exec(t);
 	/* exec lands in EL0: TS class for priority aging. */
 	kthread_setclass(t, defaultcid);
 

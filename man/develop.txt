@@ -38,6 +38,10 @@ that calls and gives back its number, and wait waits for it. wait returns what t
 ended with, once: a second wait for the same number returns -1, and so does a wait for a
 number that kappara does not know. waitpid says more, and does not have to wait.
 
+A write into a pipe that is full waits until another program reads (man streams). fcntl
+with F_SETFL and O_NONBLOCK makes read, write, putmsg and getmsg on that file answer
+EAGAIN where they would wait.
+
 What a program for kappara cannot have: threads from the library, sockets, long double,
 C++, and a file larger than 256 KB. The network is reached as in SVR4: the program opens
 /dev/tcp and sends messages with putmsg and getmsg.

@@ -235,10 +235,12 @@ static void prompt(void)
 static int read_one(void)
 {
 	char c;
-	long n = sys_read(fd_console, &c, 1);
-	if (n != 1)
-		return -1;
-	return (unsigned char)c;
+	long n;
+	/* A program has said that nobody waits at this terminal, and ended without taking it back.
+	 * It is the same open file. */
+	while ((n = sys_read(fd_console, &c, 1)) == -EAGAIN)
+		(void)sys_fcntl(fd_console, F_SETFL, 0);
+	return n == 1 ? (unsigned char)c : -1;
 }
 
 /* Whether what is typed has to be shown here.  Not with nc on another computer:
@@ -1235,8 +1237,9 @@ static size_t job_words(char *line, size_t at, char *const *argv)
  * sys_execve so the child inherits the right view:
  *   - left  child: fd 1 (stdout) -> pipe write end
  *   - right child: fd 0 (stdin)  -> pipe read end
- * The shell closes the write end before it starts the right child: a child gets a copy of every
- * fd, and with a write end of its own the right one would wait for itself and never see EOF. */
+ * Neither child gets the two ends themselves (FD_CLOEXEC, ADR-0037), only the one that stands on its
+ * fd 0 or 1.  With a read end of its own the left one would wait for ever at a full pipe when the
+ * right one has ended, and with a write end of its own the right one would never see EOF. */
 static int job_run(const char *lpath, char *const *left, const char *rpath, char *const *right,
 		   int background, const char **bad)
 {
@@ -1259,6 +1262,10 @@ static int job_run(const char *lpath, char *const *left, const char *rpath, char
 	if (right && sys_pipe(fds) < 0) {
 		cwrite("pipe: failed\r\n");
 		return STOPPED;
+	}
+	if (right) {
+		(void)sys_fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+		(void)sys_fcntl(fds[1], F_SETFD, FD_CLOEXEC);
 	}
 	me()->starting = 1;
 	j->pgrp = job_group();

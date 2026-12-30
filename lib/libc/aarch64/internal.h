@@ -42,6 +42,7 @@
 #define __NR_mknod       46
 #define __NR_waitpid     47
 #define __NR_rename      49
+#define __NR_fcntl       50
 
 static inline long __syscall0(long nr) {
     register long x0 __asm__("x0");

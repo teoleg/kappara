@@ -53,6 +53,7 @@
 #define SYS_waitpid	47
 #define SYS_priocntl	48
 #define SYS_rename	49
+#define SYS_fcntl	50
 
 #define SIG_BLOCK	0
 #define SIG_UNBLOCK	1
@@ -78,6 +79,7 @@
 #define WUNTRACED	2
 #define WCONTINUED	8
 #define EINTR		4
+#define EAGAIN		11	/* it would have to wait, and O_NONBLOCK is set */
 
 /* For rename -- mirror include/kappara/abi/syscall.h. */
 #define EXDEV		18
@@ -92,6 +94,14 @@
 #define SEEK_END	2
 
 #define O_TRUNC		0x01
+#define O_NONBLOCK	0x80
+
+/* For fcntl -- mirror include/kappara/abi/syscall.h. */
+#define F_GETFD		1
+#define F_SETFD		2
+#define F_GETFL		3
+#define F_SETFL		4
+#define FD_CLOEXEC	1
 
 typedef long ssize_t;
 typedef unsigned long size_t;
@@ -341,6 +351,11 @@ static inline long sys_wait(int tid)
 static inline long sys_waitpid(int tid, int *status, int options)
 {
 	return _syscall3(SYS_waitpid, (long)tid, (long)(unsigned long)status, (long)options);
+}
+
+static inline long sys_fcntl(int fd, int cmd, long arg)
+{
+	return _syscall3(SYS_fcntl, fd, cmd, arg);
 }
 
 static inline long sys_rename(const char *from, const char *to)

@@ -80,7 +80,7 @@ other data and gets no fault, as in Unix.
 The library `/lib/libc.so` is 79 KB and has 226 functions, half of them for mathematics.  It is
 how a program gets at what the system has: files, the terminal, memory, other programs, signals,
 the clock, the devices in `/dev` and the state of the kernel in `/proc`.  Where a function needs
-the kernel, it makes one of kappara's 50 system calls (`man syscalls`).
+the kernel, it makes one of kappara's 51 system calls (`man syscalls`).
 
 | Header | What is in it |
 |---|---|
@@ -89,6 +89,7 @@ the kernel, it makes one of kappara's 50 system calls (`man syscalls`).
 | `math.h` | the functions of C99 for `double` and `float`: `sqrt`, `pow`, `exp`, `log`, `sin`, `floor`, `fmod` and the others |
 | `string.h`, `ctype.h` | `memcpy`, `memset`, `strlen`, `strcmp`, `strchr`, `strstr`, `strtok`, `strdup` and the others; `isdigit`, `toupper` and the others |
 | `unistd.h` | `open`, `read`, `write`, `close`, `lseek`, `creat`, `unlink`, `mkdir`, `rmdir`, `chdir`, `getcwd`, `pipe`, `dup`, `dup2`, `fork`, `execve`, `wait`, `getpid`; `ls` and `ll` list a directory |
+| `fcntl.h` | `fcntl`: whether calls on an open file wait (`F_SETFL` with `O_NONBLOCK`), and whether a program that is started gets the file (`F_SETFD` with `FD_CLOEXEC`) |
 | `signal.h` | `sigaction`, `sigprocmask`, `sigsuspend`, `kill` |
 | `sys/wait.h` | `waitpid`, and `WIFEXITED`, `WIFSIGNALED`, `WIFSTOPPED` and the others for what it says |
 | `time.h` | `time`, `clock_gettime` |
@@ -103,7 +104,16 @@ the kernel, it makes one of kappara's 50 system calls (`man syscalls`).
 Some calls take fewer parts than in other Unix systems, because kappara has no users and no
 permissions.  `creat(path)` and `mkdir(path)` take only the name.  `open(path, 0)` opens a file
 as it is, and `open(path, 1)` makes it empty first; either way the program can read it and write
-to it.  There is no `fcntl.h`.
+to it.
+
+**A pipe holds 16 KB.**  A `write` into a full pipe waits until somebody reads, as in every Unix.  So a
+program that writes more than that into a pipe has to have a reader in another program or thread: when
+only it reads the pipe itself, it waits for ever, and Ctrl-C ends it.  After
+`fcntl(fd, F_SETFL, O_NONBLOCK)` the calls on that file never wait: they give -1 and `EAGAIN`, and a long
+`write` gives the number of bytes that it could send.  A write into a pipe that nobody can read any
+more ends the program with `SIGPIPE`.  A program that has said `SIG_IGN` for that signal gets `EPIPE`
+instead.  Each thread has to say so for itself: in kappara a new thread starts with no answers to
+signals.  [`ARCHITECTURE.md`](ARCHITECTURE.md), "Pipes", tells how it works.
 
 A new file is made with `creat(path)`.  `open` and `fopen` do not make one: `fopen(path, "w")`
 on a name that is not there fails, and after `creat` it works.
@@ -497,7 +507,8 @@ cannot open a file, because kappara does not know Linux's call for that.  `make 
   the model, but only programs in `cmd/` reach them.
 - **Sockets.**  The network is `/dev/tcp` with messages, see above.
 - **The headers of bigger systems.**  A program written for another Unix needs changes: there
-  is no `fcntl.h`, `pthread.h`, `sys/socket.h` or `dirent.h`.
+  is no `pthread.h`, `sys/socket.h` or `dirent.h`, and `open` and `fcntl` know only the flags and
+  commands named above.
 - **Users and permissions.**  Every program may do whatever a program can do.
 - **A way from the phone alone.**  Another computer in the same Wi-Fi has to send the file.
 

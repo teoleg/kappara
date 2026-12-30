@@ -18,8 +18,11 @@ frees the messages they still hold, and frees the queues last. One function puts
 module or a driver on a stream, qattach, and one takes it off, qdetach. System V has
 the same two, and nothing else in kappara makes or frees a queue.
 
-A pipe is two stream heads that point at each other. When one end is closed, a write
-into the other end answers -1.
+A pipe is two stream heads that point at each other. It holds 16 KB. A program that writes
+more waits until another one reads, and a read from an empty pipe waits until another one
+writes. A program that does not want to wait says so with fcntl and O_NONBLOCK: then the
+call answers EAGAIN. When nobody can read the pipe any more, a write ends the program
+with the signal SIGPIPE. A program that ignores this signal gets the answer EPIPE.
 
 When you type a key, the kernel thread uart_rx reads it from the serial line and sends
 it up the stream of the terminal you see. The module ldterm on that stream makes a signal

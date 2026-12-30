@@ -107,6 +107,8 @@ struct file_ops {
 
 /* sys_open / file open flags. */
 #define O_TRUNC		0x01	/* size -> 0 on open */
+#define O_NONBLOCK	0x80	/* a call that would have to wait answers -EAGAIN
+				 * (ADR-0037).  System V's number. */
 
 struct inode {
 	enum inode_type   i_type;
@@ -154,7 +156,8 @@ struct file {
 	 * value is assigned plain at struct-creation time (no other
 	 * CPU has the pointer yet). */
 	int              f_refs;
-	int              f_flags;	/* O_TRUNC | ...  set by sys_open */
+	int              f_flags;	/* O_TRUNC, O_NONBLOCK: set by sys_open,
+					 * and O_NONBLOCK by fcntl too */
 };
 
 /* ---- Tree management ------------------------------------------------- */
@@ -238,6 +241,7 @@ struct file  *fd_get(int fd);
  * the per-thread fdt details into its headers. */
 struct kthread;
 void          vfs_drain_fds(struct kthread *t);
+void          vfs_close_on_exec(struct kthread *t);
 
 /* ---- Syscall implementations (dispatch through f_ops) --------------- */
 
@@ -246,6 +250,7 @@ int   sys_mkdir_impl(const char *path);
 int   sys_mknod_impl(const char *path, unsigned mode, uint32_t dev);
 int   sys_unlink_impl(const char *path);
 int   sys_rename_impl(const char *from, const char *to);
+long  sys_fcntl_impl(int fd, int cmd, long arg);
 
 /* Resolve a path (absolute or relative) against the current
  * thread's vm_map->cwd into the supplied buffer.  Returns `out`

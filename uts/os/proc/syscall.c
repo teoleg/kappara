@@ -213,6 +213,12 @@ static long sys_rename(long a0, long a1, long a2, long a3, long a4, long a5)
 				     (const char *)(uintptr_t)a1);
 }
 
+static long sys_fcntl(long a0, long a1, long a2, long a3, long a4, long a5)
+{
+	(void)a3; (void)a4; (void)a5;
+	return sys_fcntl_impl((int)a0, (int)a1, a2);
+}
+
 static long sys_rmdir(long a0, long a1, long a2, long a3, long a4, long a5)
 {
 	(void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
@@ -716,16 +722,17 @@ static const syscall_fn syscall_table[SYS_MAX] = {
 	[SYS_waitpid]     = sys_waitpid,
 	[SYS_priocntl]    = sys_priocntl,
 	[SYS_rename]      = sys_rename,
+	[SYS_fcntl]       = sys_fcntl,
 };
 
 /* INDIE.md Path B: Linux syscall translation.
  *
  * Maps Linux aarch64 syscall numbers (asm-generic/unistd.h) to our
  * native handlers when the calling binary uses the Linux ABI.  Today
- * we route any `x8 >= 50` through the Linux table -- our native
- * syscalls all sit below 46 and the Linux numbers we care about for
- * static-musl programs (write=64, exit=93, brk=214, mmap=222,
- * mprotect=226, exit_group=94, writev=66) all start at 50+.
+ * we route any number from SYS_MAX up through the Linux table -- our
+ * native syscalls all sit below it, and the Linux numbers we care about
+ * for static-musl programs (write=64, exit=93, brk=214, mmap=222,
+ * mprotect=226, exit_group=94, writev=66) all start behind it.
  *
  * The handful of overlapping low numbers (Linux ioctl=29 vs SYS_getpgrp)
  * stays on the native table for now; binaries using those won't work
@@ -830,9 +837,9 @@ static const syscall_fn linux_syscall_table[LINUX_NR_MAX] = {
 long syscall_dispatch(long num, long a0, long a1, long a2,
 		      long a3, long a4, long a5)
 {
-	/* Linux-ABI dispatch first: any number >= 50 with a Linux entry
-	 * routes through the translation table. */
-	if ((unsigned long)num >= 50 && (unsigned long)num < LINUX_NR_MAX &&
+	/* Linux-ABI dispatch first: any number behind kappara's own with a
+	 * Linux entry routes through the translation table. */
+	if ((unsigned long)num >= SYS_MAX && (unsigned long)num < LINUX_NR_MAX &&
 	    linux_syscall_table[num]) {
 		return linux_syscall_table[num](a0, a1, a2, a3, a4, a5);
 	}
