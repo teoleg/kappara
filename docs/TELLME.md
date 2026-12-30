@@ -134,6 +134,10 @@ tables.
 - All pages begin the same way, so `man` says which kind a page is.  Under the title of a page about a
   subject it writes `A page to read. There is no command memory.`, with the name that was asked for.  It
   leaves the line out when a program has that name, as with `man ftpd`, whose page is `ftp, ftpd`.
+- The page of a command can have the form of the manual of Unix: headings in capitals (`SYNOPSIS`,
+  `DESCRIPTION`, `OPTIONS`, `OPERANDS`, `EXAMPLES`, `EXIT STATUS`, `SEE ALSO`, `NOTES`), and all other
+  lines moved in by five spaces.  `man` keeps the lines of such a page, puts `NAME` above the first
+  one, and lets a line that is too long go on under its beginning.  `man/load.txt` has this form.
 - Say what the thing is and what it is for, in the words that people use for it:
   "directory (folder)", "deletes (removes)".  The model reads a piece of about 800 letters, cut
   where the lines fall, so a paragraph should make sense without the one before it.  Do not list

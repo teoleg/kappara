@@ -478,10 +478,30 @@ static void say(const char *answer, int n)
 	put_char('\n');
 }
 
-/* A paragraph of a page that is shown as a whole.  Headings are bold. */
+/* A line of a page in the form of Unix's pages: a heading at the edge, everything else moved in.  A
+ * line that is too long goes on under its beginning, or under what stands behind a gap in it. */
+static void say_moved_in(const char *s, int n)
+{
+	int in = 0, gap;
+	while (in < n && s[in] == ' ') in++;
+	for (gap = in; gap + 2 < n && (s[gap] != ' ' || s[gap + 1] != ' '); gap++) ;
+	while (gap < n && s[gap] == ' ') gap++;
+	paper.indent = gap + 2 < n ? gap : in;
+	paper.pen = in ? PEN_PLAIN : PEN_BOLD;
+	say(s, n);
+	paper.indent = 0;
+	paper.pen = PEN_PLAIN;
+}
+
+/* A paragraph of a page that is shown as a whole.  Headings are bold.  The lines are joined, but
+ * not in the form of Unix's pages. */
 static void say_paragraph(const char *s, int n)
 {
 	while (n && (s[n - 1] == '\n' || s[n - 1] == ' ')) n--;
+	if (*s == ' ' || (line_len(s) < n && s[line_len(s) + 1] == ' ')) {
+		for (int m; n > 0; s += m + 1, n -= m + 1) say_moved_in(s, m = line_len(s) < n ? line_len(s) : n);
+		return;
+	}
 	if (n < PAPER_WIDTH && !memchr(s, '.', (size_t)n)) paper.pen = PEN_BOLD;
 	say(s, n);
 	paper.pen = PEN_PLAIN;
@@ -814,8 +834,13 @@ static void show_page(const char *page, const char *no_command)
 	const char *s = page + line_len(page);
 	struct paragraph p;
 	paper.pen = PEN_BOLD;
+	if (strstr(page, "\nSYNOPSIS\n")) {
+		print("NAME\n     ");
+		paper.indent = 5;
+	}
 	put(page, line_len(page));
 	put_char('\n');
+	paper.indent = 0;
 	paper.pen = PEN_PLAIN;
 	if (no_command) print("A page to read. There is no command %s.\n", no_command);
 	while ((s = next_paragraph(s, &p))) {
