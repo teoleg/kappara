@@ -133,8 +133,8 @@
 	const long ram = s->ram_kb - s->ram_free_kb, home = s->home_kb - s->home_free_kb;
 	_ram.text  = [NSString stringWithFormat:@"%@ of %@", size(ram), size(s->ram_kb)];
 	_home.text = !s->home_kb ? @"not there"
-	           : [NSString stringWithFormat:@"%@ of %@%@", size(home), size(s->home_kb),
-	              home > s->home_kb * 0.9 ? @", almost full" : @""];
+	           : [NSString stringWithFormat:@"%@ of %@%@%@", size(home), size(s->home_kb),
+	              s->home_in_ram ? @", in memory" : @"", home > s->home_kb * 0.9 ? @", almost full" : @""];
 	_ramMeter.share  = s->ram_kb ? (double)ram / s->ram_kb : 0;
 	_homeMeter.share = s->home_kb ? (double)home / s->home_kb : 0;
 

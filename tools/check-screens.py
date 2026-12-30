@@ -338,7 +338,8 @@ def overview(s, now, sec):
     shown = (s.beside("Your files, /home") or [None])[0]
     if home:
         s.of("/home", shown, 1024 * (home["kb"] - home["free"]), 1024 * home["kb"],
-             ", almost full" if home["kb"] - home["free"] > 0.9 * home["kb"] else "")
+             (", in memory" if home["dev"].startswith("ram") else "") +
+             (", almost full" if home["kb"] - home["free"] > 0.9 * home["kb"] else ""))
     else:
         s.same("/home", shown, "not there")
     s.same("network", (s.beside("Network") or [None])[0], "Up, " + now.card["ip"] if now.card else "No address yet")
@@ -456,12 +457,8 @@ def cpu_threads(s, now, sec):
 # The drawing of ios/app/runq.c, in its own points.  For each scheduler: what the names of the lanes
 # mean, these names, what stands in some of the lanes, and the rule under the drawing.
 CORE_Y, SLEEP_Y, SMALL = 76, 462, 0.72
-SYSTEM_V = ("60 goes first, 0 goes last", ["60", "30", "25", "20", "15", "10", "5", "0"],
-            {0: "kernel threads", 1: "start, or after sleep", 2: "busy, once a second"},
-            "After 50 ms of work a program comes back one queue lower. Busy ones go back to 25 each second.")
-EEVDF = ("the time it is owed, in ms", ["", "+10", "+5", "0", "\u22125", "\u221210", "\u221215", "\u221220"],
-         {0: "kernel threads, always first", 1: "is owed time", 3: "its fair share", 7: "had more than its share"},
-         "Each thread gets the same core time. One that had more climbs back while the others run.")
+SYSTEM_V = "priority", ["60", "30", "25", "20", "15", "10", "5", "0"]
+EEVDF = "ms owed", ["", "+10", "+5", "0", "\u22125", "\u221210", "\u221215", "\u221220"]
 
 
 def core_x(core):
@@ -481,11 +478,12 @@ def seat_place(n):
 
 def core_times(dispq):
     """Of a record: how many ms each thread of a program had a core.  Those that had less than half a
-    percent of the time are left out."""
+    percent of the time are left out.  And how long the record is, as the app says it."""
     part = re.search(r"^record, begun (\d+) ms ago.*\n.*\n((?:.+\n)*)", dispq, re.M)
     steps = [(int(us), *rest) for us, *rest in re.findall(
         r"^ *(\d+)  (run|queue|sleep|end) +(\d+) +\d+ +(-|\d+) +\d+  (\w+)", part[2], re.M)]
-    lasts = steps[-1][0] if len(steps) == 2048 else max(steps[-1][0], 1000 * int(part[1]))
+    full = len(steps) == 2048
+    lasts = steps[-1][0] if full else max(steps[-1][0], 1000 * int(part[1]))
     got, on = Counter(), {}
     for us, step, tid, core, mode in steps + [(lasts, "over", "", "", "")]:
         for c, (who, since) in list(on.items()):
@@ -494,16 +492,18 @@ def core_times(dispq):
                 del on[c]
         if step == "run" and mode != "kernel":
             on[core] = tid, us
-    return {tid: us / 1000 for tid, us in got.items() if us >= lasts / 200}
+    digits = 3 if lasts < 9500 else 2 if lasts < 95000 else 1
+    return ({tid: us / 1000 for tid, us in got.items() if us >= lasts / 200},
+            "%.*f s%s" % (digits, lasts / 1e6, ", full" if full else ""))
 
 
-def under_the_drawing(s, record, rule):
-    """The rule of the scheduler, or with a snapshot of it what each thread got."""
-    got = core_times(record) if record else {}
-    if not got:
-        s.text(rule)
+def under_the_drawing(s, record):
+    """With a snapshot of this scheduler: what each thread got.  Without one: nothing."""
+    if not record:
         return
-    s.text("Core time each got")
+    got, lasts = core_times(record)
+    s.text(lasts)
+    s.text("Core time")
     at = [i for i, (_, _, t) in enumerate(s.texts) if t.startswith("Core time each thread got, ")]
     shown = re.findall(r", (\d+): (\d+) ms", s.take(at[0])) if at else []
     s.same("the threads with a bar", [tid for tid, _ in shown], sorted(got, key=int))
@@ -514,9 +514,11 @@ def under_the_drawing(s, record, rule):
 def scheduler(s, now, sec):
     """What kappara said of its run queues after the look before: since then every thread has gone to
     its place.  A look at which one is still on its way is not compared, and s.moving says so."""
-    # Or the screen was just opened and has no answer yet, or the switch was used: then the rule is that
-    # of the new scheduler already, and the threads still stand where the old one had them.
-    if not now.rests or now.turned or s.find("One moment"):
+    # Or the screen was just opened and no thread is drawn yet, or the switch was used: then the lanes
+    # are those of the new scheduler already, and the threads still stand where the old one had them.
+    ready = s.find("Ready")
+    empty = ready and not any(re.fullmatch(r"\d+", t) and x > s.texts[ready[0]][1] for _, x, t in s.texts)
+    if not now.rests or now.turned or empty:
         s.moving = True
         return
     if not now.drawn:
@@ -531,7 +533,7 @@ def scheduler(s, now, sec):
     rows = threads(ps)
     eevdf = is_eevdf(runq)
     s.name += ", EEVDF" if eevdf else ""
-    order, names, says, rule = EEVDF if eevdf else SYSTEM_V
+    unit, names = EEVDF if eevdf else SYSTEM_V
     steps = re.findall(r"^ +0  (run|queue) +(\d+) +(\d+) +(-|\d+) +\d+  \w+(?: +(\S+) +\S+ +\S+)?$", runq, re.M)
     runs = {int(core): int(tid) for step, tid, _, core, _ in steps if step == "run"}
     waits = [(int(tid), pri, owed) for step, tid, pri, _, owed in steps if step == "queue"]
@@ -539,12 +541,9 @@ def scheduler(s, now, sec):
     awake = set(runs.values()) | {tid for tid, _, _ in waits}
     people = sorted({t["tid"] for t in rows if not t["idle"]} | awake)
 
-    s.text("Now  %d thread%s, %s" % (len(runs), " runs" if len(runs) == 1 else "s run",
-                                     "%d ready" % len(waits) if waits else "none is ready"))
-    s.same("threads that sleep", s.under("Sleep"), str(len(people) - len(awake)))
-    for wanted in ("System V", "EEVDF", order):
+    for wanted in ("System V", "EEVDF", "Ready", unit, "Sleep"):
         s.text(wanted)
-    under_the_drawing(s, now.taken.get(eevdf), rule)
+    under_the_drawing(s, now.taken.get(eevdf))
     # From points of the screen to those of the drawing.  The left edge of the text "Core 0" is that of
     # its box, 32 points left of its middle.
     at = [s.find("Core %d" % core) for core in range(4)]
@@ -586,12 +585,6 @@ def scheduler(s, now, sec):
     for lane in of:
         if of[lane] > 10:
             s.near("more in the lane %s" % names[lane], "+%d" % (of[lane] - 8), top + scale * (190 + 28.4 * lane))
-    for lane, words in says.items():
-        s.checks += 1
-        if s.find(words):
-            s.take(s.find(words)[0])
-        elif not of[lane]:			# only the threads in it may take its place
-            s.fault('the empty lane %s does not say "%s"' % (names[lane], words))
     seats = 30 if len(people) <= 30 else 29
     for n, tid in enumerate(people[:seats]):
         if tid not in awake:
@@ -846,8 +839,7 @@ FIXED = re.compile("|".join([
     r"Your privacy|kappara collects nothing about you\..*|Open the privacy page",
     r"The last minute|All cores|Who uses the cores now|Now|In use, the last minute|60 s ago|now|0%|50%|100%",
     r"The kernel, in the last second|Thread|Priority|Time|Kind|Each|In use|Disk of /home",
-    r"The cores, and the threads in the run queues|Ready|● Program|● System call|● Kernel|○ Idle|Play|Snapshot",
-    r"No snapshot yet|Records 1 second|Recording|1 second of kappara|Snapshot of .*|[\d.]+ s, plays in slow motion",
+    r"The cores, and the threads in the run queues|Ready|[\d,]+× slower|● Program|● System call|● Kernel|○ Idle|Play|Snapshot",
     r"Stream head|Module|Driver|These are the names that push takes\..*|The number is what mknod takes.*",
     r"TCP and IP, since kappara started|Let other computers in|Off\.  When it is on, anyone.*",
     r"stty raw -echo; nc .*",

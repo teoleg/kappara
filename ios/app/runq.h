@@ -38,6 +38,7 @@ struct runq_step {
 struct runq_record {
 	double age;			/* it began so many ms ago, */
 	double lasts;			/* and had no room after so many, or that look ended it */
+	int    full;			/* it had no room: it ended before that look */
 	int    threads;			/* so many there were at its beginning, without the idle threads */
 	int    eevdf;			/* the scheduler that the programs have: this one, or 0: System V */
 	int    steps;
@@ -69,8 +70,7 @@ float runq_core_x(int core);		/* the middle of its box */
 float runq_lane_y(int lane);		/* the middle of a lane, */
 /* System V has a lane for each priority that kappara uses.  EEVDF has one queue: there the first lane is
  * for the kernel's threads, and the others say how much time a thread is owed. */
-const char *runq_lane_name(int eevdf, int lane);	/* what stands before it, */
-const char *runq_lane_says(int eevdf, int lane);	/* and what stands in it */
+const char *runq_lane_name(int eevdf, int lane);	/* what stands before it */
 
 struct runq_path {
 	int   points;

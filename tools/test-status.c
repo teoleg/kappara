@@ -323,7 +323,7 @@ static struct seen snapshot(void)
 	CHECK(text && runq_read(&r, text) && r.steps > 1 && r.age >= 990 && r.lasts > 0 && r.lasts < r.age + 1);
 	CHECK(r.eevdf == eevdf);
 	times(&see);
-	CHECK(r.steps == RUNQ_STEPS || r.lasts >= 990);
+	CHECK(r.full ? r.steps == RUNQ_STEPS && r.lasts <= r.age : r.lasts >= 990);
 	free(text);
 	const int n = threads_of(all);
 	runq_play(&f, &r, all, n);
@@ -474,7 +474,7 @@ int main(int argc, char **argv)
 		CHECK(s.switches > 10 && s.calls > 10 && s.interrupts > 10);
 		CHECK(s.loadavg[0] >= 0 && s.loadavg[0] < 64 && s.loadavg[2] <= s.loadavg[0] + 0.01);
 		CHECK(s.ram_kb == 256 * 1024 && s.ram_free_kb > 0 && s.ram_free_kb < s.ram_kb);
-		CHECK(s.home_kb >= 256 && s.home_free_kb > 0 && s.home_free_kb < s.home_kb);
+		CHECK(s.home_kb >= 256 && s.home_free_kb > 0 && s.home_free_kb < s.home_kb && s.home_in_ram);
 		/* The programs were written to the disk of /usr/bin when kappara started. */
 		const struct status_disk *bin = disk(&s, "/usr/bin"), *home = disk(&s, "/home");
 		CHECK(s.disks == 2 && !strcmp(bin->type, "kfs") && !strncmp(bin->device, "ramdisk", 7));
@@ -567,6 +567,9 @@ int main(int argc, char **argv)
 		free(none);
 
 		/* A share is never more than all of the time, nor less than nothing. */
+		struct status phone = { 0 };
+		CHECK(!status_mounts(&phone, "vioblk0 on /home type kfs 65536 KB, 65000 KB free\n")
+		      && phone.home_kb == 65536 && !phone.home_in_ram);
 		CHECK(status_share(1.00, 2.02, 1.0) == 1 && status_share(2.00, 1.00, 1.0) == 0);
 		CHECK(status_share(1.00, 1.25, 1.0) == 0.25 && status_share(0, 0.5, 0) == 0);
 

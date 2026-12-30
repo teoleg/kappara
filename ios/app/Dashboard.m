@@ -61,7 +61,6 @@ static const CGFloat UNDER = 92;
 	           [[StreamsPage alloc] initWithMachine:machine],
 	           [[NetworkPage alloc] initWithMachine:machine],
 	           [[ModelPage alloc] initWithMachine:machine model:model]];
-	for (DashboardPage *page in _pages) page.told = ^{ [me showHead]; };
 	return self;
 }
 
@@ -240,15 +239,8 @@ static const CGFloat UNDER = 92;
 {
 	DashboardPage *page = _pages[(NSUInteger)_page];
 	_heading.text = page.heading;
-	NSMutableAttributedString *line = [NSMutableAttributedString new];
-	void (^add)(NSString *, UIFontWeight, UIColor *) = ^(NSString *text, UIFontWeight weight, UIColor *colour) {
-		UIFont *font = [UIFont monospacedDigitSystemFontOfSize:15 * text_scale() weight:weight];
-		[line appendAttributedString:[[NSAttributedString alloc] initWithString:text attributes:@{
-			NSFontAttributeName: font, NSForegroundColorAttributeName: colour }]];
-	};
-	if (page.lead) add([page.lead stringByAppendingString:@"  "], UIFontWeightSemibold, page.leadColour);
-	add(page.sub, UIFontWeightRegular, quiet_colour());
-	_sub.attributedText = line;
+	_sub.text   = page.sub;
+	_sub.hidden = !page.sub.length;		/* the Scheduler has none, and its drawing the place */
 }
 
 /* The screen and the view that are chosen now, with what kappara said last. */

@@ -77,14 +77,14 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 	UIView       *_scene;			/* 364 by 506 */
 	CALayer      *_trails;
 	UIView       *_lanes[RUNQ_LANES];
-	UILabel      *_order;			/* what the names of the lanes mean */
-	UILabel      *_priorities[RUNQ_LANES], *_who[RUNQ_LANES], *_more[RUNQ_LANES];
+	UILabel      *_unit;			/* what the names of the lanes are */
+	UILabel      *_priorities[RUNQ_LANES], *_more[RUNQ_LANES];
 	CGFloat       _light[RUNQ_LANES];
 	UIView       *_bars[RUNQ_CORES], *_idle[RUNQ_CORES];
 	UILabel      *_rings[RUNQ_CORES], *_names[RUNQ_CORES];
 	int           _runs[RUNQ_CORES];
 	enum runq_kind _barKinds[RUNQ_CORES];
-	UILabel      *_asleep, *_unseen;
+	UILabel      *_unseen;
 	NSMutableArray<BallView *> *_balls;	/* the first is for the first ball of runq.c */
 
 	struct runq  *_is;
@@ -169,8 +169,8 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 	const CGFloat left = RUNQ_LANE_LEFT, right = left + 270;
 	text_at(_scene, CGRectMake(left, 154, 46, 18), 14, UIFontWeightSemibold, text_colour(),
 	        NSTextAlignmentLeft).text = @"Ready";
-	_order = text_at(_scene, CGRectMake(108, 154.5, right - 108, 18), 13, UIFontWeightRegular, quiet_colour(),
-	                 NSTextAlignmentLeft);
+	_unit = text_at(_scene, CGRectMake(108, 154.5, right - 108, 18), 13, UIFontWeightRegular, quiet_colour(),
+	                NSTextAlignmentLeft);
 	for (int i = 0; i < RUNQ_LANES; i++) {
 		const CGFloat y = runq_lane_y(i);
 		UIView *lane = [[UIView alloc] initWithFrame:CGRectMake(left, y - RUNQ_LANE_HIGH / 2, 270, RUNQ_LANE_HIGH)];
@@ -180,8 +180,6 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 		_lanes[i] = lane;
 		_priorities[i] = text_at(_scene, CGRectMake(-2, y - 9, 28, 18), 13, UIFontWeightSemibold,
 		                         text_colour(), NSTextAlignmentRight);
-		_who[i] = text_at(_scene, CGRectMake(120, y - 9, LANE_END - 120, 18), 12, UIFontWeightRegular,
-		                  grey(0x7e, 0x7e, 0x83), NSTextAlignmentRight);
 		_more[i] = text_at(_scene, CGRectMake(282, y - 9, 40, 18), 12, UIFontWeightRegular, quiet_colour(),
 		                   NSTextAlignmentRight);
 		_light[i] = -1;
@@ -194,10 +192,8 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 	dashes.lineCap = kCALineCapButt;
 	dashes.lineDashPattern = @[@3, @3];
 	[_scene.layer addSublayer:dashes];
-	text_at(_scene, CGRectMake(0, middle - 17.5, 54, 18), 13, UIFontWeightSemibold, text_colour(),
+	text_at(_scene, CGRectMake(0, middle - 9, 54, 18), 13, UIFontWeightSemibold, text_colour(),
 	        NSTextAlignmentRight).text = @"Sleep";
-	_asleep = text_at(_scene, CGRectMake(0, middle - 0.5, 54, 18), 13, UIFontWeightRegular, quiet_colour(),
-	                  NSTextAlignmentRight);
 	/* On the last seat, when there are more threads than seats. */
 	_unseen = text_at(_scene, CGRectMake(297, middle + RUNQ_LANE_HIGH - 9, 40, 18), 12, UIFontWeightRegular,
 	                  quiet_colour(), NSTextAlignmentCenter);
@@ -240,11 +236,8 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 {
 	if (eevdf == _eevdf) return;
 	_eevdf = eevdf;
-	_order.text = eevdf ? @"the time it is owed, in ms" : @"60 goes first, 0 goes last";
-	for (int i = 0; i < RUNQ_LANES; i++) {
-		_priorities[i].text = @(runq_lane_name(eevdf, i));
-		_who[i].text        = @(runq_lane_says(eevdf, i));
-	}
+	_unit.text = eevdf ? @"ms owed" : @"priority";
+	for (int i = 0; i < RUNQ_LANES; i++) _priorities[i].text = @(runq_lane_name(eevdf, i));
 }
 
 /* ---- what moves ------------------------------------------------------ */
@@ -374,12 +367,9 @@ static UIColor *dimmed(UIColor *colour, CGFloat light)
 {
 	_moment = _is->moment;
 	for (int i = 0; i < RUNQ_LANES; i++) {
-		const int waits = _is->lane[i].waits, more = _is->lane[i].more;
-		_more[i].text  = more ? [NSString stringWithFormat:@"+%d", more] : nil;
-		/* The threads need the place: they stand on the left, 32 points from one to the next. */
-		_who[i].hidden = more || 79 + 32 * (waits - 1) + 15 > LANE_END - _who[i].intrinsicContentSize.width;
+		const int more = _is->lane[i].more;
+		_more[i].text = more ? [NSString stringWithFormat:@"+%d", more] : nil;
 	}
-	_asleep.text = _is->people ? [NSString stringWithFormat:@"%d", _is->asleep] : nil;
 	_unseen.text = _is->unseen ? [NSString stringWithFormat:@"+%d", _is->unseen] : nil;
 }
 

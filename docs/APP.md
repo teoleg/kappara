@@ -277,8 +277,9 @@ before.
   each answer, for its pictures of the last minute; the one on the display shows it.  A screen is a
   file of its own (`Pages.h`), built from the parts in `Parts.m`; `Charts.m` draws.
   - **Overview** (`OverviewPage.m`) has a little of everything: the model, the load with a bar for
-    each core, memory and `/home`, the traffic of all interfaces together, the threads and the
-    services.  A tap on a card leads to its screen.  At the bottom is the link to
+    each core, memory and `/home` ("in memory" when it has no disk: then it is gone when kappara
+    stops), the traffic of all interfaces together, the threads and the services.  A tap on a card
+    leads to its screen.  At the bottom is the link to
     [`PRIVACY.md`](PRIVACY.md), which Apple wants in the app.  Restart and Switch off are here.
   - **CPU** (`ProcessorPage.m`).  *Load*: the last minute, who uses the cores now, each core with
     what it runs, and what the kernel did in the last second: thread switches, system calls,
@@ -301,6 +302,7 @@ before.
     core only, which is the one that runs the kernel.  A core with nothing to do shows its idle
     thread, a grey ring with that thread's number.  The bar in a core is how much of its 50 ms the
     thread has used.
+    There are few words on it: how the two schedulers choose is told by `man scheduler`.
     The switch in the head, "System V" or "EEVDF", gives all programs the other scheduler while they
     run (ADR-0034), and it always shows the one that kappara said it uses.  The app asks for that with
     the words `ts` and `eevdf`, which the thread `monitor` answers with `/proc/runq` as it is then.
@@ -316,7 +318,7 @@ before.
     only some of the bars have a number.
     kappara's record has room for 2,048 steps.  Eight threads that compute make about 1,250 in a
     second, but `load fs` or `load net` can fill it in 0.03 s, so the card under the drawing says how
-    long the snapshot is.
+    long the snapshot is, and "full" when the record ended before the second was over.
     Its two keys must not be under the menu.  So on a short display the drawing gets smaller, down to
     three quarters of its size.  Only on an iPhone SE that is not enough, and one scrolls.
     `runq.c` works out the replay, which takes 26 seconds at most: a whole second is shown about 26

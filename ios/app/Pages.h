@@ -17,9 +17,7 @@
 @property (nonatomic, readonly) UIImage  *picture;	/* or one that the screen draws itself */
 @property (nonatomic, readonly) NSString *heading;	/* at the top, in big letters */
 @property (nonatomic, readonly) UIView   *beside;	/* a switch of its own beside that, or nil */
-@property (nonatomic, copy)     NSString *sub;		/* under it: how things are, in a few words, */
-@property (nonatomic, copy)     NSString *lead;		/* with a bold word before them, or nil, */
-@property (nonatomic)           UIColor  *leadColour;	/* in this colour */
+@property (nonatomic, copy)     NSString *sub;		/* under it: how things are, in a few words, or nil */
 @property (nonatomic, readonly) NSArray<NSString *> *views;	/* two: there is a switch between them */
 - (NSArray<UIView *> *)cards:(NSUInteger)view;		/* asked once for each view */
 @property (nonatomic, readonly) BOOL fits;		/* all its cards shall be seen at once: one can give way */
@@ -34,8 +32,6 @@
 - (void)tick;
 /* It is the one on the display now, or no more. */
 @property (nonatomic) BOOL onDisplay;
-/* For a screen whose `sub` changes between two answers: called then, it is shown at once. */
-@property (nonatomic, copy) void (^told)(void);
 @end
 
 /* In the order of the keys at the bottom. */

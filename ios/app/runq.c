@@ -66,13 +66,14 @@ int runq_read(struct runq_record *r, const char *text)
 	if (!at || sscanf(at, "\nrecord, begun %lf ms ago, with %d", &r->age, &r->threads) != 2) return 0;
 	if (!read_steps(r, at) || !r->steps) return 0;
 	r->lasts = r->step[r->steps - 1].ms;
-	if (r->steps < RUNQ_STEPS && r->lasts < r->age) r->lasts = r->age;
+	r->full  = r->steps == RUNQ_STEPS;
+	if (!r->full && r->lasts < r->age) r->lasts = r->age;
 	return 1;
 }
 
 int runq_read_now(struct runq_record *r, const char *text)
 {
-	r->age = r->lasts = r->threads = 0;
+	r->age = r->lasts = r->threads = r->full = 0;
 	return read_steps(r, text);
 }
 
@@ -125,15 +126,6 @@ const char *runq_lane_name(int eevdf, int lane)
 	static const char *const name[2][RUNQ_LANES] = { { "60", "30", "25", "20", "15", "10", "5", "0" },
 	                                                 { "", "+10", "+5", "0", "−5", "−10", "−15", "−20" } };
 	return name[!!eevdf][lane];
-}
-
-const char *runq_lane_says(int eevdf, int lane)
-{
-	static const char *const says[2][RUNQ_LANES] = {
-		{ "kernel threads", "start, or after sleep", "busy, once a second", "", "", "", "", "" },
-		{ "kernel threads, always first", "is owed time", "", "its fair share", "", "", "", "had more than its share" },
-	};
-	return says[!!eevdf][lane];
 }
 
 /* kappara uses these eight priorities.  Another one would go into the nearest lane. */

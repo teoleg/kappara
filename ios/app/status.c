@@ -129,6 +129,7 @@ int status_mounts(struct status *s, const char *text)
 		           &d.kb, &d.free_kb) >= 3) {
 			if (s->disks < STATUS_DISKS) s->disk[s->disks++] = d;
 			if (strcmp(d.where, "/home")) continue;
+			s->home_in_ram  = !strncmp(d.device, "ram", 3);
 			s->home_kb      = d.kb;
 			s->home_free_kb = d.free_kb;
 		} else if (sscanf(l.line, "%15s %lf %lf", d.device, &read, &written) == 3) {

@@ -24,7 +24,7 @@
 	struct runq_thread _there[RUNQ_THREADS];
 	int                _count;
 	NSDictionary<NSNumber *, NSString *> *_called;	/* their names */
-	NSString          *_taken;			/* when that was */
+
 	NSArray<NSNumber *> *_got;			/* the core time of each program's thread, in ms, */
 	NSArray<NSString *> *_gotBy;			/* and their numbers */
 }
@@ -32,70 +32,45 @@
 @implementation SchedulerSnapshot
 @end
 
-/* What stands under the drawing is one of three things, all in the same place, so that nothing moves when
- * another one comes: how System V chooses, how EEVDF does, or the core time that each thread got in a
- * snapshot.  The place is as high as the longer sentence.  This view reckons that itself, from the width
- * that it has.  When rules of the layout held the three together, a sentence of three lines had room for
- * two. */
-@interface UnderView : UIView {
+/* Under the drawing: how long each program thread had a core in the snapshot.  Without one the place is
+ * empty and stays as high, so that nothing moves.  The view gives its two parts their frames itself: rules
+ * of the layout that held them together once made a text beside them narrower than it asked for. */
+@interface SharesView : UIView {
 @public
-	UILabel     *_rules[2], *_says;
+	UILabel     *_says;
 	ColumnsView *_columns;
-	CGFloat      _wide;
 }
 @end
 
-@implementation UnderView
+@implementation SharesView
 
 - (instancetype)initWithFrame:(CGRect)frame
 {
 	self = [super initWithFrame:frame];
 	if (!self) return nil;
-	for (int i = 0; i < 2; i++) [self addSubview:_rules[i] = words(14.5, text_colour())];
-	_rules[0].text = @"After 50 ms of work a program comes back one queue lower. "
-	                 @"Busy ones go back to 25 each second.";
-	_rules[1].text = @"Each thread gets the same core time. "
-	                 @"One that had more climbs back while the others run.";
-	_says = words(12.5, quiet_colour());
-	_says.text = @"Core time\neach got";
+	_says = label(13, UIFontWeightRegular, quiet_colour());
+	_says.text = @"Core time";
 	_columns = [ColumnsView new];
 	_columns.isAccessibilityElement = YES;
 	[self addSubview:_says];
 	[self addSubview:_columns];
-	_wide = 300;		/* as on a narrow phone, until the first layout */
 	return self;
 }
 
-static CGSize needs(UILabel *l, CGFloat wide) { return [l sizeThatFits:CGSizeMake(wide, CGFLOAT_MAX)]; }
-
-- (CGSize)intrinsicContentSize
-{
-	const CGFloat one = needs(_rules[0], _wide).height, other = needs(_rules[1], _wide).height;
-	return CGSizeMake(UIViewNoIntrinsicMetric, ceil(MAX(one, other)));
-}
+- (CGSize)intrinsicContentSize { return CGSizeMake(UIViewNoIntrinsicMetric, 40); }
 
 - (void)layoutSubviews
 {
 	[super layoutSubviews];
-	const CGSize room = self.bounds.size;
-	if (fabs(room.width - _wide) > 0.01) {
-		_wide = room.width;
-		[self invalidateIntrinsicContentSize];
-	}
-	for (int i = 0; i < 2; i++)
-		_rules[i].frame = CGRectMake(0, 0, room.width,
-		                             MIN(needs(_rules[i], room.width).height, room.height));
-	const CGFloat said = ceil(needs(_says, room.width).width);
-	_says.frame    = CGRectMake(0, 0, said, room.height);
-	_columns.frame = CGRectMake(said + 12, 0, MAX(room.width - said - 12, 0), room.height);
+	const CGSize room = self.bounds.size, said = _says.intrinsicContentSize;
+	_says.frame    = CGRectMake(0, (room.height - said.height) / 2, ceil(said.width), said.height);
+	_columns.frame = CGRectMake(ceil(said.width) + 12, 0, MAX(room.width - ceil(said.width) - 12, 0), room.height);
 }
 
-- (void)show:(int)eevdf snapshot:(const SchedulerSnapshot *)s
+- (void)show:(const SchedulerSnapshot *)s
 {
-	const BOOL shares = s && s->_got.count;
-	for (int i = 0; i < 2; i++) _rules[i].hidden = shares || i != eevdf;
-	_says.hidden = _columns.hidden = !shares;
-	if (!shares) return;
+	_says.hidden = _columns.hidden = !s || !s->_got.count;
+	if (_says.hidden) return;
 	[_columns show:s->_got names:s->_gotBy full:s->_record.lasts / 2];
 	NSMutableString *all = [NSMutableString stringWithString:@"Core time each thread got"];
 	for (NSUInteger i = 0; i < s->_got.count; i++)
@@ -107,11 +82,11 @@ static CGSize needs(UILabel *l, CGFloat wide) { return [l sizeThatFits:CGSizeMak
 @implementation SchedulerPage {
 	UISegmentedControl *_which;		/* System V or EEVDF */
 	SchedulerView *_drawing;
-	UnderView     *_under;
+	SharesView    *_shares;
 	UIView        *_card, *_bar;		/* the bar at its bottom: how far a recording or a replay is */
-	UIStackView   *_player;			/* the round key and two lines: together they are Play */
+	UIStackView   *_player;			/* the round key and a word: together they are Play */
 	UIButton      *_round, *_snapshot;
-	UILabel       *_what, *_how;
+	UILabel       *_what;
 
 	struct runq_thread _thread[RUNQ_THREADS];	/* of the last look, without the idle threads, */
 	int            _threads;
@@ -190,8 +165,8 @@ static UIImage *symbol(NSString *name, CGFloat points)
 		means(second_colour(), NO, @"Kernel"), idle, [UIView new],
 	]);
 	[colours setCustomSpacing:0 afterView:idle];
-	_under = [UnderView new];
-	UIStackView *all = down(14, @[_drawing, colours, _under]);
+	_shares = [SharesView new];
+	UIStackView *all = down(14, @[_drawing, colours, _shares]);
 	[all setCustomSpacing:8 afterView:colours];
 
 	_round = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -200,8 +175,7 @@ static UIImage *symbol(NSString *name, CGFloat points)
 	_round.layer.cornerRadius = 17;
 	[_round addTarget:self action:@selector(playPressed) forControlEvents:UIControlEventTouchUpInside];
 	_what   = label(15, UIFontWeightRegular, text_colour());
-	_how    = label(13, UIFontWeightRegular, quiet_colour());
-	_player = across(@[_round, down(1, @[_what, _how])]);
+	_player = across(@[_round, _what]);
 	_player.alignment = UIStackViewAlignmentCenter;
 
 	UIButtonConfiguration *look = UIButtonConfiguration.filledButtonConfiguration;
@@ -240,7 +214,7 @@ static UIImage *symbol(NSString *name, CGFloat points)
 {
 	_eevdf = eevdf;
 	_which.selectedSegmentIndex = eevdf;
-	[_under show:eevdf snapshot:_snapshots[eevdf]];
+	[_shares show:_snapshots[eevdf]];
 	[self showKeys];
 }
 
@@ -298,21 +272,11 @@ static NSString *about(double times)
 	_round.alpha = can ? 1 : 0.35;
 	_round.accessibilityLabel  = _plays && !_drawing.stands ? @"Pause" : @"Play";
 	_round.accessibilityTraits = UIAccessibilityTraitButton | (can ? 0 : UIAccessibilityTraitNotEnabled);
-	if (_records) {
-		_what.text = @"Recording";
-		_how.text  = @"1 second of kappara";
-	} else if (_plays) {
-		_what.text = @"Slow motion";
-		const struct runq *is = _drawing.shown;
-		_how.text  = [NSString stringWithFormat:@"%@, %@ times slower", seconds(is->record.lasts),
-		                                        about(is->times)];
-	} else if (s) {
-		_what.text = [@"Snapshot of " stringByAppendingString:s->_taken];
-		_how.text  = [seconds(s->_record.lasts) stringByAppendingString:@", plays in slow motion"];
-	} else {
-		_what.text = @"No snapshot yet";
-		_how.text  = @"Records 1 second";
-	}
+	/* How long the snapshot is, and that kappara's record was full before the second was over.
+	 * While it plays: how much slower than kappara was. */
+	_what.text = _records || !s ? nil
+	           : _plays ? [about(_drawing.shown->times) stringByAppendingString:@"× slower"]
+	           : [seconds(s->_record.lasts) stringByAppendingString:s->_record.full ? @", full" : @""];
 	UIButtonConfiguration *look = _snapshot.configuration;
 	look.baseForegroundColor = _records ? red() : blue();
 	look.baseBackgroundColor = _records ? [UIColor colorWithRed:0.227 green:0.125 blue:0.125 alpha:1]
@@ -340,9 +304,6 @@ static NSString *about(double times)
 	if (_records || _chosen || !self.onDisplay || !self.machine.isOn) return;
 	if (_plays) [self backToNow];
 	_records = YES;
-	NSDateFormatter *clock = [NSDateFormatter new];
-	[clock setLocalizedDateFormatFromTemplate:@"Jmmss"];
-	NSString *when = [clock stringFromDate:NSDate.date];
 	[self showKeys];
 	[self showBar:0 colour:red()];
 	[UIView animateWithDuration:1 delay:0 options:UIViewAnimationOptionCurveLinear
@@ -351,18 +312,17 @@ static NSString *about(double times)
 	[self.machine steps:^(NSString *before) {
 		(void)before;
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-			[me.machine steps:^(NSString *text) { [me took:text at:when]; }];
+			[me.machine steps:^(NSString *text) { [me took:text]; }];
 		});
 	}];
 }
 
-- (void)took:(NSString *)text at:(NSString *)when
+- (void)took:(NSString *)text
 {
 	SchedulerSnapshot *s = [SchedulerSnapshot new];
 	const struct runq_record *r = &s->_record;
 	_records = NO;
 	if (text && runq_read(&s->_record, text.UTF8String)) {
-		s->_taken  = when;
 		s->_count  = _threads;
 		s->_called = _called;
 		memcpy(s->_there, _thread, sizeof s->_there);
@@ -446,10 +406,7 @@ static NSString *about(double times)
 	}
 	_called = called;
 	if (!_plays) _drawing.called = called;
-	if (!_seen) {
-		self.lead = nil;
-		self.sub  = @"One moment";
-	}
+	self.sub = nil;
 	[self look];
 }
 
@@ -471,32 +428,16 @@ static NSString *about(double times)
 	if (!self.onDisplay || _chosen || _plays || !text || !runq_read_now(&r, text.UTF8String)) return;
 	[_drawing now:&r threads:_thread count:_threads];
 	if (r.eevdf != _eevdf) [self has:r.eevdf];	/* somebody used dispadmin, or kappara began anew */
-	[self tell];
 	if (!_seen)				/* for tools/test-app.sh */
 		fprintf(stderr, "\nscheduler: now %d run, %d wait, %d sleep\n", _drawing.shown->running,
 		        _drawing.shown->waiting, _drawing.shown->asleep);
 	_seen = YES;
 }
 
-/* The line at the top, in the words of ps: a thread that waits in a run queue is ready. */
-- (void)tell
-{
-	const struct runq *r = _drawing.shown;
-	NSString *ready = !r->waiting ? @"none is ready" : [NSString stringWithFormat:@"%d ready", r->waiting];
-	self.lead       = _plays ? @"Snapshot" : @"Now";
-	self.leadColour = _plays ? blue() : text_colour();
-	self.sub = r->running || r->waiting
-		? [NSString stringWithFormat:r->running == 1 ? @"%d thread runs, %@" : @"%d threads run, %@",
-		                             r->running, ready]
-		: @"all 4 cores are idle";
-	if (self.told) self.told();
-}
-
 - (void)moved
 {
 	if (!_plays) return;
 	const struct runq *r = _drawing.shown;
-	[self tell];
 	if (r->moment == 2)			/* for tools/test-app.sh */
 		fprintf(stderr, "\nscheduler: plays %d moments in %.0f s, %.0f times slower, %.2f ms for a picture\n",
 		        r->moments, r->times * r->record.lasts / 1000, r->times, _drawing.cost);
@@ -513,8 +454,7 @@ static NSString *about(double times)
 - (void)showNothing
 {
 	_snapshots[0] = _snapshots[1] = nil;
-	self.lead = nil;
-	self.sub  = @"kappara is off";
+	self.sub = @"kappara is off";
 	[self empty];
 	[self has:0];				/* it starts with System V */
 	_drawing.eevdf = 0;

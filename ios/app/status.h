@@ -91,6 +91,7 @@ struct status {
 	double loadavg[3];		/* threads that ran or waited, over 1, 5 and 15 minutes */
 	long   ram_kb, ram_free_kb;
 	long   home_kb, home_free_kb;	/* 0: /home is not there */
+	int    home_in_ram;		/* it has no disk: it is gone when kappara stops */
 	long   pages_free, model_kb, objects, objects_free, objects_kb;
 	int    disks;
 	struct status_disk disk[STATUS_DISKS];		/* in the order of /proc/mounts */
