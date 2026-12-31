@@ -81,6 +81,9 @@ snapshot is.  The second look begins one more record, which nobody takes.  It en
 *Changed by [ADR-0034](0034-a-second-scheduler-eevdf-and-a-switch.md) on 2026-12-29: with the scheduler
 EEVDF a step also says how much time the thread is owed.  A step takes 16 bytes now, a record 32 KB.*
 
+*Changed by [ADR-0047](0047-kappara-writes-down-its-interrupts.md) on 2026-12-31: a record has the
+interrupts too, each with what came of it.*
+
 Unix before: Solaris has these steps as probes of DTrace's provider `sched` (`enqueue`, `on-cpu`,
 `off-cpu`), and they too cost nothing until somebody asks.  `sar -q` of System V shows only the average
 length of the queue.
