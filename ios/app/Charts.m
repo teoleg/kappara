@@ -17,6 +17,7 @@ UIColor *line_colour(void)    { return rgb(0x303030); }
 UIColor *accent_colour(void)  { return rgb(0x338ced); }
 UIColor *second_colour(void)  { return rgb(0xe76624); }	/* the second line of a picture; the kernel's threads */
 UIColor *third_colour(void)   { return rgb(0x00a888); }	/* a program in a system call */
+UIColor *fourth_colour(void)  { return rgb(0xffd60a); }	/* an interrupt */
 UIColor *good_colour(void)    { return rgb(0x0aac23); }
 UIColor *warning_colour(void) { return rgb(0xfbb315); }
 
@@ -328,8 +329,12 @@ static CGPoint place(CGRect r, double ago, double share)
 		[track addClip];
 	}
 	CGFloat x = 0;
-	for (NSUInteger i = 0; i < _shares.count && i < _colours.count; i++) {
-		const CGFloat wide = b.size.width * MIN(MAX(_shares[i].doubleValue, 0), 1);
+	const NSUInteger n = MIN(_shares.count, _colours.count);
+	const CGFloat last = _showsLast && n && _shares[n - 1].doubleValue > 0
+	                     ? MAX(b.size.width * _shares[n - 1].doubleValue, 2) : 0;
+	for (NSUInteger i = 0; i < n; i++) {
+		CGFloat wide = b.size.width * MIN(MAX(_shares[i].doubleValue, 0), 1);
+		if (last > 0) wide = i == n - 1 ? last : MIN(wide, b.size.width - x - 2 - last);
 		if (wide < 1) continue;
 		const CGRect part = CGRectMake(x, 0, MIN(wide, b.size.width - x), b.size.height);
 		[_colours[i] setFill];

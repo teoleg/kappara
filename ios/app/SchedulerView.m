@@ -1,7 +1,7 @@
 /*
  * ios/app/SchedulerView.m -- the run queues of kappara as a drawing in which its threads move
  *
- * All places are in the points of runq.h, a drawing of 364 by 506.  On a narrower phone the whole of it
+ * All places are in the points of runq.h, a drawing of 364 by 544.  On a narrower phone the whole of it
  * gets smaller.
  */
 #import <QuartzCore/QuartzCore.h>
@@ -13,6 +13,7 @@
 #include <stdlib.h>
 
 static const CGFloat BALL = 34, GROOVE = 43;	/* the bar in the box of a core is so long when it is full */
+static const CGFloat EDGE[3] = { 0x3a, 0x3a, 0x3e };	/* of a core */
 
 static UIColor *grey(CGFloat red, CGFloat green, CGFloat blue)
 {
@@ -23,6 +24,26 @@ static UIColor *grey(CGFloat red, CGFloat green, CGFloat blue)
 static UIColor *between(const CGFloat a[3], const CGFloat b[3], CGFloat t)
 {
 	return grey(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t);
+}
+
+/* From a grey to the yellow of an interrupt: 0 to 1. */
+static UIColor *yellow(const CGFloat from[3], CGFloat t)
+{
+	CGFloat to[3], alpha;
+	[fourth_colour() getRed:&to[0] green:&to[1] blue:&to[2] alpha:&alpha];
+	for (int i = 0; i < 3; i++) to[i] *= 255;
+	return between(from, to, t);
+}
+
+/* The flash of an interrupt, so many points high, around this place. */
+static UIImageView *flash_at(UIView *in, CGFloat x, CGFloat y, CGFloat high, UIColor *colour)
+{
+	UIImageView *v = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"bolt.fill"]];
+	v.contentMode = UIViewContentModeScaleAspectFit;
+	v.tintColor   = colour;
+	v.frame       = CGRectMake(x - high / 2, y - high / 2, high, high);
+	[in addSubview:v];
+	return v;
 }
 
 static UILabel *text_at(UIView *in, CGRect at, CGFloat size, UIFontWeight weight, UIColor *colour, NSTextAlignment to)
@@ -73,16 +94,23 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 @end
 
 @implementation SchedulerView {
-	UIView       *_scene;			/* 364 by 506 */
+	UIView       *_scene;			/* 364 by 544 */
 	CALayer      *_trails;
 	UIView       *_lanes[RUNQ_LANES];
 	UILabel      *_unit;			/* what the names of the lanes are */
 	UILabel      *_priorities[RUNQ_LANES], *_more[RUNQ_LANES];
 	CGFloat       _light[RUNQ_LANES];
-	UIView       *_bars[RUNQ_CORES], *_idle[RUNQ_CORES];
-	UILabel      *_rings[RUNQ_CORES], *_names[RUNQ_CORES];
+	UIView       *_cores[RUNQ_CORES], *_bars[RUNQ_CORES], *_idle[RUNQ_CORES];
+	UILabel      *_rings[RUNQ_CORES], *_idleNames[RUNQ_CORES], *_names[RUNQ_CORES];
 	int           _runs[RUNQ_CORES];
 	enum runq_kind _barKinds[RUNQ_CORES];
+	/* Those that interrupt, and in each core the handler and how much of it is to be seen. */
+	UIView       *_boxes[RUNQ_SOURCES], *_handlers[RUNQ_CORES];
+	UILabel      *_kinds[RUNQ_SOURCES], *_came[RUNQ_SOURCES];
+	UIImageView  *_flashes[RUNQ_SOURCES];
+	CAShapeLayer *_wires[RUNQ_CORES];
+	int           _wiredTo[RUNQ_CORES];
+	CGFloat       _shines[RUNQ_SOURCES], _handles[RUNQ_CORES];
 	UILabel      *_unseen, *_notRunning;
 	NSMutableArray<BallView *> *_balls;	/* the first is for the first ball of runq.c */
 
@@ -98,6 +126,7 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 	self = [super initWithFrame:frame];
 	if (!self) return nil;
 	_is     = calloc(1, sizeof *_is);
+	runq_clear(_is);
 	_balls  = [NSMutableArray array];
 	self.isAccessibilityElement = YES;
 	/* As high as it is wide on a phone, but no bigger than it was drawn.  On a short display it gives
@@ -131,26 +160,60 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 
 /* ---- what does not move ---------------------------------------------- */
 
+/* All lines of one kind: runq_rail() or runq_line(). */
+- (void)lines:(int (*)(int, struct runq_path *))next colour:(UIColor *)colour width:(CGFloat)width
+{
+	struct runq_path p;
+	CGMutablePathRef all = CGPathCreateMutable();
+	for (int i = 0; next(i, &p); i++) {
+		CGPathRef one = new_path(&p);
+		CGPathAddPath(all, NULL, one);
+		CGPathRelease(one);
+	}
+	CAShapeLayer *l = line_layer(colour, width);
+	l.path = all;
+	CGPathRelease(all);
+	[_scene.layer addSublayer:l];
+}
+
+/* A box for each kind of interrupt: its name, and under it a flash and a number. */
+- (void)buildRow
+{
+	text_at(_scene, CGRectMake(0, 5.5, 54, 18), 13, UIFontWeightSemibold, text_colour(),
+	        NSTextAlignmentRight).text = @"IRQ";
+	for (int i = 0; i < RUNQ_SOURCES; i++) {
+		UIView *box = [[UIView alloc] initWithFrame:CGRectMake(runq_source_x(i) - 25, 0.5, 50, 28)];
+		box.layer.cornerRadius = 8;
+		[_scene addSubview:box];
+		_boxes[i]   = box;
+		_kinds[i]   = text_at(box, CGRectMake(1, 1.5, 48, 13), 10.5, UIFontWeightRegular, quiet_colour(),
+		                      NSTextAlignmentCenter);
+		_kinds[i].adjustsFontSizeToFitWidth = YES;
+		_kinds[i].minimumScaleFactor = 0.7;
+		_flashes[i] = flash_at(box, 25, 19.8, 9, fourth_colour());
+		_came[i]    = text_at(box, CGRectMake(1, 13, 48, 13.5), 11, UIFontWeightSemibold, text_colour(),
+		                      NSTextAlignmentCenter);
+	}
+}
+
 - (void)build
 {
 	_scene = [[UIView alloc] initWithFrame:CGRectMake(0, 0, RUNQ_WIDE, RUNQ_HIGH)];
 	[self addSubview:_scene];
-
-	struct runq_path p;
-	CGMutablePathRef rails = CGPathCreateMutable();
-	for (int i = 0; runq_rail(i, &p); i++) {
-		CGPathRef one = new_path(&p);
-		CGPathAddPath(rails, NULL, one);
-		CGPathRelease(one);
+	[self lines:runq_rail colour:grey(0x3c, 0x3c, 0x40) width:3];
+	[self lines:runq_line colour:grey(0x4a, 0x45, 0x36) width:1.6];
+	for (int i = 0; i < RUNQ_CORES; i++) {		/* the way of an interrupt to this core */
+		_wires[i] = line_layer(fourth_colour(), 2.6);
+		_wires[i].opacity = 0;
+		_wiredTo[i] = -1;
+		[_scene.layer addSublayer:_wires[i]];
 	}
-	CAShapeLayer *tracks = line_layer(grey(0x3c, 0x3c, 0x40), 3);
-	tracks.path = rails;
-	CGPathRelease(rails);
-	[_scene.layer addSublayer:tracks];
+	[self buildRow];
 
 	/* Which way it goes: up on the left, over the cores to the right, down there, in from the left. */
 	static const struct { CGFloat x, y, turn; } arrow[] = {
-		{ 44, 163, 0 }, { 350, 163, M_PI }, { 203, 18, M_PI_2 }, { 68, 138, M_PI_2 },
+		{ 44, RUNQ_ROW + 163, 0 }, { 350, RUNQ_ROW + 163, M_PI }, { 203, RUNQ_ROW + 18, M_PI_2 },
+		{ 68, RUNQ_ROW + 138, M_PI_2 },
 	};
 	UIBezierPath *arrows = [UIBezierPath bezierPath];
 	for (size_t i = 0; i < sizeof arrow / sizeof arrow[0]; i++) {
@@ -170,12 +233,12 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 	[_scene.layer addSublayer:_trails];
 
 	const CGFloat left = RUNQ_LANE_LEFT, right = left + 270;
-	UILabel *ready = text_at(_scene, CGRectMake(left, 154, 60, 18), 14, UIFontWeightSemibold, text_colour(),
-	                         NSTextAlignmentLeft);
+	UILabel *ready = text_at(_scene, CGRectMake(left, RUNQ_ROW + 154, 60, 18), 14, UIFontWeightSemibold,
+	                         text_colour(), NSTextAlignmentLeft);
 	ready.text = @"Ready";
 	/* With Bold Text, a setting of the iPhone, all words are wider. */
 	const CGFloat behind = left + ceil(ready.intrinsicContentSize.width) + 4;
-	_unit = text_at(_scene, CGRectMake(behind, 154.5, right - behind, 18), 13, UIFontWeightRegular,
+	_unit = text_at(_scene, CGRectMake(behind, RUNQ_ROW + 154.5, right - behind, 18), 13, UIFontWeightRegular,
 	                quiet_colour(), NSTextAlignmentLeft);
 	for (int i = 0; i < RUNQ_LANES; i++) {
 		const CGFloat y = runq_lane_y(i);
@@ -211,8 +274,9 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 		core.backgroundColor    = grey(0x24, 0x24, 0x27);
 		core.layer.cornerRadius = 14;
 		core.layer.borderWidth  = 1.5;
-		core.layer.borderColor  = grey(0x3a, 0x3a, 0x3e).CGColor;
+		core.layer.borderColor  = yellow(EDGE, 0).CGColor;
 		[_scene addSubview:core];
+		_cores[i] = core;
 		text_at(core, CGRectMake(0, 6.5, 64, 14), 11, UIFontWeightRegular, quiet_colour(),
 		        NSTextAlignmentCenter).text = [NSString stringWithFormat:@"Core %d", i];
 		/* The idle thread, where another thread has its ball and its name. */
@@ -224,7 +288,8 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 		_rings[i].layer.borderWidth  = 2;
 		_rings[i].layer.borderColor  = grey(0x68, 0x68, 0x6d).CGColor;
 		const CGRect name = CGRectMake(4.5, 59, 55, 14);
-		text_at(_idle[i], name, 10.5, UIFontWeightRegular, quiet_colour(), NSTextAlignmentCenter).text = @"idle";
+		_idleNames[i] = text_at(_idle[i], name, 10.5, UIFontWeightRegular, quiet_colour(), NSTextAlignmentCenter);
+		_idleNames[i].text = @"idle";
 		_names[i] = text_at(core, name, 10.5, UIFontWeightRegular, text_colour(), NSTextAlignmentCenter);
 		UIView *groove = [[UIView alloc] initWithFrame:CGRectMake(10.5, 71.5, GROOVE, 4)];
 		groove.backgroundColor    = grey(0x3a, 0x3a, 0x3e);
@@ -234,6 +299,14 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 		_bars[i] = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 4)];
 		_bars[i].layer.cornerRadius = 2;
 		[groove addSubview:_bars[i]];
+		/* The handler of an interrupt, before all balls. */
+		_handlers[i] = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 33, 33)];
+		_handlers[i].layer.cornerRadius = 16.5;
+		_handlers[i].layer.zPosition    = 6;
+		_handlers[i].backgroundColor    = fourth_colour();
+		_handlers[i].alpha              = 0;
+		flash_at(_handlers[i], 16.5, 16.5, 22, grey(0x24, 0x24, 0x27));
+		[_scene addSubview:_handlers[i]];
 	}
 	/* Not in the scene, which gets dim then. */
 	_notRunning = text_at(self, CGRectMake(0, 0, 270, 30), 23, UIFontWeightSemibold, text_colour(),
@@ -242,6 +315,7 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 	_notRunning.hidden = YES;
 	_eevdf = -1;
 	self.eevdf = 0;
+	[self count];
 	[self draw];
 }
 
@@ -356,25 +430,81 @@ static UIColor *dimmed(UIColor *colour, CGFloat light)
 	b->_trail.opacity   = is->trail;
 }
 
+/* The box of one that interrupts: dim when nothing came from it, and bright while its handler works. */
+- (void)drawBox:(int)i
+{
+	static const CGFloat dark[3] = { 0x1f, 0x1f, 0x22 }, lit[3] = { 0x2b, 0x2b, 0x2f };
+	static const CGFloat dim[3] = { 0x2d, 0x2d, 0x30 }, edge[3] = { 0x48, 0x48, 0x4c };
+	static const CGFloat faint[3] = { 0x77, 0x77, 0x7b }, quiet[3] = { 0x9c, 0x9c, 0x9c }, bright[3] = { 0xef, 0xef, 0xef };
+	const BOOL came = _is->source[i].came > 0;
+	const CGFloat now = _shines[i];
+	_boxes[i].backgroundColor   = between(came ? lit : dark, lit, 0);
+	_boxes[i].layer.borderColor = yellow(came ? edge : dim, now).CGColor;
+	_boxes[i].layer.borderWidth = 1 + 0.8 * now;
+	_kinds[i].textColor = between(came ? quiet : faint, bright, now);
+	_came[i].textColor  = between(came ? bright : faint, bright, now);
+}
+
+/* An interrupt comes to this core: its way from the box, and the handler where the thread was, or, when the
+ * thread is still there, beside it. */
+- (void)drawHandler:(int)i
+{
+	const CGFloat much = _is->core[i].handles;
+	const int from = _is->core[i].source;
+	if (much == _handles[i]) return;
+	if ((much > 0.5) != (_handles[i] > 0.5)) {	/* whose name stands in it */
+		_runs[i] = -1;
+		_idleNames[i].hidden = much > 0.5;
+		_names[i].font = [UIFont monospacedDigitSystemFontOfSize:10.5 weight:much > 0.5 ? UIFontWeightSemibold
+		                                                                                : UIFontWeightRegular];
+	}
+	/* It stays where it came, also when the thread goes. */
+	if (_handles[i] <= 0)
+		_handlers[i].center = CGPointMake(runq_core_x(i) + (_is->core[i].tid ? 8 : 0), RUNQ_CORE_TOP + 38);
+	_handles[i] = much;
+	if (_wiredTo[i] != from) {
+		struct runq_path p;
+		runq_wire(from, i, &p);
+		CGPathRef way = new_path(&p);
+		_wires[i].path = way;
+		CGPathRelease(way);
+		_wiredTo[i] = from;
+	}
+	_wires[i].opacity = much;
+	_cores[i].layer.borderColor = yellow(EDGE, much).CGColor;
+	_cores[i].layer.borderWidth = 1.5 + 0.5 * much;
+	_handlers[i].alpha     = much;
+	_handlers[i].transform = CGAffineTransformMakeScale(0.4 + 0.6 * much, 0.4 + 0.6 * much);
+}
+
 - (void)draw
 {
 	/* A layer that is not a view's own moves by itself to every new value, which is too late here. */
 	[CATransaction begin];
 	[CATransaction setDisableActions:YES];
 	for (NSUInteger i = 0; i < RUNQ_BALLS; i++) [self drawBall:i];
+	CGFloat shines[RUNQ_SOURCES] = { 0 };
 	for (int i = 0; i < RUNQ_CORES; i++) {
-		const int tid = _is->core[i].tid;
+		const int tid = _is->core[i].tid, from = _is->core[i].source;
+		const CGFloat much = _is->core[i].handles;
 		const enum runq_kind kind = _is->core[i].kind;
+		shines[from] = MAX(shines[from], much);
+		[self drawHandler:i];
 		if (tid != _runs[i]) {
 			_runs[i] = tid;
-			_names[i].text = tid ? _called[@(tid)] : nil;
+			_names[i].text = much > 0.5 ? @(_is->source[from].name) : tid ? _called[@(tid)] : nil;
 		}
 		if (kind != _barKinds[i] || !_bars[i].backgroundColor) {
 			_barKinds[i] = kind;
 			_bars[i].backgroundColor = colour_of(kind);
 		}
 		_bars[i].frame = CGRectMake(0, 0, GROOVE * _is->core[i].used, 4);
-		_idle[i].alpha = _is->core[i].idle;
+		_idle[i].alpha = _is->core[i].idle * (1 - 0.7 * much);
+	}
+	for (int i = 0; i < RUNQ_SOURCES; i++) {
+		if (shines[i] == _shines[i]) continue;
+		_shines[i] = shines[i];
+		[self drawBox:i];
 	}
 	for (int i = 0; i < RUNQ_LANES; i++) {
 		static const CGFloat dark[3] = { 0x1f, 0x1f, 0x22 }, lit[3] = { 0x2b, 0x2b, 0x2f };
@@ -390,6 +520,18 @@ static UIColor *dimmed(UIColor *colour, CGFloat light)
 	[CATransaction commit];
 }
 
+/* The flash and the number stand in the middle of the box together. */
+- (void)countBox:(int)i
+{
+	const int came = _is->source[i].came;
+	_kinds[i].text = @(_is->source[i].name);
+	_came[i].text  = came < 0 ? @"–" : [NSString stringWithFormat:@"%d", came];
+	_came[i].center    = CGPointMake(came > 0 ? 28.4 : 25, _came[i].center.y);
+	_flashes[i].center = CGPointMake(23.8 - MIN(_came[i].intrinsicContentSize.width, 40) / 2, 19.8);
+	_flashes[i].hidden = came <= 0;
+	[self drawBox:i];
+}
+
 /* What changes only with another moment, or another look: the numbers. */
 - (void)count
 {
@@ -399,6 +541,7 @@ static UIColor *dimmed(UIColor *colour, CGFloat light)
 		_more[i].text = more ? [NSString stringWithFormat:@"+%d", more] : nil;
 	}
 	_unseen.text = _is->unseen ? [NSString stringWithFormat:@"+%d", _is->unseen] : nil;
+	for (int i = 0; i < RUNQ_SOURCES; i++) [self countBox:i];
 }
 
 /* ---- the clock --------------------------------------------------------- */
@@ -471,6 +614,13 @@ static UIColor *dimmed(UIColor *colour, CGFloat light)
 }
 
 - (void)idle:(int)tid on:(int)core { _rings[core].text = [NSString stringWithFormat:@"%d", tid]; }
+
+- (void)interrupts:(double)times from:(const char *)name in:(int)box
+{
+	if (box >= RUNQ_SOURCES) return;
+	runq_came(_is, box, name, times);
+	[self countBox:box];
+}
 
 - (void)clear
 {

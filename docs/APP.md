@@ -350,19 +350,22 @@ before.
     then runs `dispadmin`, which changes it while the programs run and keeps it for the next start
     (ADR-0036), and answers with `/proc/runq`.
   - **CPU** (`ProcessorPage.m`).  *Load*: the last minute, who uses the cores now, each core with
-    what it runs, and what the kernel did in the last second: thread switches, system calls,
-    interrupts, the ready threads in the run queues, the load average.  Who uses the cores has four
-    parts: programs in user mode, the system calls of programs, the threads of the kernel, and
-    nobody.  `ps` has the time of the kernel's threads, and what else is `kernel time` in
-    `/proc/cpuload` is the kernel's work for programs, with it the interrupts.  *Threads*: those
-    that `ps` shows, programs first, of each kind the busiest first.  A thread is on one core at a
+    what it runs and how many interrupts it took, and what the kernel did in the last second: the
+    interrupts by who it was and by core, thread switches, system calls, the ready threads in the run
+    queues, the load average.  Who uses the cores has five parts: programs in user mode, the system
+    calls of programs, the threads of the kernel, interrupts, and nobody.  `ps` has the time of the
+    kernel's threads, the table in [`/proc/cpuload`](PROCFS.md) that of the interrupts (ADR-0047), and
+    what else is `kernel time` there is the kernel's work for programs.  *Threads*: first the
+    interrupts, which go before every thread, then those that `ps` shows, programs first, of each kind
+    the busiest first.  A thread is on one core at a
     time, so its percent is of one core, while *Load* counts all four, and a line there says so.  A
     thread that did nothing in the last second has the word of `ps` for its state there.  The idle
     threads are the last, one for each core and in the order of the cores: theirs is the time in
     which the core had nothing to do.  Here and on Overview they are counted by themselves, not among
     the threads of the kernel.
   - **Scheduler** (`SchedulerPage.m`, `SchedulerView.m`).  The four cores, under them the run queue
-    of each priority, and under those the threads that sleep.  A thread is a ball with its number.
+    of each priority, and under those the threads that sleep.  Above the cores is a box for each kind
+    of interrupt, with how many came in the last second.  A thread is a ball with its number.
     The screen shows where they are now.  It looks at [`/proc/runq`](PROCFS.md) about once a second,
     each time up to 50 ms later, by chance: else every look could find a turn at the same moment
     (ADR-0040).  Then the balls go on tracks to their new places: out of a queue to a core, and from
@@ -386,9 +389,13 @@ before.
     is switched off, so that one can compare them.  Under the drawing are bars
     then: how long each program thread had a core in that second.  With more than about 14 threads
     only some of the bars have a number.
-    kappara's record has room for 2,048 steps.  Eight threads that compute make about 1,250 in a
-    second, but work with files or TCP can fill it in 0.03 s, so the card under the drawing says how
-    long the snapshot is, and "full" when the record ended before the second was over.
+    In a replay an interrupt that made a thread ready, or took the core from one, is a flash
+    (ADR-0047).  Its box, the line to the core and the edge of the core turn yellow, and in the core is
+    the handler, a yellow ball with the stopped thread small beside it.  Then the threads go.  The boxes
+    count every interrupt from the beginning of the snapshot.
+    kappara's record has room for 2,048 steps and interrupts.  Eight threads that compute make about
+    1,500 in a second, but work with files or TCP can fill it in 0.02 s, so the card under the drawing
+    says how long the snapshot is, and "full" when the record ended before the second was over.
     Its two keys must not be under the menu.  So on a short display the drawing gets smaller, down to
     three quarters of its size.  Only on an iPhone SE that is not enough, and one scrolls.
     `runq.c` works out the replay, which takes 26 seconds at most: a whole second is shown about 26
@@ -399,7 +406,8 @@ before.
     number at its end.  30 threads have room to sleep, and there it is the same.
     `make check-status` plays real pieces of both on a PC and looks at each picture of them: every ball
     is in the drawing, moves without a jump, and none lies on another; only on the first core is one
-    in a system call; and at the end there are as many threads as `ps` shows.
+    in a system call; a flash is only where the kernel wrote down an interrupt that did something; and
+    at the end the boxes have counted all, and there are as many threads as `ps` shows.
   - **Memory** (`MemoryPage.m`).  *Memory*: what is in use, with the last minute; every file system
     that is mounted; what the disk of `/home` reads and writes.  *Kernel*: the kernel's objects
     (slab).

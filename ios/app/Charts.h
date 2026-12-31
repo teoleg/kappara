@@ -5,7 +5,7 @@
 
 /* On a dark ground, always: the terminal is dark too. */
 UIColor *page_colour(void), *card_colour(void), *text_colour(void), *quiet_colour(void);
-UIColor *line_colour(void), *accent_colour(void), *second_colour(void), *third_colour(void);
+UIColor *line_colour(void), *accent_colour(void), *second_colour(void), *third_colour(void), *fourth_colour(void);
 UIColor *good_colour(void), *warning_colour(void);
 
 /* 1: 46 letters go across a phone held upright.  What the user chose last, which the app keeps; before
@@ -39,5 +39,6 @@ CGFloat text_scale(void);		/* for text that is not in the terminal: it follows, 
 /* Parts of one whole as a bar: each a share from 0 to 1, in its colour, in the order given. */
 @interface PartsView : UIView
 @property (nonatomic) BOOL bare;	/* nothing under the parts: the bar is as long as they are */
+@property (nonatomic) BOOL showsLast;	/* the last part is to be seen when there is any of it: 2 points wide at least */
 - (void)show:(NSArray<NSNumber *> *)shares colours:(NSArray<UIColor *> *)colours;
 @end

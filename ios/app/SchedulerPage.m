@@ -3,8 +3,9 @@
  * on which core, now and in a snapshot (ADR-0032)
  *
  * With each look of the dashboard this screen asks kappara who runs and who waits, and the threads in
- * the drawing go there.  A tap on Snapshot takes all steps that the scheduler makes in one second, and
- * a tap on Play shows them in slow motion.  Without a tap kappara writes nothing down.
+ * the drawing go there.  The row above the cores says which interrupts came in the last second.  A tap on
+ * Snapshot takes all steps that the scheduler makes in one second, and the interrupts with them, and a tap
+ * on Play shows them in slow motion.  Without a tap kappara writes nothing down.
  *
  * The tabs at the top choose which of the two schedulers one sees (ADR-0034).  The screen opens with the
  * one that kappara uses, and goes there when that changes, whoever changed it: the key on the screen
@@ -417,6 +418,12 @@ static NSString *about(double times)
 	if (!_plays) _drawing.called = called;
 	self.sub = nil;
 	if (!_plays && s->eevdf != _eevdf) [self has:s->eevdf];
+	/* The interrupts of the last second, on all cores together. */
+	for (int i = 0; i < s->intrs; i++) {
+		double all = c && !self.off ? 0 : -1;
+		for (int k = 0; all >= 0 && k < s->cores; k++) all += c->came[i][k];
+		[_drawing interrupts:all from:s->intr[i].name in:i];
+	}
 	[self look];
 }
 

@@ -10,7 +10,8 @@
  * TCP (cdevsw.h), so all have room.  Should it have more connections one day, `more_peers` says so. */
 enum { STATUS_CORES = 4, STATUS_THREADS = 256, STATUS_PORTS = 16, STATUS_PEERS = 64, STATUS_SLABS = 32,
        STATUS_NETS = 4, STATUS_DISKS = 4, STATUS_STREAMS = 32, STATUS_NEIGHBOURS = 8,
-       STATUS_MODULES = 64, STATUS_DRIVERS = 64, STATUS_DISK_DRIVERS = 16, STATUS_PIECES = 12 };
+       STATUS_MODULES = 64, STATUS_DRIVERS = 64, STATUS_DISK_DRIVERS = 16, STATUS_PIECES = 12,
+       STATUS_INTRS = 5 };
 
 struct status_thread {
 	int    tid;
@@ -19,6 +20,12 @@ struct status_thread {
 	int    priority;		/* higher goes first; an idle one has none */
 	char   state[8], name[32];	/* RUN, READY, SLEEP, STOP (Ctrl-Z) */
 	double seconds;			/* CPU time used; of an idle one, how long its CPU rested */
+};
+
+struct status_intr {			/* the interrupts of one kind since the start */
+	char   name[16];		/* clock, network: kappara's own word */
+	double came[STATUS_CORES];	/* so many on each core */
+	double seconds;			/* and so long the kernel worked on them, on all cores */
 };
 
 struct status_peer {			/* a connection */
@@ -89,6 +96,8 @@ struct status {
 	int    waiting[STATUS_CORES];	/* ready threads in its queue */
 	char   runs[STATUS_CORES][32];	/* the thread it runs now */
 	double switches, calls, interrupts;	/* of all cores, since the start */
+	int    intrs;
+	struct status_intr intr[STATUS_INTRS];	/* in the order of /proc/cpuload */
 	double loadavg[3];		/* threads that ran or waited, over 1, 5 and 15 minutes */
 	long   ram_kb, ram_free_kb;
 	long   home_kb, home_free_kb;	/* 0: /home is not there */
@@ -159,10 +168,12 @@ double status_rate(double before, double now, double took);
 struct status_change {
 	double share[STATUS_CORES];	/* the part of that time that each core worked, 0 to 1 */
 	double busy;			/* the same of all cores together */
-	double programs, in_calls, kernel;	/* `busy` in three parts: programs, what the kernel did
-						 * for them, and the kernel's own threads */
+	double programs, in_calls, kernel, in_intr;	/* `busy` in four parts: programs, what the kernel
+						 * did for them, the kernel's own threads, and interrupts */
 	double thread[STATUS_THREADS];	/* the share of each thread of the later look */
 	double switches, calls, interrupts;			/* in a second */
+	double came[STATUS_INTRS][STATUS_CORES];		/* the interrupts of each kind, likewise, */
+	double intr[STATUS_INTRS];	/* and the share of one core that the kernel worked on them */
 	double in[STATUS_NETS], out[STATUS_NETS];		/* bytes a second, on each interface */
 	double packets_in[STATUS_NETS], packets_out[STATUS_NETS];	/* of the later look */
 	double read[STATUS_DISKS], written[STATUS_DISKS];	/* blocks a second, likewise */

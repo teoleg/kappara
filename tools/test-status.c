@@ -200,6 +200,16 @@ static double speed(const struct runq_ball *b)
 	return b->moves ? 2 * b->way.at[b->way.points - 1] / b->takes : 0;
 }
 
+/* And how far the handler of an interrupt has pushed it aside since the picture before. */
+static double pushed(const struct runq *was, int tid)
+{
+	double most = 0;
+	for (int k = 0; k < RUNQ_CORES; k++)
+		if (tid == f.hit[k] || tid == was->hit[k])
+			most = fmax(most, 19.5 * fabs(f.core[k].handles - was->core[k].handles));
+	return most;
+}
+
 /* The next picture, a sixtieth of a second later.  In it every ball is inside the drawing and as near to
  * where it was in the one before as its way lets it be, none is there twice, and no two rest on each
  * other.  Only the first core runs the kernel, so only there a ball has another colour than that of a
@@ -217,7 +227,7 @@ static int picture(void)
 		CHECK(b->x >= 17 && b->x <= RUNQ_WIDE - 14 && b->y >= 17 && b->y <= RUNQ_HIGH - 14);
 		CHECK(b->size > 0.5 && b->size <= 1 && b->shown >= 0 && b->shown <= 1 && b->light >= 0 && b->light <= 1);
 		CHECK(b->tid != old->tid || hypotf(b->x - old->x, b->y - old->y)
-		                            <= (speed(b) + speed(old)) * (f.now - was.now) + 0.1);
+		                            <= (speed(b) + speed(old)) * (f.now - was.now) + pushed(&was, b->tid) + 0.1);
 		for (int k = 0; k < i; k++) {
 			const struct runq_ball *o = &f.ball[k];
 			CHECK(o->tid != b->tid);
@@ -235,6 +245,135 @@ static int picture(void)
 	CHECK(f.running <= 4);
 	if (rests) CHECK(runs == f.running && waits == f.waiting && sleeps + f.unseen == f.asleep);
 	return rests;
+}
+
+/* ---- interrupts (ADR-0047) ------------------------------------------- */
+
+/* Those in the text of /proc/dispq, read here with other code than the app's. */
+static struct told { int step, tid, core, took, woke, gives; char who[16]; } told[RUNQ_STEPS];
+static int tolds;			/* `step`: so many steps of the scheduler stand before it */
+static int rests;			/* so often an interrupt ended the rest of a core */
+static int stays;			/* us that the clock's took which left their core to its thread */
+
+static void interrupts_in(const char *text)
+{
+	const char *at = strstr(text, "USED  MODE");
+	const struct told *last[RUNQ_CORES] = { NULL };	/* the line before in which this core stands */
+	int steps = 0, on[RUNQ_CORES] = { 0 };		/* who has it; 0: it rests */
+	tolds = rests = stays = 0;
+	while (at && (at = strchr(at, '\n')) && *++at == ' ') {
+		char line[80], what[8], gives[8] = "";
+		int core, tid;
+		snprintf(line, sizeof line, "%.*s", (int)strcspn(at, "\n"), at);
+		if (!strstr(line, "  intr  ")) {
+			steps++;
+			CHECK(sscanf(line, "%*d %7s %d", what, &tid) == 2);
+			for (int k = 0; k < RUNQ_CORES; k++) if (on[k] == tid) on[k] = 0;
+			if (sscanf(line, "%*d %*s %*d %*d %d", &core) != 1) continue;	/* queue: no core */
+			if (!strcmp(what, "run")) on[core] = tid;
+			/* The one that ended the rest of a core says that a thread has it now. */
+			if (last[core] && !last[core]->tid && !strcmp(what, "run")) {
+				CHECK(last[core]->gives);
+				rests++;
+			}
+			last[core] = NULL;
+			continue;
+		}
+		struct told *t = &told[tolds++];
+		CHECK(tolds <= RUNQ_STEPS);
+		CHECK(sscanf(line, "%*d intr %d - %d %d %15s %d %7s", &t->tid, &t->core, &t->took, t->who, &t->woke, gives) >= 5);
+		t->step  = steps;
+		t->gives = !strcmp(gives, "switch");
+		stays   += t->gives || strcmp(t->who, "clock") ? 0 : t->took;
+		CHECK(t->tid == on[t->core]);
+		last[t->core] = t;
+	}
+	CHECK(steps == r.steps && tolds == r.intrs);
+}
+
+/* /proc/cpuload, read before the record and after it, has counted all that are in the record, and their time.
+ * That is the time in the record, where each line leaves out less than a microsecond, and a little more. */
+static void agrees(const struct status *before, const struct status *after)
+{
+	for (int i = 0; i < after->intrs; i++) {
+		const struct status_intr *b = &before->intr[i], *a = &after->intr[i];
+		const double us = 1e6 * (a->seconds - b->seconds);
+		int lines[RUNQ_CORES] = { 0 }, all = 0, took = 0;
+		for (int k = 0; k < tolds; k++) {
+			if (strcmp(told[k].who, a->name)) continue;
+			lines[told[k].core]++;
+			took += told[k].took;
+			all++;
+		}
+		for (int k = 0; k < after->cores; k++) CHECK(a->came[k] - b->came[k] >= lines[k]);
+		CHECK(us > took - 1 && (r.full || us / 2 < took + all + 200));
+	}
+}
+
+/* The boxes above the cores have kappara's names, and how many came in the last second, as the screen says.
+ * Since the start the router has answered through the network card, and this program has asked through the
+ * console, but nobody a model.  The devices interrupt the first core only. */
+static void boxes(void)
+{
+	static const char *const who[RUNQ_SOURCES] = { "clock", "network", "model", "console", "cores" };
+	struct status s = { 0 };
+	double all = 0;
+	CHECK(ask(&s, "cpuload", status_cpuload) && s.intrs == RUNQ_SOURCES);
+	for (int i = 0; i < s.intrs; i++) {
+		double came = 0;
+		for (int k = 0; k < s.cores; k++) came += s.intr[i].came[k];
+		CHECK(!strcmp(s.intr[i].name, who[i]) && (came > 0) == !!strcmp(who[i], "model"));
+		CHECK((came > 0) == (s.intr[i].seconds > 0));
+		CHECK(i == 0 || i == 4 || came == s.intr[i].came[0]);
+		runq_came(&f, i, s.intr[i].name, came);
+		CHECK(!strcmp(f.source[i].name, s.intr[i].name));
+		all += came;
+	}
+	CHECK(all == s.interrupts);
+}
+
+static int was_on[RUNQ_CORES];		/* whom the cores had in the picture before */
+
+/* A picture of a replay.  A core has a flash only when kappara wrote down that in this moment that one has
+ * interrupted that thread there, and that something came of it: a thread woke up, or the core went to
+ * another one.  And then it has one, unless that thread is back at the end of the moment and nobody woke up.
+ * The boxes have counted all that came until then. */
+static void flashes(int *seen)
+{
+	static int moment, from, to, lit;	/* it has these steps; the cores that had their flash */
+	static int had[RUNQ_CORES];		/* and who had them before this moment */
+	if (f.moment != moment) {
+		for (int i = 0; i < tolds && f.moment > moment && moment > 1; i++) {
+			const struct told *t = &told[i];
+			if (t->step < from || t->step >= to || t->tid != had[t->core]) continue;
+			CHECK(lit & 1 << t->core || !(t->woke || (t->gives && was_on[t->core] != t->tid)));
+		}
+		for (int k = 0; k < RUNQ_CORES; k++) had[k] = was_on[k];
+		from   = f.moment > moment ? to : 0;
+		to     = f.next;
+		moment = f.moment;
+		lit    = 0;
+		for (int i = 0; i < RUNQ_SOURCES; i++) {
+			int came = 0;
+			for (int k = 0; k < tolds; k++)
+				came += (told[k].step < to || moment == f.moments) && !strcmp(told[k].who, f.source[i].name);
+			CHECK(f.source[i].came == came);
+		}
+	}
+	for (int k = 0; k < RUNQ_CORES; k++) {
+		CHECK(f.core[k].handles >= 0 && f.core[k].handles <= 1);
+		if (f.core[k].handles < 0.01 || lit & 1 << k) continue;
+		const struct runq_ball *b = f.core[k].tid ? ball(f.core[k].tid) : NULL;
+		int is = 0;
+		for (int i = 0; i < tolds; i++)
+			is |= told[i].core == k && told[i].tid == f.core[k].tid && (told[i].woke || told[i].gives)
+			      && !strcmp(told[i].who, f.source[f.core[k].source].name) && told[i].step >= from && told[i].step < to;
+		CHECK(is);
+		CHECK(!f.core[k].tid || (b && b->x < runq_core_x(k) && b->size < 1 && b->light < 1));
+		lit |= 1 << k;
+		++*seen;
+	}
+	for (int k = 0; k < RUNQ_CORES; k++) was_on[k] = f.core[k].tid;
 }
 
 /* Who runs and who waits now.  Before the next look a second later every ball is where /proc/runq says,
@@ -279,6 +418,7 @@ static void now(void)
 struct seen {
 	int    fewest, most;		/* threads that ran or waited in a moment; that ran */
 	double calls;			/* in what part of the pictures the first core was in a system call */
+	int    flashes;			/* so often a core had the handler of an interrupt */
 	int    lanes;			/* bit i: somebody waited in that lane */
 	int    got;			/* of the threads that got a core: so many computed all the time, */
 	double least, mean, last;	/* had so many ms at least and on the average, and the one that naps so many */
@@ -317,14 +457,19 @@ static struct seen snapshot(void)
 {
 	struct runq_thread all[RUNQ_THREADS];
 	struct seen see = { .fewest = RUNQ_THREADS };
+	static struct status before, after;
 	int pictures = 0, called = 0;
+	CHECK(ask(&before, "cpuload", status_cpuload));
 	free(monitor_ask("dispq"));		/* this look begins a record, */
 	sleep(1);
 	char *text = monitor_ask("dispq");	/* and this one gets it */
+	CHECK(ask(&after, "cpuload", status_cpuload));
 	CHECK(text && runq_read(&r, text) && r.steps > 1 && r.age >= 990 && r.lasts > 0 && r.lasts < r.age + 1);
 	CHECK(r.eevdf == eevdf);
 	times(&see);
-	CHECK(r.full ? r.steps == RUNQ_STEPS && r.lasts <= r.age : r.lasts >= 990);
+	CHECK(r.full ? r.steps + r.intrs == RUNQ_STEPS && r.lasts <= r.age : r.lasts >= 990);
+	interrupts_in(text);
+	agrees(&before, &after);
 	free(text);
 	const int n = threads_of(all);
 	runq_play(&f, &r, all, n);
@@ -332,17 +477,39 @@ static struct seen snapshot(void)
 	CHECK(f.moments > 1 && lasts > 0.5 && lasts < 27);
 	for (; runq_left(&f) > 0; pictures++) {
 		picture();
+		flashes(&see.flashes);
 		called += f.core[0].tid && f.core[0].kind == RUNQ_CALL;
 		if (f.running > see.most) see.most = f.running;
 		if (f.running + f.waiting < see.fewest) see.fewest = f.running + f.waiting;
 		for (int i = 0; i < RUNQ_LANES; i++) see.lanes |= !!f.lane[i].waits << i;
 	}
 	see.calls = (double)called / pictures;
-	printf("check-status: the scheduler: %d steps in %.3f s, %d moments of them in %.0f s, %.0f times slower,"
-	       " %.0f%% of that with a system call on core 0; %d threads, ps shows %d\n", r.steps, r.lasts / 1000,
-	       f.moments, lasts, f.times, 100 * see.calls, f.running + f.waiting + f.asleep, n);
+	int came = 0;
+	for (int i = 0; i < RUNQ_SOURCES; i++) came += f.source[i].came;
+	printf("check-status: the scheduler: %d steps and %d interrupts in %.3f s, %d moments of them in %.0f s with"
+	       " %d flashes, %.0f times slower, %.0f%% of that with a system call on core 0; %d threads, ps shows %d\n",
+	       r.steps, r.intrs, r.lasts / 1000, f.moments, lasts, see.flashes, f.times, 100 * see.calls,
+	       f.running + f.waiting + f.asleep, n);
 	CHECK(f.moment == f.moments && f.running + f.waiting + f.asleep == n);
+	CHECK(came == tolds && tolds > 0 && see.flashes > 0);
 	return see;
+}
+
+/* The interrupts of a second.  The clock comes 100 times to a core that works, and to the first one always; a
+ * PC with much to do can miss some. */
+static void interrupts(const struct status *s, const struct status_change *c)
+{
+	double all = 0, share = 0;
+	CHECK(s->intrs == 5 && !strcmp(s->intr[0].name, "clock"));
+	for (int i = 0; i < s->intrs; i++) {
+		for (int k = 0; k < s->cores; k++) all += c->came[i][k];
+		share += c->intr[i] / s->cores;
+	}
+	printf("check-status: the clock came %.1f, %.1f, %.1f and %.1f times to the cores\n",
+	       c->came[0][0], c->came[0][1], c->came[0][2], c->came[0][3]);
+	CHECK(fabs(all - c->interrupts) < 1e-6 && fabs(share - c->in_intr) < 1e-9 && share > 0);
+	CHECK(c->came[0][0] > 50);
+	for (int k = 0; k < s->cores; k++) CHECK(c->came[0][k] < 110 && (c->share[k] < 0.99 || c->came[0][k] > 50));
 }
 
 /* A second of work: who had the cores. */
@@ -357,9 +524,10 @@ static struct status_change second(void)
 	CHECK(ask_all(&later));
 	clock_gettime(CLOCK_MONOTONIC, &to);
 	status_changed(&c, &s, &later, (double)(to.tv_sec - from.tv_sec) + (double)(to.tv_nsec - from.tv_nsec) / 1e9);
-	printf("check-status: %.0f%% busy: programs %.0f%%, system calls %.0f%%, the kernel's threads %.0f%%\n",
-	       100 * c.busy, 100 * c.programs, 100 * c.in_calls, 100 * c.kernel);
-	CHECK(fabs(c.programs + c.in_calls + c.kernel - c.busy) < 1e-9);
+	printf("check-status: %.0f%% busy: programs %.0f%%, system calls %.0f%%, the kernel's threads %.0f%%,"
+	       " interrupts %.2f%%\n", 100 * c.busy, 100 * c.programs, 100 * c.in_calls, 100 * c.kernel, 100 * c.in_intr);
+	CHECK(fabs(c.programs + c.in_calls + c.kernel + c.in_intr - c.busy) < 1e-9);
+	interrupts(&later, &c);
 	/* Each core worked, or its idle thread had it.  ps shows these in the order of the cores. */
 	int core = 0;
 	for (int i = 0; i < later.threads; i++)
@@ -379,9 +547,10 @@ static struct status_change second(void)
 static void two_loads(void)
 {
 	static const char *const load[] = { "load -q -t 5 -j 8 cpu &\r", "load -q -t 5 -j 4 fs write &\r" };
+	boxes();
 	now();
 	struct seen see = snapshot();
-	CHECK(see.fewest <= 1 && see.most <= 2);
+	CHECK(see.fewest <= 1 && see.most <= 2 && rests > 0);	/* at rest */
 	now();
 	for (int k = 0; k < 2; k++) {
 		serial_input((const uint8_t *)load[k], strlen(load[k]));
@@ -392,7 +561,7 @@ static void two_loads(void)
 		now();
 		const struct status_change c = second();
 		if (!k) {
-			CHECK(see.fewest >= 8 && see.most == 4 && c.busy > 0.9 && c.programs > 0.9 * c.busy);
+			CHECK(see.fewest >= 8 && see.most == 4 && c.busy > 0.9 && c.programs > 0.9 * c.busy && stays > 0);
 			for (int i = 0; i <= 25; i += 5) CHECK(see.lanes >> lane_with(i) & 1);
 		} else {
 			/* How much is the kernel's work changes from second to second. */
@@ -417,7 +586,8 @@ static void use(int which)
 }
 
 /* One thread computes alone: nobody waits, and still its turn goes by.  Ten looks find the bar over its core
- * at different heights (ADR-0040). */
+ * at different heights (ADR-0040).  The clock interrupts it 100 times a second and nothing comes of it, so in
+ * a replay nobody sees that. */
 static void alone(void)
 {
 	static const char load[] = "load -q -t 4 -j 1 cpu &\r";
@@ -436,6 +606,7 @@ static void alone(void)
 	printf("check-status: %s, one thread computes alone: in ten looks its bar was between %.0f%% and %.0f%%\n",
 	       eevdf ? "EEVDF" : "System V", 100 * least, 100 * most);
 	CHECK(most - least > 0.25);
+	snapshot();
 	for (int i = 0; i < 150 && loads(); i++) usleep(100000);
 	CHECK(!loads());
 }
@@ -502,7 +673,7 @@ int main(int argc, char **argv)
 		 * the row of that core leaves it out. */
 		CHECK(s.runs[0][0] && strcmp(s.runs[0], "monitor"));
 		CHECK(s.runs[1][0] && s.runs[2][0] && s.runs[3][0]);
-		CHECK(s.switches > 10 && s.calls > 10 && s.interrupts > 10);
+		CHECK(s.switches > 10 && s.calls > 10 && s.interrupts > 10 && s.intrs == 5);
 		CHECK(s.loadavg[0] >= 0 && s.loadavg[0] < 64 && s.loadavg[2] <= s.loadavg[0] + 0.01);
 		CHECK(s.ram_kb == 256 * 1024 && s.ram_free_kb > 0 && s.ram_free_kb < s.ram_kb);
 		CHECK(s.home_kb >= 256 && s.home_free_kb > 0 && s.home_free_kb < s.home_kb && s.home_in_ram);

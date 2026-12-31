@@ -15,11 +15,28 @@
  * core there is more to see, and all of it is quicker. */
 static const struct pace { double slower, stays, moves; } pace_calm = { 95, 800, 1 },
                                                           pace_busy = { 24, 250, 0.55 };
+#define A_HIT		420.0		/* ms: first the interrupts of a moment are seen, then the balls go */
 #define MOST		2500.0
 #define LONGEST		26.0		/* seconds that a replay may take */
 #define A_LOOK		850.0		/* ms: the balls have arrived before the next look at kappara */
 
 /* ---- what kappara says ----------------------------------------------- */
+
+/* An interrupt has no priority, and at the end of its line is who it was and what came of it. */
+static int read_intr(struct runq_record *r, const char *line)
+{
+	struct runq_intr i = { .step = r->steps };
+	double us, took;
+	char then[8] = "";
+	if (sscanf(line, "%lf intr %d - %d %lf %8s %d %7[a-z]", &us, &i.tid, &i.core, &took, i.who, &i.queued, then) < 6)
+		return 0;
+	if (i.core < 0 || i.core >= RUNQ_CORES || r->intrs == RUNQ_STEPS) return 1;
+	i.ms       = us / 1000;
+	i.took     = took / 1000;
+	i.switched = !strcmp(then, "switch");
+	r->intr[r->intrs++] = i;
+	return 1;
+}
 
 /* The lines behind the names of the columns, until an empty one or the end.  Returns 0 if there are
  * no such names. */
@@ -27,7 +44,7 @@ static int read_steps(struct runq_record *r, const char *at)
 {
 	static const char *const what[] = { "queue", "run", "sleep", "end" };
 	static const char *const mode[] = { "user", "call", "kernel" };
-	r->steps = r->eevdf = 0;
+	r->steps = r->eevdf = r->intrs = 0;
 	if (!(at = strstr(at, "US  STEP "))) return 0;
 	const char *owed = strstr(at, " OWED");	/* a column that only EEVDF has */
 	at = strchr(at, '\n');
@@ -36,6 +53,7 @@ static int read_steps(struct runq_record *r, const char *at)
 		char name[8], core[8], where[8];
 		double us;
 		struct runq_step s = { 0 };
+		if (read_intr(r, at + 1)) continue;
 		if (sscanf(at + 1, "%lf %7s %d %d %7s %d %7s %lf %lf %lf", &us, name, &s.tid, &s.priority, core,
 		           &s.used, where, &s.owed, &s.due, &s.share) < (r->eevdf ? 10 : 7)) break;
 		if (!r->eevdf) s.owed = s.due = s.share = 0;	/* it has read on, in the next line */
@@ -66,7 +84,8 @@ int runq_read(struct runq_record *r, const char *text)
 	if (!at || sscanf(at, "\nrecord, begun %lf ms ago, with %d", &r->age, &r->threads) != 2) return 0;
 	if (!read_steps(r, at) || !r->steps) return 0;
 	r->lasts = r->step[r->steps - 1].ms;
-	r->full  = r->steps == RUNQ_STEPS;
+	if (r->intrs) r->lasts = fmax(r->lasts, r->intr[r->intrs - 1].ms);
+	r->full  = r->steps + r->intrs == RUNQ_STEPS;
 	if (!r->full && r->lasts < r->age) r->lasts = r->age;
 	return 1;
 }
@@ -108,13 +127,14 @@ int runq_times(const struct runq_record *r, struct runq_time to[RUNQ_THREADS])
 
 /* ---- the drawing ----------------------------------------------------- */
 
-enum { UP = 44, DOWN = 350, OUT = 18, IN = 138, HOME = 328, ROW = 10 };	/* the tracks; the sleepers' box */
-#define CORE_Y		76.0f
+enum { UP = 44, DOWN = 350, OUT = 56, IN = 176, HOME = 328, ROW = 10 };	/* the tracks; the sleepers' box */
+#define CORE_Y		(RUNQ_CORE_TOP + 38)
 #define SMALL		0.72f		/* a ball that waits or sleeps */
 static const int priority_of[RUNQ_LANES] = { 60, 30, 25, 20, 15, 10, 5, 0 };
 
 float runq_core_x(int core) { return 84 + 76 * (float)core; }
-float runq_lane_y(int lane) { return 190 + 28.4f * (float)lane; }
+float runq_lane_y(int lane) { return RUNQ_ROW + 190 + 28.4f * (float)lane; }
+float runq_source_x(int source) { return RUNQ_LANE_LEFT + 25 + 55 * (float)source; }
 
 /* EEVDF: lane 1 is for those whose turn has to be over now, and each one below it for STEP ms later. */
 #define STEP		4.0
@@ -231,6 +251,37 @@ int runq_rail(int n, struct runq_path *p)
 	} else return 0;
 	track(p, &c);
 	return 1;
+}
+
+/* Down from the box, along under the row, and down at the left of the core's track. */
+#define BOX_END		28.5f
+#define WIRE_Y		(RUNQ_ROW - 3.5f)
+static float wire_x(int core) { return runq_core_x(core) - 21; }
+
+int runq_line(int n, struct runq_path *p)
+{
+	p->points = 0;
+	if (n < RUNQ_SOURCES) {
+		point(p, runq_source_x(n), BOX_END);
+		point(p, runq_source_x(n), WIRE_Y);
+	} else if ((n -= RUNQ_SOURCES) < RUNQ_CORES) {
+		point(p, wire_x(n), WIRE_Y);
+		point(p, wire_x(n), RUNQ_CORE_TOP);
+	} else if (n == RUNQ_CORES) {
+		point(p, wire_x(0), WIRE_Y);
+		point(p, runq_source_x(RUNQ_SOURCES - 1), WIRE_Y);
+	} else return 0;
+	return 1;
+}
+
+void runq_wire(int source, int core, struct runq_path *p)
+{
+	struct corners c = { 0 };
+	to(&c, runq_source_x(source), BOX_END);
+	to(&c, runq_source_x(source), WIRE_Y);
+	to(&c, wire_x(core), WIRE_Y);
+	to(&c, wire_x(core), RUNQ_CORE_TOP);
+	track(p, &c);
 }
 
 /* Up to ten threads have a place in a lane.  Of more, the first eight have one, and the others
@@ -419,6 +470,7 @@ static int as_before(const struct runq *f)
 static int moment(struct runq *f, double *from)
 {
 	const int n = f->record.steps;
+	f->shown = f->next;
 	while (f->next < n) {
 		*from = f->record.step[f->next].ms;
 		step(f);
@@ -426,6 +478,51 @@ static int moment(struct runq *f, double *from)
 			return 1;
 	}
 	return 0;
+}
+
+/* What has interrupted this core in the moment that comes, while it had the thread that is seen there?  The
+ * first of which kappara says that it did something: it brought threads into a queue, or it took the core
+ * from its thread, and that one is not back at the end of the moment.  All others are in the count. */
+static const struct runq_intr *hit_by(const struct runq *f, int core)
+{
+	const struct runq_record *r = &f->record;
+	for (int i = 0; i < r->intrs && r->intr[i].step < f->next; i++) {
+		const struct runq_intr *is = &r->intr[i];
+		if (is->step >= f->shown && is->core == core && is->tid == f->was_on[core].tid
+		 && (is->queued || (is->switched && f->on[core].tid != is->tid))) return is;
+	}
+	return NULL;
+}
+
+static int source_of(const struct runq *f, const char *who)
+{
+	int i = 0;
+	while (i < RUNQ_SOURCES && strcmp(f->source[i].name, who)) i++;
+	return i;
+}
+
+/* The interrupts of this moment.  The boxes count those before its last step, so a number goes up together
+ * with its flash, and at the end all that kappara wrote down.  Returns whether one is seen. */
+static int interrupts(struct runq *f)
+{
+	const struct runq_record *r = &f->record;
+	const int last = f->moment == f->moments;
+	int seen = 0;
+	for (int i = 0; i < RUNQ_SOURCES; i++) f->source[i].came = 0;
+	for (int i = 0; i < r->intrs && (last || r->intr[i].step < f->next); i++) {
+		const int from = source_of(f, r->intr[i].who);
+		if (from < RUNQ_SOURCES) f->source[from].came++;
+	}
+	for (int i = 0; i < RUNQ_CORES; i++) {
+		const struct runq_intr *is = f->first ? NULL : hit_by(f, i);
+		const int from = is ? source_of(f, is->who) : RUNQ_SOURCES;
+		f->hit[i] = -1;
+		if (from == RUNQ_SOURCES) continue;
+		f->hit[i] = is->tid;
+		f->core[i].source = from;
+		seen = 1;
+	}
+	return seen;
 }
 
 /* It is on the screen now. */
@@ -514,7 +611,9 @@ static double show(struct runq *f, double from, double until)
 	struct thread all[RUNQ_CORES + RUNQ_THREADS + RUNQ_BALLS];
 	const struct pace *pace = pace_of(f);
 	int n = 0, of[RUNQ_LANES] = { 0 }, nth[RUNQ_LANES] = { 0 }, running = 0;
-	double longest = 0, late = 0, there = 0;
+	const int hit = f->moments && interrupts(f);
+	double longest = 0, late = hit ? A_HIT * 0.85 : 0, there = 0;
+	f->till = hit ? f->now + A_HIT : f->now;
 	for (int i = 0; i < RUNQ_CORES; i++)
 		if (f->on[i].tid) {
 			running++;
@@ -644,16 +743,29 @@ static void settle(struct runq *f)
 /* What is to be seen now, `ms` after the time before. */
 static void draw(struct runq *f, double ms)
 {
+	const double left = f->till - f->now;		/* of the flashes: they come and go softly */
+	const float handles = (float)fmin(1, fmax(0, fmin((A_HIT - left) / 70, left / 90)));
+	for (int i = 0; i < RUNQ_CORES; i++) f->core[i].handles = f->hit[i] < 0 ? 0 : handles;
 	for (int i = 0; i < RUNQ_BALLS; i++) {
 		struct runq_ball *b = &f->ball[i];
-		b->light = b->moves || b->place.kind != RUNQ_ASLEEP ? 1 : fmaxf(0, b->light - (float)ms / 1000);
+		int on = -1;			/* the core on which an interrupt has stopped it */
+		for (int k = 0; k < RUNQ_CORES; k++) if (b->tid && f->hit[k] == b->tid) on = k;
+		const float aside = on < 0 ? 0 : handles;
+		b->light = b->moves || b->place.kind != RUNQ_ASLEEP ? 1 - 0.75f * aside
+		                                                    : fmaxf(0, b->light - (float)ms / 1000);
 		if (b->light <= 0 && b->kind == RUNQ_CALL) b->kind = b->becomes = RUNQ_PROGRAM;	/* it sleeps */
+		/* There it is small and dim beside the handler, until that goes. */
+		if (on >= 0 && (b->moves ? f->now < b->start : b->place.kind == RUNQ_RUNS && b->place.where == on)) {
+			b->x    = runq_core_x(on) - 19.5f * aside;
+			b->size = b->size0 = 1 - 0.38f * aside;
+		}
 		if (!b->tid || !b->moves || f->now < b->start) continue;
 		const float p = (float)fmin(1, (f->now - b->start) / b->takes);
 		const float q = p < 0.5f ? 2 * p * p : 1 - 2 * (1 - p) * (1 - p);
 		const int hides = hidden(&b->place);
 		b->kind = b->becomes;
 		along(&b->way, q * length(&b->way), &b->x, &b->y);
+		b->x    -= 19.5f * aside;
 		b->size  = b->size0 + (size_at(&b->place) - b->size0) * q;
 		b->shown = hides ? 1 - fmaxf(0, (p - 0.85f) / 0.15f) : fminf(1, fmaxf(b->shown0, p * 5));
 		b->done  = q;
@@ -736,7 +848,8 @@ static void begin(struct runq *f, const struct runq_record *r)
 	f->first = 1;
 	f->times = 0;
 	memset(f->on, 0, sizeof f->on);
-	f->until = f->began = f->ends = f->now;
+	memset(f->hit, -1, sizeof f->hit);
+	f->until = f->began = f->ends = f->till = f->now;
 }
 
 static int waited(struct runq *f, int tid)
@@ -751,6 +864,7 @@ void runq_now(struct runq *f, const struct runq_record *r, const struct runq_thr
 	begin(f, r);
 	take_seats(f, all, n, -1);
 	f->threads = f->people;
+	for (int i = 0; i < RUNQ_SOURCES; i++) f->source[i].came = f->source[i].last;
 	for (int i = 0; i < r->steps; i++) {
 		const struct runq_step *s = &r->step[i];
 		go_on(f, s);
@@ -771,6 +885,14 @@ void runq_now(struct runq *f, const struct runq_record *r, const struct runq_thr
 		settle(f);
 	}
 	draw(f, opened ? 1000 : 0);
+}
+
+void runq_came(struct runq *f, int source, const char *name, double times)
+{
+	if (source < 0 || source >= RUNQ_SOURCES) return;
+	snprintf(f->source[source].name, sizeof f->source[source].name, "%s", name);
+	f->source[source].last = times < 0 ? -1 : (int)(times + 0.5);
+	if (!f->moments) f->source[source].came = f->source[source].last;
 }
 
 /* ---- the replay ------------------------------------------------------ */
@@ -956,4 +1078,11 @@ int runq_rests(const struct runq *f)
 	return 1;
 }
 
-void runq_clear(struct runq *f) { memset(f, 0, sizeof *f); }
+/* Nobody is there.  Only the names of those that interrupt stay. */
+void runq_clear(struct runq *f)
+{
+	char name[RUNQ_SOURCES][sizeof f->source[0].name];
+	for (int i = 0; i < RUNQ_SOURCES; i++) memcpy(name[i], f->source[i].name, sizeof name[i]);
+	memset(f, 0, sizeof *f);
+	for (int i = 0; i < RUNQ_SOURCES; i++) runq_came(f, i, name[i], -1);
+}

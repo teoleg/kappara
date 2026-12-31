@@ -7,23 +7,30 @@
 
 #include <math.h>
 
-/* The table of threads: after the name what it does now, its priority, and the time it used. */
+/* The table of threads: after the name what it does now, its priority, and the time it used.  That of the
+ * interrupts: how many came on each core, and the time the kernel worked on them. */
 #define THREAD_COLUMNS @[@60, @58, @66]
+#define INTR_COLUMNS   @[@38, @28, @28, @28, @52]
 
 @implementation ProcessorPage {
 	UILabel   *_load;
 	LoadView  *_chart;
 	PartsView *_who;
-	UILabel   *_programs, *_inCalls, *_kernel, *_idle;
-	NSArray<UILabel *>  *_coreLoads, *_coreRuns;
+	UILabel   *_programs, *_inCalls, *_kernel, *_inIntr, *_idle;
+	NSArray<UILabel *>  *_coreLoads, *_coreRuns, *_coreIntrs;
 	NSArray<LoadView *> *_coreCharts;
 	UILabel   *_switches, *_calls, *_interrupts;
 	UIStackView *_counts;
+	UILabel   *_intrs;
+	UIStackView *_intrRows;			/* one for each kind of interrupt */
 
 	UILabel   *_count;
 	NSArray<UILabel *>     *_groups;	/* a line above each kind of thread */
 	NSArray<UIView *>      *_groupParts;	/* that line with its threads: hidden when there are none */
 	NSArray<UIStackView *> *_rows;		/* and its threads */
+	UILabel   *_intrGroup;			/* before them all: the interrupts */
+	UIStackView *_intrTimes;
+	UIView    *_intrPart;
 }
 
 - (NSString *)name    { return @"CPU"; }
@@ -42,35 +49,42 @@
 	_chart = [[LoadView alloc] initWithFrame:CGRectZero];
 	[_chart.heightAnchor constraintEqualToConstant:140].active = YES;
 	_chart.isAccessibilityElement = YES;
-	/* The cores' time in four parts: programs, the kernel at work for them, the kernel's own
-	 * threads, and nothing. */
+	/* The cores' time in five parts: programs, the kernel at work for them, the kernel's own
+	 * threads, interrupts, and nothing. */
 	UILabel *asks = label(13, UIFontWeightRegular, text_colour());
 	asks.text = @"Who uses the cores now";
 	_who = [[PartsView alloc] initWithFrame:CGRectZero];
+	_who.showsLast = YES;		/* the interrupts: a thousandth of the time */
 	[_who.heightAnchor constraintEqualToConstant:10].active = YES;
 	_programs = label(13, UIFontWeightRegular, quiet_colour());
 	_inCalls  = label(13, UIFontWeightRegular, quiet_colour());
 	_kernel   = label(13, UIFontWeightRegular, quiet_colour());
+	_inIntr   = label(13, UIFontWeightRegular, quiet_colour());
 	_idle     = label(13, UIFontWeightRegular, quiet_colour());
-	UIStackView *names = down(9, @[tiles(@[_programs, _inCalls]), tiles(@[_kernel, _idle])]);
+	UIStackView *names = down(9, @[tiles(@[_programs, _inCalls]), tiles(@[_kernel, _inIntr]),
+	                               tiles(@[_idle, [UIView new]])]);
 	UIView *all = card(@[line(title(@"Processor"), _load), _chart, down(10, @[asks, _who, names])]);
 
 	NSMutableArray<UILabel *> *loads = [NSMutableArray array], *runs = [NSMutableArray array];
+	NSMutableArray<UILabel *> *intrs = [NSMutableArray array];
 	NSMutableArray<LoadView *> *charts = [NSMutableArray array];
 	NSMutableArray<UIView *> *cells = [NSMutableArray array];
 	for (int i = 0; i < STATUS_CORES; i++) {
 		UILabel *l = label(15, UIFontWeightRegular, quiet_colour());
 		UILabel *r = label(13, UIFontWeightRegular, quiet_colour());
+		UILabel *n = label(13, UIFontWeightRegular, text_colour());
 		LoadView *v = [[LoadView alloc] initWithFrame:CGRectZero];
 		v.plain = YES;
 		[v.heightAnchor constraintEqualToConstant:44].active = YES;
 		[loads addObject:l];
 		[runs addObject:r];
+		[intrs addObject:n];
 		[charts addObject:v];
-		[cells addObject:down(6, @[line(title([NSString stringWithFormat:@"Core %d", i]), l), v, r])];
+		[cells addObject:down(6, @[line(title([NSString stringWithFormat:@"Core %d", i]), l), v, line(r, n)])];
 	}
 	_coreLoads  = loads;
 	_coreRuns   = runs;
+	_coreIntrs  = intrs;
 	_coreCharts = charts;
 	NSMutableArray<UIView *> *pairs = [NSMutableArray array];
 	for (NSUInteger i = 0; i + 1 < cells.count; i += 2) {
@@ -79,6 +93,12 @@
 		[pairs addObject:pair];
 	}
 	UIView *cores = card(@[title(@"Cores"), down(14, pairs)]);
+
+	/* Who interrupted them.  The names are kappara's. */
+	_intrs    = label(15, UIFontWeightRegular, quiet_colour());
+	_intrRows = down(8, @[]);
+	UIView *table = card(@[line(title(@"Interrupts, in the last second"), _intrs),
+	                       table_head(INTR_COLUMNS, @[@"", @"Core 0", @"1", @"2", @"3", @"Time"]), _intrRows]);
 
 	_switches   = label(22, UIFontWeightSemibold, text_colour());
 	_calls      = label(22, UIFontWeightSemibold, text_colour());
@@ -89,7 +109,7 @@
 	                                tile(@"Interrupts", _interrupts)]),
 	                        _counts]);
 	[self showNothing];
-	return @[all, cores, inside];
+	return @[all, cores, table, inside];
 }
 
 - (NSArray<UIView *> *)threadCards
@@ -103,6 +123,13 @@
 	/* A thread is on one core at a time.  The numbers of the other view are of all together. */
 	[all addObject:note(@"100% is one core here, and all four cores under Load.")];
 	[all addObject:table_head(THREAD_COLUMNS, @[@"Thread", @"Now", @"Priority", @"Time"])];
+	/* An interrupt goes before every thread, whatever its priority. */
+	_intrGroup = label(13, UIFontWeightSemibold, quiet_colour());
+	_intrGroup.text = @"Interrupts, before every thread";
+	_intrTimes = down(8, @[]);
+	_intrPart  = hideable(down(8, @[rule(), _intrGroup, _intrTimes]));
+	_intrPart.hidden = YES;
+	[all addObject:_intrPart];
 	for (int i = 0; i < 3; i++) {
 		UILabel *l = label(13, UIFontWeightSemibold, quiet_colour());
 		UIStackView *r = down(8, @[]);
@@ -128,6 +155,35 @@
 
 static NSString *percent(double share) { return [NSString stringWithFormat:@"%.0f%%", 100 * share]; }
 
+/* The share of the interrupts is often less than one percent: 0.3%. */
+static NSString *fine(double share)
+{
+	return share >= 0.0005 && share < 0.01 ? [NSString stringWithFormat:@"%.1f%%", 100 * share] : percent(share);
+}
+
+/* So long the kernel worked on them in a second: 3.2 ms, 17 µs. */
+static NSString *worked(double seconds)
+{
+	if (seconds <= 0) return @"0";
+	if (seconds < 0.0001) return [NSString stringWithFormat:@"%.0f µs", 1e6 * seconds];
+	return [NSString stringWithFormat:seconds < 0.1 ? @"%.1f ms" : @"%.0f ms", 1000 * seconds];
+}
+
+/* What is before the words: the flash of an interrupt. */
+static NSAttributedString *flash(UIFont *font, UIColor *colour, NSString *words)
+{
+	NSTextAttachment *sign = [NSTextAttachment new];
+	sign.image = [[UIImage systemImageNamed:@"bolt.fill"
+	                      withConfiguration:[UIImageSymbolConfiguration configurationWithFont:font
+	                                                                                    scale:UIImageSymbolScaleSmall]]
+		imageWithTintColor:fourth_colour() renderingMode:UIImageRenderingModeAlwaysOriginal];
+	NSMutableAttributedString *text = [[NSMutableAttributedString alloc]
+		initWithAttributedString:[NSAttributedString attributedStringWithAttachment:sign]];
+	[text appendAttributedString:[[NSAttributedString alloc] initWithString:words
+		attributes:@{ NSFontAttributeName: font, NSForegroundColorAttributeName: colour }]];
+	return text;
+}
+
 /* The part between two borders, each rounded for itself: so all parts together are 100%, and those
  * of the work are the number at the top. */
 static NSString *between(double from, double to) { return percent((rint(100 * to) - rint(100 * from)) / 100); }
@@ -144,12 +200,55 @@ static NSString *used(double seconds)
 - (void)showParts:(const struct status_change *)c
 {
 	const double calls = c ? c->programs + c->in_calls : 0;
+	/* Interrupts of less than half a percent are not taken off the whole numbers of the others, which are
+	 * 100 together.  Their own number has a decimal then. */
+	const double own = c ? c->in_intr < 0.005 ? c->busy : c->busy - c->in_intr : 0;
 	_programs.attributedText = legend(accent_colour(), NO, @"Programs", c ? between(0, c->programs) : nil);
 	_inCalls.attributedText  = legend(third_colour(), NO, @"System calls", c ? between(c->programs, calls) : nil);
-	_kernel.attributedText   = legend(second_colour(), NO, @"Kernel threads", c ? between(calls, c->busy) : nil);
+	_kernel.attributedText   = legend(second_colour(), NO, @"Kernel threads", c ? between(calls, own) : nil);
+	_inIntr.attributedText   = legend(fourth_colour(), NO, @"Interrupts", c ? c->in_intr < 0.01
+	                                  ? fine(c->in_intr) : between(own, c->busy) : nil);
 	_idle.attributedText     = legend(line_colour(), NO, @"Idle", c ? between(c->busy, 1) : nil);
-	[_who show:c ? @[@(c->programs), @(c->in_calls), @(c->kernel)] : @[]
-	   colours:@[accent_colour(), third_colour(), second_colour()]];
+	[_who show:c ? @[@(c->programs), @(c->in_calls), @(c->kernel), @(c->in_intr)] : @[]
+	   colours:@[accent_colour(), third_colour(), second_colour(), fourth_colour()]];
+}
+
+/* How many came in the last second, on each core and from whom, and how long the kernel worked on them; in
+ * the other view also how long since kappara started. */
+- (void)showInterrupts:(const struct status *)s changed:(const struct status_change *)c
+{
+	double on[STATUS_CORES] = { 0 }, all = 0;
+	NSMutableArray<NSArray<NSString *> *> *rows = [NSMutableArray array], *times = [NSMutableArray array];
+	for (int i = 0; i < s->intrs; i++) {
+		NSString *name = @(s->intr[i].name);
+		NSMutableArray<NSString *> *row = [NSMutableArray arrayWithObject:name];
+		for (int k = 0; k < STATUS_CORES; k++) {
+			[row addObject:c ? count(c->came[i][k]) : @"–"];
+			if (c) on[k] += c->came[i][k];
+		}
+		[row addObject:c ? worked(c->intr[i]) : @"–"];
+		[rows addObject:row];
+		[times addObject:@[name, c ? fine(c->intr[i]) : @"–", @"–", used(s->intr[i].seconds)]];
+	}
+	fill_table(_intrRows, INTR_COLUMNS, rows);
+	fill_table(_intrTimes, THREAD_COLUMNS, times);
+	for (NSUInteger i = 0; i < rows.count; i++) {
+		for (NSUInteger k = 0; k < STATUS_CORES; k++)
+			cell(_intrRows, i, k + 1).textColor = [rows[i][k + 1] isEqual:@"0"] ? quiet_colour() : text_colour();
+		UILabel *who = cell(_intrTimes, i, 0);
+		who.attributedText = flash(who.font, text_colour(), [@"  " stringByAppendingString:rows[i][0]]);
+		who.accessibilityLabel = rows[i][0];
+		cell(_intrTimes, i, 1).textColor = c && c->intr[i] >= 0.0005 ? text_colour() : quiet_colour();
+	}
+	_intrPart.hidden = !s->intrs;
+	for (int k = 0; k < STATUS_CORES; k++) {
+		all += on[k];
+		const BOOL there = c && k < s->cores;
+		_coreIntrs[k].attributedText = there ? flash(_coreIntrs[k].font, text_colour(),
+		                                             [@" " stringByAppendingString:count(on[k])]) : nil;
+		_coreIntrs[k].accessibilityLabel = there ? [count(on[k]) stringByAppendingString:@" interrupts"] : nil;
+	}
+	_intrs.text = c ? count(all) : @"–";
 }
 
 - (void)show:(const struct status *)s changed:(const struct status_change *)c
@@ -177,6 +276,7 @@ static NSString *used(double seconds)
 		@[@"Load average, 1, 5 and 15 min", [NSString stringWithFormat:@"%.2f  %.2f  %.2f",
 		                                      s->loadavg[0], s->loadavg[1], s->loadavg[2]]],
 	]);
+	[self showInterrupts:s changed:c];
 	[self showThreads:s changed:c];
 }
 
@@ -248,6 +348,10 @@ static int rank(const struct status_thread *t)
 	fill(_counts, @[]);
 	_count.text = @"";
 	for (UIView *part in _groupParts) part.hidden = YES;
+	_intrPart.hidden = YES;
+	_intrs.text = @"–";
+	fill_table(_intrRows, INTR_COLUMNS, @[]);
+	for (UILabel *l in _coreIntrs) l.attributedText = nil;
 }
 
 @end

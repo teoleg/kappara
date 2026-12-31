@@ -66,6 +66,25 @@ static double count(const char *text, const char *name)
 }
 
 
+/* The lines under the number of the interrupts, and under the names of their columns: who it was, how many
+ * came on each core, and the time in microseconds. */
+static void interrupts(struct status *s, const char *text)
+{
+	const char *at = strstr(text, "\ninterrupts:");
+	struct lines l = { .rest = at ? at + 1 : "" };
+	s->intrs = 0;
+	if (!next_line(&l) || !next_line(&l)) return;
+	while (s->intrs < STATUS_INTRS && next_line(&l) && *l.line == ' ') {
+		struct status_intr *i = &s->intr[s->intrs++];
+		int n = 0;
+		memset(i, 0, sizeof *i);
+		sscanf(l.line, "%15s%n", i->name, &n);
+		char *p = l.line + n;
+		for (int k = 0; k < s->cores; k++) i->came[k] = strtod(p, &p);
+		i->seconds = strtod(p, NULL) / 1e6;
+	}
+}
+
 /* Under the table kappara counts since it started: how often a core went from one thread to
  * another, the system calls, the interrupts, the time in the kernel.  And the load average, as BSD
  * has it. */
@@ -87,6 +106,7 @@ int status_cpuload(struct status *s, const char *text)
 	s->switches   = count(text, "\nthread switches:");
 	s->calls      = count(text, "\nsystem calls:");
 	s->interrupts = count(text, "\ninterrupts:");
+	interrupts(s, text);
 	const char *load = strstr(text, "\nload average:");
 	s->loadavg[0] = s->loadavg[1] = s->loadavg[2] = 0;
 	if (load) sscanf(load + 14, "%lf %lf %lf", &s->loadavg[0], &s->loadavg[1], &s->loadavg[2]);
@@ -469,7 +489,7 @@ double status_rate(double before, double now, double took)
 void status_changed(struct status_change *c, const struct status *before, const struct status *now,
                     double took)
 {
-	double own = 0;				/* of the kernel's threads */
+	double own = 0, handlers = 0;		/* of the kernel's threads, and of the interrupts */
 	memset(c, 0, sizeof *c);
 	for (int i = 0; i < now->cores; i++) {
 		c->share[i] = status_share(i < before->cores ? before->busy[i] : 0, now->busy[i], took);
@@ -484,11 +504,23 @@ void status_changed(struct status_change *c, const struct status *before, const 
 		c->thread[i] = status_share(was, t->seconds, took);
 		if (t->kernel && !t->idle) own += c->thread[i] / now->cores;
 	}
+	for (int i = 0; i < now->intrs; i++) {
+		const struct status_intr *b = &before->intr[i], *n = &now->intr[i];
+		if (i >= before->intrs || strcmp(b->name, n->name)) break;	/* never: kappara has them all always */
+		for (int k = 0; k < now->cores; k++) c->came[i][k] = status_rate(b->came[k], n->came[k], took);
+		c->intr[i] = status_share(b->seconds, n->seconds, took);
+		handlers  += c->intr[i] / now->cores;
+	}
+	/* kappara counts the interrupts in microseconds, and the rest in hundredths of a second: that can be
+	 * less than theirs, and then theirs is right. */
+	c->in_intr = handlers < 1 ? handlers : 1;
+	if (c->busy < c->in_intr) c->busy = c->in_intr;
 	/* What was not the kernel's was a program's: one that ended meanwhile is in no list any more. */
 	const double all = status_share(before->kernel, now->kernel, took * now->cores);
-	const double kernel = all < c->busy ? all : c->busy;
-	c->kernel     = own < kernel ? own : kernel;
-	c->in_calls   = kernel - c->kernel;
+	double kernel = all < c->busy ? all : c->busy;
+	if (kernel < c->in_intr) kernel = c->in_intr;
+	c->kernel     = own < kernel - c->in_intr ? own : kernel - c->in_intr;
+	c->in_calls   = kernel - c->in_intr - c->kernel;
 	c->programs   = c->busy - kernel;
 	c->switches   = status_rate(before->switches, now->switches, took);
 	c->calls      = status_rate(before->calls, now->calls, took);

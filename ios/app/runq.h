@@ -14,7 +14,8 @@
 enum { RUNQ_CORES = 4, RUNQ_LANES = 8, RUNQ_BALLS = 192, RUNQ_POINTS = 96,
        RUNQ_STEPS   = 2048,		/* a record has no more: DISP_STEPS in kappara */
        RUNQ_THREADS = 256,		/* nor has kappara */
-       RUNQ_SEATS   = 30 };		/* for those that sleep */
+       RUNQ_SEATS   = 30,		/* for those that sleep */
+       RUNQ_SOURCES = 5 };		/* boxes for those that interrupt */
 
 /* ---- what kappara says ----------------------------------------------- */
 
@@ -35,6 +36,16 @@ struct runq_step {
 	double owed, due, share;	/* with EEVDF, in ms: what it is owed, how far away its deadline is, and
 					 * what each should have got since the record began */
 };
+/* An interrupt, and what kappara says that came of it (ADR-0047).  It is no step: the thread stays on its
+ * core while the handler works there. */
+struct runq_intr {
+	double ms, took;		/* since the record began, and how long the handler worked */
+	int    core, tid;		/* the thread that it interrupted; 0: the core had nothing to do */
+	int    queued;			/* so many threads came into a queue because of it, */
+	int    switched;		/* and the core went to another thread because of it */
+	int    step;			/* so many steps stand before it in the record */
+	char   who[9];
+};
 struct runq_record {
 	double age;			/* it began so many ms ago, */
 	double lasts;			/* and had no room after so many, or that look ended it */
@@ -43,6 +54,8 @@ struct runq_record {
 	int    eevdf;			/* the scheduler that the programs have: this one, or 0: System V */
 	int    steps;
 	struct runq_step step[RUNQ_STEPS];
+	int    intrs;
+	struct runq_intr intr[RUNQ_STEPS];
 };
 
 /* From the text of /proc/dispq.  0: there is no record in it. */
@@ -57,14 +70,16 @@ int runq_times(const struct runq_record *r, struct runq_time to[RUNQ_THREADS]);
 
 /* ---- the drawing ----------------------------------------------------- */
 
-/* It is so big.  The box of a core is 64 wide and 84 high, a lane 270 and 27, and the box for those
- * that sleep 270 and 86: three rows of ten seats. */
+/* It is so big.  At the top is a row of boxes, 50 wide and 28 high, for those that interrupt.  The box of a
+ * core is 64 wide and 84 high, a lane 270 and 27, and the box for those that sleep 270 and 86: three rows
+ * of ten seats. */
 #define RUNQ_WIDE	364.0f
-#define RUNQ_HIGH	506.0f
-#define RUNQ_CORE_TOP	38.0f
+#define RUNQ_HIGH	544.0f
+#define RUNQ_ROW	38.0f		/* of that is the row, and its line to the cores */
+#define RUNQ_CORE_TOP	(RUNQ_ROW + 38.0f)
 #define RUNQ_LANE_LEFT	62.0f
 #define RUNQ_LANE_HIGH	27.0f
-#define RUNQ_ASLEEP_Y	462.0f		/* the middle of that box */
+#define RUNQ_ASLEEP_Y	(RUNQ_ROW + 462.0f)	/* the middle of that box */
 #define RUNQ_ASLEEP_HIGH 86.0f
 float runq_core_x(int core);		/* the middle of its box */
 float runq_lane_y(int lane);		/* the middle of a lane, */
@@ -78,6 +93,9 @@ struct runq_path {
 	float at[RUNQ_POINTS];		/* how long the way is up to this point */
 };
 int runq_rail(int n, struct runq_path *p);	/* the tracks, one after the other; 0: no more */
+float runq_source_x(int source);	/* the middle of the box of one that interrupts */
+int runq_line(int n, struct runq_path *p);	/* the thin lines from these boxes to the cores, as runq_rail(), */
+void runq_wire(int source, int core, struct runq_path *p);	/* and the way of one interrupt along them */
 
 /* ---- what moves ------------------------------------------------------ */
 
@@ -110,7 +128,14 @@ struct runq {
 		enum runq_kind kind;	/* of that thread */
 		float used;		/* how much of its turn it has used, 0 to 1 */
 		float idle;		/* how much of the idle thread is to be seen */
+		int   source;		/* an interrupt whose handler works here, */
+		float handles;		/* and how much of that is to be seen */
 	} core[RUNQ_CORES];
+	struct {			/* who interrupts, in the order of kappara */
+		char  name[9];		/* empty: there is no such one */
+		int   came;		/* so often in the last second, or since the snapshot began; -1: not known */
+		int   last;		/* so often in the last second, also while a snapshot plays */
+	} source[RUNQ_SOURCES];
 	struct {
 		float light;		/* 1: somebody waits here */
 		int   waits;		/* so many do, */
@@ -129,6 +154,9 @@ struct runq {
 	int    adds;			/* 1: with a moment for each thread and queue not in them, which is */
 	short  runs[RUNQ_THREADS], fills[RUNQ_LANES];	/* after this step; -1: it is never there */
 	int    next, first, visits, waits, threads;
+	int    shown;			/* the moment on the screen has the steps from this one on */
+	double till;			/* so long its interrupts are seen */
+	int    hit[RUNQ_CORES];		/* the thread that each of them has interrupted; -1: there is none */
 	int    people;			/* the threads, in the order of their numbers */
 	struct runq_thread {
 		int tid, kernel;
@@ -150,6 +178,9 @@ struct runq {
 /* How things are now: the balls go there from where they are, in less than a second.  `all` are the
  * threads of ps, the idle threads left out: who neither runs nor waits sleeps, and has a seat. */
 void runq_now(struct runq *f, const struct runq_record *r, const struct runq_thread *all, int n);
+/* In the last second so many interrupts came from the one in this box; below 0: nobody knows yet.  A replay
+ * counts its own. */
+void runq_came(struct runq *f, int source, const char *name, double times);
 /* A replay of a snapshot, with the threads that were there then. */
 void runq_play(struct runq *f, const struct runq_record *r, const struct runq_thread *all, int n);
 /* So many milliseconds went by. */

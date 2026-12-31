@@ -122,6 +122,11 @@ class Told:
                       re.finditer(r"^ +(\d+)  \w+ +(\d+) +([\d.]+)  (.+)$", load, re.M)]
         self.switches, self.calls, self.interrupts = (
             float(self.number(load, name)) for name in ("thread switches", "system calls", "interrupts"))
+        # Under the number of all interrupts and the heads of the columns: who it was, how many came on
+        # each core, and the time in microseconds.
+        rows = re.search(r"^interrupts: +\d+\n.*\n((?: .*\n)+)", load, re.M)[1].splitlines()
+        self.intrs = [dict(name=r[0], came=[float(v) for v in r[1:-1]], time=float(r[-1]) / 1e6)
+                      for r in map(str.split, rows)]
         self.kernel = float(self.number(load, "kernel time"))
         self.average = re.search(r"^load average: (\S+) (\S+) (\S+)$", load, re.M).groups()
         self.threads = threads(self.files["ps"])
@@ -186,12 +191,18 @@ class Second:
         self.busy = sum(self.cores) / len(self.cores)
         old = {t["tid"]: t["time"] for t in was.threads}
         self.threads = {t["tid"]: part_of(old.get(t["tid"], 0), t["time"], took) for t in now.threads}
-        own = sum(self.threads[t["tid"]] for t in now.threads if t["own"] and not t["idle"]) / len(now.cores)
-        kernel = min(part_of(was.kernel, now.kernel, took * len(now.cores)), self.busy)
-        self.own = min(own, kernel)			# the kernel's threads
-        self.in_calls = kernel - self.own		# what it did for programs
-        self.programs = self.busy - kernel
         self.rate = lambda a, b: max(b - a, 0) / took
+        # Of each kind of interrupt: how many came on each core, and the share of one core that they took.
+        # That is counted in microseconds, and the rest in hundredths of a second, which can be less.
+        self.intrs = [([self.rate(x, y) for x, y in zip(a["came"], b["came"])], part_of(a["time"], b["time"], took))
+                      for a, b in zip(was.intrs, now.intrs)]
+        self.in_intr = min(sum(share for _, share in self.intrs) / len(now.cores), 1)
+        self.busy = max(self.busy, self.in_intr)
+        own = sum(self.threads[t["tid"]] for t in now.threads if t["own"] and not t["idle"]) / len(now.cores)
+        kernel = max(min(part_of(was.kernel, now.kernel, took * len(now.cores)), self.busy), self.in_intr)
+        self.own = min(own, kernel - self.in_intr)	# the kernel's threads
+        self.in_calls = kernel - self.in_intr - self.own	# what it did for programs
+        self.programs = self.busy - kernel
 
 
 # ---- the screen -------------------------------------------------------------
@@ -281,11 +292,11 @@ class Screen:
         """A number with its unit: is it `wanted`, as far as its digits go?  `give`: so much of it
         may be missing, for a rate, because the log has the time with four decimals only."""
         self.checks += 1
-        m = re.fullmatch(r"(-?\d+(?:\.(\d+))?) ?(%|B|KB|MB|GB|s|min|h)?", shown or "")
+        m = re.fullmatch(r"(-?\d+(?:\.(\d+))?) ?(%|B|KB|MB|GB|µs|ms|s|min|h)?", shown or "")
         if not m:
             self.fault('%s: "%s" is not a number, expected %g' % (what, shown, wanted))
             return
-        unit = {"%": 0.01, "s": 1, "min": 60, "h": 3600, None: 1}.get(m[3]) or UNIT[m[3]]
+        unit = {"%": 0.01, "µs": 1e-6, "ms": 0.001, "s": 1, "min": 60, "h": 3600, None: 1}.get(m[3]) or UNIT[m[3]]
         step = unit / 10 ** len(m[2] or "")
         # The app cuts a number of bytes to whole KB before it rounds.
         cut = 1024 if m[3] in ("KB", "MB", "GB") else 0
@@ -301,6 +312,15 @@ class Screen:
         m = re.fullmatch(r"(\d+)%", shown or "")
         if not m or abs(int(m[1]) - 100 * wanted) > off + 0.03:
             self.fault('%s: "%s", expected %.1f%%' % (what, shown, 100 * wanted))
+
+    def fine(self, what, shown, wanted, off=0.5):
+        """A percentage that has a decimal below one percent, when it is not 0%."""
+        self.checks += 1
+        m = re.fullmatch(r"(\d+)(\.\d)?%", shown or "")
+        right = m and abs(float(m[1] + (m[2] or "")) - 100 * wanted) <= (
+            0.0501 if m[2] or m[1] == "0" else off + 0.03)
+        if not right or (m[2] and wanted > 0.01001) or (not m[2] and m[1] != "0" and wanted < 0.00999):
+            self.fault('%s: "%s", expected %.3f%%' % (what, shown, 100 * wanted))
 
     def of(self, what, shown, used, full, tail=""):
         """"3.4 MB of 512 KB" """
@@ -373,6 +393,35 @@ def busy(s, now, sec):
     s.fault("no line at the top")
 
 
+FLASH = "\ufffc "			# a picture in a text is this sign
+
+
+def interrupts(s, now, sec):
+    """The table with a row for each kind of interrupt, in kappara's order and with its words."""
+    total = (s.beside("Interrupts, in the last second") or [None])[0]
+    s.same("the heads of the interrupts", s.beside("Core 0", 1), ["1", "2", "3", "Time"])
+    line = 0
+    for i, kind in enumerate(now.intrs):
+        name = kind["name"]
+        at = s.find(name)
+        shown = s.beside(name)
+        s.same(name + ", columns", len(shown), 5)
+        s.same(name + ", at its place", bool(at) and s.texts[at[0]][0] > line, True)
+        line = s.texts[at[0]][0] if at else line
+        if not sec:
+            s.same(name, set(shown), {"–"})
+        elif len(shown) == 5:
+            came, share = sec.intrs[i]
+            for core, wanted in enumerate(came):
+                s.value("%s on core %d" % (name, core), shown[core], wanted, 0.001)
+            if share and shown[4] != "0":
+                s.value(name + ", time", shown[4], share, 0.001)
+            else:
+                s.same(name + ", time", shown[4], "%g" % share)
+    if sec:
+        s.value("all interrupts", total, sum(sum(came) for came, _ in sec.intrs), 0.001)
+
+
 def cpu_load(s, now, sec):
     big = s.beside("Processor", len(s.find("Processor")) - 1)
     if sec:
@@ -381,13 +430,18 @@ def cpu_load(s, now, sec):
         busy(s, now, sec)
         shown = {}
         for i, (_, _, t) in enumerate(s.texts):
-            m = re.fullmatch(r"● (Programs|System calls|Kernel threads|Idle) (\d+%)", t)
+            m = re.fullmatch(r"● (Programs|System calls|Kernel threads|Interrupts|Idle) ([\d.]+%)", t)
             if m:
                 shown[m[1]] = s.take(i) and m[2]
+        # Rounded so that they add up.  So are the interrupts, from one percent on.  Below half a percent they
+        # are in the part of the kernel's threads, and between the two they can take one from the others.
+        less = sec.in_intr if sec.in_intr < 0.005 else 0
         for name, part in (("Programs", sec.programs), ("System calls", sec.in_calls),
-                           ("Kernel threads", sec.own), ("Idle", 1 - sec.busy)):
-            s.share(name, shown.get(name), part, 1)		# rounded so that they add up
-        s.same("all parts together", sum(int(v[:-1]) for v in shown.values()), 100)
+                           ("Kernel threads", sec.own + less), ("Idle", 1 - sec.busy)):
+            s.share(name, shown.get(name), part, 1)
+        s.fine("Interrupts", shown.get("Interrupts"), sec.in_intr, 1)
+        whole = sum(int(v[:-1]) for v in shown.values() if "." not in v)
+        s.same("all parts together", whole, 99 if whole == 99 and 0.00499 < sec.in_intr < 0.01001 else 100)
         for name, a, b in (("Thread switches", sec.was.switches, now.switches),
                            ("System calls", sec.was.calls, now.calls),
                            ("Interrupts", sec.was.interrupts, now.interrupts)):
@@ -396,7 +450,16 @@ def cpu_load(s, now, sec):
         shown = s.beside("Core %d" % i)
         if sec:
             s.share("core %d" % i, shown[0] if shown else None, sec.cores[i])
-        s.text("now: " + c["runs"])
+        # Under its curve: who has it now, and how many interrupts came there.
+        y, x, _ = s.texts[(s.find("Core %d" % i) or [0])[0]]
+        under = [k for k, (y2, x2, t) in enumerate(s.texts) if y < y2 < y + 110 and abs(x2 - x) <= 3 and t.startswith("now: ")]
+        s.same("who runs on core %d" % i, s.take(under[0]) if under else None, "now: " + c["runs"])
+        if sec and under:
+            y = s.texts[under[0]][0]
+            right = sorted((x2, k) for k, (y2, x2, _) in enumerate(s.texts) if abs(y2 - y) <= 6 and x2 > x)
+            s.value("core %d, interrupts" % i, s.take(right[0][1]).lstrip(FLASH) if right else None,
+                    sum(came[i] for came, _ in sec.intrs), 0.001)
+    interrupts(s, now, sec)
     s.same("ready", (s.beside("Ready threads, in the run queues") or [None])[0], str(sum(c["ready"] for c in now.cores)))
     s.same("load average", (s.beside("Load average, 1, 5 and 15 min") or [None])[0], "  ".join(now.average))
 
@@ -427,10 +490,21 @@ def cpu_threads(s, now, sec):
              ("Idle threads", [t for t in now.threads if t["idle"]])]
     listed = []
     for r in rows_of(s, "Priority"):
-        if len(r) == 1 and re.match(r"Programs, |Of the kernel, |Idle threads, ", s.texts[r[0]][2]):
+        if len(r) == 1 and re.match(r"Interrupts, |Programs, |Of the kernel, |Idle threads, ", s.texts[r[0]][2]):
             listed.append((s.take(r[0]), []))
         elif len(r) == 4 and listed:
             listed[-1][1].append([s.take(i) for i in r])
+    # The interrupts come first, in kappara's order, with a flash in the place of a number.
+    title, rows = listed.pop(0) if listed else ("", [])
+    s.same("the first group", title, "Interrupts, before every thread")
+    s.same("the interrupts", [r[0] for r in rows], [FLASH[0] + "  " + kind["name"] for kind in now.intrs])
+    for i, (r, kind) in enumerate(zip(rows, now.intrs)):
+        if sec:
+            s.fine(kind["name"] + ", now", r[1], sec.intrs[i][1])
+        else:
+            s.same(kind["name"] + ", now", r[1], "–")
+        s.same(kind["name"] + ", priority", r[2], "–")
+        s.value(kind["name"] + ", time", r[3], kind["time"])
     s.same("groups", [name for name, _ in listed], ["%s, %d" % (k, len(v)) for k, v in kinds if v])
     for (title, rows), (_, threads) in zip(listed, [k for k in kinds if k[1]]):
         s.same(title + ": rows", len(rows), len(threads))
@@ -460,7 +534,8 @@ def cpu_threads(s, now, sec):
 
 # The drawing of ios/app/runq.c, in its own points.  For each scheduler: what the names of the lanes
 # mean, these names, what stands in some of the lanes, and the rule under the drawing.
-CORE_Y, SLEEP_Y, SMALL = 76, 462, 0.72
+ROW = 38				# so high is the row of the interrupts, with its lines to the cores
+CORE_Y, SLEEP_Y, SMALL = ROW + 76, ROW + 462, 0.72
 SYSTEM_V = "priority", ["60", "30", "25", "20", "15", "10", "5", "0"]
 EEVDF = "ms to its deadline", ["kernel", "0", "4", "8", "12", "16", "20", "later"]
 
@@ -469,11 +544,15 @@ def core_x(core):
     return 84 + 76 * core
 
 
+def lane_y(lane):
+    return ROW + 190 + 28.4 * lane
+
+
 def lane_place(lane, nth, of):
     """Where the thread stands that is the nth of so many in this lane; None: it has no place."""
     if of > 10 and nth >= 8:
         return None
-    return 79 + nth * (32 if of <= 8 else 236 / (of - 1) if of <= 10 else 28), 190 + 28.4 * lane
+    return 79 + nth * (32 if of <= 8 else 236 / (of - 1) if of <= 10 else 28), lane_y(lane)
 
 
 def seat_place(n):
@@ -520,8 +599,12 @@ def not_running(s, now):
     s.name += ", not running"
     unit, names = SYSTEM_V if now.eevdf else EEVDF
     s.take_all(s.find("Not running"))		# the words, and what VoiceOver says of the drawing
-    for wanted in ("System V", "EEVDF", "Ready", unit, "Sleep", *names, *("Core %d" % core for core in range(4))):
+    for wanted in ("System V", "EEVDF", "IRQ", "Ready", unit, "Sleep", *names,
+                   *("Core %d" % core for core in range(4)), *(kind["name"] for kind in now.intrs)):
         s.text(wanted)
+    s.same("no interrupts", len(s.find("–")), len(now.intrs))
+    for i in s.find("–"):
+        s.take(i)
 
 
 def scheduler(s, now, sec):
@@ -531,8 +614,9 @@ def scheduler(s, now, sec):
         return not_running(s, now)
     # Or the screen was just opened and no thread is drawn yet, or the switch was used: then the lanes
     # are those of the new scheduler already, and the threads still stand where the old one had them.
-    ready = s.find("Ready")
-    empty = ready and not any(re.fullmatch(r"\d+", t) and x > s.texts[ready[0]][1] for _, x, t in s.texts)
+    ready, core = s.find("Ready"), s.find("Core 0")
+    empty = ready and core and not any(re.fullmatch(r"\d+", t) and x > s.texts[ready[0]][1]
+                                       and y > s.texts[core[0]][0] for y, x, t in s.texts)
     if not now.rests or now.turned or empty:
         s.moving = True
         return
@@ -556,7 +640,7 @@ def scheduler(s, now, sec):
     awake = set(runs.values()) | {tid for tid, _, _ in waits}
     people = sorted({t["tid"] for t in rows if not t["idle"]} | awake)
 
-    for wanted in ("System V", "EEVDF", "Ready", unit, "Sleep"):
+    for wanted in ("System V", "EEVDF", "IRQ", "Ready", unit, "Sleep"):
         s.text(wanted)
     under_the_drawing(s, now.taken.get(eevdf))
     # From points of the screen to those of the drawing.  The left edge of the text "Core 0" is that of
@@ -568,7 +652,19 @@ def scheduler(s, now, sec):
     (y0, x0, _), (_, x3, _) = s.texts[s.take_all(at[0])], s.texts[s.take_all(at[3])]
     s.take_all(at[1]), s.take_all(at[2])
     scale = (x3 - x0) / (core_x(3) - core_x(0))
-    left, top = x0 - scale * (core_x(0) - 32), y0 - scale * 51.5
+    left, top = x0 - scale * (core_x(0) - 32), y0 - scale * (ROW + 51.5)
+    # Above the cores: a box for each kind of interrupt, 55 points from one to the next.  In it are the name,
+    # and under that how many came in the last second.
+    for i, kind in enumerate(now.intrs):
+        def box(y):
+            return [s.take(k) for k, (y2, x2, _) in enumerate(s.texts)
+                    if abs(y2 - top - scale * y) <= 3 and -3 <= x2 - left - scale * (62 + 55 * i) <= 25 * scale]
+        s.same("the name of box %d" % i, box(8.5), [kind["name"]])
+        came = box(20.25)
+        if sec and len(came) == 1:
+            s.value(kind["name"] + " in the last second", came[0], sum(sec.intrs[i][0]), 0.001)
+        else:
+            s.same(kind["name"] + " in the last second", came, ["–"])
     lanes = sorted((y, i) for i, (y, x, t) in enumerate(s.texts)
                    if abs(x - (left - 14 * scale)) <= 2 and t in names and i not in s.seen)
     s.same("the lanes", [s.take(i) for _, i in lanes], names)
@@ -581,7 +677,7 @@ def scheduler(s, now, sec):
         far = [abs(4 * (lane - 1) - float(due)) for lane in range(1, len(names))]
         near = [lane for lane, d in enumerate(far, 1) if d < min(far) + 0.02]
         at = [y for y, _, t in s.texts if t == str(tid)]
-        return min(near, key=lambda lane: min((abs(top + scale * (190 + 28.4 * lane) - y) for y in at), default=0))
+        return min(near, key=lambda lane: min((abs(top + scale * lane_y(lane) - y) for y in at), default=0))
 
     waits = [(lane_of(*w), w[0]) for w in waits]
 
@@ -599,7 +695,7 @@ def scheduler(s, now, sec):
             want[tid] = *place, SMALL
     for lane in of:
         if of[lane] > 10:
-            s.near("more in the lane %s" % names[lane], "+%d" % (of[lane] - 8), top + scale * (190 + 28.4 * lane))
+            s.near("more in the lane %s" % names[lane], "+%d" % (of[lane] - 8), top + scale * lane_y(lane))
     seats = 30 if len(people) <= 30 else 29
     for n, tid in enumerate(people[:seats]):
         if tid not in awake:
@@ -625,7 +721,7 @@ def scheduler(s, now, sec):
     # The name under each core: of the look at which it was drawn, or of this one, which knows more.
     then, since = ({t["tid"]: t["name"] for t in of} for of in (rows, now.threads))
     for core in range(4):
-        x, y = left + scale * (core_x(core) - 32), top + scale * (38 + 66)
+        x, y = left + scale * (core_x(core) - 32), top + scale * (ROW + 38 + 66)
         called = [s.take(i) for i, (y2, x2, t) in enumerate(s.texts)
                   if abs(y2 - y) <= 3 and x - 1 <= x2 <= x + 34 * scale and i not in s.seen]
         tid = runs.get(core)
