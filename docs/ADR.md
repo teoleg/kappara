@@ -55,6 +55,7 @@ memory of the last one.  A decision that is only in a chat is lost.
 | [0039](adr/0039-a-message-block-comes-first.md) | A message block comes first, as in System V | accepted |
 | [0040](adr/0040-a-turn-goes-by-also-when-nobody-waits.md) | With EEVDF a turn goes by also when nobody waits | accepted |
 | [0042](adr/0042-the-iphone-is-one-more-machine.md) | The iPhone is one more machine: kappara and the app meet only at the devices | proposed |
+| [0043](adr/0043-a-huge-number-cannot-freeze-the-kernel.md) | A huge number in a terminal code cannot freeze the kernel | accepted |
 
 `tools/check-pages.py` ends the build when a file is missing in this table or has another status, so the
 table cannot get old.
