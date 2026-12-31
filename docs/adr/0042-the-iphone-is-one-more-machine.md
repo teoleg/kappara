@@ -205,6 +205,9 @@ table of the devices, and `ios/emu/net.h` and `ios/emu/model.c`, where a comment
 The table in `ios/emu/devices.c` also says which device is written to with the lock held: the serial port is not,
 as before. The emulator is as fast as before: a letter on the serial port costs 3 ns more of 2000.*
 
+*Step B was built on 2026-12-31. The files `docs/APP.md`, `tools/ci-changed.sh` and the `Makefile` name the header now,
+too. `objdump` and `nm` say the same as before about all 45 programs and libraries.*
+
 ## Consequences
 
 - A new device means two files and one line in a table.

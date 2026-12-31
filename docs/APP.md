@@ -105,6 +105,7 @@ QEMU plays all but the last two itself.  On AWS `nvme.c` and `ena.c` take the pl
 |---|---|
 | `uts/aarch64/platform/virt.h` | where the memory and the devices are |
 | `include/kappara/io/modeldev.h` | where the model is in the memory |
+| `include/kappara/abi/elf.h` | how a kernel file is built up |
 | `include/kappara/io/model_req.h` | what is asked of the model's device, and its number |
 | `cmd/bigmodel.h` | the arithmetic of the model |
 | `cmd/maths.h` | the functions that this needs |

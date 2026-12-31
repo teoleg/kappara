@@ -802,8 +802,8 @@ smoke-ami: $(AMI_IMG)
 EMU     := $(BUILD)/emu
 EMUCC   ?= clang
 EMU_SRC := $(wildcard ios/emu/*.c ios/emu/dev/*.c)
-EMU_HDR := $(wildcard ios/emu/*.h ios/emu/dev/*.h) cmd/bigmodel.h cmd/maths.h include/kappara/io/model_req.h \
-           include/kappara/io/modeldev.h uts/aarch64/platform/virt.h
+EMU_HDR := $(wildcard ios/emu/*.h ios/emu/dev/*.h) cmd/bigmodel.h cmd/maths.h include/kappara/abi/elf.h \
+           include/kappara/io/model_req.h include/kappara/io/modeldev.h uts/aarch64/platform/virt.h
 EMU_CFLAGS := -O2 -g -Wall -Wextra -Werror -std=gnu11 -fno-strict-aliasing -fno-math-errno \
               $(SAME_MATHS) $(HOST_CPU)
 

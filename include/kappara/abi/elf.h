@@ -1,7 +1,7 @@
 /*
- * include/kappara/abi/elf.h -- ELF64 types needed by the kernel ELF loader
+ * include/kappara/abi/elf.h -- ELF64: what the loaders, objdump, nm and the iPhone app read
  *
- * Only the fields sys_execve_impl reads are defined.  Full ELF spec is
+ * Only what one of them uses is defined.  Full ELF spec is
  * in the System V ABI; the AArch64 supplement specifies e_machine=0xB7.
  */
 #ifndef KAPPARA_ELF_H
@@ -82,6 +82,24 @@ typedef struct {
 	uint64_t p_memsz;	/* bytes in memory image (>= p_filesz) */
 	uint64_t p_align;
 } Elf64_Phdr;
+
+/* sh_type and sh_flags */
+#define SHT_PROGBITS	1	/* bytes from the file */
+#define SHF_EXECINSTR	0x4	/* machine code */
+
+/* Section header: for tools that look into a file.  Nothing needs it to run a program. */
+typedef struct {
+	uint32_t sh_name;	/* offset in the table of names, section e_shstrndx */
+	uint32_t sh_type;
+	uint64_t sh_flags;
+	uint64_t sh_addr;
+	uint64_t sh_offset;	/* offset in file */
+	uint64_t sh_size;
+	uint32_t sh_link;
+	uint32_t sh_info;
+	uint64_t sh_addralign;
+	uint64_t sh_entsize;
+} Elf64_Shdr;
 
 /* PT_DYNAMIC entry: each is a (d_tag, d_un) pair.  The address /
  * value disambiguation is by tag (see DT_* table).
