@@ -183,7 +183,7 @@ shows() {
 save="cp /etc/motd /home/kept"
 if [ "$model" = app ]; then
 	start fetch 1500 '^model: The model is here' "$save" -fetch YES
-	save=uptime
+	save="ls /home"			# not uptime: its answer is what the next start waits for at its end
 fi
 if [ "$only" = ask ]; then
 	# The key tellme types the word, so only the question follows.  The model reads the
