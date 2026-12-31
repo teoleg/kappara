@@ -44,6 +44,7 @@
 #include <stdint.h>
 
 #include "kappara/arch/psci.h"
+#include "kappara/core/clock.h"
 #include "kappara/core/printk.h"
 #include "kappara/core/string.h"
 #include "kappara/proc/sched.h"
@@ -596,38 +597,47 @@ static long sys_brk(long a0, long a1, long a2, long a3, long a4, long a5)
 }
 
 /*
- * SYS_clock_gettime -- monotonic CNTPCT-derived timespec.
+ * What time is it?  uts/os/core/clock.c knows (ADR-0041).
  *
- * The clk_id argument is ignored: we have one clock (the AArch64
- * generic timer, monotonic since boot).  Reading CNTPCT_EL0 +
- * CNTFRQ_EL0 from EL1 is always safe.
- *
- * The user buffer is { tv_sec; tv_nsec } -- two longs, matching
- * lib/libc/include/time.h.  copy_to_user gates the write so a bad
- * pointer returns -1 instead of panicking the kernel.
+ * A struct timespec and a struct timeval are two longs: whole seconds, and the rest in
+ * nanoseconds or in microseconds.
  */
-struct __ts_kernel { long tv_sec; long tv_nsec; };
+struct two { long sec, rest; };
 
 static long sys_clock_gettime(long a0, long a1, long a2,
 			      long a3, long a4, long a5)
 {
-	(void)a0; (void)a2; (void)a3; (void)a4; (void)a5;
-	uint64_t cnt, freq;
-	__asm__ volatile ("mrs %0, cntpct_el0" : "=r"(cnt));
-	__asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(freq));
-	if (freq == 0)
-		return -1;
-	struct __ts_kernel kts;
-	kts.tv_sec  = (long)(cnt / freq);
-	uint64_t rem = cnt - (uint64_t)kts.tv_sec * freq;
-	kts.tv_nsec = (long)((rem * 1000000000ULL) / freq);
-	void *uts = (void *)(uintptr_t)a1;
-	if (syscall_from_user) {
-		if (copy_to_user(uts, &kts, sizeof(kts)) < 0)
-			return -1;
-	} else {
-		*(struct __ts_kernel *)uts = kts;
-	}
+	(void)a2; (void)a3; (void)a4; (void)a5;
+	if (a0 != CLOCK_REALTIME && a0 != CLOCK_MONOTONIC) return -EINVAL;
+	const int64_t ns = a0 == CLOCK_REALTIME ? clock_real() : clock_up();
+	const struct two now = { ns / NSEC, ns % NSEC };
+	return copy_to_caller((void *)a1, &now, sizeof now) < 0 ? -EFAULT : 0;
+}
+
+static long sys_clock_settime(long a0, long a1, long a2,
+			      long a3, long a4, long a5)
+{
+	(void)a2; (void)a3; (void)a4; (void)a5;
+	struct two t;
+	if (copy_from_caller(&t, (const void *)a1, sizeof t) < 0) return -EFAULT;
+	if (a0 != CLOCK_REALTIME || t.sec < 0 || t.sec > CLOCK_LAST ||
+	    t.rest < 0 || t.rest >= NSEC)
+		return -EINVAL;
+	clock_set(t.sec * NSEC + t.rest);
+	return 0;
+}
+
+static long sys_adjtime(long a0, long a1, long a2, long a3, long a4, long a5)
+{
+	(void)a2; (void)a3; (void)a4; (void)a5;
+	struct two by = { 0, 0 };
+	if (a0 && copy_from_caller(&by, (const void *)a0, sizeof by) < 0) return -EFAULT;
+	if (by.sec < -CLOCK_LAST || by.sec > CLOCK_LAST || by.rest < -1000000 || by.rest > 1000000)
+		return -EINVAL;
+	const int64_t left = clock_left();
+	const struct two old = { left / NSEC, left % NSEC / 1000 };
+	if (a1 && copy_to_caller((void *)a1, &old, sizeof old) < 0) return -EFAULT;
+	if (a0) clock_adjust(by.sec * NSEC + by.rest * 1000);
 	return 0;
 }
 
@@ -723,6 +733,8 @@ static const syscall_fn syscall_table[SYS_MAX] = {
 	[SYS_priocntl]    = sys_priocntl,
 	[SYS_rename]      = sys_rename,
 	[SYS_fcntl]       = sys_fcntl,
+	[SYS_clock_settime] = sys_clock_settime,
+	[SYS_adjtime]     = sys_adjtime,
 };
 
 /* INDIE.md Path B: Linux syscall translation.

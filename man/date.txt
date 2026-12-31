@@ -1,3 +1,71 @@
-date - no clock
+date - show the date and the time, or set them
 
-kappara does not know the time or the date. There is no clock, only uptime.
+SYNOPSIS
+     date [-u] [+format]
+     date [-u] [mmdd]HHMM[.SS]
+     date [-u] mmddHHMM[cc]yy[.SS]
+     date -a [-]sss.fff
+
+DESCRIPTION
+     date shows the date and the time, in the time zone that /etc/TIMEZONE names. With digits it sets the clock, and shows it then.
+
+OPTIONS
+     -u            in UTC, the time without a time zone
+     -a seconds    correct the clock slowly. It goes a little faster until so many seconds are made up for, or a little slower when there is a minus. One second takes 33 minutes.
+
+OPERANDS
+     +format       what to show. These letters stand for:
+
+          %Y %m %d      year, month and day
+          %H %M %S      hour, minute and second
+          %a %b         the day and the month, by name
+          %j %V         day and week of the year
+          %Z            the time zone
+          %s            seconds since 1970, in UTC
+          %N            nanoseconds
+          %n %t         a new line, a tab
+
+     mmdd          month and day, two digits each
+     HHMM          hour, 00 to 23, and minute
+     yy or ccyy    the year. Without it, it is this year.
+     .SS           the second. Without it, it is 0.
+
+EXAMPLES
+     Example 1 What time is it?
+
+          date
+
+     Example 2 The date with numbers
+
+          date +%Y-%m-%d
+
+     Example 3 Today at half past two
+
+          date 1430
+
+     Example 4 31 December 2026, one minute to twelve
+
+          date 123123592026
+
+     Example 5 The clock is 2.5 seconds ahead
+
+          date -a -2.5
+
+EXIT STATUS
+     0             done
+     1             there is no such date, or the format is wrong
+     2             date was used wrongly
+
+FILES
+     /etc/TIMEZONE
+     The time zone of all programs. man timezone says what to write there.
+
+SEE ALSO
+     ntpd, ntpdate, timezone, uptime
+
+NOTES
+     With a network ntpd sets the clock by itself.
+
+     The shell cuts a line at every space, so a format has none.
+
+     In System V only the superuser sets the clock. kappara has no users, so everybody may.

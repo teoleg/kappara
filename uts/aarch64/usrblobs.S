@@ -257,6 +257,23 @@ dhcpagent_blob_start:
 	.incbin "build/cmd/dhcpagent.elf"
 dhcpagent_blob_end:
 
+	.section ".rodata.date_blob","a",%progbits
+	.balign 8
+	.global date_blob_start
+	.global date_blob_end
+date_blob_start:
+	.incbin "build/cmd/date.elf"
+date_blob_end:
+
+/* /usr/bin/ntpd, also /usr/bin/ntpdate. */
+	.section ".rodata.ntpd_blob","a",%progbits
+	.balign 8
+	.global ntpd_blob_start
+	.global ntpd_blob_end
+ntpd_blob_start:
+	.incbin "build/cmd/ntpd.elf"
+ntpd_blob_end:
+
 /* /bin/tellme, also /bin/teach and /bin/man, the manual and the index of it. */
 	.section ".rodata.tellme_blob","a",%progbits
 	.balign 16

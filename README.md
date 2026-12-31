@@ -347,7 +347,8 @@ above it, and the drivers for loopback, virtio-net and ENA are linked under it w
 `/dev/tcp` and its friends are SVR4 clone devices: every open gets a stream and a minor number
 of its own.  Setting up is the work of a program, the Solaris way.  A driver only carries frames
 and shows them as a raw device (`/dev/eth0`, a small DLPI).  `dhcpagent` gets a lease over it
-and sets the address with `SIOCSIF*` calls.  ARP is one cache in the kernel (`/proc/arp`) that
+and sets the address with `SIOCSIF*` calls.  Then it starts `ntpd`, which asks a time server how far
+off the clock is and corrects it.  ARP is one cache in the kernel (`/proc/arp`) that
 holds one packet back while it asks, as BSD does.  See [`docs/DLPI.md`](docs/DLPI.md).
 
 **TCP is whole.**  It has every state of RFC 793 from LISTEN to TIME_WAIT, a backlog of callers
@@ -390,6 +391,7 @@ A map of the source.  The files of `/proc` and `/dev` are in [`docs/PROCFS.md`](
 | `uts/aarch64/fpsimd.c`         | User FP/NEON and SVE state: allocated on first use, switched per thread |
 | `uts/virt/timer.c`             | Generic timer @ 100 Hz                                            |
 | `uts/virt/psci.c`              | Switches the machine off (`halt`)                                 |
+| `uts/virt/pl031.c`, `uts/os/core/clock.c` | The clock chip, and the kernel's clock, which it starts (ADR-0041) |
 | `uts/virt/gic.c`               | GIC v3 distributor + redistributor + sysreg CPU interface         |
 | `uts/virt/virtio_net.c`        | virtio-mmio network driver                                        |
 | `uts/virt/virtio_blk.c`        | virtio-mmio disk driver: `/home` in the iPhone bundle             |
@@ -402,6 +404,8 @@ A map of the source.  The files of `/proc` and `/dev` are in [`docs/PROCFS.md`](
 | `uts/os/net/arp.c`             | Shared ARP cache (/proc/arp)                                      |
 | `uts/os/net/dl.c`              | Raw datalink provider (/dev/eth0, mini-DLPI)                      |
 | `cmd/dhcpagent.c`              | Userland DHCP client over raw datalink (docs/DLPI.md)             |
+| `cmd/ntpd.c`, `cmd/date.c`     | `ntpd` keeps the clock right with a time server; `date` shows the time and sets it |
+| `lib/libc/src/calendar.c`      | Dates, time zones and summer time                                 |
 | `/home` on NVMe                | When a controller is present, `/home` is mounted off `nvme0n1p1` and persists across reboots (AWS.md stage F.1) |
 | `tools/pad_pe.py`              | Pad `kernel.img` to PE SizeOfImage so EDK II accepts the load     |
 | `uts/os/core/pmm.c`            | 4 KB-page freelist allocator (spinlocked for SMP)                 |

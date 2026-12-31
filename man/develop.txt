@@ -6,7 +6,7 @@ the command kappara-cc. Send the file from there to kappara over FTP, where it a
 store.
 
 A program reaches the system through kappara's C library, /lib/libc.so, a small shared
-library of 226 functions. It gives a program files, the terminal, memory, other programs,
+library of 237 functions. It gives a program files, the terminal, memory, other programs,
 signals, the clock, the devices in /dev and the state of the kernel in /proc. It has
 printf, fopen, malloc, fork, execve, sigaction, mmap, dlopen and more, and the functions
 of math.h, such as sqrt, sin and pow. Floating point works as in any C program: double,

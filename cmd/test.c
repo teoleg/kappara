@@ -27,6 +27,7 @@
 #include <stropts.h>
 #include <sys/mkdev.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <time.h>
@@ -1020,6 +1021,9 @@ static int badptr_calls(const char *what, long bad, int p[2], int file)
 		{ "old mask",   SYS_sigprocmask, { SIG_BLOCK, 0, bad } },
 		{ "waitpid",    SYS_waitpid,     { 1, bad, WNOHANG } },
 		{ "clock",      35 /* clock_gettime */, { 0, bad } },
+		{ "set clock",  51 /* clock_settime */, { 0, bad } },
+		{ "adjtime",    52 /* adjtime */, { bad, 0 } },
+		{ "old adjtime", 52,             { 0, bad } },
 		{ "execve",     SYS_execve,      { bad } },
 		{ "exec argv",  SYS_execve,      { (long)"/bin/none", bad } },
 		{ "dlopen",     36 /* dlopen */,      { bad } },
@@ -1029,7 +1033,8 @@ static int badptr_calls(const char *what, long bad, int p[2], int file)
 	};
 	int wrong = 0;
 	for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
-		long want = t[i].nr == 36 || t[i].nr == 37 ? 0 : -1;
+		const long nr = t[i].nr;
+		long want = nr == 36 || nr == 37 ? 0 : nr == 35 || nr == 51 || nr == 52 ? -EFAULT : -1;
 		long r = call(t[i].nr, t[i].a[0], t[i].a[1], t[i].a[2], t[i].a[3]);
 		if (r == want) continue;
 		printf("badptr: FAIL %s, %s: got %ld\n", what, t[i].name, r);
@@ -5030,6 +5035,120 @@ static int test_pipefull(void)
 	return bad ? 1 : 0;
 }
 
+/* ---- clock: the time of day (ADR-0041) ------------------------------------- */
+
+#define CLOCK_US	200L		/* to make up for, in millionths of a second: at 0.05 % 0.4 s */
+
+static long clock_ns(clockid_t which)
+{
+	struct timespec t = { 0, 0 };
+	(void)clock_gettime(which, &t);
+	return t.tv_sec * 1000000000 + t.tv_nsec;
+}
+
+/* How far the time of day is ahead of the time since the start.  Nobody can look at both at once, so
+ * this looks again until hardly any time has passed in between. */
+static long clock_ahead(void)
+{
+	long a = 0, day = 0, b = 1000000;
+	for (int i = 0; i < 1000 && b - a > 50000; i++) {
+		a   = clock_ns(CLOCK_MONOTONIC);
+		day = clock_ns(CLOCK_REALTIME);
+		b   = clock_ns(CLOCK_MONOTONIC);
+	}
+	return day - a - (b - a) / 2;
+}
+
+/* The clock gets there at 0.05 %, and never goes back meanwhile. */
+static const char *clock_slowly(long us)
+{
+	const struct timeval by = { 0, us };
+	struct timeval left = { 1, 1 };
+	const long was = clock_ahead(), began = clock_ns(CLOCK_MONOTONIC);
+	long now, last = 0;
+	if (adjtime(&by, NULL) < 0) return "adjtime does not work";
+	do {
+		now = clock_ns(CLOCK_REALTIME);
+		if (now < last) return "adjtime: the time went back";
+		last = now;
+		if (adjtime(NULL, &left) < 0) return "adjtime does not say what is left";
+	} while (left.tv_usec && clock_ns(CLOCK_MONOTONIC) - began < 3000000000);
+	const long took = clock_ns(CLOCK_MONOTONIC) - began, off = clock_ahead() - was - us * 1000;
+	if (left.tv_sec || left.tv_usec) return "adjtime does not get there";
+	if (took < CLOCK_US * 2000 * 1000 - 3000000) return "adjtime is too quick";
+	return off < -100000 || off > 100000 ? "adjtime: the clock is not where it has to be" : 0;
+}
+
+/* Set the clock to the year 2000 and back, for less than a millisecond. */
+static const char *clock_there_and_back(void)
+{
+	const struct timespec leap_day = { 951782400, 500000000 };
+	struct timespec seen = { 0, 0 };
+	struct timeval left;
+	const char *bad = 0;
+	(void)adjtime(NULL, &left);
+	const long ahead = clock_ahead();
+	const int set = clock_settime(CLOCK_REALTIME, &leap_day);
+	(void)clock_gettime(CLOCK_REALTIME, &seen);
+	const long now = clock_ns(CLOCK_MONOTONIC) + ahead;
+	const struct timespec back = { now / 1000000000, now % 1000000000 };
+	const int again = clock_settime(CLOCK_REALTIME, &back);
+	(void)adjtime(&left, NULL);
+	const long off = clock_ahead() - ahead;
+	JOB_MUST(set == 0 && again == 0, "clock_settime does not work");
+	JOB_MUST(seen.tv_sec == leap_day.tv_sec && seen.tv_nsec >= leap_day.tv_nsec,
+	         "the clock was set and shows something else");
+	JOB_MUST(off > -1000000 && off < 1000000, "the clock is not back, or the time since the start changed");
+	return bad;
+}
+
+static const char *clock_refused(void)
+{
+	const struct timespec early = { -1, 0 }, late = { 1L << 32, 0 }, odd = { 0, 1000000000 }, fine = { 0, 0 };
+	const struct timeval much = { 0, 1000001 };
+	const time_t before = -1;
+	const char *bad = 0;
+	struct timespec t;
+	JOB_MUST(clock_gettime(2, &t) == -1 && errno == EINVAL, "there is a clock 2");
+	JOB_MUST(clock_settime(CLOCK_MONOTONIC, &fine) == -1 && errno == EINVAL, "the time since the start can be set");
+	JOB_MUST(clock_settime(CLOCK_REALTIME, &early) == -1 && errno == EINVAL
+	         && clock_settime(CLOCK_REALTIME, &odd) == -1 && errno == EINVAL
+	         && clock_settime(CLOCK_REALTIME, &late) == -1 && errno == EINVAL
+	         && stime(&before) == -1 && errno == EINVAL && adjtime(&much, NULL) == -1 && errno == EINVAL,
+	         "a wrong time is not refused");
+	return bad;
+}
+
+static const char *clock_dates(void)
+{
+	const time_t leap_day = 951782400, now = time(NULL);
+	const char *bad = 0;
+	struct timeval day;
+	char text[40];
+	JOB_MUST(strftime(text, sizeof text, "%a %d.%m.%Y %H:%M:%S %j", gmtime(&leap_day))
+	         && !strcmp(text, "Tue 29.02.2000 00:00:00 060"), "strftime or gmtime is wrong");
+	JOB_MUST(mktime(localtime(&now)) == now, "mktime does not undo localtime");
+	JOB_MUST(gettimeofday(&day, NULL) == 0 && day.tv_sec - now >= 0 && day.tv_sec - now < 3,
+	         "gettimeofday is wrong");
+	return bad;
+}
+
+static int test_clock(void)
+{
+	const char *bad = clock_refused();
+	if (!bad) bad = clock_dates();
+	/* ntpd may correct the clock just now.  It does not do that twice in a minute. */
+	for (int i = 0; i < 2; i++) {
+		if (!bad || i) bad = clock_there_and_back();
+		if (!bad) bad = clock_slowly(CLOCK_US);
+		if (!bad) bad = clock_slowly(-CLOCK_US);
+		if (!bad) break;
+	}
+	if (bad) printf("clock: FAIL %s\n", bad);
+	else     printf("clock: PASS (set to 2000 and back; %ld us faster and slower at 0.05 %%, never back)\n", CLOCK_US);
+	return bad ? 1 : 0;
+}
+
 static const struct test_entry tests[] = {
 	{ "fork",     test_fork },
 	{ "wait",     test_wait },
@@ -5068,6 +5187,7 @@ static const struct test_entry tests[] = {
 	{ "queues",   test_queues },
 	{ "eevdf",    test_eevdf },
 	{ "pipefull", test_pipefull },
+	{ "clock",    test_clock },
 };
 
 #define N_TESTS (sizeof(tests) / sizeof(tests[0]))

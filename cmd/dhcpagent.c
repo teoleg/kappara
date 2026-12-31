@@ -5,7 +5,7 @@
  * datalink; this daemon opens /dev/eth0 raw, runs the RFC 2131
  * DISCOVER/OFFER/REQUEST/ACK exchange building its own Ethernet +
  * IP + UDP frames, then plumbs the lease onto the interface with
- * SIOCSIF* ioctls on /dev/udp and exits.
+ * SIOCSIF* ioctls on /dev/udp, starts ntpd (ADR-0041) and exits.
  *
  * Sequence:
  *   open /dev/eth0
@@ -327,5 +327,10 @@ int main(int argc, char **argv)
 	       (offer_gw >> 24) & 0xff, (offer_gw >> 16) & 0xff,
 	       (offer_gw >>  8) & 0xff,  offer_gw        & 0xff,
 	       bound ? "" : " (fallback)");
+
+	/* Now there is a network, so a time server can be asked.  Solaris's dhcpagent runs
+	 * /etc/dhcp/eventhook here.  ntpd goes to the background by itself. */
+	static const char *const ntpd[] = { "/usr/bin/ntpd", 0 };
+	(void)wait(execve(ntpd[0], ntpd));
 	return 0;
 }

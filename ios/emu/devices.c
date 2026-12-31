@@ -1,11 +1,12 @@
 /*
- * ios/emu/devices.c -- interrupt controller, timer, serial port, disk, network card
+ * ios/emu/devices.c -- interrupt controller, timer, clock, serial port, disk, network card
  *
  * The addresses are those of QEMU's `virt` machine, and each device does only what
  * the drivers in uts/virt/ need:
  *
  *   0x08000000  GICv3 distributor      0x080a0000  redistributors, one for each CPU
- *   0x09000000  PL011 serial port      0x0a000000  32 places for virtio devices
+ *   0x09000000  PL011 serial port      0x09010000  PL031 clock chip
+ *   0x0a000000  32 places for virtio devices
  *
  * All priorities are equal, so an interrupt never interrupts another.
  */
@@ -26,6 +27,7 @@
 #define GICD		0x08000000UL
 #define GICR		0x080a0000UL
 #define UART		0x09000000UL
+#define CLOCK_CHIP	0x09010000UL	/* boot.c tells kappara */
 #define VIRTIO		0x0a000000UL
 #define VIRTIO_SLOTS	32
 #define VIRTIO_STRIDE	0x200UL
@@ -771,6 +773,9 @@ uint64_t device_read(struct cpu *s, uint64_t pa, unsigned size)
 	if (pa - GICD < 0x10000)      v = gicd_read(pa - GICD);
 	else if (pa - GICR < 0x20000 * MAX_CPUS) v = gicr_read(pa - GICR);
 	else if (pa - UART < PAGE)    v = uart_read(pa - UART);
+	/* The seconds since 1970, by this computer's or this iPhone's clock.  kappara can write them,
+	 * and that does nothing: nobody sets the time of an iPhone from in here. */
+	else if (pa == CLOCK_CHIP)    v = (uint32_t)time(NULL);
 	else if (pa - VIRTIO < VIRTIO_SLOTS * VIRTIO_STRIDE)
 		v = virtio_read(&slots[(pa - VIRTIO) / VIRTIO_STRIDE],
 		                (pa - VIRTIO) % VIRTIO_STRIDE, size);

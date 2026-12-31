@@ -37,7 +37,8 @@ void *emu_map_file(const char *path, size_t *size)
 	return p;
 }
 
-/* A device tree that says one thing: how much memory there is (uts/virt/fdt.c). */
+/* A device tree that says two things: how much memory there is, and where the clock chip is
+ * (uts/virt/fdt.c). */
 static void device_tree(uint32_t *t)
 {
 	static const uint32_t words[] = {
@@ -46,6 +47,9 @@ static void device_tree(uint32_t *t)
 		1, 0,						/* the root, "" */
 		1, 0x6d656d6f, 0x72790000,			/* "memory" */
 		3, 16, 0, 0, RAM_BASE, 0, 0,			/* reg = address, size */
+		2,
+		1, 0x706c3033, 0x31000000,			/* "pl031" */
+		3, 16, 0, 0, 0x09010000, 0, PAGE,		/* CLOCK_CHIP in devices.c */
 		2, 2, 9,
 		0x72656700,					/* the names: "reg" */
 	};

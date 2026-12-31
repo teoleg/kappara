@@ -28,6 +28,7 @@
 #include "kappara/arch/trap.h"
 #include "kappara/arch/uart.h"
 #include "kappara/core/ftrace.h"
+#include "kappara/core/clock.h"
 #include "kappara/core/kallsyms.h"
 #include "kappara/core/kmem.h"
 #include "kappara/core/pmm.h"
@@ -293,6 +294,7 @@ void kmain(void)
 	/* A model may be in memory, and then what follows it is not ours.
 	 * The kernel's own map reaches to 0x80000000. */
 	uintptr_t pmm_end = fdt_ram_end();
+	tod_init(fdt_reg("pl031"));	/* 0: this machine has no clock chip */
 	ram_bytes = pmm_end - PLAT_RAM_BASE;
 	pmm_end = model_find(pmm_end);
 	if (pmm_end > 0x80000000UL) pmm_end = 0x80000000UL;

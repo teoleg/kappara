@@ -8,7 +8,7 @@ file in UTM. There is no boot loader, and no disk is needed.
 How it works
 
 First the kernel sets up what it stands on: the serial line for messages, the page
-tables, the list of free memory and the interrupt controller. Then come the cache for
+tables, the time from the clock chip, the list of free memory and the interrupt controller. Then come the cache for
 disk blocks, the file system, the STREAMS modules and /proc, then the disks, and /home
 is mounted.
 
@@ -16,7 +16,8 @@ Next the scheduler and the timer start, and the kernel tests some of its own par
 these are the lines with selftest PASS. It finds the network card, starts the telnet
 server, and starts a shell on each of eight terminals. The first shell starts the
 programs for the network address (dhcpagent) and for file transfer (ftpd), and shows the
-prompt. Last, the other CPU cores are switched on.
+prompt. When the address is there, dhcpagent starts the program that keeps the clock right
+(ntpd). Last, the other CPU cores are switched on.
 
 Why it is made this way
 

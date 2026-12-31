@@ -200,14 +200,14 @@ fi
 # The terminal, and a file in /home that the last start has to find again.  The first start of
 # an app in a new simulated iPhone can take a minute or more.  kappara has the driver weights
 # when the app found the model and handed it over.
-start prompt 300 '^up [0-9]' "$save;strsetup -c;uptime"
+start prompt 300 '[ap]m  up [0-9]' "$save;strsetup -c;uptime"
 grep -aq '^weights ' "$out/prompt.txt" || { echo "test-app: kappara got no model"; tail -50 "$out/prompt.txt"; exit 1; }
 # The size of the letters.  kappara knows how many fit in a row, a key changes that, and the app
 # keeps it until the next start.
 columns() { grep -a '^rows [0-9]*; columns [0-9]*' "$out/$1.txt" | sed 's/.*columns //' | tr -d '\r' | tr '\n' ' '; }
-start bigger 120 '^up [0-9]' "stty;@bigger;stty;uptime"
+start bigger 120 '[ap]m  up [0-9]' "stty;@bigger;stty;uptime"
 read -r usual big <<< "$(columns bigger)"
-start smaller 120 '^up [0-9]' "stty;@smaller;stty;uptime"
+start smaller 120 '[ap]m  up [0-9]' "stty;@smaller;stty;uptime"
 read -r kept back <<< "$(columns smaller)"
 echo "letters in a row: $usual, bigger $big, after a new start $kept, smaller again $back"
 [ "$usual" -ge 44 ] && [ "$usual" -le 48 ] && [ "$big" -lt "$usual" ] && [ "$kept" = "$big" ] && [ "$back" = "$usual" ] ||
@@ -267,14 +267,14 @@ echo "the app's address for others: $phone_ip"
 ( sleep 1; echo uptime; sleep 1; echo "ps -"; sleep 2 ) | nc -w 5 "$phone_ip" 2323 > "$out/nc.txt" || true
 echo "from this Mac" > "$out/guest"
 curl -sS -m 20 -T "$out/guest" "ftp://anonymous:x@$phone_ip:2121/" || true
-grep -aq '# up [0-9]' "$out/nc.txt" && grep -aq telnetd "$out/nc.txt" && [ "$(curl -sS -m 20 "ftp://anonymous:x@$phone_ip:2121/guest")" = "from this Mac" ] ||
+grep -aq '[ap]m  up [0-9]' "$out/nc.txt" && grep -aq telnetd "$out/nc.txt" && [ "$(curl -sS -m 20 "ftp://anonymous:x@$phone_ip:2121/guest")" = "from this Mac" ] ||
     { echo "test-app: guests"; cat "$out/nc.txt"; tail -30 "$out/guests.txt"; exit 1; }
 grep -aq ' cpuload' "$out/guests.txt" && grep -aq ' ksyms' "$out/guests.txt" ||
     { echo "test-app: /proc, /dev"; tail -60 "$out/guests.txt"; exit 1; }
 # The green look of the terminal.  kappara does not notice it: as many letters fit in both.  The app says how
 # long a picture of the terminal took, here of the same text in both looks.  It keeps the look, so the next
 # start is green: kc, with its frames.  After that the test of vi goes back.
-start green 120 '^up [0-9]' "cat - /proc/ps;stty;@green;stty;@green;@green;uptime"
+start green 120 '[ap]m  up [0-9]' "cat - /proc/ps;stty;@green;stty;@green;@green;uptime"
 start green-kc 120 'Quit' "kc"
 grep -ah '^terminal: ' "$out"/{green,green-kc}.txt | tr -d '\r' | tr '\n' ';'
 echo
@@ -298,7 +298,7 @@ if [ "$only" = store ]; then
 	build iphonesimulator "$(uname -m)" CODE_SIGN_IDENTITY=- $(tools/store-build.py "$out/Info.plist")
 	! asks "$app" || { echo "test-app: this is not the build for the App Store"; exit 1; }
 	ready iPad
-	start pad 300 '^up [0-9]' "uptime"
+	start pad 300 '[ap]m  up [0-9]' "uptime"
 	start pad-overview 120 '^dashboard: 4 cores' "@dashboard 0"
 	start pad-model 120 '^dashboard: 4 cores' "@dashboard 11"
 fi

@@ -65,9 +65,11 @@
 #define SYS_fork	34	/* () -> child tid (parent) / 0 (child)    *
 				 * The child gets a copy of all memory.    *
 				 * See docs/ARCHITECTURE.md.               */
-#define SYS_clock_gettime 35	/* (int clk_id, struct timespec *ts) -> 0/-1 *
-				 * clk_id is currently ignored; we always   *
-				 * return CNTPCT-derived monotonic time.    */
+#define SYS_clock_gettime 35	/* (int clock, struct timespec *t) -> 0 /   *
+				 * -EINVAL / -EFAULT                        *
+				 * CLOCK_REALTIME (0): the time of day, in  *
+				 * UTC, since 1970 (ADR-0041).              *
+				 * CLOCK_MONOTONIC (1): since the start.    */
 #define SYS_dlopen	36	/* (const char *path) -> handle / 0       *
 				 * DYNAMIC.md stage 7: load a shared object  *
 				 * into the calling process, apply its own  *
@@ -191,15 +193,30 @@
 #define F_SETFL		4
 #define FD_CLOEXEC	1
 
+#define SYS_clock_settime 51	/* (int clock, const struct timespec *t)    *
+				 * -> 0 / -EINVAL / -EFAULT                 *
+				 * Sets CLOCK_REALTIME, and the clock chip  *
+				 * with it.  The other clock cannot be set. */
+#define SYS_adjtime	52	/* (const struct timeval *delta,            *
+				 *  struct timeval *olddelta)               *
+				 * -> 0 / -EINVAL / -EFAULT                 *
+				 * The time of day goes a little faster or  *
+				 * slower until delta is made up for, so it *
+				 * never jumps and never goes back.         *
+				 * olddelta gets what was left of the last  *
+				 * one.  Without delta only that is told.   *
+				 * 4.3BSD's.                                */
+
 /* Why a call failed, given back below zero: System V's numbers. */
 #define EINTR		4	/* a signal came first */
 #define EBADF		9
 #define EAGAIN		11	/* it would have to wait, and O_NONBLOCK is set */
+#define EFAULT		14	/* no memory of the program is there */
 #define EINVAL		22
 #define EMFILE		24	/* no descriptor is free */
 #define EPIPE		32	/* nobody can read this pipe any more */
 
-#define SYS_MAX		51
+#define SYS_MAX		53
 
 long syscall_dispatch(long num, long a0, long a1, long a2,
 		      long a3, long a4, long a5);

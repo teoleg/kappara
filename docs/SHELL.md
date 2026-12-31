@@ -95,7 +95,7 @@ unrecognised command.  Source lives in `cmd/`.
 | `ping [host] [count]`   | Send ICMP echo requests via `/dev/icmp`.  `host` is an IPv4 address or a name.  Default target `127.0.0.1`, count 4. |
 | `host <name>`           | Look up a name's IPv4 addresses, using the DNS server the DHCP lease named. |
 | `ifconfig`              | Show interfaces; `ifconfig eth0 <ip> [netmask <m>] [gw <g>]` plumbs one (SIOCSIF* over /dev/udp). |
-| `dhcpagent`             | Userland DHCP client over /dev/eth0 raw datalink; spawned by init at boot, plumbs the lease, exits. |
+| `dhcpagent`             | Userland DHCP client over /dev/eth0 raw datalink; spawned by init at boot, plumbs the lease, starts `ntpd`, exits. |
 | `netstat`               | Dump `/proc/netif` + `/proc/slip` + `/proc/tcp`.        |
 | `test <name>`           | Run one selftest (see subcommand list below).  `test all` runs every test, `test` with no args prints the list. |
 | `load [options] <test> ...` | Test one part of the system under load.  `load` alone lists the tests, for example `mem write`, `net send` and `streams pipe`; `all` runs each of them for 2 seconds, `mix` those after it at the same time.  A test says what it is going to do before it starts, and at the end `ok` and how fast, or `WRONG` and why; `load` ends with 0 or 1.  Ctrl-C stops it.  In `/bin`.  `man load` has the options and examples. |
@@ -113,7 +113,10 @@ unrecognised command.  Source lives in `cmd/`.
 | `wc <file> [...]`       | Print line / word / byte counts for each file plus a totals row. |
 | `grep <pattern> <file> [...]` | Print lines containing the fixed-string pattern.  Case-sensitive; no regex. |
 | `echo <args...>`        | Print args separated by space, then a newline.  Reachable via `/usr/bin/echo` -- the bare `echo` resolves to the shell builtin (which writes to a file, different semantics). |
-| `uptime`                | Print the time since boot and the load average of `/proc/cpuload`: `up 42s, load average: 0.00, 0.00, 0.00`; the time is also `up 5m 03s` or `up 1h 23m 45s`. |
+| `uptime`                | Print the time of day, the time since boot and the load average of `/proc/cpuload`: ` 2:10am  up 42s, load average: 0.00, 0.00, 0.00`; the time since boot is also `up 5m 03s` or `up 1h 23m 45s`. |
+| `date [-u] [+format]`   | Print the date and the time, in the time zone of `/etc/TIMEZONE`; `-u` in UTC.  `date mmddHHMM[[cc]yy][.SS]` sets the clock, `date -a seconds` corrects it slowly.  As in System V (`man date`). |
+| `ntpd`                  | Keep the clock right with a time server of `/etc/ntp.conf`, in the background.  `dhcpagent` starts it.  See [ARCHITECTURE.md](ARCHITECTURE.md#the-time-of-day). |
+| `ntpdate [-q] <server>` | Ask a time server once and correct the clock; `-q` only shows how far off it is. |
 | `more <file> [...]`     | Show files a screen at a time.  With `nc` press Enter after the key.                          |
 | `mount`                 | Show what is mounted (`/proc/mounts`).                  |
 | `mkfs <device>`         | Erase a disk, after asking, so that the next start formats it for `/home`.  Refuses a disk that is in use. |
@@ -157,6 +160,7 @@ registry, not a new ELF -- the registry shares one slab.
 | `pipe`         | create a pipe, write a message, read it back in the same thread. |
 | `pipework`     | spawn writer + reader threads connected by a pipe; demonstrates blocking-read EOF detection. |
 | `pipefull`     | a full pipe (ADR-0037).  With `O_NONBLOCK`: it takes 16 KB, says `EAGAIN` and goes on when 8 KB are read.  Without: a write of 256 KB waits until all of it is read, a signal ends the wait, and a reader that goes ends it with what was sent before; the next write says `EPIPE`, and `SIGPIPE` ends a program that has not said anything else.  Two threads that write at one time never mix their pieces.  `/dev/loop` and a TCP connection know `O_NONBLOCK` too.  A program that is started does not get a file with `FD_CLOEXEC`.  4000 times `pipe` without a free descriptor says `EMFILE` and keeps no memory. |
+| `clock`        | the time of day (ADR-0041): it is set to the year 2000 and back, while the time since the start goes on; `adjtime` makes it 0.0002 s later and earlier at 0.05 %, and it never goes back; wrong times are refused; the calendar knows 29 February 2000, and `mktime` undoes `localtime`. |
 | `malloc`       | exercise libc `malloc`/`free`/`calloc`/`realloc` end-to-end. |
 | `udp`          | TPI smoke test for `/dev/udp`: bind, send, recv, verify payload round-trip. |
 | `pktfilt`      | composability proof: open `/dev/udp`, `I_PUSH` the pktfilter module at runtime, configure it to drop one dst port, verify the drop counter, `I_POP` it, verify traffic flows again. |
@@ -165,7 +169,7 @@ registry, not a new ELF -- the registry shares one slab.
 | `tcpbig`       | RFC 5681 slow-start proof: ship 2000 bytes from C to R (well over IW=2*MSS), drain on the receiver until everything arrives intact.  Exercises MSS segmentation + cwnd growth across multiple RTTs. |
 | `dl`           | DYNAMIC.md stage 7 smoke: dlopen `/lib/libdltest.so`, resolve `dltest_answer` + `dltest_get_label`, check `answer == 42` and the RELATIVE-relocated string pointer reads "dltest". |
 | `mmap`         | map a file and anonymous memory, check the contents, unmap. |
-| `badptr`       | gives every system call that takes an address bad ones: the kernel, a device, the shells, a hole, the last byte of a page (ADR-0008).  Each call has to return -1, and what was in a pipe or a file has to stay.  Also a signal without a stack to put it on, and a program that reads the shells' memory. |
+| `badptr`       | gives every system call that takes an address bad ones: the kernel, a device, the shells, a hole, the last byte of a page (ADR-0008).  Each call has to fail, the three for the time with `EFAULT`, and what was in a pipe or a file has to stay.  Also a signal without a stack to put it on, and a program that reads the shells' memory. |
 | `fp`           | per-thread FP/SIMD state (ADR-0002): two processes hold different values in all 32 registers across yields and timer preemption; also fork inheritance, zeroed registers in a new thread, a signal handler that uses FP, and `longjmp`. |
 | `sve`          | the same for SVE state (ADR-0004): all z and p registers and FFR across switches, fork, first use in a new thread, and signal handlers.  Passes at once on a CPU without SVE. |
 | `cpus`         | several CPUs: threads that calculate while they move, a page freed while another CPU reads it, and how much faster all CPUs are than one.  Also that `/proc/cpuload` counts the switches and system calls of those threads, and the kernel's time: much of it while a program reads a file of `/proc` again and again, hardly any while programs compute. |

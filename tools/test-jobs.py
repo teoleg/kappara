@@ -169,7 +169,7 @@ def telnet(tty=""):
 def programs(t):
     """The names of the programs that run; not the shells and what starts with kappara."""
     return [l.split()[-1] for l in t.type("ps\r").split("\n")
-            if re.match(r" *\d+ +[A-Z]+ +\d+ +TS ", l) and not re.search("user-init|ftpd| ps$", l)]
+            if re.match(r" *\d+ +[A-Z]+ +\d+ +TS ", l) and not re.search("user-init|ftpd|ntpd| ps$", l)]
 
 
 def broken_off(serial):

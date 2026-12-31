@@ -101,6 +101,7 @@ programs is a courtesy to programs that exist.  kappara's ideas do not come from
 | `fork`, memory | copies all; no swap | Unix before copy-on-write | nearly all: copy-on-write, swap |
 | Memory from `mmap` | the kernel picks the addresses in one window of 128 MB; any part can be given back and is taken again (ADR-0021) | SunOS 4, planned in 4.2BSD; SVR4 took it over | they keep a list of segments for each program, for shared memory and mapped files |
 | Signals | reliable, `sigaction` | BSD, POSIX | the same |
+| The time of day | one clock, in UTC, which programs turn into local time; `adjtime` corrects it without a jump; `/etc/TIMEZONE` (ADR-0041) | the first Unix for the clock and `stime`; 4.3BSD for `adjtime`; System V for the time zone | BSD, Linux: the time zone is a file, made from the list of all zones of the world |
 | `/proc` | text, each file a STREAMS device | Unix 8th Edition; text as in Plan 9 | SVR4, Solaris: binary data.  Linux: text too, in a file system with a directory per process |
 | Programs | ELF, one shared C library, a dynamic linker ([`DEVELOP.md`](DEVELOP.md)) | SVR4 | Solaris, BSD, Linux: the same |
 | Programs of another system | 13 system calls of Linux ([`INDIE.md`](INDIE.md)) | FreeBSD, Solaris | they run Linux programs so too |
@@ -134,7 +135,7 @@ switched off until `kmain` asks for them; see [SMP](#smp).
    M+C+I in SCTLR.
 3. `acpi_init`, `pcie_init` — read the ACPI tables and list PCIe devices.
    Both do nothing on `-kernel`, where there is no ACPI.
-4. `model_find(fdt_ram_end())`, then `pmm_init` — put the memory between `__kernel_end`
+4. `tod_init` — the clock chip says what time it is.  `model_find(fdt_ram_end())`, then `pmm_init` — put the memory between `__kernel_end`
    and the end, or the model, on the page freelist.
 5. `kmem_init` — set up the slab allocator's eight general caches.
 6. `gic_dist_init` — before `user_init`, which remaps a 2 MB window that
@@ -163,7 +164,7 @@ switched off until `kmain` asks for them; see [SMP](#smp).
     `/dev/ttyN` as fds 0/1/2.  `uart_rx_main` routes UART bytes only to the
     active tty, so the other shells sleep in `sys_read`: tty1..tty3
     until `Ctrl-X N` switches to them, tty4..tty7 until telnetd feeds them.  The
-    shell on tty0 starts `dhcpagent` and `ftpd`.
+    shell on tty0 starts `dhcpagent` and `ftpd`, and `dhcpagent` starts `ntpd`.
 17. `smp_start_cpus` switches on the other CPUs.  Then `kmain` becomes the idle loop of
     the first one, `sched_idle_loop`: take a thread if one is ready, otherwise sleep in
     WFI.
@@ -402,7 +403,7 @@ Where the programs come from:
 | `/usr/share/man` | blobs | `manual`: the manual pages, the documents and the source code, packed.  `index`: the model's index of their pieces, 4 MB (`docs/TELLME.md`) |
 | `/usr/src` | blobs | the source code and the documents that this kernel was made from, each file in its place (`docs/BUILDING.md`, "The source in the image") |
 | `/lib` | blobs | shared libraries |
-| `/etc` | the directory `etc` of the disk of `/home`, and three blobs | settings: `scheduler.conf`; the blobs are `motd`, `readme` and `strsetup.conf` |
+| `/etc` | the directory `etc` of the disk of `/home`, and three blobs | settings: `scheduler.conf`, `TIMEZONE`, `ntp.conf`; the blobs are `motd`, `readme` and `strsetup.conf` |
 
 A blob is a read-only file served straight from the kernel image through
 `blob_fops`, without a copy, so it takes no room in the ramdisk of `/usr/bin`.  The exec loader doesn't care which kind it
@@ -452,8 +453,9 @@ so it has no host-OS dependencies.
 | `src/stdlib.c`          | `exit`, `_exit`, `atoi`, `atol`, `strtol`, `abs`, `labs`, `qsort` (insertion sort), `bsearch`, `getenv` (stub). |
 | `../libm/`              | The functions of `<math.h>`: fdlibm, which Sun wrote in 1993, as FreeBSD has corrected it, and `tgamma` from 4.4BSD.  `one.c`, `float.c` and `c99.c` are kappara's own.  The only part with floating point, beside `strtod.c`. |
 | `src/ctype.c`           | `isdigit`/`isalpha`/`isalnum`/`isspace`/`isupper`/`islower`/`isxdigit`/`isprint`/`iscntrl`/`ispunct` + `toupper`/`tolower`. |
-| `src/errno.c`           | Global `int errno;`, one for all threads of a program (TLS deferred).  `read`, `write`, `pipe`, `fcntl`, `putmsg`, `getmsg`, `rename` and `waitpid` set it from what the kernel answers; the other calls do not. |
-| `src/time.c`            | `clock_gettime(CLOCK_MONOTONIC, ts)` + `time(NULL)` via `SYS_clock_gettime`. |
+| `src/errno.c`           | Global `int errno;`, one for all threads of a program (TLS deferred).  `read`, `write`, `pipe`, `fcntl`, `putmsg`, `getmsg`, `rename`, `waitpid` and the calls of `<time.h>` set it from what the kernel answers; the other calls do not. |
+| `src/time.c`            | `clock_gettime`, `clock_settime`, `adjtime`, and on top of them `time`, `stime`, `gettimeofday`. |
+| `src/calendar.c`        | `gmtime`, `localtime`, `mktime`, `strftime`, `asctime`, `ctime`, `tzset` (see "The time of day"). |
 | `src/malloc.c`          | `malloc`, `free`, `calloc`, `realloc` — free-list allocator backed by `SYS_brk`.  `heap_grow()` calls `brk(0)` + `brk(cur+n)` (rounded up to 4 KB) to extend the heap on demand. |
 | `src/file.c`            | `FILE*` layer: `fopen/fclose/fread/fwrite/fgets/fputs/fputc/fgetc`, `vfprintf`, `puts/putchar/getchar`, `getline`, `perror`, `fflush` (no-op).  `stdin/stdout/stderr` backed by fd 0/1/2. |
 | `src/dlfcn.c`           | `dlopen`, `dlsym`, `dlclose`, `dlerror`.                      |
@@ -463,7 +465,7 @@ so it has no host-OS dependencies.
 | `src/proc.c`            | `proc_cat`: print a file of `/proc`, fitted to the window (`PROCFS.md`). |
 | `aarch64/setjmp.S`      | `setjmp`/`longjmp` — saves x19-x30, SP and d8-d15 (see "FP/SIMD state"). |
 | `include/`              | `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<ctype.h>`, `<errno.h>`, `<setjmp.h>`, `<time.h>`, `<unistd.h>`, `<fcntl.h>`, `<signal.h>`, `<stropts.h>`,
-`<netdb.h>`, `<dlfcn.h>`, `<termios.h>`, `<math.h>`, `<sys/types.h>`, `<sys/mman.h>`, `<sys/auxv.h>`;
+`<netdb.h>`, `<dlfcn.h>`, `<termios.h>`, `<math.h>`, `<sys/types.h>`, `<sys/time.h>`, `<sys/mman.h>`, `<sys/auxv.h>`;
 `<stddef.h>` and `<stdarg.h>` come from the compiler. |
 
 The malloc heap lives in a 4 MB user-VA window at
@@ -1285,7 +1287,7 @@ raw datalink cdev (`/dev/eth0`, mini-DLPI: DL_INFO/DL_BIND over
 putmsg/getmsg, then raw M_DATA frames).  init spawns
 `/usr/bin/dhcpagent`, which runs the DHCP exchange over the raw
 datalink and plumbs the lease with SIOCSIF* ioctls on /dev/udp
-(answered by the IP multiplexor's wput).  `ip_route()` treats a
+(answered by the IP multiplexor's wput).  Then it starts `ntpd`.  `ip_route()` treats a
 netif with a plumbed gateway as the default route.  ARP lives in a
 shared kernel cache (`uts/os/net/arp.c`, `/proc/arp`): drivers call
 `arp_input` on RX and `arp_resolve_hold` per TX packet, which keeps a packet until the
@@ -2150,6 +2152,59 @@ inside `trap_dispatch`), so the path back into the epilogue
 would arrive with IRQs unmasked.  `trap_dispatch` masks them before
 `sched_leave_kernel`, and the mask in the epilogue is a second safeguard.  In
 `aarch64_enter_userspace` it is the only one.
+
+## The time of day
+
+Decided in ADR-0041.  The kernel has one clock, in UTC, and knows nothing of time zones.
+
+```
+ clock chip      time server
+     | once          | ntpd asks
+     v               v
+ the kernel's clock, always UTC      uts/os/core/clock.c
+     |
+     v        /etc/TIMEZONE
+ C library <-------'                 lib/libc/src/calendar.c
+     |
+     v
+ date, uptime, your programs
+```
+
+**The chip** is ARM's PL031 (`uts/virt/pl031.c`).  It counts the seconds since 1970.  The kernel asks
+it once, at the start, and writes it when somebody sets the clock.  The device tree says where it is.
+QEMU's machine and the app's have one.  AWS has none, so there it is 1970 until the first answer of a
+time server.
+
+**The clock** is worked out when a program asks: the time at the last change, and what the CPU's counter
+has counted since then.  Nothing is done at the clock ticks, so an idle CPU can switch them off.
+
+```c
+int64_t clock_real(void)
+{
+	const int64_t d = clock_up() - since;	/* since the last change */
+	return base + d + done(d);		/* and what adjtime has made up for */
+}
+```
+
+| Call | Number | What it does |
+|---|---|---|
+| `clock_gettime` | 35 | `CLOCK_REALTIME` (0) is the time of day.  `CLOCK_MONOTONIC` (1) is the time since the start, which nobody can set: for measuring how long something takes |
+| `clock_settime` | 51 | sets the time of day, and the chip |
+| `adjtime` | 52 | lets the clock run 0.05 % faster or slower until so much is made up for.  The time never jumps and never goes back |
+
+The kernel's own waits count ticks and look at neither clock, so setting the time disturbs nobody.
+
+**`ntpd`** (`cmd/ntpd.c`) is a client of NTP version 4 in its simple form (RFC 5905, section 14).
+`dhcpagent` starts it when the network has its address, as Solaris's starts `/etc/dhcp/eventhook`, so
+nobody waits for the network by the clock.  Four times, two of kappara and two of the server, say how
+far off the clock is.  Less than 0.128 s is corrected with `adjtime`, more is set at once.  `man ntpd`
+has the rest.
+
+**The calendar** is in the C library: years, months, weekdays, time zones and summer time.  A program of
+System V finds the time zone in its environment, where `init` has put the line of `/etc/TIMEZONE`.
+kappara's programs have no environment, so the library reads the file itself, when a program first
+needs local time.  `make smoke-clock` compares the calendar with the one of the PC, for 4.7 million times
+between 1970 and 2105.
 
 ## kallsyms + backtrace
 

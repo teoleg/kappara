@@ -44,6 +44,7 @@ init (tty0):
     DL_BIND_REQ(sap=0x0800) -> DL_BIND_ACK
     DISCOVER -> OFFER -> REQUEST -> ACK   (frames built in userland)
     ioctl(/dev/udp): SIOCSIFADDR, SIOCSIFNETMASK, SIOCSIFGW
+    start /usr/bin/ntpd       (keeps the clock right, ADR-0041)
     exit (lease renewal: future work -- see Limitations)
 ```
 
@@ -139,6 +140,8 @@ driver state machines:
 - After 3 timeouts: falls back to 10.0.2.15/24 gw 10.0.2.2 (QEMU
   slirp's static topology) so dev boots still get a network.
 - Spawned by init from tty0 (same pattern as ftpd), before ftpd.
+- At its end it starts `ntpd`, which needs the network
+  ([`ARCHITECTURE.md`](ARCHITECTURE.md#the-time-of-day)).
 
 ### 5. Drivers after the diet
 
@@ -151,11 +154,13 @@ IP wire-up now happen unconditionally at init).
 
 ## Limitations / future work
 
-- **I_SRDTMO**: dhcpagent needs read timeouts to retransmit and
-  kappara has no poll(2).  `ioctl(fd, I_SRDTMO, ms)` arms a
-  stream-head read timeout (0 restores block-forever); the timed
-  wait parks on the scheduler tick queue and re-checks each 10 ms
-  tick.  Kappara-local divergence, retired when poll lands.
+- **I_SRDTMO**: dhcpagent needs read timeouts to retransmit, ntpd
+  to wait for an answer and between two questions, and kappara has
+  no poll(2).  `ioctl(fd, I_SRDTMO, ms)` arms a stream-head read
+  timeout (0 restores block-forever); the timed wait parks on the
+  scheduler tick queue and re-checks each 10 ms tick, so what
+  arrives is noticed up to 10 ms late.  Kappara-local divergence,
+  retired when poll lands.
 - **kfs 11/26 dirents**: shipping dhcpagent pushed /usr/bin past
   the 25-entries-per-block cap; the dirent type byte folded into
   start_block bit 31 (19 B entries, 26 per block) and KFS_MAGIC

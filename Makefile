@@ -52,12 +52,14 @@ ARCH_OBJS   := \
     $(BUILD)/uts/virt/pcie.o \
     $(BUILD)/uts/virt/nvme.o \
     $(BUILD)/uts/virt/ena.o \
+    $(BUILD)/uts/virt/pl031.o \
     $(BUILD)/uts/aarch64/userblob.o \
     $(BUILD)/uts/aarch64/helloblob.o \
     $(BUILD)/uts/aarch64/usrblobs.o \
     $(BUILD)/usrsrc.o
 KERNEL_OBJS := \
     $(BUILD)/uts/os/core/printk.o \
+    $(BUILD)/uts/os/core/clock.o \
     $(BUILD)/uts/os/core/pmm.o \
     $(BUILD)/uts/os/core/string.o \
     $(BUILD)/uts/os/core/kmem.o \
@@ -366,7 +368,7 @@ phonetest-run: $(PHONETEST_ZIP)
 # Use this when you want to drive the shell over telnet -- the kernel
 # splash + boot trace go to /tmp/kappara-virt.log instead of stdout,
 # and stdin/stdout belong to the telnet session on tty4.
-.PHONY: run-telnet run-ftp smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-loss smoke-tellme smoke-disk smoke-files smoke-load smoke-model smoke-jobs test
+.PHONY: run-telnet run-ftp smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-loss smoke-tellme smoke-disk smoke-files smoke-load smoke-model smoke-jobs smoke-clock test
 run-telnet: $(KERNEL)
 	@command -v nc >/dev/null 2>&1 || { \
 		echo "run-telnet: need 'nc' on PATH (apt install netcat-openbsd)"; \
@@ -541,7 +543,7 @@ smoke-sdk: $(KERNEL) sdk
 	     || { echo "smoke-sdk: the program did not get its answer from its own shared library"; \
 	          echo "$$OUT"; exit 1; }; \
 	 echo "$$OUT" | grep -q ' T twice' && echo "$$OUT" | grep -q ' U dlopen' \
-	     && ! grep -q 'SIGSEGV' $$LOG && echo "$$OUT" | grep -q '^up [0-9]' \
+	     && ! grep -q 'SIGSEGV' $$LOG && echo "$$OUT" | grep -q '[ap]m  up [0-9]' \
 	     || { echo "smoke-sdk: nm did not show the symbols of the two files, or faulted"; \
 	          echo "$$OUT"; exit 1; }; \
 	 echo "$$OUT" | tr -d '\r' | grep -xFf $$TMPDIR/expected | cmp -s - $$TMPDIR/expected \
@@ -992,6 +994,21 @@ smoke-jobs: $(KERNEL) $(EMU)
 	@echo "==> &, Ctrl-Z, jobs, fg, bg in QEMU, over telnet and in the app's emulator"; \
 	 python3 tools/test-jobs.py $(EMU) $(KERNEL)
 
+# kappara's calendar, compiled for this computer under other names.
+CALENDAR := gmtime localtime mktime strftime asctime ctime tzset timezone altzone daylight tzname \
+            getenv open errno
+$(BUILD)/test-calendar: tools/test-calendar.c lib/libc/src/calendar.c $(wildcard lib/libc/include/*.h)
+	@mkdir -p $(@D)
+	$(HOSTCC) -O2 -g -std=gnu11 -Wall -Wextra -ffreestanding -Ilib/libc/include \
+	    $(foreach f,$(CALENDAR),-D$f=k_$f) -c lib/libc/src/calendar.c -o $@.o
+	$(HOSTCC) -O2 -g -std=gnu11 -Wall -Wextra tools/test-calendar.c $@.o -o $@
+
+smoke-clock: $(KERNEL) $(EMU) $(BUILD)/test-calendar
+	@echo "==> the calendar; the clock and ntpd with a time server, in QEMU; the clock in the app's emulator"; \
+	 D=$$(mktemp -d); trap "rm -rf $$D" EXIT; \
+	 $(BUILD)/test-calendar $$D & C=$$!; \
+	 python3 tools/test-clock.py $(KERNEL) $(EMU) && wait $$C && echo "==> smoke-clock PASS"
+
 # The big model in kappara in QEMU, where a program computes it itself (ADR-0005): tellme, the
 # mapping, modeld over the network, and the same scores as on this machine.  QEMU is slow at that.
 smoke-big: $(BIG_ELF) $(BUILD)/serve-model
@@ -1006,7 +1023,7 @@ smoke-big: $(BIG_ELF) $(BUILD)/serve-model
 # self-tests take 10 to 20 seconds on a fast PC, and more on a slow or busy one.  in.sh waits
 # for the prompt, types, waits until the result line is in the output file, and then types
 # Ctrl-A x, which ends QEMU.  Without a result line it gives up after two minutes.
-test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-loss smoke-tellme smoke-disk smoke-files smoke-load smoke-model smoke-jobs smoke-emu
+test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-loss smoke-tellme smoke-disk smoke-files smoke-load smoke-model smoke-jobs smoke-clock smoke-emu
 	@TMPDIR=$$(mktemp -d); \
 	 trap "rm -rf $$TMPDIR" EXIT; \
 	 printf '%s\n' '#!/bin/sh' \
@@ -1130,6 +1147,7 @@ LIBC_SRCS   := $(LIBC_DIR)/src/string.c \
                $(LIBC_DIR)/src/ctype.c   \
                $(LIBC_DIR)/src/errno.c   \
                $(LIBC_DIR)/src/time.c    \
+               $(LIBC_DIR)/src/calendar.c \
                $(LIBC_DIR)/src/dlfcn.c   \
                $(LIBC_DIR)/src/resolv.c
 LIBC_OBJS   := $(patsubst $(LIBC_DIR)/src/%.c,$(CMD_BUILD)/libc/%.o,$(LIBC_SRCS)) \
@@ -1308,8 +1326,8 @@ cross:
 CMD_BUILD  := build/cmd
 CMD_NAMES  := ps ping ifconfig netstat test tcpconnect ftpd \
               ls ll cat cp mv rm head tail wc grep echo uptime \
-              nm ldd objdump host mount more dhcpagent mkfs
-# These go to /bin instead: the /usr/bin directory block is full.
+              nm ldd objdump host mount more dhcpagent mkfs date ntpd
+# These go to /bin instead.
 BIN_NAMES  := tellme modeld load mknod strsetup dispadmin vi ked
 CMD_ELFS   := $(addprefix $(CMD_BUILD)/, $(addsuffix .elf, $(CMD_NAMES) $(BIN_NAMES)))
 

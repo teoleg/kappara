@@ -647,6 +647,7 @@ static void cmd_help(int argc, char *argv[])
 	"  jobs         what runs there or is stopped\r\n"
 	"  fg, bg       go on with one, in front or not\r\n"
 	"  exec, spawn  run a file, start a thread\r\n"
+	"  date         date and time, set the clock\r\n"
 	"  uptime, pid  since when, the shell's number\r\n"
 	"  nm, ldd      look into a program,\r\n"
 	"  objdump      its libraries and its code\r\n"
@@ -660,6 +661,8 @@ static void cmd_help(int argc, char *argv[])
 	"  ping, host   is it there, its address\r\n"
 	"  tcpconnect   talk to a server\r\n"
 	"  dhcpagent    get an address; runs at boot\r\n"
+	"  ntpd         keeps the clock; runs at boot\r\n"
+	"  ntpdate      ask a time server once\r\n"
 	"  modeld       offer the model over HTTP\r\n"
 	"  telnet and FTP into kappara always work\r\n"
 	"  exit         end a telnet connection\r\n"
@@ -1598,6 +1601,34 @@ static void dispatch(char *line)
 	}
 }
 
+/* -------- the first start -------- */
+
+/* The time zone of all programs, in the file of System V.  The C library reads it (ADR-0041).  The
+ * file is whole before it gets its name. */
+static void make_timezone(void)
+{
+	static const char path[] = "/etc/TIMEZONE", part[] = "/etc/TIMEZONE.new";
+	static const char text[] =
+		"# The time zone of all programs.  Examples:\n"
+		"#  TZ=EST5EDT                     New York\n"
+		"#  TZ=PST8PDT                     Los Angeles\n"
+		"#  TZ=GMT0BST,M3.5.0/1,M10.5.0    London\n"
+		"#  TZ=CET-1CEST,M3.5.0,M10.5.0/3  Berlin\n"
+		"#  TZ=JST-9                       Tokyo\n"
+		"TZ=GMT0\n";
+	const long n = sizeof(text) - 1;
+	long fd = sys_open(path, 0);
+	if (fd >= 0) {
+		sys_close((int)fd);
+		return;
+	}
+	(void)sys_unlink(part);
+	fd = sys_creat(part) < 0 ? -1 : sys_open(part, 0);
+	const int ok = fd >= 0 && sys_write((int)fd, text, (size_t)n) == n;
+	if (fd >= 0) sys_close((int)fd);
+	if (!ok || sys_rename(part, path) < 0) (void)sys_unlink(part);
+}
+
 /* -------- entry -------- */
 
 __attribute__((noreturn, section(".text._start")))
@@ -1718,7 +1749,8 @@ void _start(long my_tty)
 	 * binary still boots to a shell.
 	 *
 	 * dhcpagent first: it owns bringing eth0 up (raw datalink lease
-	 * exchange + SIOCSIF* plumb -- see docs/DLPI.md).  ftpd/telnetd
+	 * exchange + SIOCSIF* plumb -- see docs/DLPI.md), and then starts
+	 * ntpd.  ftpd/telnetd
 	 * bind 0.0.0.0 and start answering once the address is plumbed,
 	 * so strict ordering isn't required, just polite.
 	 *
@@ -1729,6 +1761,7 @@ void _start(long my_tty)
 		 * its lines of the kind sysinit. */
 		const char *sched[] = { "/bin/dispadmin", "-u", 0 };
 		(void)sys_waitpid((int)sys_execve(sched[0], sched), 0, 0);
+		make_timezone();
 		static const char *const daemons[] = { "/usr/bin/dhcpagent", "/usr/bin/ftpd" };
 		for (int i = 0; i < 2; i++) {
 			const char *argv[] = { daemons[i], 0 };

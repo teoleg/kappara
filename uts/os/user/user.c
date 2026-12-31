@@ -1166,6 +1166,10 @@ extern char uptime_blob_start[];
 extern char uptime_blob_end[];
 extern char mkfs_blob_start[];
 extern char mkfs_blob_end[];
+extern char date_blob_start[];
+extern char date_blob_end[];
+extern char ntpd_blob_start[];
+extern char ntpd_blob_end[];
 extern char dhcpagent_blob_start[];
 extern char dhcpagent_blob_end[];
 extern char nm_blob_start[];
@@ -1395,6 +1399,9 @@ void exec_space_init(void)
 		PAY("more",       more_blob_start,       more_blob_end),
 		PAY("dhcpagent",  dhcpagent_blob_start,  dhcpagent_blob_end),
 		PAY("mkfs",       mkfs_blob_start,       mkfs_blob_end),
+		PAY("date",       date_blob_start,       date_blob_end),
+		PAY("ntpd",       ntpd_blob_start,       ntpd_blob_end),
+		PAY("ntpdate",    ntpd_blob_start,       ntpd_blob_end),
 		PAY("test",       test_blob_start,       test_blob_end),
 	};
 #undef PAY
@@ -1539,7 +1546,7 @@ static unsigned char elf_read_buf[256 * 1024];
 
 /* DYNAMIC.md stage 7: separate read buffer for dlopen so it doesn't
  * race with execve.  128 KB is enough for our largest .so today
- * (libc.so at 79 KB). */
+ * (libc.so at 91 KB). */
 static unsigned char dlopen_read_buf[128 * 1024];
 static spinlock_t dlopen_buf_lock;
 

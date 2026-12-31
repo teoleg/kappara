@@ -77,10 +77,10 @@ other data and gets no fault, as in Unix.
 
 ## The C library
 
-The library `/lib/libc.so` is 79 KB and has 226 functions, half of them for mathematics.  It is
+The library `/lib/libc.so` is 91 KB and has 237 functions, half of them for mathematics.  It is
 how a program gets at what the system has: files, the terminal, memory, other programs, signals,
 the clock, the devices in `/dev` and the state of the kernel in `/proc`.  Where a function needs
-the kernel, it makes one of kappara's 51 system calls (`man syscalls`).
+the kernel, it makes one of kappara's 53 system calls (`man syscalls`).
 
 | Header | What is in it |
 |---|---|
@@ -88,11 +88,12 @@ the kernel, it makes one of kappara's 51 system calls (`man syscalls`).
 | `stdlib.h` | `malloc`, `calloc`, `realloc`, `free`, `atoi`, `strtol`, `atof`, `strtod`, `qsort`, `bsearch`, `getenv`, `exit` |
 | `math.h` | the functions of C99 for `double` and `float`: `sqrt`, `pow`, `exp`, `log`, `sin`, `floor`, `fmod` and the others |
 | `string.h`, `ctype.h` | `memcpy`, `memset`, `strlen`, `strcmp`, `strchr`, `strstr`, `strtok`, `strdup` and the others; `isdigit`, `toupper` and the others |
-| `unistd.h` | `open`, `read`, `write`, `close`, `lseek`, `creat`, `unlink`, `mkdir`, `rmdir`, `chdir`, `getcwd`, `pipe`, `dup`, `dup2`, `fork`, `execve`, `wait`, `getpid`; `ls` and `ll` list a directory |
+| `unistd.h` | `open`, `read`, `write`, `close`, `lseek`, `creat`, `unlink`, `mkdir`, `rmdir`, `chdir`, `getcwd`, `pipe`, `dup`, `dup2`, `fork`, `execve`, `wait`, `getpid`; `stime` sets the clock; `ls` and `ll` list a directory |
 | `fcntl.h` | `fcntl`: whether calls on an open file wait (`F_SETFL` with `O_NONBLOCK`), and whether a program that is started gets the file (`F_SETFD` with `FD_CLOEXEC`) |
 | `signal.h` | `sigaction`, `sigprocmask`, `sigsuspend`, `kill` |
 | `sys/wait.h` | `waitpid`, and `WIFEXITED`, `WIFSIGNALED`, `WIFSTOPPED` and the others for what it says |
-| `time.h` | `time`, `clock_gettime` |
+| `time.h` | `time`, `clock_gettime`, `clock_settime`; `gmtime`, `localtime`, `mktime`, `strftime`, `asctime`, `ctime`, `tzset`: a time as a date, in the time zone of `/etc/TIMEZONE` |
+| `sys/time.h` | `gettimeofday`, `adjtime` |
 | `sys/mman.h` | `mmap`, `munmap` |
 | `sys/stat.h`, `sys/mkdev.h` | `mknod` makes a device file in `/dev`, as in SVR4; `makedev`, `major` and `minor` pack and unpack its two numbers (`man mknod`) |
 | `dlfcn.h` | `dlopen`, `dlsym`, `dlclose`, `dlerror` |
@@ -443,7 +444,7 @@ kappara's source.
 |---|---|---|
 | A file | `open`, `read`, `write`, `close`, or `fopen` and `fgets` | `cmd/cat.c`, `cmd/wc.c`, `cmd/grep.c` |
 | The state of the kernel | reads a file of `/proc`, which is text ([`PROCFS.md`](PROCFS.md)) | `cmd/ps.c` |
-| The clock | `clock_gettime` | `cmd/uptime.c` |
+| The clock and the date | `time`, `localtime`, `strftime`; `clock_gettime(CLOCK_MONOTONIC, ...)` to measure how long something takes | `cmd/date.c`, `cmd/uptime.c` |
 | The terminal: single keys, the size of the window | `tcgetattr`, `tcsetattr` | `cmd/more.c` |
 | A name in the internet | `dns_lookup` | `cmd/host.c` |
 | A TCP connection | opens `/dev/tcp` and sends TPI messages with `putmsg` and `getmsg` | `cmd/tcpconnect.c` |
@@ -470,8 +471,9 @@ A new one, called `name` here, needs these:
 4. `uts/os/user/user.c`: a `vfs_mknod_regfile(bin, "name", ...)`, which makes `/bin/name`.
 5. `man/name.txt`, its manual page, and a line in [`SHELL.md`](SHELL.md).
 
-The directory `/usr/bin` has 27 programs, and its one block of names is full.  So a new program
-goes into `/bin`, as `tellme`, `modeld` and `load` did.
+The 30 programs in `/usr/bin` are copied at every start to a small disk in memory.  A file in `/bin`
+stays in the kernel file and takes no memory.  So a new program goes there, as `tellme`, `modeld` and
+`load` did.
 
 A program in `cmd/` can use more than the C library.  With `user/syscall.h` it makes system calls that
 the library does not wrap, such as `sys_spawn`, which starts a thread in the same program: 31 at
