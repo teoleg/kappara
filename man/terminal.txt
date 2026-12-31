@@ -17,7 +17,8 @@ While another program runs, ldterm collects a whole line and hands it over when 
 press Enter.
 
 Each terminal remembers its screen, also while another one is shown. Switching draws it
-again. Programs move the cursor and set colours with the codes of a VT100.
+again. Programs move the cursor and set colours with the codes of a VT100. Text is UTF-8: a
+sign such as é, € or ─ has two or three bytes and takes one place on the screen.
 
 The app on the phone tells the driver of its console how many letters fit into its
 window. The terminal keeps that size, and programs ask for it. When it changes, because

@@ -208,6 +208,11 @@ as before. The emulator is as fast as before: a letter on the serial port costs 
 *Step B was built on 2026-12-31. The files `docs/APP.md`, `tools/ci-changed.sh` and the `Makefile` name the header now,
 too. `objdump` and `nm` say the same as before about all 45 programs and libraries.*
 
+*Step C1 was built on 2026-12-31. Its test is `make smoke-terminal`. Measured in real QEMU: the line of 58 ─ comes back
+as one row; `kc` came back with 166 wrong places, and now with none; free memory is the same (240,032 KB); a long file
+is printed as fast as before (−1.4 ± 2.9 %). Every sign takes one place, an emoji too, as in the app. A sign above
+U+3FFFF is shown as U+FFFD.*
+
 ## Consequences
 
 - A new device means two files and one line in a table.

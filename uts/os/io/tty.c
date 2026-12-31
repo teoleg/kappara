@@ -333,6 +333,13 @@ static void tty_emit_str(const char *s)
 	while (*s) uart_putc_unlocked(*s++);
 }
 
+static void tty_emit_sign(uint32_t ch)
+{
+	char s[4];
+	const int n = vt_utf8(ch, s);
+	for (int i = 0; i < n; i++) uart_putc_unlocked(s[i]);
+}
+
 /* Convert one VT_COLOR_* to its SGR fg parameter (30-37 / 90-97). */
 static int tty_sgr_fg(uint8_t c)
 {
@@ -387,14 +394,14 @@ static void tty_repaint(const struct vt *v)
 			const struct vt_cell *cell = &v->cells[r][c];
 			int fg = tty_sgr_fg(cell->fg);
 			int bg = tty_sgr_bg(cell->bg);
-			if (fg != cur_fg || bg != cur_bg
-			               || cell->flags != cur_fl) {
+			const uint8_t fl = cell->flags & (VT_FLAG_BOLD | VT_FLAG_UNDERLINE | VT_FLAG_REVERSE);
+			if (fg != cur_fg || bg != cur_bg || fl != cur_fl) {
 				tty_emit_str("\x1b[0");
-				if (cell->flags & VT_FLAG_BOLD)
+				if (fl & VT_FLAG_BOLD)
 					tty_emit_str(";1");
-				if (cell->flags & VT_FLAG_UNDERLINE)
+				if (fl & VT_FLAG_UNDERLINE)
 					tty_emit_str(";4");
-				if (cell->flags & VT_FLAG_REVERSE)
+				if (fl & VT_FLAG_REVERSE)
 					tty_emit_str(";7");
 				uart_putc_unlocked(';');
 				tty_emit_dec(fg);
@@ -403,9 +410,9 @@ static void tty_repaint(const struct vt *v)
 				uart_putc_unlocked('m');
 				cur_fg = fg;
 				cur_bg = bg;
-				cur_fl = cell->flags;
+				cur_fl = fl;
 			}
-			uart_putc_unlocked((char)cell->ch);
+			tty_emit_sign(cell->ch);
 		}
 	}
 

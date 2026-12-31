@@ -85,6 +85,7 @@ KERNEL_OBJS := \
     $(BUILD)/uts/os/io/stream_head.o \
     $(BUILD)/uts/os/io/poll.o \
     $(BUILD)/uts/os/io/vt.o \
+    $(BUILD)/uts/os/io/vt_test.o \
     $(BUILD)/uts/os/io/ldterm.o \
     $(BUILD)/uts/os/io/tty.o \
     $(BUILD)/uts/os/net/netif.o \
@@ -374,7 +375,7 @@ phonetest-run: $(PHONETEST_ZIP)
 # Use this when you want to drive the shell over telnet -- the kernel
 # splash + boot trace go to /tmp/kappara-virt.log instead of stdout,
 # and stdin/stdout belong to the telnet session on tty4.
-.PHONY: run-telnet run-ftp smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-loss smoke-tellme smoke-disk smoke-files smoke-load smoke-model smoke-jobs smoke-clock test
+.PHONY: run-telnet run-ftp smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-loss smoke-tellme smoke-disk smoke-files smoke-load smoke-model smoke-jobs smoke-clock smoke-terminal test
 run-telnet: $(KERNEL)
 	@command -v nc >/dev/null 2>&1 || { \
 		echo "run-telnet: need 'nc' on PATH (apt install netcat-openbsd)"; \
@@ -1002,6 +1003,10 @@ smoke-jobs: $(KERNEL) $(EMU)
 	@echo "==> &, Ctrl-Z, jobs, fg, bg in QEMU, over telnet and in the app's emulator"; \
 	 python3 tools/test-jobs.py $(EMU) $(KERNEL)
 
+smoke-terminal: $(KERNEL)
+	@echo "==> another console and back, in QEMU: the same screen again, with signs of up to four bytes"; \
+	 python3 tools/test-terminal.py $(KERNEL)
+
 # kappara's calendar, compiled for this computer under other names.
 CALENDAR := gmtime localtime mktime strftime asctime ctime tzset timezone altzone daylight tzname \
             getenv open errno
@@ -1031,7 +1036,7 @@ smoke-big: $(BIG_ELF) $(BUILD)/serve-model
 # self-tests take 10 to 20 seconds on a fast PC, and more on a slow or busy one.  in.sh waits
 # for the prompt, types, waits until the result line is in the output file, and then types
 # Ctrl-A x, which ends QEMU.  Without a result line it gives up after two minutes.
-test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-loss smoke-tellme smoke-disk smoke-files smoke-load smoke-model smoke-jobs smoke-clock smoke-emu
+test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-loss smoke-tellme smoke-disk smoke-files smoke-load smoke-model smoke-jobs smoke-clock smoke-terminal smoke-emu
 	@TMPDIR=$$(mktemp -d); \
 	 trap "rm -rf $$TMPDIR" EXIT; \
 	 printf '%s\n' '#!/bin/sh' \

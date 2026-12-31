@@ -2163,6 +2163,8 @@ signal.  The memory in which the kernel remembers each terminal's screen (`uts/o
 132 columns and 60 rows) is fitted later, by `tty_fit`, when the terminal is written to or drawn again.
 It follows the codes in the text.  A number in one, as in `ESC [ 5 @`, stops growing at five digits, so
 that it always fits into an `int` (ADR-0043).
+The text is UTF-8: a sign takes one place, however many bytes it has, and bytes that are no UTF-8 show
+as U+FFFD.  A place is 4 bytes, with the colours (ADR-0042).
 
 A new size sends `SIGWINCH` (28) to the foreground process group of the tty, or to its last reader
 when no group was set, as Ctrl-C does.  Its default is to do nothing.  A thread that sleeps in `read`

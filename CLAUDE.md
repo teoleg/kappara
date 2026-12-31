@@ -163,7 +163,7 @@
 ## Testing convention
 
 - Canonical "is HEAD healthy?": `make test`.  Runs `smoke-ftp +
-  smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-telnet + smoke-loss + smoke-tellme + smoke-disk + smoke-files + smoke-load + smoke-model + smoke-jobs + smoke-clock + smoke-emu` plus `cmd/test all
+  smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-telnet + smoke-loss + smoke-tellme + smoke-disk + smoke-files + smoke-load + smoke-model + smoke-jobs + smoke-clock + smoke-terminal + smoke-emu` plus `cmd/test all
   39/39` and reports a single "ALL TESTS PASS" line.
 - Run interactively: `make run` (Ctrl-A x to quit QEMU).
 - Drive specific shell commands:
