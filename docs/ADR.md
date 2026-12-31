@@ -57,6 +57,7 @@ memory of the last one.  A decision that is only in a chat is lost.
 | [0041](adr/0041-kappara-knows-the-time.md) | kappara knows the time: clock chip, kernel clock, ntpd, time zone | accepted |
 | [0042](adr/0042-the-iphone-is-one-more-machine.md) | The iPhone is one more machine: kappara and the app meet only at the devices | proposed |
 | [0043](adr/0043-a-huge-number-cannot-freeze-the-kernel.md) | A huge number in a terminal code cannot freeze the kernel | accepted |
+| [0044](adr/0044-a-program-waits-with-poll.md) | A program waits with poll, and what it waits for wakes it | accepted |
 
 `tools/check-pages.py` ends the build when a file is missing in this table or has another status, so the
 table cannot get old.
