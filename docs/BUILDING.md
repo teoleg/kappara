@@ -191,7 +191,7 @@ other jobs start by that:
 | Linux QEMU | `big`, `phone` | Make the model and publish it with the bundle | hours | when the number in `models/gemma4/release` is new |
 | AWS image | `image` | Builds on a PC, makes the image and runs `make smoke-ami` | | not for documents |
 | iPhone app | `emulator-on-arm` | The app's emulator and the model's numbers on an ARM server | 6 | not for documents |
-| iPhone app | `app-on-mac` | The app in the simulated iPhone, on two Macs at the same time, each with one half of the test; waits for no other test.  For the App Store also that build on a simulated iPad, and pictures of all screens, some 20 minutes more | 23, on one Mac | only when the app changed |
+| iPhone app | `app-on-mac` | The app in the simulated iPhone, on two Macs at the same time, each with one half of the test; waits for no other test.  For the App Store also that build on a simulated iPad, and pictures of all screens, some 20 minutes more | 14 and 19 | only when the app changed |
 | iPhone app | `kernel-tests` | Waits for Linux QEMU of the same commit | 3 | when there is something to send |
 | iPhone app | `testflight` | Sends the app to Apple; after the three before | 2 | when the number in `ios/release` is new (`docs/APP.md`), or the one in `ios/store` (`docs/APPSTORE.md`) |
 
@@ -242,7 +242,8 @@ until the simulated iPhone had started.  Now each of two Macs runs one half of t
 waits for the kernel and for the model's parts anyway.  The builds come after its start and not beside it:
 it takes all processors, and beside it the two builds needed 12 minutes.  Nothing is left out: without the
 name of a half `tools/test-app.sh` makes the same starts, one after the other.  When the app has to fetch the
-model itself, it does so on one of the two Macs.
+model itself, it does so on one of the two Macs.  The first run with two took 14 and 19 minutes.  7 and 8 of
+them went into the model's parts, which GitHub's store hands over in 1 to 3 on other days.
 
 **Pictures only of what is new.**  For version 2.0.36 the job took 39 minutes.  11 of them were for the
 build for the App Store, only because `tools/test-app.sh` had changed, and some 8 for pictures, which no
