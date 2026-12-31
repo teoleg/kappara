@@ -83,6 +83,7 @@ KERNEL_OBJS := \
     $(BUILD)/uts/os/io/bram.o \
     $(BUILD)/uts/os/io/modeldev.o \
     $(BUILD)/uts/os/io/stream_head.o \
+    $(BUILD)/uts/os/io/poll.o \
     $(BUILD)/uts/os/io/vt.o \
     $(BUILD)/uts/os/io/ldterm.o \
     $(BUILD)/uts/os/io/tty.o \
@@ -1140,6 +1141,7 @@ LIBC_SRCS   := $(LIBC_DIR)/src/string.c \
                $(LIBC_DIR)/src/strtod.c  \
                $(LIBC_DIR)/src/stdlib.c  \
                $(LIBC_DIR)/src/io.c      \
+               $(LIBC_DIR)/src/poll.c    \
                $(LIBC_DIR)/src/proc.c    \
                $(LIBC_DIR)/src/signal.c  \
                $(LIBC_DIR)/src/malloc.c  \

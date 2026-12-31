@@ -8,6 +8,8 @@ struct timeval {
     long   tv_usec;
 };
 
+#include <sys/select.h>		/* System V has select and its sets here */
+
 int gettimeofday(struct timeval *t, void *unused);
 
 /* Make the clock go a little faster or slower until delta is made up for: it never jumps and never

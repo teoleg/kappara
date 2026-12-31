@@ -77,10 +77,10 @@ other data and gets no fault, as in Unix.
 
 ## The C library
 
-The library `/lib/libc.so` is 91 KB and has 237 functions, half of them for mathematics.  It is
+The library `/lib/libc.so` is 91 KB and has 239 functions, half of them for mathematics.  It is
 how a program gets at what the system has: files, the terminal, memory, other programs, signals,
 the clock, the devices in `/dev` and the state of the kernel in `/proc`.  Where a function needs
-the kernel, it makes one of kappara's 53 system calls (`man syscalls`).
+the kernel, it makes one of kappara's 54 system calls (`man syscalls`).
 
 | Header | What is in it |
 |---|---|
@@ -90,10 +90,12 @@ the kernel, it makes one of kappara's 53 system calls (`man syscalls`).
 | `string.h`, `ctype.h` | `memcpy`, `memset`, `strlen`, `strcmp`, `strchr`, `strstr`, `strtok`, `strdup` and the others; `isdigit`, `toupper` and the others |
 | `unistd.h` | `open`, `read`, `write`, `close`, `lseek`, `creat`, `unlink`, `mkdir`, `rmdir`, `chdir`, `getcwd`, `pipe`, `dup`, `dup2`, `fork`, `execve`, `wait`, `getpid`; `stime` sets the clock; `ls` and `ll` list a directory |
 | `fcntl.h` | `fcntl`: whether calls on an open file wait (`F_SETFL` with `O_NONBLOCK`), and whether a program that is started gets the file (`F_SETFD` with `FD_CLOEXEC`) |
+| `poll.h` | `poll` waits for several files at once, or only for a time (`man poll`) |
 | `signal.h` | `sigaction`, `sigprocmask`, `sigsuspend`, `kill` |
 | `sys/wait.h` | `waitpid`, and `WIFEXITED`, `WIFSIGNALED`, `WIFSTOPPED` and the others for what it says |
 | `time.h` | `time`, `clock_gettime`, `clock_settime`; `gmtime`, `localtime`, `mktime`, `strftime`, `asctime`, `ctime`, `tzset`: a time as a date, in the time zone of `/etc/TIMEZONE` |
-| `sys/time.h` | `gettimeofday`, `adjtime` |
+| `sys/time.h` | `gettimeofday`, `adjtime`; also what is in `sys/select.h` |
+| `sys/select.h` | `select`, `FD_SET` and the others (`man select`) |
 | `sys/mman.h` | `mmap`, `munmap` |
 | `sys/stat.h`, `sys/mkdev.h` | `mknod` makes a device file in `/dev`, as in SVR4; `makedev`, `major` and `minor` pack and unpack its two numbers (`man mknod`) |
 | `dlfcn.h` | `dlopen`, `dlsym`, `dlclose`, `dlerror` |
@@ -115,6 +117,19 @@ only it reads the pipe itself, it waits for ever, and Ctrl-C ends it.  After
 more ends the program with `SIGPIPE`.  A program that has said `SIG_IGN` for that signal gets `EPIPE`
 instead.  Each thread has to say so for itself: in kappara a new thread starts with no answers to
 signals.  [`ARCHITECTURE.md`](ARCHITECTURE.md), "Pipes", tells how it works.
+
+**Waiting for several files, or for a time, is `poll`** (ADR-0044).  Here a program waits for a key or
+for the network, and after a second it does something else:
+
+```c
+struct pollfd in[2] = { { .fd = 0, .events = POLLIN }, { .fd = net, .events = POLLIN } };
+
+if (poll(in, 2, 1000) == 0)
+	printf("nothing for a second\n");
+```
+
+`poll(NULL, 0, 200)` only waits, 0.2 seconds.  There is no `sleep` and no `usleep`.  `select` is there
+for programs that have it already.
 
 A new file is made with `creat(path)`.  `open` and `fopen` do not make one: `fopen(path, "w")`
 on a name that is not there fails, and after `creat` it works.
@@ -200,7 +215,7 @@ build/sdk/
   sysroot/lib/libm.a        empty, for programs that are built with -lm
 ```
 
-`make sdk-tarball` packs the SDK into `build/kappara-sdk.tar.gz`, 59 KB, for a computer without
+`make sdk-tarball` packs the SDK into `build/kappara-sdk.tar.gz`, 72 KB, for a computer without
 kappara's source.  Unpacked anywhere, its `bin/kappara-cc` finds the rest beside itself.  It
 starts the compiler that built the SDK; where that one has another name or place, the variable
 `KAPPARA_CC` says which.
@@ -446,6 +461,7 @@ kappara's source.
 | The state of the kernel | reads a file of `/proc`, which is text ([`PROCFS.md`](PROCFS.md)) | `cmd/ps.c` |
 | The clock and the date | `time`, `localtime`, `strftime`; `clock_gettime(CLOCK_MONOTONIC, ...)` to measure how long something takes | `cmd/date.c`, `cmd/uptime.c` |
 | The terminal: single keys, the size of the window | `tcgetattr`, `tcsetattr` | `cmd/more.c` |
+| Several files at once, or a pause | `poll` | `man poll` |
 | A name in the internet | `dns_lookup` | `cmd/host.c` |
 | A TCP connection | opens `/dev/tcp` and sends TPI messages with `putmsg` and `getmsg` | `cmd/tcpconnect.c` |
 | A TCP server | the same, with the helpers of `cmd/tpi.h` | `cmd/ftpd.c` |

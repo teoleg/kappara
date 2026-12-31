@@ -641,6 +641,12 @@ static long sys_adjtime(long a0, long a1, long a2, long a3, long a4, long a5)
 	return 0;
 }
 
+static long sys_poll(long a0, long a1, long a2, long a3, long a4, long a5)
+{
+	(void)a3; (void)a4; (void)a5;
+	return sys_poll_impl((struct pollfd *)a0, (unsigned long)a1, (int)a2);
+}
+
 /* DYNAMIC.md stage 7: dlopen/dlsym dispatch.  Both wrappers pull the
  * path (or symbol name) string from userland via strncpy_from_user and
  * hand off to sys_dlopen_impl / sys_dlsym_impl in user.c. */
@@ -735,6 +741,7 @@ static const syscall_fn syscall_table[SYS_MAX] = {
 	[SYS_fcntl]       = sys_fcntl,
 	[SYS_clock_settime] = sys_clock_settime,
 	[SYS_adjtime]     = sys_adjtime,
+	[SYS_poll]        = sys_poll,
 };
 
 /* INDIE.md Path B: Linux syscall translation.

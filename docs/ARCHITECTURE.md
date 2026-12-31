@@ -101,6 +101,7 @@ programs is a courtesy to programs that exist.  kappara's ideas do not come from
 | `fork`, memory | copies all; no swap | Unix before copy-on-write | nearly all: copy-on-write, swap |
 | Memory from `mmap` | the kernel picks the addresses in one window of 128 MB; any part can be given back and is taken again (ADR-0021) | SunOS 4, planned in 4.2BSD; SVR4 took it over | they keep a list of segments for each program, for shared memory and mapped files |
 | Signals | reliable, `sigaction` | BSD, POSIX | the same |
+| A program waits for several files | `poll` is a system call, and `select` a function of the C library on top of it (ADR-0044) | System V Release 3 for `poll`; 4.2BSD for `select`; Solaris for one on top of the other | BSD, Linux: both are system calls, and they have a third one for thousands of files |
 | The time of day | one clock, in UTC, which programs turn into local time; `adjtime` corrects it without a jump; `/etc/TIMEZONE` (ADR-0041) | the first Unix for the clock and `stime`; 4.3BSD for `adjtime`; System V for the time zone | BSD, Linux: the time zone is a file, made from the list of all zones of the world |
 | `/proc` | text, each file a STREAMS device | Unix 8th Edition; text as in Plan 9 | SVR4, Solaris: binary data.  Linux: text too, in a file system with a directory per process |
 | Programs | ELF, one shared C library, a dynamic linker ([`DEVELOP.md`](DEVELOP.md)) | SVR4 | Solaris, BSD, Linux: the same |
@@ -453,7 +454,7 @@ so it has no host-OS dependencies.
 | `src/stdlib.c`          | `exit`, `_exit`, `atoi`, `atol`, `strtol`, `abs`, `labs`, `qsort` (insertion sort), `bsearch`, `getenv` (stub). |
 | `../libm/`              | The functions of `<math.h>`: fdlibm, which Sun wrote in 1993, as FreeBSD has corrected it, and `tgamma` from 4.4BSD.  `one.c`, `float.c` and `c99.c` are kappara's own.  The only part with floating point, beside `strtod.c`. |
 | `src/ctype.c`           | `isdigit`/`isalpha`/`isalnum`/`isspace`/`isupper`/`islower`/`isxdigit`/`isprint`/`iscntrl`/`ispunct` + `toupper`/`tolower`. |
-| `src/errno.c`           | Global `int errno;`, one for all threads of a program (TLS deferred).  `read`, `write`, `pipe`, `fcntl`, `putmsg`, `getmsg`, `rename`, `waitpid` and the calls of `<time.h>` set it from what the kernel answers; the other calls do not. |
+| `src/errno.c`           | Global `int errno;`, one for all threads of a program (TLS deferred).  `read`, `write`, `pipe`, `fcntl`, `putmsg`, `getmsg`, `rename`, `waitpid`, `poll`, `select` and the calls of `<time.h>` set it from what the kernel answers; the other calls do not. |
 | `src/time.c`            | `clock_gettime`, `clock_settime`, `adjtime`, and on top of them `time`, `stime`, `gettimeofday`. |
 | `src/calendar.c`        | `gmtime`, `localtime`, `mktime`, `strftime`, `asctime`, `ctime`, `tzset` (see "The time of day"). |
 | `src/malloc.c`          | `malloc`, `free`, `calloc`, `realloc` — free-list allocator backed by `SYS_brk`.  `heap_grow()` calls `brk(0)` + `brk(cur+n)` (rounded up to 4 KB) to extend the heap on demand. |
@@ -462,10 +463,11 @@ so it has no host-OS dependencies.
 | `src/signal.c`          | `sigaction`, `sigprocmask`, `sigsuspend`, `kill` wrappers.    |
 | `src/resolv.c`          | `dns_lookup`, `host_to_ip`: DNS over `/dev/udp`.              |
 | `src/io.c`              | `read`, `write`, `open`, `close`, `fcntl`, `pipe`, `rename`, `_exit` and the others that are one system call. |
+| `src/poll.c`            | `poll`, and `select` on top of it (see "Waiting for several files"). |
 | `src/proc.c`            | `proc_cat`: print a file of `/proc`, fitted to the window (`PROCFS.md`). |
 | `aarch64/setjmp.S`      | `setjmp`/`longjmp` — saves x19-x30, SP and d8-d15 (see "FP/SIMD state"). |
-| `include/`              | `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<ctype.h>`, `<errno.h>`, `<setjmp.h>`, `<time.h>`, `<unistd.h>`, `<fcntl.h>`, `<signal.h>`, `<stropts.h>`,
-`<netdb.h>`, `<dlfcn.h>`, `<termios.h>`, `<math.h>`, `<sys/types.h>`, `<sys/time.h>`, `<sys/mman.h>`, `<sys/auxv.h>`;
+| `include/`              | `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<ctype.h>`, `<errno.h>`, `<setjmp.h>`, `<time.h>`, `<unistd.h>`, `<fcntl.h>`, `<poll.h>`, `<signal.h>`, `<stropts.h>`,
+`<netdb.h>`, `<dlfcn.h>`, `<termios.h>`, `<math.h>`, `<sys/types.h>`, `<sys/time.h>`, `<sys/select.h>`, `<sys/mman.h>`, `<sys/auxv.h>`;
 `<stddef.h>` and `<stdarg.h>` come from the compiler. |
 
 The malloc heap lives in a 4 MB user-VA window at
@@ -584,6 +586,14 @@ marks each READY, pushes to ready queue.
 Used by `stream_read` for blocking I/O, by signal delivery to
 surgically unlink a sleeper from its queue, and by pipe close to wake
 the peer's reader with EOF.
+
+**A sleep with an end** (ADR-0044) is `kthread_sleep_sig_until(wq, flags, until)`, as
+`cv_timedwait_sig(9F)`.  It says why it is over: somebody woke the queue (1), a signal came (0), or
+the clock since the start says `until` (-1).  The threads whose sleep has an end stand in one more
+list as well, the earliest first.  Every clock tick of the first CPU looks at the first of them, and
+takes those whose time is over off their wait queues (`time_over`).  So a wait lasts at least as long
+as was asked for, and up to one tick of 10 ms longer.  When nobody waits for a time, the tick makes
+one comparison.
 
 **SMP discipline (Solaris sleepq, Phase 5).**  `struct wait_queue`
 carries a `sq_lock` that the sleeper holds **across `context_switch`'s
@@ -1013,6 +1023,28 @@ went on pointing at the freed queues, and a write into it stopped the kernel.
 A module that was pushed on one end goes with that end, and the other end
 cannot pop it.
 
+### Waiting for several files (poll)
+
+`poll` (system call 53, ADR-0044) asks each file what is true now, and sleeps when none has anything.
+The file operations have an entry for that, `poll`, with the arguments of System V's `chpoll(9E)`:
+
+1. The file says which of the events are true.  When none is, it hands out its `struct pollhead`,
+   and the thread is put on that list in the same moment.
+2. When all files have been asked and none has anything, the thread sleeps, with an end if the
+   program wants one.
+3. Whoever brings something calls `pollwakeup(9F)` for the list.  Then the thread leaves all lists and
+   asks again.
+
+`pollwakeup` also leaves a mark, and with the mark the thread does not sleep.  So nothing is missed that
+comes between the asking and the sleep, for example a packet.  The stream head calls it where data
+comes, at a hangup, when the other end of a pipe is closed, and in `sh_wq_srvp`, when there may be
+room to write.  A file without the entry is always ready: files on a disk, the disks, and the files
+that lie in the kernel.
+
+What the call has to remember stands on the thread's own kernel stack, 16 files at most, so memory
+cannot be missing.  A file cannot go away meanwhile, because every thread has a table of open files of
+its own.  The code is `uts/os/io/poll.c`; `select` is in the C library, on top of `poll`.
+
 ### Stream-read interlock (phase 7)
 
 `stream_read` takes `sd_readwait.sq_lock` across the whole
@@ -1307,7 +1339,7 @@ shared kernel cache (`uts/os/net/arp.c`, `/proc/arp`): drivers call
 `arp_input` on RX and `arp_resolve_hold` per TX packet, which keeps a packet until the
 answer comes (on-subnet dst
 directly, off-subnet via the gateway).  `I_SRDTMO` is a
-kappara-local stream-head read timeout standing in for poll(2).
+kappara-local stream-head read timeout, older than `poll`.
 
 ### virtio-net: sending and the used ring
 
@@ -2091,7 +2123,7 @@ it is made this way.
   back of the thread that has a handler for it.  `setpgid` moves a program with all its threads.
 - **Where a thread stops.**  On the way back to user mode, or where it sleeps.
   `kthread_sleep_sig` is the sleep for whatever may take long, such as `read` of a terminal or a
-  pipe, `wait` and `sigsuspend`: a signal that stops the thread stops it there, and after SIGCONT it
+  pipe, `poll`, `wait` and `sigsuspend`: a signal that stops the thread stops it there, and after SIGCONT it
   sleeps on, so the call does not end with an error.  A thread that waits for the disk stops only
   when that is done.  These are `issig` and `stop` of System V Release 4.
 - **SIGCONT and the four signals that stop cancel each other**, as in 4.2BSD.  SIGCONT ends a stop
@@ -2209,7 +2241,8 @@ int64_t clock_real(void)
 | `clock_settime` | 51 | sets the time of day, and the chip |
 | `adjtime` | 52 | lets the clock run 0.05 % faster or slower until so much is made up for.  The time never jumps and never goes back |
 
-The kernel's own waits count ticks and look at neither clock, so setting the time disturbs nobody.
+The kernel's own waits count ticks or look at the time since the start, so setting the time disturbs
+nobody.
 
 **`ntpd`** (`cmd/ntpd.c`) is a client of NTP version 4 in its simple form (RFC 5905, section 14).
 `dhcpagent` starts it when the network has its address, as Solaris's starts `/etc/dhcp/eventhook`, so

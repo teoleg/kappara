@@ -19,6 +19,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1032,6 +1033,7 @@ static int badptr_calls(const char *what, long bad, int p[2], int file)
 		{ "set clock",  51 /* clock_settime */, { 0, bad } },
 		{ "adjtime",    52 /* adjtime */, { bad, 0 } },
 		{ "old adjtime", 52,             { 0, bad } },
+		{ "poll",       53 /* poll */,   { bad, 1, 0 } },
 		{ "execve",     SYS_execve,      { bad } },
 		{ "exec argv",  SYS_execve,      { (long)"/bin/none", bad } },
 		{ "dlopen",     36 /* dlopen */,      { bad } },
@@ -1042,7 +1044,7 @@ static int badptr_calls(const char *what, long bad, int p[2], int file)
 	int wrong = 0;
 	for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
 		const long nr = t[i].nr;
-		long want = nr == 36 || nr == 37 ? 0 : nr == 35 || nr == 51 || nr == 52 ? -EFAULT : -1;
+		long want = nr == 36 || nr == 37 ? 0 : nr == 35 || (nr >= 51 && nr <= 53) ? -EFAULT : -1;
 		long r = call(t[i].nr, t[i].a[0], t[i].a[1], t[i].a[2], t[i].a[3]);
 		if (r == want) continue;
 		printf("badptr: FAIL %s, %s: got %ld\n", what, t[i].name, r);
@@ -5393,6 +5395,349 @@ static int test_clock(void)
 	return bad ? 1 : 0;
 }
 
+/* ---- poll: a program waits for several files at once (ADR-0044) ------------
+ *
+ * One thread waits in poll, and another one does something to a file meanwhile.
+ * Whoever forgets to call the one that waits is found: poll then comes back only
+ * when its time is over, and that is too late.
+ */
+#define POLL_IN		(POLLIN | POLLRDNORM)
+#define POLL_ANY	(POLL_IN | POLLOUT)
+#define POLL_LATER	50	/* ms until the other thread does its part */
+#define POLL_MOST	5000	/* ms, the longest wait here */
+#define POLL_LATE	2500	/* ms: nobody has called */
+
+static int poll_took;			/* how many ms the last wait was */
+
+static int poll_timed(struct pollfd *f, nfds_t n, int ms)
+{
+	const long began = clock_ns(CLOCK_MONOTONIC);
+	const int got = poll(f, n, ms);
+	poll_took = (int)((clock_ns(CLOCK_MONOTONIC) - began) / 1000000);
+	return got;
+}
+
+/* What poll says of one file.  -1: it failed, or it counted wrong. */
+static int poll_one(int fd, int events, int ms)
+{
+	struct pollfd f = { .fd = fd, .events = (short)events, .revents = -1 };
+	const int got = poll_timed(&f, 1, ms);
+	return got < 0 || got != (f.revents != 0) ? -1 : f.revents;
+}
+
+enum { LATER_WRITE, LATER_SEND, LATER_READ, LATER_CLOSE, LATER_END, LATER_RESET, LATER_SIGNAL };
+
+/* The other thread.  It has a copy of every open file, and its end closes them. */
+static void poll_later(long job)
+{
+	static const struct t_tcp_data_req data = { .prim = T_TCP_DATA_REQ };
+	static const struct t_tcp_ordrel_req end = { .prim = T_TCP_ORDREL_REQ };
+	static const struct t_tcp_discon_req reset = { .prim = T_TCP_DISCON_REQ };
+	static char room[4096];
+	const struct strbuf say_data = { .len = sizeof(data), .buf = (void *)&data };
+	const struct strbuf say_end = { .len = sizeof(end), .buf = (void *)&end };
+	const struct strbuf say_reset = { .len = sizeof(reset), .buf = (void *)&reset };
+	const struct strbuf byte = { .len = 1, .buf = room };
+	const int fd = (int)(job >> 8);
+	uint8_t head[64];
+
+	(void)call(53 /* poll */, 0, 0, POLL_LATER, 0);
+	switch (job & 0xff) {
+	case LATER_WRITE:  (void)sys_write(fd, "x", 1); break;
+	case LATER_SEND:   (void)call(SYS_putmsg, fd, (long)&say_data, (long)&byte, 0); break;
+	case LATER_END:    (void)call(SYS_putmsg, fd, (long)&say_end, 0, 0); break;
+	case LATER_RESET:  (void)call(SYS_putmsg, fd, (long)&say_reset, 0, 0); break;
+	case LATER_SIGNAL: (void)sys_kill(fd, SIGHUP); break;
+	case LATER_READ:
+		for (;;) {			/* until nothing has come for 100 ms */
+			struct pollfd in = { .fd = fd, .events = POLLIN };
+			struct strbuf c = { .maxlen = sizeof(head), .buf = head };
+			struct strbuf d = { .maxlen = sizeof(room), .buf = room };
+			int flags = 0;
+			if (call(53 /* poll */, (long)&in, 1, 100, 0) != 1 || in.revents != POLLIN
+			    || call(SYS_getmsg, fd, (long)&c, (long)&d, (long)&flags) < 0)
+				break;
+		}
+	}
+	sys_exit(0);
+}
+
+/* poll waits for `events` of fd, and the other thread does `what` to `other` meanwhile.  Then what
+ * poll says; -1 when it failed, -2 when nobody has called it. */
+static int poll_until(int fd, int events, int what, int other)
+{
+	const long tid = sys_spawn(poll_later, what | (long)other << 8);
+	if (what == LATER_CLOSE) close(other);		/* now only the other thread has it open */
+	const int got = poll_one(fd, events, POLL_MOST);
+	if (tid < 0) return -1;
+	(void)sys_wait((int)tid);
+	return poll_took < POLL_LATE ? got : -2;
+}
+
+static int poll_full_pipe(int *p)
+{
+	if (pipe(p) < 0) return 0;
+	(void)fcntl(p[1], F_SETFL, O_NONBLOCK);
+	return write(p[1], full_data, FULL_BYTES) == FULL_AT;
+}
+
+static const char *poll_pipe(void)
+{
+	const char *bad = 0;
+	char c[2];
+	int p[2];
+	if (pipe(p) < 0) return "no pipe";
+
+	JOB_MUST(poll_one(p[0], POLL_ANY, 0) == POLLOUT && poll_one(p[1], POLL_ANY, 0) == POLLOUT,
+	         "an empty pipe is not ready to be written to, and only to that");
+	JOB_MUST(poll_until(p[0], POLLIN, LATER_WRITE, p[1]) == POLLIN, "data in a pipe does not wake its reader");
+	JOB_MUST(poll_one(p[0], POLL_ANY, -1) == POLL_ANY, "a pipe with data is not ready to be read from");
+	JOB_MUST(read(p[0], c, 1) == 1 && poll_one(p[0], POLL_IN, 0) == 0, "an empty pipe is ready to be read from");
+	JOB_MUST(poll_until(p[0], POLLRDNORM, LATER_WRITE, p[1]) == POLLRDNORM, "POLLRDNORM is not as POLLIN");
+	JOB_MUST(write(p[1], "y", 1) == 1, "no write into a pipe");
+	close(p[1]);
+	JOB_MUST(poll_one(p[0], POLL_ANY, -1) == (POLL_IN | POLLHUP), "a closed pipe with data: not POLLIN and POLLHUP");
+	JOB_MUST(read(p[0], c, 1) == 1 && read(p[0], c, 1) == 1 && poll_one(p[0], 0, -1) == POLLHUP
+	         && read(p[0], c, 1) == 0, "a closed pipe without data: not POLLHUP alone");
+	close(p[0]);
+
+	if (pipe(p) < 0) return "no second pipe";
+	JOB_MUST(poll_until(p[0], POLLIN, LATER_CLOSE, p[1]) == POLLHUP, "the close of a pipe does not wake its reader");
+	close(p[0]);
+
+	JOB_MUST(poll_full_pipe(p) && poll_one(p[1], POLLOUT, 0) == 0, "a full pipe is ready to be written to");
+	JOB_MUST(full_take(p[0], 0, FULL_AT / 4) && poll_one(p[1], POLLOUT, 0) == 0,
+	         "a pipe is ready to be written to before it is half empty");
+	JOB_MUST(poll_until(p[1], POLLOUT, LATER_READ, p[0]) == POLLOUT, "room in a pipe does not wake its writer");
+	close(p[0]); close(p[1]);
+	JOB_MUST(poll_full_pipe(p) && poll_until(p[1], POLLOUT, LATER_CLOSE, p[0]) == POLLHUP,
+	         "the close of a full pipe does not wake its writer");
+	close(p[1]);
+	return bad;
+}
+
+/* A connection of kappara to itself: one end waits, and the other end does something. */
+static const char *poll_tcp(void)
+{
+	static const struct { int full, events, what; uint8_t says; const char *text; } t[] = {
+		{ 0, POLLIN,  LATER_SEND,  T_TCP_DATA_IND,   "data for a TCP stream does not wake its reader" },
+		{ 0, POLLIN,  LATER_END,   T_TCP_ORDREL_IND, "the end of a connection does not wake its reader" },
+		{ 0, POLLIN,  LATER_CLOSE, T_TCP_DISCON_IND, "the close of a connection does not wake its reader" },
+		{ 0, POLLIN,  LATER_RESET, T_TCP_DISCON_IND, "the reset of a connection does not wake its reader" },
+		{ 1, POLLOUT, LATER_READ,  0,                "room in a TCP stream does not wake its writer" },
+		{ 1, POLLOUT, LATER_CLOSE, 0,                "the close of a full connection does not wake its writer" },
+		{ 1, POLLOUT, LATER_RESET, 0,                "the reset of a full connection does not wake its writer" },
+	};
+	struct t_tcp_data_req dreq = { .prim = T_TCP_DATA_REQ };
+	struct strbuf ctl = { .maxlen = 0, .len = sizeof(dreq), .buf = &dreq };
+	struct strbuf dat = { .maxlen = 0, .len = FIND_PIECE, .buf = full_data };
+	const char *bad = 0;
+	uint16_t port = 0;
+	int a = -1, b = -1, L = find_listen(&port);
+	if (L < 0) return "no listener";
+
+	for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]) && !bad; i++) {
+		JOB_MUST(!find_pair(L, port, &a, &b, NULL), "no TCP connection");
+		JOB_MUST(poll_one(a, POLL_ANY, 0) == POLLOUT, "a new connection is not ready to be written to, and only to that");
+		if (t[i].full) {
+			(void)fcntl(a, F_SETFL, O_NONBLOCK);
+			while (putmsg(a, &ctl, &dat, 0) == 0) ;
+			JOB_MUST(poll_one(a, POLLOUT, 0) == 0, "a full TCP stream is ready to be written to");
+		}
+		JOB_MUST(poll_until(a, t[i].events, t[i].what, b) == t[i].events, t[i].text);
+		JOB_MUST(!t[i].says || tcp_await_prim(a, t[i].says) == 0, "a connection says something else than what happened");
+		if (t[i].what == LATER_CLOSE) b = -1;	/* poll_until has closed it */
+		find_close(&a);
+		find_close(&b);
+	}
+	find_close(&a);
+	find_close(&b);
+	find_close(&L);
+	return bad;
+}
+
+#define POLL_FILE	"/home/.poll"
+
+static const char *poll_disk(void)
+{
+	const char *bad = 0;
+	int fd = creat(POLL_FILE) < 0 ? -1 : open(POLL_FILE, 2);
+	JOB_MUST(fd >= 0 && poll_one(fd, POLL_ANY, -1) == POLL_ANY, "a file on the disk is not ready");
+	if (fd >= 0) close(fd);
+	unlink(POLL_FILE);
+	fd = open("/usr/bin/head", 0);
+	JOB_MUST(fd >= 0 && poll_one(fd, POLL_ANY, -1) == POLL_ANY, "a file of the kernel is not ready");
+	if (fd >= 0) close(fd);
+	return bad;
+}
+
+/* A stream whose messages go to another one, as a network card's go to IP. */
+static const char *poll_linked(void)
+{
+	const char *bad = 0;
+	const int over = open("/dev/udp", 2), under = open("/dev/loop", 2);
+	const int link = over < 0 || under < 0 ? -1 : ioctl(over, I_LINK, under);
+	JOB_MUST(link > 0, "/dev/loop cannot be linked under /dev/udp");
+	JOB_MUST(poll_one(under, POLLIN, 0) == -1 && errno == EINVAL, "a stream linked under another one is not refused");
+	JOB_MUST(ioctl(over, I_UNLINK, link) == 0 && poll_one(under, POLL_ANY, 0) == POLLOUT,
+	         "a stream that was linked cannot be asked");
+	if (over >= 0) close(over);
+	if (under >= 0) close(under);
+	return bad;
+}
+
+static volatile unsigned poll_woken;
+
+static void poll_waiter(long fd)
+{
+	struct pollfd in = { .fd = (int)fd, .events = POLLIN };
+	if (call(53 /* poll */, (long)&in, 1, -1, 0) == 1 && in.revents == POLLIN)
+		__atomic_fetch_add(&poll_woken, 1, __ATOMIC_SEQ_CST);
+	sys_exit(0);
+}
+
+static const char *poll_several(void)
+{
+	const char *bad = 0;
+	int p[2], q[2];
+	long tid[3];
+	if (pipe(p) < 0 || pipe(q) < 0) return "no pipes";
+
+	/* Two files, and one that is left out between them. */
+	struct pollfd f[17] = { { p[0], POLLIN, -1 }, { -5, POLLIN, -1 }, { q[0], POLLIN, -1 } };
+	const long other = sys_spawn(poll_later, LATER_WRITE | (long)q[1] << 8);
+	JOB_MUST(poll_timed(f, 3, POLL_MOST) == 1 && poll_took < POLL_LATE && !f[0].revents && !f[1].revents
+	         && f[2].revents == POLLIN, "of two pipes the one with data was not found");
+	if (other > 0) (void)sys_wait((int)other);
+	JOB_MUST(write(p[1], "x", 1) == 1 && poll_timed(f, 3, -1) == 2 && f[0].revents == POLLIN
+	         && !f[1].revents && f[2].revents == POLLIN, "two pipes with data were not both found");
+	f[1].fd = 15;
+	JOB_MUST(poll_timed(f, 3, -1) == 3 && f[1].revents == POLLNVAL, "a file that is not open is not POLLNVAL");
+	for (int i = 0; i < 17; i++) f[i] = (struct pollfd){ .fd = -1 };
+	JOB_MUST(poll(f, 17, 0) == -1 && errno == EINVAL && poll(f, 16, 0) == 0, "17 files are not refused, or 16 are");
+	close(p[0]); close(p[1]);
+
+	/* Three threads wait for one file.  One of them is stopped meanwhile and goes on. */
+	poll_woken = 0;
+	(void)read(q[0], &(char){ 0 }, 1);
+	for (int i = 0; i < 3; i++) tid[i] = sys_spawn(poll_waiter, q[0]);
+	idle_nap(30);
+	if (tid[1] > 0) (void)sys_kill((int)tid[1], SIGSTOP);
+	idle_nap(30);
+	if (tid[1] > 0) (void)sys_kill((int)tid[1], SIGCONT);
+	idle_nap(30);
+	JOB_MUST(!poll_woken, "a thread in poll came back without a reason");
+	(void)write(q[1], "x", 1);
+	for (int i = 0; i < 100 && poll_woken < 3; i++) idle_nap(20);
+	JOB_MUST(poll_woken == 3, "three threads wait for one pipe, and its data did not wake them all");
+	for (int i = 0; i < 3; i++) {
+		if (tid[i] <= 0) continue;
+		if (bad) (void)sys_kill((int)tid[i], SIGKILL);
+		(void)sys_wait((int)tid[i]);
+	}
+	close(q[0]); close(q[1]);
+	return bad;
+}
+
+/* It lasts at least as long as was asked for, and ends at the next clock tick.  The computer under us
+ * may be busy, so one of ten has to be in time. */
+static const char *poll_time(void)
+{
+	struct sigaction tell = { .sa_handler = full_tell }, old;
+	const char *bad = 0;
+	int p[2], best = POLL_MOST;
+	if (pipe(p) < 0) return "no pipe";
+	for (int i = 0; i < 10 && best > 120 && !bad; i++) {
+		JOB_MUST(poll_timed(NULL, 0, 100) == 0 && poll_took >= 100, "a sleep of 100 ms is too short");
+		if (poll_took < best) best = poll_took;
+		JOB_MUST(poll_one(p[0], POLLIN, 100) == 0 && poll_took >= 100, "a wait of 100 ms is too short");
+		if (poll_took > best) best = poll_took;
+	}
+	JOB_MUST(best <= 120, "100 ms last longer than 120");
+
+	full_told = 0;
+	sys_sigaction(SIGHUP, &tell, &old);
+	JOB_MUST(poll_until(p[0], POLLIN, LATER_SIGNAL, getpid()) == -1 && errno == EINTR && full_told == 1,
+	         "a signal does not end the wait with EINTR");
+	sys_sigaction(SIGHUP, &old, 0);
+	close(p[0]); close(p[1]);
+	return bad;
+}
+
+/* The three sets as one number: a bit in 1, 2 and 4 for each that holds fd. */
+static int poll_sets(int fd, const fd_set *set)
+{
+	return FD_ISSET(fd, &set[0]) | FD_ISSET(fd, &set[1]) << 1 | FD_ISSET(fd, &set[2]) << 2;
+}
+
+static const char *poll_select(void)
+{
+	struct timeval none = { 0, 0 }, some = { 0, 100000 }, odd = { 0, 1000000 }, less = { -1, 0 };
+	const char *bad = 0;
+	fd_set set[3], had[3];
+	int p[2];
+	const int file = creat(POLL_FILE) < 0 ? -1 : open(POLL_FILE, 2);
+	if (pipe(p) < 0 || file < 0) return "no pipe or no file";
+
+	/* Every file in all three sets. */
+#define SELECT_ALL() do { FD_ZERO(&set[0]); FD_SET(p[0], &set[0]); FD_SET(p[1], &set[0]); FD_SET(file, &set[0]); \
+	                  set[1] = set[2] = set[0]; } while (0)
+#define SELECT(n, t) select(n, &set[0], &set[1], &set[2], t)
+	SELECT_ALL();
+	JOB_MUST(SELECT(16, NULL) == 5 && poll_sets(p[0], set) == 2 && poll_sets(p[1], set) == 2 && poll_sets(file, set) == 7,
+	         "select: an empty pipe or a file on the disk is in the wrong sets");
+	SELECT_ALL();
+	(void)write(p[1], "x", 1);
+	JOB_MUST(SELECT(16, NULL) == 6 && poll_sets(p[0], set) == 3, "select: a pipe with data is in the wrong sets");
+	SELECT_ALL();
+	JOB_MUST(SELECT(p[0] < file ? p[0] : file, &none) == 0 && !poll_sets(p[0], set) && !poll_sets(file, set),
+	         "select looks at files from nfds on");
+
+	FD_ZERO(&set[0]); FD_SET(p[1], &set[0]);
+	const long began = clock_ns(CLOCK_MONOTONIC);
+	JOB_MUST(select(16, &set[0], NULL, NULL, &some) == 0 && !FD_ISSET(p[1], &set[0])
+	         && clock_ns(CLOCK_MONOTONIC) - began >= 100000000, "select does not wait 100 ms, or leaves a file in the set");
+	JOB_MUST(select(0, NULL, NULL, NULL, &some) == 0 && clock_ns(CLOCK_MONOTONIC) - began >= 200000000,
+	         "select without a file is not a sleep");
+
+	close(p[1]);
+	SELECT_ALL();
+	memcpy(had, set, sizeof(had));
+	JOB_MUST(SELECT(16, NULL) == -1 && errno == EBADF && !memcmp(had, set, sizeof(had)),
+	         "select: a file that is not open is not EBADF, or the sets have changed");
+	JOB_MUST(SELECT(-1, &none) == -1 && errno == EINVAL && SELECT(FD_SETSIZE + 1, &none) == -1 && errno == EINVAL
+	         && SELECT(1, &odd) == -1 && errno == EINVAL && SELECT(1, &less) == -1 && errno == EINVAL,
+	         "select: a wrong number or a wrong time is not refused");
+	FD_ZERO(&set[0]); FD_SET(p[0], &set[0]);
+	set[1] = set[2] = set[0];
+	JOB_MUST(read(p[0], &(char){ 0 }, 1) == 1 && SELECT(16, NULL) == 2 && poll_sets(p[0], set) == 3,
+	         "select: a pipe whose other end is closed is in the wrong sets");
+	close(p[0]);
+	close(file);
+	unlink(POLL_FILE);
+	return bad;
+}
+
+static int test_poll(void)
+{
+	const char *bad = "no memory";
+	if ((full_data = malloc(FULL_BYTES))) {
+		for (unsigned long i = 0; i < FULL_BYTES; i++) full_data[i] = find_byte(9, i);
+		bad = poll_pipe();
+		if (!bad) bad = poll_tcp();
+		if (!bad) bad = poll_disk();
+		if (!bad) bad = poll_linked();
+		if (!bad) bad = poll_several();
+		if (!bad) bad = poll_time();
+		if (!bad) bad = poll_select();
+		free(full_data);
+	}
+	if (bad) printf("poll: FAIL %s\n", bad);
+	else     printf("poll: PASS (data, room, a close, a reset and a signal end the wait; 100 ms last 100 to 120; "
+	                "select with its three sets)\n");
+	return bad ? 1 : 0;
+}
+
 static const struct test_entry tests[] = {
 	{ "fork",     test_fork },
 	{ "wait",     test_wait },
@@ -5432,6 +5777,7 @@ static const struct test_entry tests[] = {
 	{ "eevdf",    test_eevdf },
 	{ "pipefull", test_pipefull },
 	{ "clock",    test_clock },
+	{ "poll",     test_poll },
 };
 
 #define N_TESTS (sizeof(tests) / sizeof(tests[0]))

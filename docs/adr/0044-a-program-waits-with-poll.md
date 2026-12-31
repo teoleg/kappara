@@ -253,6 +253,18 @@ not open, and when the time is over. Thread switches a second, before and after.
 
 **Risk.** Small. The clock tick gets the one comparison.
 
+*Built on 2026-12-31. What is different from the text above, or was found:*
+
+- *A file on a disk also says POLLRDBAND and POLLWRBAND to whoever asks for them. select(3C) says that
+  such a file is always ready in all three sets, and the third set asks for POLLRDBAND.*
+- *Every time below 0 means "without an end", not only -1.*
+- *A directory cannot be opened in kappara, so that case could not be tried. A disk was tried by hand,
+  with `/dev/vioblk0`: the machine in which the self-tests run has none.*
+- *Nothing in kappara sends a hangup message (`M_HANGUP`) while a program waits. When a telnet connection
+  is cut, its programs get SIGHUP as before, and the terminal's stream goes on for the next caller.*
+- *Thread switches a second in QEMU: 392 at rest, 391 while a program waits in `poll`, 487 while one reads
+  with a time limit.*
+
 ### Step 4: the programs use poll, and I_SRDTMO goes
 
 For example `dhcpagent`, which asks again after two seconds:

@@ -49,6 +49,7 @@
 #include <stddef.h>
 
 #include "kappara/proc/sched.h"	/* struct wait_queue */
+#include "kappara/io/poll.h"
 #include "kappara/io/streams.h"
 
 /* sd_flags bits. */
@@ -74,6 +75,7 @@ struct stdata {
 	struct wait_queue sd_writewait;	/* writers that wait for room; the
 					 * head's service routine wakes them
 					 * (ADR-0044) */
+	struct pollhead	 sd_pollist;	/* who waits for this stream in poll */
 	unsigned	 sd_last_reader;/* tid of most recent reader, used by
 					 * the console TTY line-discipline so
 					 * Ctrl-C still finds a target when no

@@ -198,6 +198,7 @@ static int sh_rq_putp(queue_t *q, mblk_t *mp)
 			sd->sd_flags |= SD_EOF;
 			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock, f);
 			kthread_wake_all(&sd->sd_readwait);
+			pollwakeup(&sd->sd_pollist, POLLHUP);
 		}
 		return 0;
 	}
@@ -216,8 +217,10 @@ static int sh_rq_putp(queue_t *q, mblk_t *mp)
 	 * because we already released it above, the reader either
 	 * sees our putq via its own subsequent sq_lock+getq, or it
 	 * was already asleep and gets surgically removed by wake_all. */
-	if (sd)
+	if (sd) {
 		kthread_wake_all(&sd->sd_readwait);
+		pollwakeup(&sd->sd_pollist, POLLIN | POLLRDNORM);
+	}
 	return 0;
 }
 
@@ -226,11 +229,18 @@ static int sh_wq_putp(queue_t *q, mblk_t *mp)
 	return putnext(q, mp);
 }
 
-/* There is room below again (backenable): whoever waited to write looks again. */
+/* There may be room below again: whoever waits to write looks again. */
+static void wake_writers(struct stdata *sd)
+{
+	kthread_wake_all(&sd->sd_writewait);
+	pollwakeup(&sd->sd_pollist, POLLOUT);
+}
+
+/* The queue that was full calls back (backenable). */
 static int sh_wq_srvp(queue_t *q)
 {
 	struct stdata *sd = q->q_ptr;
-	if (sd) kthread_wake_all(&sd->sd_writewait);
+	if (sd) wake_writers(sd);
 	return 0;
 }
 
@@ -776,9 +786,9 @@ static int do_ipush(struct stdata *sd, const char *modname)
 	struct streamtab *st = streams_lookup(modname);
 	if (!st || qattach(sd->sd_rq, st, NULL) < 0)
 		return -1;
-	kthread_wake_all(&sd->sd_writewait);
+	wake_writers(sd);
 	if (sd->sd_peer)
-		kthread_wake_all(&sd->sd_peer->sd_writewait);
+		wake_writers(sd->sd_peer);
 	return 0;
 }
 
@@ -1216,6 +1226,7 @@ static int stream_close(struct file *f)
 		sd->sd_peer     = NULL;
 		kthread_wake_all(&peer->sd_readwait);
 		kthread_wake_all(&peer->sd_writewait);	/* nobody will read */
+		pollwakeup(&peer->sd_pollist, POLLHUP);
 	}
 
 	f->f_private = NULL;
@@ -1952,6 +1963,28 @@ bad:	/* the message stays, as if nobody had asked */
 	return -1;
 }
 
+/* For poll (kappara/io/poll.h).  A stream that has ended is not ready to be written to, as poll(2)
+ * says; there a write fails at once.  When it is full, canputnext has noted that somebody waits. */
+static int stream_poll(struct file *f, short events, int any, short *revents,
+		       struct pollhead **php)
+{
+	struct stdata *sd = f->f_private;
+	short now = 0;
+
+	if (stream_linked_under(sd))	/* its messages go to the other stream */
+		return -EINVAL;
+	if (sd->sd_rq->q_first)
+		now |= POLLIN | POLLRDNORM;
+	if (sd->sd_flags & SD_EOF)
+		now |= POLLHUP;
+	else if ((events & POLLOUT) && canputnext(sd->sd_wq))
+		now |= POLLOUT;
+	*revents = now & (events | POLLHUP);
+	if (!*revents && !any)
+		*php = &sd->sd_pollist;
+	return 0;
+}
+
 struct file_ops stream_fops = {
 	.open   = stream_open,
 	.close  = stream_close,
@@ -1960,6 +1993,7 @@ struct file_ops stream_fops = {
 	.ioctl  = stream_ioctl,
 	.putmsg = stream_putmsg,
 	.getmsg = stream_getmsg,
+	.poll   = stream_poll,
 };
 
 /* ---- sys_pipe: anonymous STREAMS pipe -------------------------------- */

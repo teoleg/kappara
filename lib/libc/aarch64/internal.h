@@ -45,6 +45,7 @@
 #define __NR_fcntl       50
 #define __NR_clock_settime 51
 #define __NR_adjtime     52
+#define __NR_poll        53
 
 static inline long __syscall0(long nr) {
     register long x0 __asm__("x0");

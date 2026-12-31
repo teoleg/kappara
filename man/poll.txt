@@ -1,0 +1,74 @@
+poll - wait until one of several files has something
+
+SYNOPSIS
+     #include <poll.h>
+
+     int poll(struct pollfd fds[], nfds_t nfds, int timeout);
+
+DESCRIPTION
+     poll waits until one of the files in fds can be read from or written to, or until the time is over. nfds says how many entries fds has, at most 16. An entry is:
+
+          struct pollfd {
+               int fd;
+               short events;
+               short revents;
+          };
+
+     fd is an open file, and events is what to wait for. poll writes into revents what there is. An entry with fd below 0 is left out.
+
+     A program can wait for these events, also for several at once, as in POLLIN | POLLOUT:
+
+     POLLIN        there is something to read
+     POLLOUT       there is room to write
+     POLLRDNORM    the same as POLLIN
+     POLLWRNORM    the same as POLLOUT
+
+     These stand in revents also when nobody has asked for them:
+
+     POLLHUP       the other side has ended. What it sent before can still be read, and POLLIN is there as long as something is left.
+     POLLNVAL      the file is not open
+
+     A file on the disk is always ready to be read from and written to.
+
+     timeout says how long to wait:
+
+     1 or more     at least so many milliseconds, and up to 10 more, because the kernel's clock ticks 100 times a second
+     0             not at all, poll only looks
+     -1            as long as it takes
+
+     O_NONBLOCK changes nothing here. That is for read and write.
+
+RETURN VALUES
+     poll gives the number of entries that have something in revents. It gives 0 when the time is over. When it fails it gives -1, and errno says why.
+
+ERRORS
+     EFAULT        fds is not in the program's memory
+     EINTR         a signal came first
+     EINVAL        nfds is more than 16, or a stream in fds is linked under another one
+
+EXAMPLES
+     Example 1 Wait for a key or for the network, at most one second
+
+          struct pollfd in[2] = {
+               { 0, POLLIN, 0 },
+               { net, POLLIN, 0 }
+          };
+
+          if (poll(in, 2, 1000) > 0) {
+               if (in[0].revents)
+                    key();
+               if (in[1].revents)
+                    message();
+          }
+
+     Example 2 Only wait, for 0.2 seconds
+
+          poll(NULL, 0, 200);
+
+SEE ALSO
+     develop, select, streams, syscalls
+
+NOTES
+     poll came with System V Release 3, and the events have its numbers.
+
+     POLLPRI, POLLRDBAND and POLLWRBAND are for messages with a priority, and POLLERR for a stream that is broken. Streams in kappara have neither. A file on the disk is always ready for the bands.

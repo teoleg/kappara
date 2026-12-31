@@ -207,6 +207,16 @@
 				 * one.  Without delta only that is told.   *
 				 * 4.3BSD's.                                */
 
+#define SYS_poll	53	/* (struct pollfd *fds, nfds_t n, int ms)   *
+				 * -> how many have something / -EINTR /    *
+				 * -EINVAL / -EFAULT                        *
+				 * Waits until one of up to 16 files has    *
+				 * what its `events` ask for, or for ms     *
+				 * milliseconds; -1 waits without an end    *
+				 * (ADR-0044).  System V Release 3's.  The  *
+				 * numbers of the events stand in           *
+				 * kappara/io/poll.h.                       */
+
 /* Why a call failed, given back below zero: System V's numbers. */
 #define EINTR		4	/* a signal came first */
 #define EBADF		9
@@ -216,7 +226,7 @@
 #define EMFILE		24	/* no descriptor is free */
 #define EPIPE		32	/* nobody can read this pipe any more */
 
-#define SYS_MAX		53
+#define SYS_MAX		54
 
 long syscall_dispatch(long num, long a0, long a1, long a2,
 		      long a3, long a4, long a5);

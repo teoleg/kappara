@@ -155,12 +155,13 @@ IP wire-up now happen unconditionally at init).
 ## Limitations / future work
 
 - **I_SRDTMO**: dhcpagent needs read timeouts to retransmit, ntpd
-  to wait for an answer and between two questions, and kappara has
-  no poll(2).  `ioctl(fd, I_SRDTMO, ms)` arms a stream-head read
-  timeout (0 restores block-forever); the timed wait parks on the
-  scheduler tick queue and re-checks each 10 ms tick, so what
-  arrives is noticed up to 10 ms late.  Kappara-local divergence,
-  retired when poll lands.
+  to wait for an answer and between two questions, and both are
+  older than kappara's `poll`.  `ioctl(fd, I_SRDTMO, ms)` arms a
+  stream-head read timeout (0 restores block-forever); the timed
+  wait parks on the scheduler tick queue and re-checks each 10 ms
+  tick, so what arrives is noticed up to 10 ms late.  Kappara-local
+  divergence, retired with step 4 of ADR-0044, when the programs
+  use `poll`.
 - **kfs 11/26 dirents**: shipping dhcpagent pushed /usr/bin past
   the 25-entries-per-block cap; the dirent type byte folded into
   start_block bit 31 (19 B entries, 26 per block) and KFS_MAGIC

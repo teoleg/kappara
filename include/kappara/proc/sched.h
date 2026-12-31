@@ -283,6 +283,10 @@ struct kthread {
 	 * sys_kill surgically extract a sleeping thread from its
 	 * queue so it wakes and observes the signal. */
 	struct wait_queue *waiting_on;
+	/* A sleep with an end (kthread_timeout): when it is over on clock_up, 0
+	 * when there is none, and whose end comes next. */
+	int64_t        t_until;
+	struct kthread *t_later;
 	/* Per-thread interlock wait queue used by sigsuspend.  Its
 	 * sq_lock is taken by kthread_signal when it ORs `sig` into
 	 * sig_pending, so a sigsuspend that's evaluating
@@ -636,6 +640,13 @@ void            kthread_sleep_on_locked(struct wait_queue *wq,
 					unsigned long flags);
 void            kthread_wake_all (struct wait_queue *wq);
 void            kthread_wake_one (struct wait_queue *wq);
+
+/* A sleep with an end (ADR-0044).  Before it, kthread_timeout(until) says when the running
+ * thread wakes up in any case: at the first clock tick when clock_up says `until` or more.
+ * After it, kthread_untimeout takes that back.  1: the time was over.  kthread_sleep_sig_until
+ * in signal.h does both. */
+void            kthread_timeout(int64_t until);
+int             kthread_untimeout(void);
 
 /* Broadcast wait queue woken by every kthread_exit -- sys_wait sleeps
  * on it and re-checks the target tid on wake. */

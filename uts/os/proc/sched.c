@@ -112,6 +112,7 @@
 
 #include "kappara/arch/ipi.h"
 #include "kappara/arch/timer.h"
+#include "kappara/core/clock.h"
 #include "kappara/core/kmem.h"
 #include "kappara/arch/mmu.h"
 #include "kappara/core/pmm.h"
@@ -1544,6 +1545,72 @@ void kthread_wake_one(struct wait_queue *wq)
 		dispq_push(t);
 }
 
+/* Take t off the queue that it sleeps in, and make it ready.  The queue's lock is held.  The caller
+ * puts t into the run queue when he has let go of the lock.  System V has the name. */
+static void unsleep(struct kthread *t)
+{
+	struct kthread **at = &t->waiting_on->head;
+
+	while (*at && *at != t) at = &(*at)->next;
+	if (*at) *at = t->next;
+	t->next       = NULL;
+	t->waiting_on = NULL;
+	t->state      = KT_READY;
+	sclass[t->t_cid]->cl_wakeup(t);
+}
+
+/* The same, wherever t sleeps, with interrupts masked.  0: it does not sleep. */
+static int unsleep_anywhere(struct kthread *t)
+{
+	struct wait_queue *wq = t->state == KT_BLOCKED ? t->waiting_on : NULL;
+
+	if (!wq) return 0;
+	spin_lock(&wq->sq_lock);
+	const int slept = t->state == KT_BLOCKED && t->waiting_on == wq;
+	if (slept) unsleep(t);
+	spin_unlock(&wq->sq_lock);
+	return slept;
+}
+
+/* ---- A sleep with an end (ADR-0044) --------------------------------------
+ *
+ * The threads whose sleep has an end, the earliest first.  The clock tick looks at the first one.
+ * Only the first CPU uses the list, with interrupts masked. */
+static struct kthread *timed;
+
+void kthread_timeout(int64_t until)
+{
+	struct kthread *me = curthread, **at = &timed;
+	unsigned long flags = irq_save_and_disable();
+
+	while (*at && (*at)->t_until <= until) at = &(*at)->t_later;
+	me->t_until = until;
+	me->t_later = *at;
+	*at = me;
+	irq_restore(flags);
+}
+
+int kthread_untimeout(void)
+{
+	struct kthread *me = curthread, **at = &timed;
+	unsigned long flags = irq_save_and_disable();
+	const int over = !me->t_until;
+
+	while (*at && *at != me) at = &(*at)->t_later;
+	if (*at) *at = me->t_later;
+	me->t_until = 0;
+	irq_restore(flags);
+	return over;
+}
+
+/* The end of t's sleep has come.  When somebody has woken it a moment ago, it is awake already. */
+static void time_over(struct kthread *t)
+{
+	timed      = t->t_later;
+	t->t_until = 0;
+	if (unsleep_anywhere(t)) dispq_push(t);
+}
+
 struct kthread *kthread_find(unsigned tid)
 {
 	/* The place holds another number, or a thread that has ended: not found.  Looked
@@ -1585,7 +1652,6 @@ int kthread_signal(struct kthread *t, unsigned sig)
 	if (!t || sig == 0 || sig >= NSIG) return -1;
 	/* The kernel's own threads sleep where programs stop, but fg cannot reach them. */
 	if ((SIGBIT(sig) & SIG_STOP_MASK) && t->t_cid == SCLASS_SYS) return 0;
-	int needs_dispq_push = 0;
 	unsigned long flags = irq_save_and_disable();
 
 	/*
@@ -1633,64 +1699,18 @@ int kthread_signal(struct kthread *t, unsigned sig)
 	 * hold sigwait_wq.sq_lock -- avoids dropping and re-acquiring.
 	 * The signaler that wakes a sigsuspended thread does the
 	 * normal wake + push afterwards. */
-	int woke_from_sigwait = 0;
-	if (t->state == KT_BLOCKED && t->waiting_on == &t->sigwait_wq) {
-		struct wait_queue *wq = &t->sigwait_wq;
-		if (wq->head == t) {
-			wq->head = t->next;
-		} else {
-			for (struct kthread *p = wq->head; p; p = p->next) {
-				if (p->next == t) {
-					p->next = t->next;
-					break;
-				}
-			}
-		}
-		t->next       = NULL;
-		t->waiting_on = NULL;
-		t->state      = KT_READY;
-		sclass[t->t_cid]->cl_wakeup(t);
-		woke_from_sigwait = 1;
-		needs_dispq_push  = 1;
-	}
+	int slept = t->state == KT_BLOCKED && t->waiting_on == &t->sigwait_wq;
+	if (slept) unsleep(t);
 	spin_unlock(&t->sigwait_wq.sq_lock);
 
 	/*
 	 * If t was BLOCKED on some OTHER wait queue (stream_read,
-	 * sys_wait, ...), surgically unlink it from THAT queue using
-	 * the existing path.  We re-read waiting_on because we don't
-	 * hold that wq's sq_lock yet (lock order: sigwait_wq.sq_lock
-	 * first, then any other wq's sq_lock is acquired later).
+	 * sys_wait, ...), take it off THAT queue, under its own lock.
 	 */
-	if (!woke_from_sigwait) {
-		struct wait_queue *wq = NULL;
-		if (t->state == KT_BLOCKED && t->waiting_on)
-			wq = t->waiting_on;
-		if (wq) {
-			spin_lock(&wq->sq_lock);
-			if (t->state == KT_BLOCKED && t->waiting_on == wq) {
-				if (wq->head == t) {
-					wq->head = t->next;
-				} else {
-					for (struct kthread *p = wq->head; p; p = p->next) {
-						if (p->next == t) {
-							p->next = t->next;
-							break;
-						}
-					}
-				}
-				t->next       = NULL;
-				t->waiting_on = NULL;
-				t->state      = KT_READY;
-				sclass[t->t_cid]->cl_wakeup(t);
-				needs_dispq_push = 1;
-			}
-			spin_unlock(&wq->sq_lock);
-		}
-	}
+	if (!slept) slept = unsleep_anywhere(t);
 
 	irq_restore(flags);
-	if (needs_dispq_push)
+	if (slept)
 		dispq_push(t);
 	if (goes_on)
 		kthread_wake_all(&thread_exit_wq);	/* waitpid tells it */
@@ -1809,6 +1829,9 @@ void sched_tick(void)
 	 * SYS priority (pri 60) and starving TS-class user threads. */
 	if (sched_tick_wq.head)
 		kthread_wake_all(&sched_tick_wq);
+	/* And everybody whose sleep has an end that has come. */
+	while (timed && timed->t_until <= clock_up())
+		time_over(timed);
 	/* Before the look at the queue below: a thread that ts_update has
 	 * lifted may be the reason to switch. */
 	static unsigned ts_ticks;

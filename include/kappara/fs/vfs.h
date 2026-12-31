@@ -54,6 +54,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "kappara/io/poll.h"
 #include "kappara/io/stream_head.h"	/* struct strbuf */
 
 enum inode_type {
@@ -77,6 +78,11 @@ struct file_ops {
 	long  (*getmsg)(struct file *f, struct strbuf *c,
 			struct strbuf *d, int *flagsp);
 	long  (*seek)  (struct file *f, long offset, int whence);
+	/* Which of `events` are true now?  They go to *revents.  When none is and `any`, some other
+	 * file has something, is 0, *php gets the list of those who wait for this file.  0, or an
+	 * error below zero.  As chpoll(9E): kappara/io/poll.h. */
+	int   (*poll)  (struct file *f, short events, int any, short *revents,
+			struct pollhead **php);
 	/* Directory-side ops: create a regular file or a subdirectory
 	 * named `name` under the inode `dir`.  Only meaningful on
 	 * directory inodes whose underlying filesystem supports it. */

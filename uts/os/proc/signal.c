@@ -28,6 +28,7 @@
  * (QEMU TCG doesn't care) coherent across the I-side.
  */
 
+#include "kappara/core/clock.h"
 #include "kappara/core/printk.h"
 #include "kappara/proc/sched.h"
 #include "kappara/proc/signal.h"
@@ -555,6 +556,20 @@ void kthread_sleep_sig(struct wait_queue *wq, unsigned long flags)
 void kthread_sleep_sig_tick(void)
 {
 	kthread_sleep_sig(&sched_tick_wq, spin_lock_irq_save(&sched_tick_wq.sq_lock));
+}
+
+int kthread_sleep_sig_until(struct wait_queue *wq, unsigned long flags, int64_t until)
+{
+	int over = until >= 0 && until <= clock_up();
+
+	if (over || signal_interrupts(curthread)) {
+		spin_unlock_irq_restore(&wq->sq_lock, flags);
+	} else {
+		if (until >= 0) kthread_timeout(until);
+		kthread_sleep_sig(wq, flags);
+		if (until >= 0) over = kthread_untimeout();
+	}
+	return signal_interrupts(curthread) ? 0 : over ? -1 : 1;
 }
 
 void check_signals(struct trap_frame *tf)
