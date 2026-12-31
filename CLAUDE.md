@@ -102,9 +102,7 @@
     app takes from kappara.  `tools/check-border.py` ends every build
     in which a file crosses that border.  It does not see when a part
     of kappara is written a second time: that stays with Claude.
-  - One double goes with step C of ADR-0042: the terminal in
-    `ios/app/vt.c` (kappara's is `uts/os/io/vt.c`).  Nothing is added
-    to it.  The TCP in `ios/emu/net.c` stays: it plays the router at
+  - The TCP in `ios/emu/net.c` is no double: it plays the router at
     the other end of the cable, as QEMU does, and is no part of
     kappara.
 

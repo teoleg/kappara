@@ -109,6 +109,8 @@ QEMU plays all but the last two itself.  On AWS `nvme.c` and `ena.c` take the pl
 | `include/kappara/io/model_req.h` | what is asked of the model's device, and its number |
 | `cmd/bigmodel.h` | the arithmetic of the model |
 | `cmd/maths.h` | the functions that this needs |
+| `uts/os/io/vt.c` | the terminal: bytes become a screen of signs |
+| `include/kappara/io/vt.h` | the same |
 | `attic/raspi3b/font8x8.c` | kappara's letters, for the green terminal |
 | `include/kappara/arch/font8x8.h` | the same |
 
@@ -295,14 +297,15 @@ A graphics screen, several windows, the iPad and Apple's neural chip.
 it, except the emulator's PC program and its tests.  It packs `build/kernel.img`, so run `make`
 before.
 
-- **`vt.c`** is the terminal, in plain C: it turns bytes into a screen of characters with 1000 lines
-  of history.  `make check-vt` tests it on a PC.
+- **`history.c`** has what the app's terminal needs besides kappara's own, which makes the screen: the
+  last 1000 lines that went off the top, other widths, and the text to copy.  It is plain C, and `make
+  check-vt` tests both on a PC.
 - **`TerminalView.m`** draws that screen and takes the keys.  46 letters fit across a phone held upright,
   each about 14 points high; until version 0.13 it was 60 letters of 11 points.  Somebody who set
   bigger text for all apps in iOS gets up to 1.3 times that.  The keys `A-` and `A+` and two fingers
   change the size, between 5 and 24 points, and the app keeps it for the next start (`text_size()` in
   `Charts.m`).  The texts of the dashboard and of the line on top follow, but less far (`text_scale()`).
-  When another number of letters fits, `vt.c` lays the lines out again: a long line that was broken
+  When another number of letters fits, `history.c` lays the lines out again: a long line that was broken
   becomes one line again, and what was at the top of the screen stays there.  The view then tells
   kappara the columns and rows (`resized`), 0.15 seconds after the last change.  A long press selects
   a word, or more when the finger moves, and shows the menu with Copy, Paste and Select All.
@@ -456,8 +459,8 @@ before.
 - **`main.m`** is the rest: it puts the parts on the screen and does what the keys ask for.  `/proc`
   and `/dev` type `cd` to that folder and `ll`, and `tellme` types that word and a space and shows the
   keyboard, so that only the question is left to type.  They do so only at the shell's prompt
-  (`vt_prompt`), not into `vi`; the phone buzzes then.  The prompt is found after a change of
-  the letter size too: `lay_out` in `vt.c` keeps the blanks that stand before the cursor, and so
+  (`history_prompt`), not into `vi`; the phone buzzes then.  The prompt is found after a change of
+  the letter size too: `lay_out` in `history.c` keeps the blanks that stand before the cursor, and so
   the space at the end of the prompt (`make check-vt`).
   The line above the terminal says what the model does, and is looked at twice a second: `Model reads`
   or `Model writes` with the tokens of this piece of work and their speed, `Model ready` with the

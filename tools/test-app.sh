@@ -28,7 +28,7 @@ out=$1 model=${2:-app} only=${3:-}
 # minute.  So these are all that it takes.  Whoever changes a screen writes the names of its pictures here,
 # in the place of the ones that are here now.  With `ask` and `store` it takes every picture.  Only pictures
 # are left out: every start of the app runs, and every screen is opened and compared, in each run.
-pictures="bold green green-kc"
+pictures="vi green green-kc"
 [ -z "$only" ] || pictures=all
 id=org.kappara.app
 mkdir -p "$out"

@@ -828,12 +828,12 @@ emu-speed: $(EMU) $(BUILD)/emu-speed.elf
 	@echo "==> QEMU"; $(QEMU) -M virt,gic-version=3 -cpu cortex-a72 -nographic -nic none -m 128 \
 	    -kernel $(BUILD)/emu-speed.elf < /dev/null
 
-# The terminal of the iPhone app, ios/app/vt.c.
+# The terminal of the iPhone app: kappara's, with ios/app/history.c.
 .PHONY: check-vt
 check-vt:
 	@mkdir -p $(BUILD)
-	@cc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -o $(BUILD)/test-vt \
-	    tools/test-vt.c ios/app/vt.c ios/app/dots.c && $(BUILD)/test-vt
+	@cc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude -o $(BUILD)/test-vt \
+	    tools/test-vt.c ios/app/history.c ios/app/dots.c && $(BUILD)/test-vt
 
 # The numbers of the app's dashboard, asked from a real kappara.
 .PHONY: check-status

@@ -213,6 +213,16 @@ as one row; `kc` came back with 166 wrong places, and now with none; free memory
 is printed as fast as before (−1.4 ± 2.9 %). Every sign takes one place, an emoji too, as in the app. A sign above
 U+3FFFF is shown as U+FFFD.*
 
+*Step C2 was built on 2026-12-31. The old and the new terminal got the recorded output of `vi`, `kc`, `load`, `help`,
+`man`, `ps`, `cat` and others in three windows, with 34 changes of size in each, and that of `tellme` with Gemma in one:
+no place differs. With random bytes, sizes and copies four differences were found, and the new way is kept: rows that
+come back when the window gets higher have the usual ground; new columns beside `vi` stay empty until it draws, 0.15
+seconds later; `ESC M` in the top row ends "the last column is full"; and a place where nothing was written counts as a
+blank when the app looks for the prompt. Text that scrolls costs the app 31 ns a letter, before 21, because kappara
+copies the whole screen for each new line. The emulator needs 2,000 ns for the same letter. Three files more than in the
+list for this step: `ios/app/TerminalView.h`, where a comment names the header, `tools/ci-changed.sh`, and
+`tools/test-app.sh`, which takes a picture of `vi` now, the terminal in its usual look.*
+
 ## Consequences
 
 - A new device means two files and one line in a table.

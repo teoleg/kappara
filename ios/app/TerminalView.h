@@ -1,7 +1,7 @@
 /*
  * ios/app/TerminalView.h -- the screen and the keyboard
  *
- * It shows a struct vt (vt.h) and scrolls through its history.  Two fingers change the
+ * It shows a struct history (history.h) and scrolls through it.  Two fingers change the
  * size of the letters, and so does -bigger:; the app keeps the size (text_size in Charts.h).
  * A long press selects a word, and more when the finger moves; then comes the menu with Copy,
  * Paste and Select All.  It has two looks, and as many letters fit in both.
