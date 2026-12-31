@@ -5,7 +5,6 @@
  */
 
 #include <errno.h>
-#include <limits.h>
 #include <poll.h>
 #include <sys/select.h>
 #include <time.h>
@@ -39,7 +38,7 @@ static int ms_until(long then)
 {
     const long ns = then - now();
     if (ns <= 0) return 0;
-    return ns > INT_MAX * 1000000L ? INT_MAX : (int)((ns + 999999) / 1000000);
+    return ns > __INT_MAX__ * 1000000L ? __INT_MAX__ : (int)((ns + 999999) / 1000000);
 }
 
 int select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *errorfds, struct timeval *timeout)
