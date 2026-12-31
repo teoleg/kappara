@@ -9,7 +9,7 @@
 #
 #   linux.yml    Linux QEMU   this file
 #   aws.yml      AWS image    the image for EC2, started by UEFI with /home on NVMe
-#   iphone.yml   iPhone app   the app's emulator on ARM, the app on a Mac, TestFlight
+#   iphone.yml   iPhone app   the app's emulator on ARM, the app on a Mac, the App Store's build
 #
 # None of them runs on `main`, which gets only what has passed on the branch.  So the badges,
 # which name no branch, show the branch.

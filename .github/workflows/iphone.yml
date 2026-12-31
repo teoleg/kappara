@@ -1,14 +1,14 @@
 # The iPhone app (docs/APP.md): its emulator and the model on an ARM chip, as in the iPhone; the
-# app itself in the simulated iPhone, on two Macs; and TestFlight.  It is a workflow of its own, so
-# that the result for the kernel (linux.yml, "Linux QEMU") does not wait for the Macs, which take
-# longest.
+# app itself in the simulated iPhone, on two Macs; and the build for the App Store.  It is a workflow
+# of its own, so that the result for the kernel (linux.yml, "Linux QEMU") does not wait for the Macs,
+# which take longest.  A test version for the phone waits for nothing here: phone.yml sends it.
 #
 # What a push starts depends on what it changed.  The job `changed` decides (tools/ci-changed.sh,
 # docs/BUILDING.md "What a push starts at GitHub"):
 #   - only documents: nothing here.
 #   - code, and nothing of the app: the emulator on ARM.  About 5 minutes.
 #   - the app (ios/, or what the Mac job runs): the app on two Macs too.  A new number in
-#     ios/release is such a change, so they always run before TestFlight.
+#     ios/release is such a change, so they run for every version that the phone gets.
 #   - the app's code that fetches the model: on one of the Macs the app then fetches the model
 #     itself, as on a phone.  Otherwise curl puts the published model into the app's folder.
 #
@@ -22,10 +22,10 @@
 # it, which takes the server about half an hour.
 #
 # A newer push to a branch stops the two test jobs of the run before it.  The job that sends
-# (testflight) is never stopped in the middle.
+# (app-store) is never stopped in the middle.
 #
-# TestFlight gets the app only after every test: the two jobs here, and `make test` on a PC,
-# which the workflow "Linux QEMU" runs for the same commit (job `kernel-tests`).
+# The App Store's build goes to Apple only after every test: the two jobs here, and `make test` on a
+# PC, which the workflow "Linux QEMU" runs for the same commit (job `kernel-tests`).
 
 name: iPhone app
 
@@ -74,8 +74,6 @@ jobs:
       contents: read
       actions: read
     outputs:
-      send: ${{ steps.send.outputs.wanted }}
-      test: ${{ steps.send.outputs.test }}
       store: ${{ steps.send.outputs.store }}
       number: ${{ steps.send.outputs.number }}
       index: ${{ steps.index.outputs.new }}
@@ -123,7 +121,7 @@ jobs:
           cmp -s build/kappara.index build/kappara.index.fetched || echo "new=yes" >> "$GITHUB_OUTPUT"
 
       # The kernel for the app, before the tests here: `app-on-mac` waits for this file and for
-      # nothing else of this job.  `testflight` takes the same file.
+      # nothing else of this job.  `app-store` takes the same file.
       - uses: actions/upload-artifact@v4
         with:
           name: kernel-for-mac
@@ -153,10 +151,9 @@ jobs:
           grep -m1 'CPU part' /proc/cpuinfo; nproc
           make -o build/gemma4.model model-check smoke-emu-model
 
-      # A new number in ios/release sends a test version to TestFlight, and a new one in
-      # ios/store a build that can go to the App Store.  New means other than in the last run of
-      # this workflow that succeeded: one that failed has sent nothing.
-      - name: Is this one for Apple?
+      # A new number in ios/store sends a build that can go to the App Store.  New means other than
+      # in the last run of this workflow that succeeded: one that failed has sent nothing.
+      - name: Is this one for the App Store?
         id: send
         env:
           BEFORE: ${{ github.event.before }}
@@ -166,13 +163,10 @@ jobs:
                     --jq '.workflow_runs[0].head_sha' || true)
           if git cat-file -e "$good^{commit}" 2> /dev/null; then BEFORE=$good; fi
           echo "number=$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
-          for what in test:ios/release store:ios/store; do
-            file=${what#*:}
-            old=$(git show "$BEFORE:$file" 2> /dev/null || true)
-            if [ -f "$file" ] && [ "$(cat "$file")" != "$old" ]; then
-              printf '%s=yes\nwanted=yes\n' "${what%:*}" >> "$GITHUB_OUTPUT"
-            fi
-          done
+          old=$(git show "$BEFORE:ios/store" 2> /dev/null || true)
+          if [ -f ios/store ] && [ "$(cat ios/store)" != "$old" ]; then
+            echo "store=yes" >> "$GITHUB_OUTPUT"
+          fi
 
   # Put the index back at the release `phone`, for the next build here and for `make
   # fetch-index` anywhere.  A job of its own, so that the token that can write to the
@@ -206,7 +200,7 @@ jobs:
           gh release upload phone kappara.index --clobber
 
   # The app in the simulated iPhone, on two Macs at the same time: each runs one half of the test, and
-  # `testflight` needs both (tools/test-app.sh; docs/BUILDING.md says what takes how long).  GitHub has few
+  # `app-store` needs both (tools/test-app.sh; docs/BUILDING.md says what takes how long).  GitHub has few
   # Macs with an Apple chip: jobs for them were dropped after 15 minutes in the queue.  An Intel Mac builds
   # the same app.
   # The job runs only when the push changed the app or what this job runs (`changed`, app).  It waits for no
@@ -315,12 +309,12 @@ jobs:
 
   # `make test` on a PC is in another workflow, "Linux QEMU" (linux.yml), which the same push
   # started.  This job waits for the result of its job `build-and-test` for this commit, so
-  # that `testflight` can ask for it.  It runs only when there is something to send.
+  # that `app-store` can ask for it.  It runs only when there is something to send.
   kernel-tests:
     needs: emulator-on-arm
     if: >-
       !cancelled() &&
-      needs.emulator-on-arm.outputs.send == 'yes' &&
+      needs.emulator-on-arm.outputs.store == 'yes' &&
       github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -350,14 +344,14 @@ jobs:
           exit 1
 
   # Only this job sees the secrets for Apple, and only after the tests.  It needs the Mac job:
-  # a new number in ios/release or ios/store is a change of the app, so that job has run.
-  testflight:
+  # a new number in ios/store is a change of the app, so that job has run.
+  app-store:
     needs: [kernel-tests, emulator-on-arm, app-on-mac]
     if: >-
       !cancelled() &&
       needs.kernel-tests.result == 'success' &&
       needs.app-on-mac.result == 'success' &&
-      needs.emulator-on-arm.outputs.send == 'yes' &&
+      needs.emulator-on-arm.outputs.store == 'yes' &&
       github.event_name == 'push' &&
       github.ref_name == 'claude/custom-os-build-kUWVJ'
     runs-on: macos-15-intel
@@ -377,9 +371,6 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           NUMBER: ${{ needs.emulator-on-arm.outputs.number }}
-          TEST: ${{ needs.emulator-on-arm.outputs.test }}
-          STORE: ${{ needs.emulator-on-arm.outputs.store }}
         run: |
           sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
-          if [ "$TEST" = yes ]; then tools/send-app.sh "$NUMBER"; fi
-          if [ "$STORE" = yes ]; then tools/send-app.sh "$NUMBER" store; fi
+          tools/send-app.sh "$NUMBER" store

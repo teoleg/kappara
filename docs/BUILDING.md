@@ -175,25 +175,28 @@ A pull request starts no run of its own.
 |----------|------|---------------|
 | Linux QEMU | `linux.yml` | kappara builds on a Linux PC and passes `make test` in QEMU |
 | AWS image | `aws.yml` | The image for EC2 starts by UEFI and keeps `/home` on NVMe (`make smoke-ami`) |
-| iPhone app | `iphone.yml` | The app's emulator on an ARM server, the app in the simulated iPhone, and TestFlight |
+| iPhone app | `iphone.yml` | The app's emulator on an ARM server, and the app in the simulated iPhone |
 
-Two more run only when they are wanted, and test nothing.  `release.yml` makes the page of a
+Three more run only when they are wanted, and test nothing.  `phone.yml`, "To the phone", sends the
+app to TestFlight ([`APP.md`](APP.md), "Sending it to the phone").  `release.yml` makes the page of a
 release ([`APP.md`](APP.md), "A release").  `deploy.yml`, "AMI deploy", sends the image to Amazon
 when somebody starts it ([`AWS.md`](AWS.md), "Pushing to AWS").
 
-The first job of each, `changed`, says what the push changed (`tools/ci-changed.sh`), and the
+The first job of each of the three above, `changed`, says what the push changed (`tools/ci-changed.sh`), and the
 other jobs start by that:
 
 | Workflow | Job | What it does | Minutes | Starts |
 |----------|-----|--------------|---------|--------|
-| each | `changed` | Code, or only documents?  Did the app change, and what fetches the model? | under 1 | always |
+| each of the three | `changed` | Code, or only documents?  Did the app change, and what fetches the model? | under 1 | always |
 | Linux QEMU | `build-and-test` | Builds on a PC and runs `make test` | 9 | always; for documents it runs the short test |
 | Linux QEMU | `big`, `phone` | Make the model and publish it with the bundle | hours | when the number in `models/gemma4/release` is new |
 | AWS image | `image` | Builds on a PC, makes the image and runs `make smoke-ami` | | not for documents |
 | iPhone app | `emulator-on-arm` | The app's emulator and the model's numbers on an ARM server | 6 | not for documents |
 | iPhone app | `app-on-mac` | The app in the simulated iPhone, on two Macs at the same time, each with one half of the test; waits for no other test.  For the App Store also that build on a simulated iPad, and pictures of all screens, some 20 minutes more | 14 and 19 | only when the app changed |
-| iPhone app | `kernel-tests` | Waits for Linux QEMU of the same commit | 3 | when there is something to send |
-| iPhone app | `testflight` | Sends the app to Apple; after the three before | 2 | when the number in `ios/release` is new (`docs/APP.md`), or the one in `ios/store` (`docs/APPSTORE.md`) |
+| iPhone app | `kernel-tests` | Waits for Linux QEMU of the same commit | 3 | when there is something for the App Store |
+| iPhone app | `app-store` | Sends the App Store's build to Apple; after the three before | 3 | when the number in `ios/store` is new (`docs/APPSTORE.md`) |
+| To the phone | `kernel` | Builds the kernel, and the model reads the texts that are new | 1, or 3 with new texts | when the number in `ios/release` is new (`docs/APP.md`) |
+| To the phone | `send` | Builds the app and sends it to Apple; waits only for `kernel` | 4 | the same |
 
 The minutes are those of the run for the commit `140c163`, version 0.21 of the app, in which
 `image` did not pass.  The result for the kernel is there after about 9 minutes.  No test waits
@@ -238,7 +241,7 @@ app, 3 of them for the eleven views of the dashboard.
 
 **Two Macs at the same time.**  On 31 December 2026 one Mac needed 19, 34 and 26 minutes, 5 to 10 of them
 until the simulated iPhone had started.  Now each of two Macs runs one half of the starts of the app,
-`terminal` or `dashboard`, and `testflight` waits for both.  The simulated iPhone starts first, while the Mac
+`terminal` or `dashboard`.  The simulated iPhone starts first, while the Mac
 waits for the kernel and for the model's parts anyway.  The builds come after its start and not beside it:
 it takes all processors, and beside it the two builds needed 12 minutes.  Nothing is left out: without the
 name of a half `tools/test-app.sh` makes the same starts, one after the other.  When the app has to fetch the
@@ -264,18 +267,17 @@ The app is the code under `ios/` and the files from outside that it is compiled 
 "What the app takes from kappara").  The job also runs when one of its own files changed:
 `tools/test-app.sh`, `tools/send-app.sh`, `tools/store-build.py`, `tools/model-parts.sh`,
 `tools/check-screens.py`, `tools/echo-server.py`, `models/gemma4/sha256`, and its workflow, `iphone.yml`.  The numbers in
-`ios/release` and `ios/store` are under `ios/`, so the job always runs before a version goes to
-Apple, and `testflight` starts only when it passed.  What that leaves out: the kernel file is in the app, and a push that
+`ios/release` and `ios/store` are under `ios/`, so the job runs for each version that goes to
+Apple.  What that leaves out: the kernel file is in the app, and a push that
 changes only the kernel is tested in the app's emulator on the ARM server, not in the app.  When
 such a change breaks what only the app shows, for example the dashboard, which reads files of
-`/proc`, that shows at the next push that changes the app, at the latest before TestFlight, and
-then nothing is sent.
+`/proc`, that shows at the next push that changes the app, at the latest with the next version.
 
 **A newer push stops the tests of the older one.**  `build-and-test`, `image`,
 `emulator-on-arm` and each half of `app-on-mac` are in a group for the branch (`concurrency` in the
 workflows).  When the job of a newer run starts, the same job of an older run is cancelled, and
 that run ends as cancelled.  The newer commit has the older one in it, and `changed` compares
-with the last run that passed, so nothing stays untested.  `testflight`, `big` and `phone` are
+with the last run that passed, so nothing stays untested.  `send`, `app-store`, `big` and `phone` are
 in no such group: a job that sends or publishes is not stopped in the middle.
 
 **What is compared** is the commit of the last run of the same workflow that passed on the

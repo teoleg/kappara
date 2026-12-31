@@ -3,8 +3,8 @@
 # A release is made from a version that was in TestFlight.  docs/releases/1.0.md is the text of
 # its page, and the first line of it names the commit of that version.  The push that brings the
 # file starts this job, which makes the tag v1.0 on that commit, and the page with the kernel.
-# Nothing is built again: the kernel is the file that was tested and that the phone got.  GitHub
-# keeps it with the run of iphone.yml that made it.
+# Nothing is built again: the kernel is the file that was tested, and the phone's was built from
+# the same commit.  GitHub keeps it with the run of iphone.yml that made it.
 #
 # GitHub lets the token of a job make a tag only on a commit whose workflow files are the same
 # on some branch today.  So a release comes before the next change in .github/workflows.  When
@@ -48,9 +48,12 @@ jobs:
           run=$(gh api "repos/$GH_REPO/actions/workflows/iphone.yml/runs?head_sha=$commit&event=push&status=success&per_page=1" \
                    --jq '.workflow_runs[0].id // empty')
           [ -n "$run" ] || no "$commit has no run of the iPhone app that passed"
-          sent=$(gh api "repos/$GH_REPO/actions/runs/$run/jobs?per_page=50" \
-                    --jq '.jobs[] | select(.name == "testflight") | .conclusion')
-          [ "$sent" = success ] || no "$commit was never sent to TestFlight"
+          # phone.yml sends it.  Up to 2.0.42 the job testflight of iphone.yml did.
+          sent=$(gh api "repos/$GH_REPO/actions/workflows/phone.yml/runs?head_sha=$commit&status=success&per_page=1" \
+                    --jq .total_count)
+          before=$(gh api "repos/$GH_REPO/actions/runs/$run/jobs?per_page=50" \
+                      --jq '[.jobs[] | select(.name == "testflight" and .conclusion == "success")] | length')
+          [ "$sent$before" != 00 ] || no "$commit was never sent to TestFlight"
           echo "$version is made from $commit, run $run"
           printf '%s\n' "file=$file" "version=$version" "commit=$commit" "run=$run" >> "$GITHUB_OUTPUT"
 

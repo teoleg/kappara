@@ -37,8 +37,8 @@
 # takes from kappara"; tools/check-border.py compares that list with APP below).  The job for it also
 # reads its own scripts, the sums of the model, and its workflow, iphone.yml.  The kernel file
 # is in the app too, and a push that changes only the kernel does not start that job: the same
-# emulator runs that kernel on the ARM server in every run, and before a version goes to
-# TestFlight the job runs, because the number is under ios/.
+# emulator runs that kernel on the ARM server in every run, and the job runs for each version that
+# the phone gets, because the number is under ios/.
 #
 # What fetches the model is ios/app/ModelDownload.m with its header, and the project file,
 # which says what the app may do while it is not in front.  The sums of the model are in

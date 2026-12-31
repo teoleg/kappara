@@ -7,8 +7,9 @@ copy.  Apple's rules are those that its pages gave on 29 December 2026.
 ## The build
 
 `ios/store` holds the version for the App Store.  A push with a new number there sends the build to
-TestFlight, after the same tests as a test version ([`APP.md`](APP.md), "Sending it to the phone").
-There the owner can try what Apple will review.  It does not go into the store by itself: that takes
+TestFlight after every test has passed: the jobs `emulator-on-arm` and `app-on-mac`, and `make test` on a PC, for
+which `kernel-tests` waits (`.github/workflows/iphone.yml`).  A test version waits for none of them
+([`APP.md`](APP.md), "Sending it to the phone").  There the owner can try what Apple will review.  It does not go into the store by itself: that takes
 *Submit for Review*, which only the owner can press.
 
 Three things differ from a test version:

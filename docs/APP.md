@@ -556,13 +556,16 @@ a chip does the loops of the model.
 
 ### Sending it to the phone
 
-A push sends the app to TestFlight when the number in `ios/release` is another one than in the last run that
-succeeded, after all tests passed (job `testflight` of `.github/workflows/iphone.yml`, `tools/send-app.sh`).  The
-tests are the two jobs of that workflow before it, and `make test` on a PC, which the workflow "Linux QEMU" runs
-for the same commit: the job `kernel-tests` waits for its result.  So a number whose tests failed is sent
-with the next push that passes.  6 there is version 0.6 on the phone, in TestFlight and on the
+A push with a new number in `ios/release` sends the app to TestFlight by the shortest way: an ARM server builds
+the kernel, a Mac builds the app around it, and Apple gets it (`.github/workflows/phone.yml`,
+`tools/send-app.sh`).  It waits for no test, so that the owner sees a change on the phone while the tests of the
+same push run beside it.  What they find is repaired in the next version.  These steps took 6 and a half
+minutes of the 22 that version 2.0.42 needed from the push to Apple; the others were for the tests, which it still
+waited for.  Apple then needs some minutes of its own.  When the sending fails, the next number sends again.
+6 there is version 0.6 on the phone, in TestFlight and on the
 dashboard.  It is for the owner's own team only, so Apple does not
-review it.  `ios/store` does the same for a version that can go to everyone ([`APPSTORE.md`](APPSTORE.md)).
+review it.  `ios/store` is for a version that can go to everyone, and that one waits for every test
+([`APPSTORE.md`](APPSTORE.md)).
 Four secrets of the repository are needed: `ASC_KEY`, `ASC_KEY_ID`, `ASC_ISSUER_ID` and
 `APPLE_TEAM_ID`.  Apple keeps the certificate.  Xcode only makes the app; no Mac or phone has to be
 registered.
@@ -573,6 +576,7 @@ A release has a number such as 1.0 and is made from a version that was in TestFl
 To make one, add `docs/releases/1.0.md`.  Its first line names the commit of that version, and the file is the
 text of the release page.  The push that brings it starts `.github/workflows/release.yml`.  That makes the tag
 `v1.0` on the commit and a page under [Releases](https://github.com/teoleg/kappara/releases), with the source and
-with the kernel file that was tested and sent.  Nothing is built again, and nothing is sent: on the phone the
+with the kernel file that was tested; the phone's was built from the same commit.  Nothing is built again, and
+nothing is sent: on the phone the
 release keeps the number that it had in TestFlight.  GitHub keeps the kernel file of a version for 90 days, and
 TestFlight the app, so a release is made in that time.

@@ -1,0 +1,79 @@
+# The app to the phone, by the shortest way (docs/APP.md, "Sending it to the phone").
+#
+# A new number in ios/release starts it.  An ARM server builds the kernel, a Mac builds the app
+# around it, and Apple gets the app.  It waits for no test: the owner tries the version on the
+# phone while the tests of the same push run beside it, in the other workflows.  A build for the
+# App Store does wait for every test (iphone.yml, the job `app-store`).
+
+name: To the phone
+
+on:
+  push:
+    branches: [claude/custom-os-build-kUWVJ]
+    paths: [ios/release]
+  workflow_dispatch:
+
+jobs:
+  # Nothing to install: this server has the compiler, and it reads new texts fast.
+  kernel:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60       # when the whole index has to be made; else 1 to 3
+    outputs:
+      number: ${{ steps.build.outputs.number }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0      # the number of the build is that of the commits
+
+      - name: Build
+        id: build
+        run: |
+          make fetch-index || echo "::notice title=No index at the release::this run makes all of it"
+          tools/ci-run.sh make -j$(nproc)
+          echo "number=$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
+
+      # So that tellme knows the texts of this version (iphone.yml has the same step, and there the
+      # index goes back to the release for later builds).
+      - name: The model reads the texts that are new
+        run: |
+          if [ -f build/kappara.index.missing ]; then
+            echo "$(cat build/kappara.index.missing) pieces have no entry yet"
+            tools/ci-run.sh make fetch-model
+            tools/ci-run.sh make -j$(nproc)
+          fi
+          if [ -f build/kappara.index.missing ]; then
+            echo "::error title=Index::pieces of kappara's texts still have no entry"
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel
+          path: build/kernel.img
+          overwrite: true
+          retention-days: 1
+
+  # Only this job sees the secrets for Apple.  Nothing stops it in the middle.
+  send:
+    needs: kernel
+    if: github.ref_name == 'claude/custom-os-build-kUWVJ'
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel
+          path: build
+
+      - name: Send it
+        env:
+          ASC_KEY: ${{ secrets.ASC_KEY }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          NUMBER: ${{ needs.kernel.outputs.number }}
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          tools/send-app.sh "$NUMBER"
