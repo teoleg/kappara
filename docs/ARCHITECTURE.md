@@ -2108,6 +2108,8 @@ interrupt says that they changed.  The driver then calls `tty_set_winsize` for t
 the screen.  That function may run in an interrupt, so it only stores the two numbers and sends the
 signal.  The memory in which the kernel remembers each terminal's screen (`uts/os/io/vt.c`, up to
 132 columns and 60 rows) is fitted later, by `tty_fit`, when the terminal is written to or drawn again.
+It follows the codes in the text.  A number in one, as in `ESC [ 5 @`, stops growing at five digits, so
+that it always fits into an `int` (ADR-0043).
 
 A new size sends `SIGWINCH` (28) to the foreground process group of the tty, or to its last reader
 when no group was set, as Ctrl-C does.  Its default is to do nothing.  A thread that sleeps in `read`

@@ -591,7 +591,10 @@ void vt_feed(struct vt *v, uint8_t b)
 		} else if (b >= '0' && b <= '9') {
 			if (v->n_params == 0) v->n_params = 1;
 			int idx = v->n_params - 1;
-			v->params[idx] = v->params[idx] * 10 + (b - '0');
+			/* Five digits: more than any screen has.  A number that no
+			 * longer fits into an int would become negative (ADR-0043). */
+			if (v->params[idx] < 10000)
+				v->params[idx] = v->params[idx] * 10 + (b - '0');
 		} else if (b == ';') {
 			if (v->n_params < VT_PARAMS_MAX) {
 				v->n_params++;
@@ -749,6 +752,14 @@ void vt_selftest(void)
 	ok &= vt_st_expect_ch(v, 1, 0, 'Y', "resize.next");
 	vt_resize(v, 80, 24);
 	ok &= vt_st_expect_ch(v, 2, 0, ' ', "resize.blank");
+
+	/* (9) Numbers that do not fit into an int: all of the line, not more. */
+	vt_init(v);
+	const uint8_t huge[] = "\r\nab\x1b[2;1H\x1b[4294966296@"
+	                       "cd\x1b[2;1H\x1b[2294967296Pe";
+	vt_feed_bytes(v, huge, sizeof(huge) - 1);
+	ok &= vt_st_expect_ch(v, 1, 0, 'e', "huge.ch");
+	ok &= vt_st_expect_ch(v, 1, 1, ' ', "huge.rest");
 
 	if (ok)
 		kprintf("vt: selftest PASS\n");
