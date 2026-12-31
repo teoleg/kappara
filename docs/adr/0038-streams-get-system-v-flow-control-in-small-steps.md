@@ -50,6 +50,9 @@ then no program can work. Steps 2 to 5 take away waiting. Nothing breaks without
 
 ## Decision
 
+*On 2026-12-31 [ADR-0044](0044-a-program-waits-with-poll.md) built steps 2, 3 and 4, and `poll` with
+them. Steps 1 and 5 are open.*
+
 Five steps, in this order. **Each one is built only after its own yes, as one commit, with its own
 test in QEMU.** Nothing is built or tried so far. The lines below show what would change. If a step
 needs something else when it is built, that is shown first.

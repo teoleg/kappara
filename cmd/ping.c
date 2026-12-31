@@ -10,11 +10,15 @@
  */
 
 #include <netdb.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <stropts.h>
 #include <unistd.h>
 #include "kappara/net/icmp.h"
+
+/* A request or its answer can be lost, and the first one often is: ARP has to find the other
+ * machine before. */
+#define ANSWER_MS	3000
 
 static int do_ping(int fd, uint32_t dst_ip, uint16_t seq)
 {
@@ -29,7 +33,8 @@ static int do_ping(int fd, uint32_t dst_ip, uint16_t seq)
 	}
 
 	struct icmp_ping_rep rep;
-	ssize_t n = read(fd, &rep, sizeof(rep));
+	struct pollfd in = { .fd = fd, .events = POLLIN };
+	ssize_t n = poll(&in, 1, ANSWER_MS) > 0 ? read(fd, &rep, sizeof(rep)) : 0;
 	if (n < (ssize_t)sizeof(rep)) {
 		puts("ping: no reply (timeout)");
 		return -1;
@@ -69,12 +74,6 @@ int main(int argc, char **argv)
 		puts("ping: cannot open /dev/icmp");
 		return 1;
 	}
-
-	/* 3 s reply timeout.  Without this a single lost echo (e.g. the
-	 * first packet dropped on an ARP-cache miss) parks the read
-	 * forever -- the "no reply (timeout)" branch below could never
-	 * actually fire before I_SRDTMO existed. */
-	ioctl(fd, I_SRDTMO, 3000);
 
 	uint32_t s = dst;
 	printf("PING %u.%u.%u.%u\n",

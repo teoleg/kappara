@@ -610,9 +610,7 @@ Open it, do the `DL_INFO_REQ`/`DL_BIND_REQ` handshake over
 putmsg/getmsg (`kappara/net/dlpi.h`), then read/write complete
 Ethernet frames.  `DL_BIND_REQ.dl_sap` filters by ethertype
 (0 = everything — a two-line tcpdump).  `dhcpagent` is the primary
-consumer.  `I_SRDTMO` (kappara-local ioctl) arms a read timeout in
-ms on any stream, so that dhcpagent can retransmit.  It is older
-than `poll` and goes when the programs use that (ADR-0044).
+consumer.
 
 ### /proc/tcp
 

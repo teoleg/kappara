@@ -8,6 +8,7 @@
 #ifndef CMD_TPI_H
 #define CMD_TPI_H
 
+#include <poll.h>
 #include <stdint.h>
 #include <stropts.h>
 #include <unistd.h>
@@ -51,13 +52,16 @@ static int recv_msg(int fd,
 	return 0;
 }
 
-static int wait_prim(int fd, uint8_t want)
+/* No message on the way to `want` may take longer than `ms` milliseconds; -1: as long as it takes. */
+static int wait_prim(int fd, uint8_t want, int ms)
 {
+	struct pollfd in = { .fd = fd, .events = POLLIN };
 	for (;;) {
 		uint8_t ctl[16]; char dat[16];
 		int clen = 0, dlen = 0;
-		if (recv_msg(fd, ctl, sizeof(ctl), &clen,
-		             dat, sizeof(dat), &dlen) < 0)
+		if (poll(&in, 1, ms) <= 0
+		    || recv_msg(fd, ctl, sizeof(ctl), &clen,
+		                dat, sizeof(dat), &dlen) < 0)
 			return -1;
 		uint8_t prim = clen > 0 ? ctl[0] : 0;
 		if (prim == want)             return 0;
@@ -103,7 +107,7 @@ static int do_listen(int fd)
  * and migrates it to the responder TCB. */
 static int do_accept(int listener_fd)
 {
-	if (wait_prim(listener_fd, T_TCP_CONN_IND) < 0) return -1;
+	if (wait_prim(listener_fd, T_TCP_CONN_IND, -1) < 0) return -1;
 
 	int rfd = open_tcp();
 	if (rfd < 0) return -1;
@@ -114,7 +118,7 @@ static int do_accept(int listener_fd)
 		.responding_fd = rfd,
 	};
 	if (put_prim(listener_fd, &cr, sizeof(cr)) < 0
-	    || wait_prim(rfd, T_TCP_CONN_CON) < 0) {
+	    || wait_prim(rfd, T_TCP_CONN_CON, -1) < 0) {
 		close(rfd);
 		return -1;
 	}
@@ -129,8 +133,7 @@ static int do_close(int fd)
 	struct t_tcp_ordrel_req orq = { .prim = T_TCP_ORDREL_REQ };
 	put_prim(fd, &orq, sizeof(orq));
 	int before = peer_done == fd;
-	ioctl(fd, I_SRDTMO, before ? 100 : 10000);
-	int r = wait_prim(fd, T_TCP_ORDREL_IND);
+	int r = wait_prim(fd, T_TCP_ORDREL_IND, before ? 100 : 10000);
 	if (before) r = 0;
 	close(fd);
 	peer_done = -1;

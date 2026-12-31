@@ -203,9 +203,6 @@ void signal_stop_here(void);
 struct wait_queue;
 void kthread_sleep_sig(struct wait_queue *wq, unsigned long flags);
 
-/* The same until the next clock interrupt. */
-void kthread_sleep_sig_tick(void);
-
 /* As cv_timedwait_sig(9F): sleep until somebody wakes wq (1), a signal comes for which a system
  * call ends (0), or clock_up says `until` (-1), that is, at the next clock tick then.  Below 0
  * the sleep has no end.  After a 1 the caller looks again at what it waits for. */

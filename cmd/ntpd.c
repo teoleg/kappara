@@ -20,6 +20,7 @@
 
 #include <ctype.h>
 #include <netdb.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -122,25 +123,11 @@ static int packet(int fd, int64_t end, struct t_unitdata_ind *from, uint8_t *dat
 {
 	const int64_t more = end - clock_ns(CLOCK_MONOTONIC);
 	struct strbuf c = { .maxlen = sizeof *from, .buf = from }, d = { .maxlen = room, .buf = data };
+	struct pollfd in = { .fd = fd, .events = POLLIN };
 	int flags = 0;
 	memset(from, 0, sizeof *from);
-	if (more <= 0) return -1;
-	(void)ioctl(fd, I_SRDTMO, more / 1000000 + 1);
+	if (more <= 0 || poll(&in, 1, (int)(more / 1000000 + 1)) <= 0) return -1;
 	return getmsg(fd, &c, &d, &flags) < 0 ? -1 : d.len > 0 ? d.len : 0;
-}
-
-/* Sleep.  kappara has no call for that, but the wait for a packet has an end, and to this port nobody
- * sends one. */
-static int rest(long secs)
-{
-	const int64_t end = clock_ns(CLOCK_MONOTONIC) + secs * NSEC;
-	const int fd = udp_port();
-	struct t_unitdata_ind from;
-	uint8_t data[64];
-	if (fd < 0) return -1;
-	while (packet(fd, end, &from, data, sizeof data) >= 0) continue;
-	close(fd);
-	return 0;
 }
 
 /* What an answer says, when it is one to the question q. */
@@ -345,7 +332,7 @@ static int ntpd(void)
 			if (labs(a.offset) >= STEP) pause = least;
 		}
 		if (!left) return complain("ntpd", "no server wants to be asked");
-		if (rest(pause) < 0) return complain("ntpd", "no memory");
+		(void)poll(NULL, 0, (int)pause * 1000);		/* sleep */
 		pause = pause * 2 < LAST ? pause * 2 : least > LAST ? least : LAST;
 	}
 }

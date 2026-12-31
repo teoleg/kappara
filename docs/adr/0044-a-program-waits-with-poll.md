@@ -100,6 +100,13 @@ on a real AWS machine before anybody relies on it there. The self-test `push` cl
 message waits in `delay` for the clock tick. After this step nothing waits there any more. Step 2
 gives the test that case back: there a message waits because the next queue is full.
 
+*Built on 2026-12-31. What is different from the text above, or was found:*
+
+- *The resting loop looks again in a small loop of its own. Written as above, the iPhone app froze at its
+  first prompt: its emulator looks for an interrupt only at branches, and the compiler had left none
+  there. In QEMU it was fine. The emulator is not repaired here, because nothing in `ios/` changes.*
+- *It has not run on a real AWS machine yet.*
+
 ### Step 2: a writer sleeps until there is room
 
 **Who asks.** System V's function. It finds the queue that counts, also below other modules, and
@@ -179,6 +186,19 @@ and after.
 
 **Risk.** The largest of the four. Today a forgotten wake-up costs 10 ms, afterwards the program
 hangs. TCP's timer goes on looking at every connection at each tick, so there it stays 10 ms.
+
+*Built on 2026-12-31. What is different from the text above, or was found:*
+
+- *`canputnext`, `backenable` and `delay` keep interrupts out, with `splstr` and `splx` as in System V.
+  Else a change of `q_flag` can get lost, and a writer sleeps for ever.*
+- *`putbq` marks the queue full again at its high mark, as putbq(9F) says.*
+- *A push wakes the writers too, because the new module stands in front of the queue they wait for.*
+- *`telnetd`, a writer inside the kernel, sleeps in `stream_wait_room`. In a service routine it still
+  waits for the clock tick: there it must not sleep until another such routine wakes it. That happens
+  only with `delay` on a telnet terminal.*
+- *What step 1 says about the self-test `push` does not hold. It does not find a closed queue that stays
+  on the kernel's list, because the list is worked off before the program goes on.*
+- *A connection that is lost was not tried: TCP gives up only after 63 s.*
 
 ### Step 3: poll and select, and a sleep with an end
 
@@ -294,6 +314,20 @@ the PC's: today 0.005 s behind.
 **Risk.** Small, but many places. A program of somebody's own that uses `I_SRDTMO` gets -1 from it
 and then waits without an end. It has to be changed to `poll`.
 
+*Built on 2026-12-31. What is different from the text above, or was found:*
+
+- *`load` calls `poll` only when a read with `O_NONBLOCK` has found nothing. With a `poll` before every
+  read `load streams push` counted 25 % less, and that would look like a slower kernel.*
+- *`telnetd` is a thread of the kernel. A signal to such a thread stays there for ever, and the sleep of
+  step 3 would then end at once, again and again. So `telnetd` sleeps without looking at signals, as
+  with cv_timedwait(9F).*
+- *One file more than the list below has: `man/ntpd.txt` said that kappara notices an answer up to 0.01
+  seconds late.*
+- *`ping`, `host`, `ntpdate` and `dhcpagent` say the same as before and need as long for it, with each of
+  the three networks.*
+- *While `ntpd` waits there are 3 thread switches a second more than without it. After a start the clock
+  is 0.3 ms behind the time server's, before 4.7 ms (eight starts each).*
+
 ## What stays different from System V
 
 - POLLPRI, POLLRDBAND and POLLWRBAND are taken but never come: kappara's messages have no priority.
@@ -337,6 +371,26 @@ what Linux programs can call.
 | the four rows of the first table, measured in the same way | less than 1 ms, and all 12 MB |
 | `load net send` (1 and 25 connections), `load streams pipe`, `load sched switch`, `load proc signal`, three rounds each | not slower than before; the numbers are told |
 | `make test`, `make smoke-ami`, `make smoke-emu` | pass |
+
+*Measured on 2026-12-31 in QEMU. The first number is that of the kernel before this ADR:*
+
+| | 4 cores | 1 core |
+|---|---|---|
+| a byte through `delay` and back | 10.3 ms, 0.009 ms | 10.3 ms, 0.008 ms |
+| there and back through two pipes, with a time limit | 10.2 ms, 0.05 ms | 10.3 ms, 0.05 ms |
+| 12 MB through `upper` to a PC that begins late | 2.8 MB arrive, all arrive | the same |
+| `load net send -j 1` | 8.9 MB/s, 22.5 MB/s | 9.0 MB/s, 26.6 MB/s |
+
+- *With one core nothing is slower: 25 connections, pipes, thread switches, signals.*
+- ***In QEMU with four cores two loads are slower: 25 connections by 19 %, and signals by 5 %, give or take 3
+  and 4.*** *The kernel does not do more: counted in instructions, steps 3 and 4 change no load by more than
+  2 %. But the programs change their core more often: for each signal there are 6 % more thread switches. When
+  they do that is a rule of the scheduler, and this ADR changes none. Tried with three other lines in
+  `sched.c`, signals are 40 % faster and pipes twice as fast. That needs an ADR of its own.*
+- *Pipes are as fast as before, with four cores too: 2 % less, give or take 4.*
+- *In the app's emulator with four cores pipes and signals are as fast as after step 2.*
+- *`load` itself has changed. On one and the same kernel, with four cores, it shows 11 % less for pipes than the
+  old one. So its older numbers do not compare with new ones.*
 
 ## Consequences
 

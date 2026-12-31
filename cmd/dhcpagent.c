@@ -11,8 +11,7 @@
  *   open /dev/eth0
  *   DL_INFO_REQ  -> DL_INFO_ACK           (our MAC + MTU)
  *   DL_BIND_REQ(sap=0x0800) -> DL_BIND_ACK (IPv4 frames only)
- *   ioctl(I_SRDTMO, 2000)                  (2 s read timeout)
- *   3x DISCOVER -> OFFER; 3x REQUEST -> ACK
+ *   3x DISCOVER -> OFFER; 3x REQUEST -> ACK (2 s for each answer)
  *   ioctl(/dev/udp): SIOCSIFADDR/NETMASK/GW
  *
  * On timeout: falls back to QEMU slirp's static topology
@@ -29,6 +28,7 @@
  * either mistake.
  */
 
+#include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -199,19 +199,20 @@ static int parse_reply(const uint8_t *f, unsigned len)
 	return msg;
 }
 
-/* Send `send_msg`, then consume frames until `want` arrives or the
- * I_SRDTMO read timeout fires.  Retries the send 3 times. */
+/* Send `send_msg`, then consume frames until `want` arrives or none
+ * comes for 2 seconds.  Retries the send 3 times. */
 static int exchange(int fd, uint8_t send_msg, int want)
 {
 	uint8_t frame[ETH_HDR_LEN + IPV4_HDR_LEN + UDP_HDR_LEN + 312];
 	uint8_t rbuf[1600];
+	struct pollfd in = { .fd = fd, .events = POLLIN };
 
 	for (int attempt = 0; attempt < 3; attempt++) {
 		unsigned n = build_dhcp(frame, send_msg,
 					offer_ip, offer_server);
 		if (write(fd, frame, n) < 0) return -1;
 		for (;;) {
-			ssize_t r = read(fd, rbuf, sizeof(rbuf));
+			ssize_t r = poll(&in, 1, 2000) > 0 ? read(fd, rbuf, sizeof(rbuf)) : 0;
 			if (r <= 0) break;	/* timeout -> resend */
 			if (parse_reply(rbuf, (unsigned)r) == want)
 				return 0;
@@ -293,9 +294,6 @@ int main(int argc, char **argv)
 			return 1;
 		}
 	}
-
-	/* 2 s read timeout drives the retransmit loop. */
-	ioctl(fd, I_SRDTMO, 2000);
 
 	int bound = 0;
 	if (exchange(fd, MSG_DISCOVER, MSG_OFFER) == 0 &&

@@ -553,11 +553,6 @@ void kthread_sleep_sig(struct wait_queue *wq, unsigned long flags)
 	signal_stop_here();
 }
 
-void kthread_sleep_sig_tick(void)
-{
-	kthread_sleep_sig(&sched_tick_wq, spin_lock_irq_save(&sched_tick_wq.sq_lock));
-}
-
 int kthread_sleep_sig_until(struct wait_queue *wq, unsigned long flags, int64_t until)
 {
 	int over = until >= 0 && until <= clock_up();

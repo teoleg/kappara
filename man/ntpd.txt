@@ -46,6 +46,6 @@ SEE ALSO
 NOTES
      It speaks NTP version 4, RFC 5905, in the simple form for a computer that nobody else asks for the time. The answers are not protected against forgery.
 
-     kappara notices an answer up to 0.01 seconds late, so the clock can be about 0.005 seconds behind. When the packets take longer one way than the other, half of the difference comes on top.
+     When the packets take longer one way than the other, the clock is off by half of the difference.
 
      Solaris has an ntpd too. NTP and the first ntpd are the work of David Mills at the University of Delaware.

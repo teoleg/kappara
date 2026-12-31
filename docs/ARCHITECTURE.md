@@ -583,7 +583,7 @@ state the waker happened to have.
 yields without re-queuing.  `kthread_wake_all(wq)` walks the queue,
 marks each READY, pushes to ready queue.
 
-Used by `stream_read` for blocking I/O, by signal delivery to
+Used by `read` and `getmsg` for blocking I/O, by signal delivery to
 surgically unlink a sleeper from its queue, and by pipe close to wake
 the peer's reader with EOF.
 
@@ -593,7 +593,8 @@ the clock since the start says `until` (-1).  The threads whose sleep has an end
 list as well, the earliest first.  Every clock tick of the first CPU looks at the first of them, and
 takes those whose time is over off their wait queues (`time_over`).  So a wait lasts at least as long
 as was asked for, and up to one tick of 10 ms longer.  When nobody waits for a time, the tick makes
-one comparison.
+one comparison.  The kernel's own threads do not listen to signals.  `telnetd`, which gives a caller
+ten seconds, puts the two halves around its sleep itself: `kthread_timeout` and `kthread_untimeout`.
 
 **SMP discipline (Solaris sleepq, Phase 5).**  `struct wait_queue`
 carries a `sq_lock` that the sleeper holds **across `context_switch`'s
@@ -1047,7 +1048,9 @@ its own.  The code is `uts/os/io/poll.c`; `select` is in the C library, on top o
 
 ### Stream-read interlock (phase 7)
 
-`stream_read` takes `sd_readwait.sq_lock` across the whole
+`read` and `getmsg` wait in one function, `wait_for_message`.  A
+signal ends the wait, and then they say `EINTR`.  The function
+takes `sd_readwait.sq_lock` across the whole
 `(getq + SD_EOF check + sleep_on)` window and hands the lock to
 `kthread_sleep_on_locked`.  `sh_rq_putp` and the pipe-close path
 take the same lock around `putq(sd_rq, mp)` and the
@@ -1060,8 +1063,8 @@ or spins until the reader is fully on the wq (in which case
 
 `sq_lock` also doubles as the queue mutation lock for `sd_rq` --
 nothing else serialised concurrent `putq` / `getq` / `putbq`
-calls.  `stream_read` releases sq_lock before copying to user
-(no spinlock across uaccess) and re-acquires it briefly around
+calls.  It is released before the bytes are copied to the user
+(no spinlock across uaccess) and taken again briefly around
 the leftover `putbq` on partial reads.
 
 ## VFS
@@ -1338,8 +1341,7 @@ netif with a plumbed gateway as the default route.  ARP lives in a
 shared kernel cache (`uts/os/net/arp.c`, `/proc/arp`): drivers call
 `arp_input` on RX and `arp_resolve_hold` per TX packet, which keeps a packet until the
 answer comes (on-subnet dst
-directly, off-subnet via the gateway).  `I_SRDTMO` is a
-kappara-local stream-head read timeout, older than `poll`.
+directly, off-subnet via the gateway).
 
 ### virtio-net: sending and the used ring
 
@@ -2359,7 +2361,7 @@ of the other two:
   SYS peer at the same priority and starves TS-class user threads
   forever -- the dispatch queue always has a pri-60 entry available
   so the pri-30 user-init shells never get scheduled.  This was the
-  canonical "telnet-shell never responds" bug.  Pollers (`tcp_rtx`, `uart_rx`, telnetd;
+  canonical "telnet-shell never responds" bug.  Pollers (`tcp_rtx`, `uart_rx`;
   not yet `ena_rx`) now sleep on `sched_tick_wq` -- a broadcast wait queue woken once
   per
   `sched_tick` (100 Hz).  They run at most once per tick when

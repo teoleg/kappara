@@ -26,7 +26,9 @@
  *     build/sdk/bin/kappara-cc -Iinclude cmd/load.c -o load
  */
 
+#include <fcntl.h>
 #include <netdb.h>
+#include <poll.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -75,19 +77,21 @@ static uint64_t now_us(void)
 
 static unsigned now_ms(void) { return (unsigned)(now_us() / 1000u); }
 
-/* kappara has no call to sleep.  A read with a time limit, from a pipe that nobody writes
- * to, is one.  A signal ends it early; then the loop gives the CPU away until the time. */
+/* A signal ends a sleep early.  Then the rest of it is slept. */
 static void nap(unsigned ms)
 {
-	static int quiet = -1;
-	unsigned t0 = now_ms();
-	char c;
-	if (quiet < 0) {
-		int p[2];
-		if (pipe(p) == 0) quiet = p[0];
-	}
-	if (quiet >= 0 && ioctl(quiet, I_SRDTMO, (long)ms) == 0) (void)read(quiet, &c, 1);
-	while (now_ms() - t0 < ms) sys_yield();
+	const unsigned t0 = now_ms();
+	for (unsigned slept = 0; slept < ms; slept = now_ms() - t0)
+		(void)poll(NULL, 0, (int)(ms - slept));
+}
+
+/* Is there something to read within `ms` milliseconds?  The tests ask this only after a read of a
+ * file with O_NONBLOCK has said that there is nothing yet.  So they do not count the work of poll
+ * where they measure something else. */
+static int comes(int fd, int ms)
+{
+	struct pollfd in = { .fd = fd, .events = POLLIN };
+	return poll(&in, 1, ms) > 0 && (in.revents & POLLIN);
 }
 
 static long number_after(const char *file, const char *name)
@@ -488,9 +492,7 @@ static void sched_thread(long me)
 	const int naps = me == sched_naps;
 	uint64_t had = 0, waited = 0, rests = SCHED_WORKS_MS * ms, last = ticks();
 	unsigned seen = stops;
-	int p[2] = { -1, -1 };
 
-	if (naps && (pipe(p) < 0 || ioctl(p[0], I_SRDTMO, 10L) < 0)) wrong(me, "no pipe to nap with");
 	while (more(me, 0)) {
 		uint64_t x = (uint64_t)me + 1;
 		unsigned i;
@@ -502,8 +504,7 @@ static void sched_thread(long me)
 			else if (took > waited && stops == seen) waited = took;
 			seen = stops;
 			if (naps && had >= rests) {
-				char c;
-				(void)read(p[0], &c, 1);
+				(void)poll(NULL, 0, 10);
 				last  = ticks();
 				rests = had + SCHED_WORKS_MS * ms;
 			}
@@ -938,8 +939,18 @@ static int test_fread(unsigned seconds)
 
 /* ---- net: TCP ------------------------------------------------------------ */
 
-/* No step of making or ending a connection waits longer than this. */
+/* No step of making or ending a connection waits longer than this.  The stream has O_NONBLOCK for so
+ * long.  While data goes through it, it has not: then each call waits as long as it takes, and run()
+ * sees it when nothing moves. */
 #define NET_WAIT_MS	15000
+
+static int tcp_next(int fd, struct strbuf *c, struct strbuf *d)
+{
+	int flags = 0;
+	while (getmsg(fd, c, d, &flags) < 0)
+		if (!comes(fd, NET_WAIT_MS)) return -1;
+	return 0;
+}
 
 static int tcp_put(int fd, const void *prim, unsigned len, const void *data, unsigned long dlen)
 {
@@ -955,8 +966,7 @@ static int tcp_get(int fd, void *data, unsigned long cap, unsigned long *got)
 	char none[8];
 	struct strbuf c = { .maxlen = sizeof(ctl), .len = 0, .buf = ctl };
 	struct strbuf d = { .maxlen = data ? (int)cap : (int)sizeof(none), .len = 0, .buf = data ? data : none };
-	int flags = 0;
-	if (getmsg(fd, &c, &d, &flags) < 0) return -1;
+	if (tcp_next(fd, &c, &d) < 0) return -1;
 	if (got) *got = d.len > 0 ? (unsigned long)d.len : 0;
 	return c.len > 0 ? ctl[0] : 0;
 }
@@ -974,15 +984,13 @@ static int tcp_wait(int fd, int want)
  * stream.  -2: it gave no port. */
 static int tcp_open(unsigned *port)
 {
-	int fd = open("/dev/tcp", 2);
+	int fd = open("/dev/tcp", 2 | O_NONBLOCK);
 	if (fd < 0) return -1;
-	ioctl(fd, I_SRDTMO, NET_WAIT_MS);
 	if (!port) return fd;
 	struct t_tcp_bind_req req = { .prim = T_TCP_BIND_REQ, .port = (uint16_t)*port };
 	struct t_tcp_bind_ack ack = { 0 };
 	struct strbuf c = { .maxlen = sizeof(ack), .len = 0, .buf = &ack };
-	int flags = 0;
-	if (tcp_put(fd, &req, sizeof(req), 0, 0) < 0 || getmsg(fd, &c, NULL, &flags) < 0
+	if (tcp_put(fd, &req, sizeof(req), 0, 0) < 0 || tcp_next(fd, &c, NULL) < 0
 	 || ack.prim != T_TCP_BIND_ACK) {
 		close(fd);
 		return -2;
@@ -1112,8 +1120,8 @@ static void net_writer(long me)
 	}
 
 	if (buf && !step) {
-		/* The reader waits for data as long as it takes; run() sees it when nothing moves. */
-		ioctl(c->from, I_SRDTMO, 0);
+		(void)fcntl(c->to, F_SETFL, 0);
+		(void)fcntl(c->from, F_SETFL, 0);
 		long reader = tid_of[me + PAIRS] = sys_spawn(net_reader, me + PAIRS);
 		if (reader < 0) wrong(me, "kappara did not start the reader of connection %ld", me);
 		for (unsigned r = 0; reader >= 0 && more(me, r) && !w[me + PAIRS].why[0]; r++) {
@@ -1127,7 +1135,8 @@ static void net_writer(long me)
 			w[me].rounds++;
 		}
 		if (reader >= 0) {
-			int ended = tcp_say_end(c->to) == 0 && tcp_wait(c->to, T_TCP_ORDREL_IND) == 0;
+			int ended = tcp_say_end(c->to) == 0 && fcntl(c->to, F_SETFL, O_NONBLOCK) == 0
+			         && tcp_wait(c->to, T_TCP_ORDREL_IND) == 0;
 			if (!ended) {
 				/* The reader may wait for ever now.  A reset ends that. */
 				struct t_tcp_discon_req cut = { .prim = T_TCP_DISCON_REQ };
@@ -1163,6 +1172,7 @@ static void net_away(long me)
 	} else if (tcp_connect(fd, opt_host, opt_port) < 0) {
 		wrong(me, "connection %ld: nobody answers at port %u there", me, opt_port);
 	} else {
+		(void)fcntl(fd, F_SETFL, 0);
 		for (unsigned r = 0; more(me, r); r++) {
 			fill(buf, piece, (unsigned)me, w[me].out);
 			if (tcp_put(fd, &data, sizeof(data), buf, piece) < 0) {
@@ -1173,7 +1183,8 @@ static void net_away(long me)
 			w[me].rounds++;
 		}
 		/* All of it has arrived when the other side has finished too. */
-		if (!w[me].why[0] && (tcp_say_end(fd) < 0 || tcp_wait(fd, T_TCP_ORDREL_IND) < 0))
+		if (!w[me].why[0] && (tcp_say_end(fd) < 0 || fcntl(fd, F_SETFL, O_NONBLOCK) < 0
+		                      || tcp_wait(fd, T_TCP_ORDREL_IND) < 0))
 			wrong(me, "connection %ld: the other side did not finish after %lu bytes", me, (unsigned long)w[me].out);
 	}
 	if (fd >= 0) close(fd);
@@ -1303,15 +1314,17 @@ static int test_pipe(unsigned seconds)
 static int through(int fd, char c)
 {
 	char back = 0;
-	return write(fd, &c, 1) == 1 && read(fd, &back, 1) == 1 ? back : -1;
+	if (write(fd, &c, 1) != 1) return -1;
+	long n = read(fd, &back, 1);
+	if (n < 0 && comes(fd, 2000)) n = read(fd, &back, 1);
+	return n == 1 ? back : -1;
 }
 
 static void push_thread(long me)
 {
 	const long upper = (long)(unsigned long)"upper";
-	const int fd = open("/dev/loop", 2);
+	const int fd = open("/dev/loop", 2 | O_NONBLOCK);
 	if (fd < 0) wrong(me, "thread %ld: cannot open /dev/loop", me);
-	else ioctl(fd, I_SRDTMO, 2000);
 	for (unsigned r = 0; more(me, r); r++) {
 		const char c = (char)('a' + r % 26);
 		int back;

@@ -1270,6 +1270,46 @@ static int is_tty(const struct stdata *sd)
 	return sd->sd_major == CDEV_MAJ_TTY;
 }
 
+/*
+ * The next message, for read and getmsg.  They wait until one comes or the other end is closed
+ * (SD_EOF), and with O_NONBLOCK not at all.  NULL: there is none, and *why says 0 at the end of the
+ * data, else the error.
+ *
+ * sq_lock is held from the look at the queue to the sleep.  sh_rq_putp and the close of a pipe take
+ * it too, so nothing comes in between unseen.
+ *
+ * Every read passes here, so it stands inline in both.
+ */
+static inline __attribute__((always_inline)) mblk_t *wait_for_message(struct file *f, long *why)
+{
+	struct stdata *sd = f->f_private;
+	struct wait_queue *wq = &sd->sd_readwait;
+	mblk_t *mp;
+
+	unsigned long flags = spin_lock_irq_save(&wq->sq_lock);
+	for (;;) {
+		/* Each time, as System V Release 4 does it: a program that
+		 * sleeps here may have been put into the background. */
+		if (is_tty(sd) && tty_in_background((int)sd->sd_minor)) {
+			spin_unlock_irq_restore(&wq->sq_lock, flags);
+			*why = -1;
+			if (tty_access((int)sd->sd_minor, SIGTTIN) < 0) return NULL;
+			flags = spin_lock_irq_save(&wq->sq_lock);
+		}
+		*why = 0;
+		if ((mp = getq(sd->sd_rq)) || (sd->sd_flags & SD_EOF)) break;
+		*why = -EAGAIN;
+		if (f->f_flags & O_NONBLOCK) break;
+		*why = -EINTR;		/* on the way out check_signals does what is to do */
+		if (signal_interrupts(curthread)) break;
+		kthread_sleep_sig(wq, flags);
+		flags = spin_lock_irq_save(&wq->sq_lock);
+		if (signal_interrupts(curthread)) break;
+	}
+	spin_unlock_irq_restore(&wq->sq_lock, flags);
+	return mp;
+}
+
 static long stream_read(struct file *f, void *buf, size_t len)
 {
 	struct stdata *sd = f->f_private;
@@ -1282,94 +1322,9 @@ static long stream_read(struct file *f, void *buf, size_t len)
 	 * For non-console streams this is harmless. */
 	if (curthread) sd->sd_last_reader = curthread->tid;
 
-	/* Block until something arrives on the head's read queue, or
-	 * the peer closes (SD_EOF) and the backlog is drained.  The
-	 * SD_EOF check after getq is what gives us proper Unix EOF
-	 * semantics: drained data is still returned before the 0.
-	 *
-	 * Phase 7: take sd_readwait.sq_lock around the whole (getq +
-	 * EOF check + sleep_on) window.  sh_rq_putp / pipe close take
-	 * the same lock around their putq + SD_EOF mutations, so the
-	 * check-then-sleep race that drops a writer's wake when it
-	 * fires "too early" (before the reader is on the wq) is
-	 * closed.  kthread_sleep_on_locked releases sq_lock via the
-	 * phase-5 extra_release pathway -- the reader is on the wq
-	 * before any new writer can acquire sq_lock and putq more
-	 * data. */
-	mblk_t *mp;
-	uint64_t rd_deadline = 0;
-	if (sd->sd_rd_tmo_ms) {
-		uint64_t freq, now;
-		__asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(freq));
-		__asm__ volatile ("mrs %0, cntpct_el0" : "=r"(now));
-		rd_deadline = now + (freq / 1000ULL)
-		                  * (uint64_t)sd->sd_rd_tmo_ms;
-	}
-	unsigned long flags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
-	for (;;) {
-		/* Each time, as System V Release 4 does it: a program that
-		 * sleeps here may have been put into the background. */
-		if (is_tty(sd) && tty_in_background((int)sd->sd_minor)) {
-			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock, flags);
-			if (tty_access((int)sd->sd_minor, SIGTTIN) < 0) return -1;
-			flags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
-		}
-		mp = getq(sd->sd_rq);
-		if (mp) break;
-		if (sd->sd_flags & SD_EOF) {
-			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock, flags);
-			return 0;	/* EOF -- no more writers */
-		}
-		if (f->f_flags & O_NONBLOCK) {
-			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock, flags);
-			return -EAGAIN;
-		}
-		/* A signal that ends the program or has a handler
-		 * short-circuits the read, so that check_signals deals
-		 * with it on the way back out of the syscall. */
-		{ struct kthread *me = curthread;
-		  if (me && signal_interrupts(me)) {
-			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock,
-					        flags);
-			return -EINTR;
-		  }
-		}
-		if (rd_deadline) {
-			/* I_SRDTMO mode: park on the global tick wq and
-			 * re-check every tick instead of sleeping on
-			 * sd_readwait indefinitely.  A writer's wake to
-			 * sd_readwait is not lost -- the queue gets
-			 * re-checked on the next 10 ms tick, which is fine
-			 * for the retransmit-timer callers this exists
-			 * for (dhcpagent). */
-			uint64_t now;
-			__asm__ volatile ("mrs %0, cntpct_el0" : "=r"(now));
-			if (now >= rd_deadline) {
-				spin_unlock_irq_restore(
-					&sd->sd_readwait.sq_lock, flags);
-				return -1;	/* timed out */
-			}
-			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock,
-			                        flags);
-			kthread_sleep_sig_tick();
-			flags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
-		} else {
-			kthread_sleep_sig(&sd->sd_readwait, flags);
-			/* sleep_on_locked releases sq_lock as part of
-			 * ctx_switch save and restores our caller's IRQ
-			 * state at the tail.  Re-acquire for the next loop
-			 * iteration's getq. */
-			flags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
-		}
-		{ struct kthread *me = curthread;
-		  if (me && signal_interrupts(me)) {
-			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock,
-					        flags);
-			return -EINTR;
-		  }
-		}
-	}
-	spin_unlock_irq_restore(&sd->sd_readwait.sq_lock, flags);
+	long why;
+	mblk_t *mp = wait_for_message(f, &why);
+	if (!mp) return why;
 
 	/*
 	 * Walk the b_cont chain copying out bytes, advancing each mblk's
@@ -1663,12 +1618,6 @@ static long stream_ioctl(struct file *f, int cmd, long arg)
 		return do_ilink(sd, (int)arg);
 	case I_UNLINK:
 		return do_iunlink(sd, (int)arg);
-	case I_SRDTMO:
-		/* Kappara-local read timeout (ms); poll(2) stand-in for
-		 * daemons like dhcpagent that must retransmit.  0 restores
-		 * the default block-forever. */
-		sd->sd_rd_tmo_ms = (unsigned)arg;
-		return 0;
 	default:
 		/* Everything else flows down the stream as M_IOCTL.  The
 		 * module or driver that owns the command (TCGETA on
@@ -1799,71 +1748,10 @@ static long stream_getmsg(struct file *f, struct strbuf *ctl,
 	if (!sd)
 		return -1;
 
-	/* Block until a message arrives.  Mirrors stream_read's wait
-	 * shape: hold sd_readwait.sq_lock around the getq + EOF check
-	 * + sleep_on so writers can't slip a message in between our
-	 * empty-check and our sleep.  Without this an EL0 caller doing
-	 * "putmsg request; getmsg response" races the kernel module's
-	 * reply -- if our getmsg ran before the M_PROTO ack landed we
-	 * used to return -1 and the caller would mistake it for a
-	 * fatal error.  T_TCP_BIND_REQ from cmd/tcpconnect.c was the
-	 * canonical victim. */
-	mblk_t *mp;
-	uint64_t gm_deadline = 0;
-	if (sd->sd_rd_tmo_ms) {
-		/* I_SRDTMO applies to getmsg too -- TPI clients (host's
-		 * DNS lookup) block here, not in stream_read. */
-		uint64_t freq, now;
-		__asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(freq));
-		__asm__ volatile ("mrs %0, cntpct_el0" : "=r"(now));
-		gm_deadline = now + (freq / 1000ULL)
-		                  * (uint64_t)sd->sd_rd_tmo_ms;
-	}
-	unsigned long wflags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
-	for (;;) {
-		if (is_tty(sd) && tty_in_background((int)sd->sd_minor)) {
-			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock, wflags);
-			if (tty_access((int)sd->sd_minor, SIGTTIN) < 0) return -1;
-			wflags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
-		}
-		mp = getq(sd->sd_rq);
-		if (mp) break;
-		if (sd->sd_flags & SD_EOF) {
-			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock,
-			                        wflags);
-			return -1;
-		}
-		if (f->f_flags & O_NONBLOCK) {
-			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock,
-			                        wflags);
-			return -EAGAIN;
-		}
-		{ struct kthread *me = curthread;
-		  if (me && (me->sig_pending & SIG_FATAL_MASK)) {
-			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock,
-			                        wflags);
-			return -1;
-		  }
-		}
-		if (gm_deadline) {
-			/* Same tick-parked timed wait as stream_read. */
-			uint64_t now;
-			__asm__ volatile ("mrs %0, cntpct_el0" : "=r"(now));
-			if (now >= gm_deadline) {
-				spin_unlock_irq_restore(
-					&sd->sd_readwait.sq_lock, wflags);
-				return -1;	/* timed out */
-			}
-			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock,
-			                        wflags);
-			kthread_sleep_sig_tick();
-			wflags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
-		} else {
-			kthread_sleep_sig(&sd->sd_readwait, wflags);
-			wflags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
-		}
-	}
-	spin_unlock_irq_restore(&sd->sd_readwait.sq_lock, wflags);
+	unsigned long wflags;
+	long why;
+	mblk_t *mp = wait_for_message(f, &why);
+	if (!mp) return why ? why : -1;
 
 	mblk_t *cptr = NULL;
 	mblk_t *dptr = NULL;
