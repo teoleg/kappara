@@ -112,6 +112,14 @@ static void pb_pad_dec(struct procbuf *b, unsigned long v, int width)
 	while (i--) pb_putc(b, tmp[i]);
 }
 
+/* A number in a column of a table.  A blank is always in front of it, also when it has more digits than the
+ * column has room for: two numbers without one would be read as one. */
+static void pb_column(struct procbuf *b, unsigned long v, int width)
+{
+	pb_putc(b, ' ');
+	pb_pad_dec(b, v, width - 1);
+}
+
 /* 1234 ms: "1.23" */
 static void pb_seconds(struct procbuf *b, unsigned long ms, int width)
 {
@@ -130,7 +138,7 @@ static void pb_hundredths(struct procbuf *b, unsigned long v)
 	pb_putc(b, (char)('0' + v % 10));
 }
 
-/* -123 hundredths, right-justified: "   -1.23" */
+/* -123 hundredths in a column: "   -1.23" */
 static void pb_ms(struct procbuf *b, long v, int width)
 {
 	char s[16];
@@ -141,7 +149,8 @@ static void pb_ms(struct procbuf *b, long v, int width)
 		s[--i] = (char)('0' + u % 10);
 	}
 	if (minus) s[--i] = '-';
-	for (int n = (int)sizeof(s) - i; n < width; n++) pb_putc(b, ' ');
+	pb_putc(b, ' ');
+	for (int n = (int)sizeof(s) - i + 1; n < width; n++) pb_putc(b, ' ');
 	while (i < (int)sizeof(s)) pb_putc(b, s[i++]);
 }
 
@@ -591,8 +600,8 @@ static int proc_cpu_qopen(queue_t *q)
 	for (int k = 0; k < INTR_KINDS; k++) {
 		pb_str(&cpu_pb, "\n  ");
 		pb_pad_str(&cpu_pb, intr_name[k], 9);
-		for (unsigned i = 0; i < online; i++) pb_pad_dec(&cpu_pb, n.intr[k][i], 10);
-		pb_pad_dec(&cpu_pb, n.intr_us[k], 13);
+		for (unsigned i = 0; i < online; i++) pb_column(&cpu_pb, n.intr[k][i], 10);
+		pb_column(&cpu_pb, n.intr_us[k], 13);
 	}
 	pb_str(&cpu_pb, "\nkernel time: ");
 	pb_seconds(&cpu_pb, kernel_ms, 0);
@@ -632,7 +641,7 @@ static void pb_steps(struct procbuf *b, queue_t *q, const struct disp_step *s, u
 			/* Who it is, and what came of it. */
 			pb_str(b, "    -");
 			pb_pad_dec(b, s->ds_cpu, 5);
-			pb_pad_dec(b, (unsigned)s->ds_share / 10, 6);
+			pb_column(b, (unsigned)s->ds_share / 10, 6);
 			pb_str(b, "  ");
 			pb_pad_str(b, intr_name[s->ds_pri], 8);
 			pb_pad_dec(b, (unsigned)s->ds_owed, 4);
