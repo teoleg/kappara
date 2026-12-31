@@ -1069,7 +1069,9 @@ stop:
 
 USER_CC     := $(CROSS)gcc
 HOSTCC      ?= cc
-USER_LD     := $(CROSS)ld
+# Both tables of symbol hashes: ld-kappara, the kernel and nm count the names in a
+# file with the old one (DT_HASH), and the ld of binutils 2.46 writes only the new one.
+USER_LD     := $(CROSS)ld --hash-style=both
 USER_CFLAGS := -Wall -Wextra -Werror -std=gnu11 \
                -ffreestanding -nostdlib -nostartfiles \
                -fno-stack-protector -fno-pie -fno-pic \
