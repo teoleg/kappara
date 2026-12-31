@@ -33,7 +33,8 @@
 # aws.yml starts the test of the AWS image, and is to the others what a push without a change is.
 #
 # The app is the code under ios/, with the numbers in ios/release and ios/store that send a
-# version to Apple, and the five files from outside that it is compiled with.  The job for it also
+# version to Apple, and the files from outside that it is compiled with (docs/APP.md, "What the app
+# takes from kappara"; tools/check-border.py compares that list with APP below).  The job for it also
 # reads its own scripts, the sums of the model, and its workflow, iphone.yml.  The kernel file
 # is in the app too, and a push that changes only the kernel does not start that job: the same
 # emulator runs that kernel on the ARM server in every run, and before a version goes to
@@ -50,7 +51,7 @@
 # run.  Away from GitHub, `tools/ci-changed.sh OLD [NEW]` compares two commits.
 
 DOCUMENT='^docs/|^\.claude/|^man/[^/]*\.txt$|\.md$'
-APP='^ios/|^cmd/bigmodel\.h$|^cmd/maths\.h$|^include/kappara/io/model_req\.h$'
+APP='^ios/|^cmd/(bigmodel|maths)\.h$|^include/kappara/io/(model_req|modeldev)\.h$|^uts/aarch64/platform/virt\.h$'
 APP="$APP"'|^attic/raspi3b/font8x8\.c$|^include/kappara/arch/font8x8\.h$'
 APP="$APP"'|^tools/(test-app|send-app|model-parts)\.sh$|^tools/(check-screens|echo-server|store-build)\.py$'
 APP="$APP"'|^models/gemma4/sha256$|^\.github/workflows/iphone\.yml$'

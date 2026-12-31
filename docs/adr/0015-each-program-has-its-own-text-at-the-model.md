@@ -7,7 +7,7 @@ paths:
   - "uts/os/io/modeldev.c"
   - "uts/virt/virtio_model.c"
   - "include/kappara/io/model_req.h"
-  - "ios/emu/devices.c"
+  - "ios/emu/dev/virtio_model.c"
   - "ios/emu/model.c"
   - "tools/test-emu-model.py"
 ---

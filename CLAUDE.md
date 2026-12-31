@@ -97,10 +97,16 @@
   - Nothing from `ios/` is used on another platform ("none of the code
     in ios folder should be use on non ios platfroms").  Only the tests
     of the app build it on a PC.
-  - Two doubles are there today: the terminal in `ios/app/vt.c`
-    (kappara's is `uts/os/io/vt.c`) and the TCP in `ios/emu/net.c`
-    (`uts/os/net/tcp.c`).  Nothing is added to them.  Whether and how
-    they go, the owner decides.
+  - The two meet only at the devices (ADR-0042): `docs/APP.md`, "The
+    border", has both halves of each device and the list of what the
+    app takes from kappara.  `tools/check-border.py` ends every build
+    in which a file crosses that border.  It does not see when a part
+    of kappara is written a second time: that stays with Claude.
+  - One double goes with step C of ADR-0042: the terminal in
+    `ios/app/vt.c` (kappara's is `uts/os/io/vt.c`).  Nothing is added
+    to it.  The TCP in `ios/emu/net.c` stays: it plays the router at
+    the other end of the cable, as QEMU does, and is no part of
+    kappara.
 
 - **Linux was not the model; the whole history of Unix is** (the
   owner, 2026-12-26).  kappara takes from Research Unix, BSD, SVR4,

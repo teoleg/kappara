@@ -11,8 +11,8 @@
  *   cpu.c      decodes and runs instructions
  *   simd.c     what the vector instructions compute
  *   mmu.c      page tables, TLB, exceptions
- *   devices.c  interrupt controller, timer, serial port, disk, power switch, and the
- *              line on which one can ask kappara how it is
+ *   devices.c  what is at which address
+ *   dev/       the devices: each is the other half of a driver of kappara, with the same name
  *   net.c      the network behind the card: a router that uses the host's sockets
  *   model.c    the language model, computed by the host
  *   boot.c     putting the machine together
@@ -34,11 +34,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Where the memory, the devices and the model are, kappara says (ADR-0042). */
+#include "../../include/kappara/io/modeldev.h"
+#include "../../uts/aarch64/platform/virt.h"
+
 #define likely(x)	__builtin_expect(!!(x), 1)
 #define unlikely(x)	__builtin_expect(!!(x), 0)
 
-#define RAM_BASE	0x40000000UL
-#define MODEL_BASE	0x60000000UL	/* as in include/kappara/io/modeldev.h */
+#define RAM_BASE	PLAT_RAM_BASE
+#define CLOCK_CHIP	0x09010000UL	/* kappara learns that from the device tree, see boot.c */
 #define PAGE		4096UL
 #define MAX_CPUS	4
 
@@ -238,7 +242,7 @@ int model_answer(const struct model_req *r, struct model_ans *a);
  * and slow cores, and an app can say no more than this. */
 int start_thread(pthread_t *t, void *(*does)(void *), void *with);
 
-/* devices.c */
+/* devices.c and dev/ */
 void     devices_init(void);
 void     devices_free(void);
 int      disk_open(const char *path);

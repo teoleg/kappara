@@ -2728,7 +2728,7 @@ kernel counts them, in units of 2^20 bytes).
   +------------|------------------------^------------------+
                |  queue notify          |  interrupt
   +- the app: ios/emu, native code -----|------------------+
-  |  devices.c  model_thread(): one text has the turn      |
+  |  virtio_model.c  model_thread(): one text has the turn |
   |  model.c    model_answer()                             |
   |             cmd/bigmodel.h, the NEON loops,            |
   |             on this thread and up to 3 helpers         |
@@ -2793,7 +2793,7 @@ opens it has a stream of its own, and with it a text of its own in the machine (
 what the model keeps while it reads, 20 MB, is there once, and a change from one text to another
 reads the whole text again.  So the machine stays with one text as long as its program keeps
 asking, and a request for another text waits in the device (`model_thread` in
-`ios/emu/devices.c`).  When the text in turn has not asked for a quarter of a second, or its
+`ios/emu/dev/virtio_model.c`).  When the text in turn has not asked for a quarter of a second, or its
 program has closed the file, the request that has waited longest gets the turn.  Hello and close
 compute nothing and never wait.
 
@@ -3146,7 +3146,7 @@ the answer up the stream, in the message that was the request, where `getmsg` wa
 		else freemsg(mp);	/* a close, or the program has closed the file */
 ```
 
-**The machine in way B** (`model_thread` in `ios/emu/devices.c`) first finds whose turn it is.
+**The machine in way B** (`model_thread` in `ios/emu/dev/virtio_model.c`) first finds whose turn it is.
 `held` has the requests that wait, the oldest first, and `turn` is the text that the machine stays
 with:
 

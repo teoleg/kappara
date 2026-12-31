@@ -20,7 +20,8 @@
   one with `make HOSTCC=...`).  It builds `tools/index-manual.c`, which packs the manual pages, the
   documents and the source code and makes the index of them ("The index of the texts" below).
   The build fails when a command has no manual page, or when `tools/check-pages.py` finds that a page names
-  a file or function that does not exist, or that [`ADR.md`](ADR.md) and the ADRs disagree.
+  a file or function that does not exist, or that [`ADR.md`](ADR.md) and the ADRs disagree.  It also
+  fails when a file crosses the border between kappara and the iPhone app ([`APP.md`](APP.md), "The border").
 
 ## Build
 
@@ -251,10 +252,8 @@ ask` asks one: the key `tellme`, a question, the answer, and the dashboard that 
 that leaves out: when something between the key `tellme`, the model and the dashboard breaks in
 the app, GitHub does not show it.  The phone does.
 
-The app is the code under `ios/` and the five files from
-outside that it is compiled with: `cmd/bigmodel.h`, `cmd/maths.h`,
-`include/kappara/io/model_req.h`, and its green letters, `attic/raspi3b/font8x8.c` with
-`include/kappara/arch/font8x8.h`.  The job also runs when one of its own files changed:
+The app is the code under `ios/` and the files from outside that it is compiled with ([`APP.md`](APP.md),
+"What the app takes from kappara").  The job also runs when one of its own files changed:
 `tools/test-app.sh`, `tools/send-app.sh`, `tools/store-build.py`, `tools/model-parts.sh`,
 `tools/check-screens.py`, `tools/echo-server.py`, `models/gemma4/sha256`, and its workflow, `iphone.yml`.  The numbers in
 `ios/release` and `ios/store` are under `ios/`, so the job always runs before a version goes to

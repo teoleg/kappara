@@ -17,7 +17,7 @@ void net_send(const uint8_t *frame, size_t n);	/* from kappara; never waits */
  * and holds until the next call, also for the next net_start().  0, or -1 when it is not possible. */
 int  net_let_in(uint32_t ip);
 
-/* To kappara; devices.c has it, and tools/test-net.c its own.  False: the packet is lost.  Called
+/* To kappara; dev/virtio_net.c has it, and tools/test-net.c its own.  False: the packet is lost.  Called
  * from several threads. */
 bool net_receive(const uint8_t *frame, size_t n);
 

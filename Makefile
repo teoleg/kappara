@@ -178,7 +178,12 @@ VERSION := 0.$(shell [ "$$(git rev-parse --is-shallow-repository 2>/dev/null)" =
 # target (its first rule wins).
 .DEFAULT_GOAL := all
 
-all: $(KERNEL)
+# In every build: nothing crosses the border between kappara and the iPhone app (docs/APP.md).
+.PHONY: check-border
+check-border:
+	@python3 tools/check-border.py
+
+all: check-border $(KERNEL)
 
 # Rewritten only when the version changed, so nothing rebuilds otherwise.
 $(BUILD)/version.h: FORCE
@@ -217,7 +222,7 @@ $(KSYM_OBJ): $(KSYM_SRC)
 $(ELF): $(OBJS) $(KSYM_OBJ) $(LINKER_LD)
 	$(LD) $(LDFLAGS) -T $(LINKER_LD) -o $@ $(OBJS) $(KSYM_OBJ) $(LIBGCC)
 
-$(KERNEL): $(ELF)
+$(KERNEL): $(ELF) | check-border
 	$(OBJCOPY) -O binary $< $@
 	@# AWS.md stage B: pad the file so its size matches the PE
 	@# SizeOfImage we baked into the header.  Without this the
@@ -796,13 +801,15 @@ smoke-ami: $(AMI_IMG)
 # clang: gcc does not promise the tail calls that it is made of.
 EMU     := $(BUILD)/emu
 EMUCC   ?= clang
-EMU_SRC := $(wildcard ios/emu/*.c)
+EMU_SRC := $(wildcard ios/emu/*.c ios/emu/dev/*.c)
+EMU_HDR := $(wildcard ios/emu/*.h ios/emu/dev/*.h) cmd/bigmodel.h cmd/maths.h include/kappara/io/model_req.h \
+           include/kappara/io/modeldev.h uts/aarch64/platform/virt.h
 EMU_CFLAGS := -O2 -g -Wall -Wextra -Werror -std=gnu11 -fno-strict-aliasing -fno-math-errno \
               $(SAME_MATHS) $(HOST_CPU)
 
 .PHONY: emu run-emu smoke-emu emu-speed
 emu: $(EMU)
-$(EMU): $(EMU_SRC) ios/emu/emu.h ios/emu/elf.h ios/emu/net.h cmd/bigmodel.h cmd/maths.h include/kappara/io/model_req.h
+$(EMU): $(EMU_SRC) $(EMU_HDR) | check-border
 	@mkdir -p $(@D)
 	$(EMUCC) $(EMU_CFLAGS) -o $@ $(EMU_SRC) -lm -lpthread
 

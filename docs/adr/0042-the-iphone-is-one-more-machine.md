@@ -200,6 +200,11 @@ the start on AWS.
 | C2 | `make check-vt`, all of today's checks | pass |
 | all | `make test`, `make smoke-ami`, the app's test at GitHub | pass |
 
+*Step A was built on 2026-12-31. Three files more than in the list: `ios/emu/dev/pl031.c`, which was only in the
+table of the devices, and `ios/emu/net.h` and `ios/emu/model.c`, where a comment names the file that calls them.
+The table in `ios/emu/devices.c` also says which device is written to with the lock held: the serial port is not,
+as before. The emulator is as fast as before: a letter on the serial port costs 3 ns more of 2000.*
+
 ## Consequences
 
 - A new device means two files and one line in a table.

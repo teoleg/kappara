@@ -49,7 +49,7 @@ static void device_tree(uint32_t *t)
 		3, 16, 0, 0, RAM_BASE, 0, 0,			/* reg = address, size */
 		2,
 		1, 0x706c3033, 0x31000000,			/* "pl031" */
-		3, 16, 0, 0, 0x09010000, 0, PAGE,		/* CLOCK_CHIP in devices.c */
+		3, 16, 0, 0, CLOCK_CHIP, 0, PAGE,
 		2, 2, 9,
 		0x72656700,					/* the names: "reg" */
 	};

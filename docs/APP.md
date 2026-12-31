@@ -63,9 +63,59 @@ Each ends with something that can be checked.  After steps 1 and 2 we decide whe
 
 Until step 4 no Apple account is needed, and at no point a Mac: GitHub builds, signs and uploads.
 
+## The border
+
+The iPhone is one more machine that kappara runs on, like QEMU and AWS (ADR-0042).  kappara is the same on all
+of them.
+
+```
+ kappara           the same on every machine
+ its drivers       uts/virt/
+ ===== the border: registers, interrupts =====
+ the devices       ios/emu/dev/  | QEMU | AWS
+ iOS               sockets, files, screen
+```
+
+- Only registers, interrupts and memory cross the border, as with a real computer.
+- Nothing in `uts/`, `include/`, `lib/`, `cmd/` and `user/` takes anything from `ios/`.
+- The app takes from kappara only what is in the list below.
+
+Every build runs `tools/check-border.py`.  It reads both tables and ends the build when a file crosses the
+border, when a device has only one half, or when a change of a file in the list would not start the app's
+test at GitHub.
+
+| device | kappara's driver | the phone's half |
+|---|---|---|
+| interrupts | `uts/virt/gic.c` | `ios/emu/dev/gic.c` |
+| timer | `uts/virt/timer.c` | `ios/emu/dev/timer.c` |
+| power, more CPUs | `uts/virt/psci.c` | `ios/emu/dev/psci.c` |
+| serial port | `uts/aarch64/uart.c` | `ios/emu/dev/uart.c` |
+| clock chip | `uts/virt/pl031.c` | `ios/emu/dev/pl031.c` |
+| what all virtio devices share | `uts/virt/virtio_mmio.h` | `ios/emu/dev/virtio_mmio.c` |
+| disk | `uts/virt/virtio_blk.c` | `ios/emu/dev/virtio_blk.c`: a file of the app |
+| network card | `uts/virt/virtio_net.c` | `ios/emu/dev/virtio_net.c`, behind it `net.c`: iOS's sockets |
+| window size, questions of the dashboard | `uts/virt/virtio_console.c` | `ios/emu/dev/virtio_console.c` |
+| model | `uts/virt/virtio_model.c` | `ios/emu/dev/virtio_model.c`, behind it `model.c` |
+
+QEMU plays all but the last two itself.  On AWS `nvme.c` and `ena.c` take the place of disk and network card.
+
+### What the app takes from kappara
+
+| file | what for |
+|---|---|
+| `uts/aarch64/platform/virt.h` | where the memory and the devices are |
+| `include/kappara/io/modeldev.h` | where the model is in the memory |
+| `include/kappara/io/model_req.h` | what is asked of the model's device, and its number |
+| `cmd/bigmodel.h` | the arithmetic of the model |
+| `cmd/maths.h` | the functions that this needs |
+| `attic/raspi3b/font8x8.c` | kappara's letters, for the green terminal |
+| `include/kappara/arch/font8x8.h` | the same |
+
+Nothing is copied: the app and its kernel are built from one commit, and both compile these files.
+
 ## The emulator
 
-`ios/emu/`, about 5,100 lines of C.  `make run-emu` starts kappara in it on a PC.
+`ios/emu/`, about 6,200 lines of C.  `make run-emu` starts kappara in it on a PC.
 
 It cannot translate kappara's instructions into the host's, as QEMU does on a PC, because iOS does
 not let an app make machine code.  It decodes each instruction once, into a small record with a
@@ -197,7 +247,7 @@ What the model keeps while it reads takes 20 MB, so there is one of that.  Each 
 `/dev/model` has a text of its own, and when another one has a turn, its text is read again.  So the
 device stays with one text while its program keeps asking.  A request for another text waits until
 that one has not asked for a quarter of a second, or has closed the file (`model_thread` in
-`devices.c`, ADR-0015).  The queue to the device has 32 places.  kappara's driver keeps one more request
+`dev/virtio_model.c`, ADR-0015).  The queue to the device has 32 places.  kappara's driver keeps one more request
 on its own queue until an answer frees a place, so no program is refused (ADR-0019).  The device keeps
 32 texts: it takes one when it first hears of a file, and gives it back when the driver says that
 the file was closed.  `make smoke-emu-model` asks two questions at the same moment, from two

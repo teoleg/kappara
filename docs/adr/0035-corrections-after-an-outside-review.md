@@ -10,7 +10,7 @@ paths:
   - "include/kappara/fs/bdevsw.h"
   - "uts/os/proc/sched.c"
   - "uts/virt/virtio_blk.c"
-  - "ios/emu/devices.c"
+  - "ios/emu/dev/virtio_blk.c"
   - "cmd/mv.c"
   - "tools/test-kfs.c"
 ---

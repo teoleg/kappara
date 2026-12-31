@@ -22,6 +22,8 @@
 
 #include <stdint.h>
 
+#define VIRTIO_DEV_MODEL	0x4b41	/* "KA": not a number that virtio gave out */
+
 #define MODEL_TOKENS	4	/* in one request */
 #define MODEL_ROOM	4096	/* tokens of a text */
 #define MODEL_LIKELY	128	/* of the most likely tokens can be asked for (ADR-0028) */

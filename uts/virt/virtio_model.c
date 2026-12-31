@@ -42,7 +42,6 @@
 #include "platform.h"
 #include "virtio_mmio.h"
 
-#define VIRTIO_DEV_MODEL	0x4b41	/* "KA": not a number that virtio gave out */
 #define F_VERSION_1		(1u << 0)
 #define PLACES			(VQ_NUM / 2)
 
