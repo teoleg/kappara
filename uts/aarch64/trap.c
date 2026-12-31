@@ -114,7 +114,6 @@ void trap_dispatch(struct trap_frame *tf, unsigned vec_id)
 		/* A fault in the interrupt's own code is not the copy's. */
 		uintptr_t lofault = curthread->t_lofault;
 		curthread->t_lofault = 0;
-		curcpu()->cpu_intr++;
 		irq_dispatch();
 		curthread->t_lofault = lofault;
 		curthread->t_in_user = 0;

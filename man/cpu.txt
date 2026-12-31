@@ -15,9 +15,10 @@ vectors (SVE) make the AI model behind tellme faster.
 
 Under its table cat /proc/cpuload counts four things since kappara started: how often a
 core went from one thread to another, how many system calls programs made, how many
-interrupts came, and how many seconds the cores worked in the kernel. That kernel time is
-a part of the TIME in the table. The rest of it the cores worked in programs. Two readings
-give how much there was between them.
+interrupts came, with a table that says from whom and on which core, and how many seconds
+the cores worked in the kernel. That kernel time is a part of the TIME in the table. The
+rest of it the cores worked in programs. Two readings give how much there was between
+them.
 
 The load average, in cat /proc/cpuload and in uptime, says how many threads ran or waited
 for a core, on average over the last 1, 5 and 15 minutes. A load average of 1 means that

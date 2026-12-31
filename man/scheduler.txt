@@ -60,9 +60,9 @@ kernel. There a thread that needs the kernel goes before one that only computes,
 as it had no more than the average.
 
 cat /proc/runq shows who runs and who waits now. cat /proc/dispq shows the scheduler at
-work: which thread went into which queue and which core took it, for up to 2048 steps
-since the last look. The screen Scheduler on the dashboard of the phone app shows both:
-now, and after a tap on Snapshot one second in slow motion.
+work: which thread went into which queue, which core took it, and which interrupts came,
+for up to 2048 steps since the last look. The screen Scheduler on the dashboard of the
+phone app shows both: now, and after a tap on Snapshot one second in slow motion.
 
 Why it is made this way
 

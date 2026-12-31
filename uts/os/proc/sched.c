@@ -318,6 +318,9 @@ unsigned long kthread_cpu_ms(const struct kthread *t)
 	for (unsigned i = 0; i < KSCHED_NCPU; i++)	/* and the turn that it has now */
 		if (cpus[i].cpu_online && cpus[i].cpu_thread == t)
 			time += cntpct() - cpus[i].cpu_since;
+	/* A handler's time is taken off before the turn's is added (intr_end).  So this can be below 0 for a
+	 * moment, when another CPU changes its thread between the two looks at it. */
+	if ((int64_t)time < 0) time = 0;
 	__asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(hz));
 	return hz ? time / (hz / 1000) : 0;
 }
@@ -421,11 +424,20 @@ static void loadav(void)
 
 void sched_get_counts(struct sched_counts *out)
 {
-	out->pswitch = out->syscall = out->intr = 0;
+	uint64_t hz;
+	__asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(hz));
+	out->pswitch = out->syscall = 0;
 	for (unsigned i = 0; i < KSCHED_NCPU; i++) {
 		out->pswitch += cpus[i].cpu_pswitch;
 		out->syscall += cpus[i].cpu_syscall;
-		out->intr    += cpus[i].cpu_intr;
+	}
+	for (int k = 0; k < INTR_KINDS; k++) {
+		uint64_t took = 0;
+		for (unsigned i = 0; i < KSCHED_NCPU; i++) {
+			out->intr[k][i] = cpus[i].cpu_intr[k];
+			took += cpus[i].cpu_intr_time[k];
+		}
+		out->intr_us[k] = hz ? took * 1000 / (hz / 1000) : 0;
 	}
 	/* To the nearest hundredth, as uptime prints it. */
 	for (int i = 0; i < 3; i++)
@@ -577,7 +589,7 @@ static struct disp_step disp_says(enum disp_what what, const struct kthread *t, 
 	struct disp_step s = {
 		.ds_tid  = (unsigned)t->tid & 0x7fff,
 		.ds_pri  = (unsigned)pri & 63,
-		.ds_what = (unsigned)what & 3,
+		.ds_what = (unsigned)what & 7,
 		.ds_mode = mode & 3,
 		.ds_cpu  = cpu & 7,
 		.ds_used = (unsigned)(t->t_cid == SCLASS_TS ? TS_QUANTUM_TICKS - t->t_quantum_left : 0) & 7,
@@ -588,16 +600,85 @@ static struct disp_step disp_says(enum disp_what what, const struct kthread *t, 
 
 static __attribute__((noinline)) void disp_write(enum disp_what what, const struct kthread *t, int pri, unsigned cpu)
 {
+	struct cpu *c = curcpu();
 	struct disp_step *s = &disp_record.step[disp_record.n++];
 	*s = disp_says(what, t, pri, cpu);
 	s->ds_when = disp_us();
 	if (what == DISP_RUN && !cpu) disp_record.mode = s->ds_mode;
 	disp_record.on = disp_record.n < DISP_STEPS;
+	if (c->cpu_intr_step) {		/* an interrupt has done it: its handler, or it ended this CPU's rest */
+		struct disp_step *i = &disp_record.step[c->cpu_intr_step];
+		if (what == DISP_QUEUE) {
+			i->ds_owed++;
+		} else if (what == DISP_RUN && s->ds_tid != i->ds_tid) {
+			i->ds_due = 1;
+			c->cpu_intr_step = 0;
+		}
+	}
 }
 
 static inline void disp_note(enum disp_what what, const struct kthread *t, int pri, unsigned cpu)
 {
 	if (disp_record.on) disp_write(what, t, pri, cpu);
+}
+
+/* The step of an interrupt has the thread that it interrupts, or 0 when the CPU was at rest, and in the
+ * place of the priority who it is.  The rest comes to it later: what it does from disp_write, and how long
+ * its handler took from disp_took. */
+static __attribute__((noinline)) void disp_intr(struct cpu *c, enum intr_kind kind)
+{
+	spin_lock(&MASTER->cpu_disp_lock);
+	c->cpu_intr_step = 0;
+	if (disp_record.on) {
+		struct disp_step *s = &disp_record.step[disp_record.n];
+		*s = disp_says(DISP_INTR, c->cpu_thread, (int)kind, c->cpu_id);
+		if (c->cpu_thread == c->cpu_idle) s->ds_tid = 0;
+		s->ds_used  = 0;
+		s->ds_owed  = s->ds_due = 0;
+		s->ds_share = 0;
+		s->ds_when  = disp_us();
+		c->cpu_intr_step = (uint16_t)disp_record.n++;
+		disp_record.on = disp_record.n < DISP_STEPS;
+	}
+	spin_unlock(&MASTER->cpu_disp_lock);
+}
+
+static __attribute__((noinline)) void disp_took(const struct cpu *c, uint64_t took)
+{
+	spin_lock(&MASTER->cpu_disp_lock);
+	if (c->cpu_intr_step)
+		disp_record.step[c->cpu_intr_step].ds_share = (int32_t)((took * disp_record.us * 10) >> 32);
+	spin_unlock(&MASTER->cpu_disp_lock);
+}
+
+/* An interrupt has come: the CPU leaves its thread where it is and calls the handler. */
+void intr_begin(enum intr_kind kind)
+{
+	struct cpu *c = curcpu();
+	c->cpu_intr[kind]++;
+	c->cpu_intr_kind = (uint8_t)kind;
+	if (disp_record.on) disp_intr(c, kind);
+	c->cpu_intr_since = cntpct();	/* to write its step is not the handler's work */
+}
+
+/* The handler has done its work, or it is about to give the CPU to another thread.  That time is not the
+ * thread's that it interrupted. */
+static void intr_over(struct cpu *c)
+{
+	const uint64_t took = cntpct() - c->cpu_intr_since;
+	c->cpu_intr_since = 0;
+	c->cpu_intr_time[c->cpu_intr_kind] += took;
+	c->cpu_thread->t_time -= took;
+	if (c->cpu_intr_step) disp_took(c, took);
+}
+
+/* The CPU goes on where it was interrupted.  When it was at rest, what the idle loop does next is still
+ * because of this interrupt. */
+void intr_end(void)
+{
+	struct cpu *c = curcpu();
+	if (c->cpu_intr_since) intr_over(c);
+	if (c->cpu_thread != c->cpu_idle) c->cpu_intr_step = 0;
 }
 
 /* The clock has interrupted the thread of the first CPU, with IRQs masked. */
@@ -651,6 +732,7 @@ unsigned disp_now(const struct disp_step **first)
 static void disp_start(void)
 {
 	uint64_t hz;
+	for (unsigned i = 0; i < KSCHED_NCPU; i++) cpus[i].cpu_intr_step = 0;	/* it was of the old record */
 	__asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(hz));
 	disp_record.us    = (1000000ULL << 32) / hz;
 	disp_record.since = cntpct();
@@ -1390,9 +1472,10 @@ void sched_leave_kernel(void)
 static void sched_preempt(void)
 {
 	struct cpu *c = curcpu();
-	if (c->cpu_thread == c->cpu_idle || c->cpu_thread->t_in_user)
+	if (c->cpu_thread == c->cpu_idle || c->cpu_thread->t_in_user) {
+		intr_over(c);
 		kthread_preempt();
-	else
+	} else
 		c->cpu_runrun = 1;
 }
 
@@ -1794,8 +1877,10 @@ void sched_tick(void)
 {
 	if (curcpu() != MASTER) {
 		/* A program: give its place up when its time is used. */
-		if (class_tick(curthread))
+		if (class_tick(curthread)) {
+			intr_over(curcpu());
 			kthread_preempt();
+		}
 		return;
 	}
 	/* The load average, before anything below wakes a thread that only

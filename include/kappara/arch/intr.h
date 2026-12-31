@@ -1,0 +1,29 @@
+/*
+ * include/kappara/arch/intr.h -- who interrupts a CPU, and what is called then
+ *
+ * A driver names itself and its handler, as with ddi_add_intr(9F) in Solaris, and irq_dispatch calls
+ * the handler of the interrupt that has come and no other.
+ */
+#ifndef KAPPARA_INTR_H
+#define KAPPARA_INTR_H
+
+/* The names are in intr_name[], and in /proc/cpuload and /proc/dispq. */
+enum intr_kind {
+	INTR_CLOCK,		/* the timer of this CPU, 100 times a second */
+	INTR_NETWORK,
+	INTR_MODEL,		/* the machine has an answer of the model */
+	INTR_CONSOLE,		/* the app asks how kappara is, or its window changed */
+	INTR_CORES,		/* another CPU has work for this one (ipi.h) */
+	INTR_KINDS
+};
+extern const char *const intr_name[INTR_KINDS];
+
+/* From now on `handler` is called for this interrupt, on the first CPU. */
+void intr_add(unsigned intid, enum intr_kind kind, void (*handler)(void));
+
+/* Around each handler: they count it and its time and, when somebody records the scheduler's steps,
+ * write it down (sched.c). */
+void intr_begin(enum intr_kind kind);
+void intr_end(void);
+
+#endif

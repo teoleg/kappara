@@ -11,18 +11,17 @@
  *             the GIC.  Enable in GICD_ISENABLER0 (bit 30).
  *
  * The dispatch shape matches Pi: irq_dispatch() is called from the
- * vectors.S IRQ handler, decides who's pending, calls timer_irq /
- * ipi_handle as needed, EOIs the GIC.
+ * vectors.S IRQ handler, decides who's pending, calls sched_tick,
+ * ipi_handle or the handler that a driver has named (intr_add), and
+ * EOIs the GIC.
  */
 
 #include <stdint.h>
 
 #include "kappara/arch/gic.h"
+#include "kappara/arch/intr.h"
 #include "kappara/arch/ipi.h"
 #include "kappara/arch/timer.h"
-#include "kappara/arch/virtio_console.h"
-#include "kappara/arch/virtio_model.h"
-#include "kappara/arch/virtio_net.h"
 #include "kappara/core/printk.h"
 #include "kappara/proc/sched.h"
 #include "platform.h"
@@ -87,6 +86,19 @@ void timer_init(unsigned hz)
 		PLAT_TIMER_PPI);
 }
 
+const char *const intr_name[INTR_KINDS] = { "clock", "network", "model", "console", "cores" };
+
+/* The devices.  Virtio-mmio has the interrupts 48 to 79 (QEMU's machine virt). */
+static struct { enum intr_kind kind; void (*handler)(void); } device[32];
+
+void intr_add(unsigned intid, enum intr_kind kind, void (*handler)(void))
+{
+	if (intid < 48 || intid > 79) return;
+	device[intid - 48].kind    = kind;
+	device[intid - 48].handler = handler;
+	gic_enable_irq(intid);
+}
+
 void irq_dispatch(void)
 {
 	uint32_t iar   = gic_iar();
@@ -105,22 +117,23 @@ void irq_dispatch(void)
 	if (intid == PLAT_TIMER_PPI) {
 		write_cntp_tval(tick_cycles);
 		gic_eoi(iar);
+		intr_begin(INTR_CLOCK);
 		sched_tick();
+		intr_end();
 		return;
 	}
 	if (intid == PLAT_IPI_SGI) {
 		gic_eoi(iar);
+		intr_begin(INTR_CORES);
 		ipi_handle();
+		intr_end();
 		return;
 	}
-	/* Virtio-mmio SPIs start at INTID 48 (SPI 16 + base 32) per
-	 * QEMU virt's machine description.  Each driver looks
-	 * whether its device has something. */
-	if (intid >= 48 && intid <= 79) {
+	if (intid >= 48 && intid <= 79 && device[intid - 48].handler) {
 		gic_eoi(iar);
-		virtio_net_irq();
-		virtio_model_irq();
-		virtio_console_irq();
+		intr_begin(device[intid - 48].kind);
+		device[intid - 48].handler();
+		intr_end();
 		return;
 	}
 	if (intid >= 1020) {

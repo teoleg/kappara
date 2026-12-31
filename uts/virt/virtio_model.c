@@ -27,7 +27,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "kappara/arch/gic.h"
+#include "kappara/arch/intr.h"
 #include "kappara/arch/virtio_model.h"
 #include "kappara/core/kmem.h"
 #include "kappara/core/pmm.h"
@@ -183,7 +183,7 @@ static mblk_t *vm_answer(mblk_t *mp, const struct model_ans *a)
 	return mp;
 }
 
-void virtio_model_irq(void)
+static void virtio_model_irq(void)
 {
 	if (!vm.mmio) return;
 	wr(VMMIO_INT_ACK, rd(VMMIO_INT_STATUS));
@@ -348,7 +348,7 @@ void virtio_model_init(void)
 		vfs_mknod_chrdev(vfs_lookup("/dev"), "model",
 				 MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_MODEL));
 		vm.intid = 48 + slot;
-		gic_enable_irq(vm.intid);
+		intr_add(vm.intid, INTR_MODEL, virtio_model_irq);
 		kprintf("model: %lu MB, computed by the machine\n", (unsigned long)(size >> 20));
 		return;
 	}

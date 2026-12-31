@@ -507,7 +507,8 @@ static int proc_stream_qopen(queue_t *q)
  * Snapshots are unlocked single-word reads -- a sample may be stale
  * by one instruction, which is fine for a diagnostic dump.
  *
- * Under the rows: what all CPUs together have counted since the start, and
+ * Under the rows: what all CPUs together have counted since the start, the
+ * interrupts by who it was and by CPU, as vmstat -i and intrstat have them, and
  * the load average (sched_get_counts).  System V shows such counts with sar,
  * BSD with vmstat, and the load average with uptime.  Two readings of a
  * count give how many there were between them.  The kernel time is what sar
@@ -535,7 +536,9 @@ static int proc_cpu_qopen(queue_t *q)
 	    "Under the table are counts since kappara started: how often a\n"
 	    "core went from one thread to another, how many system calls\n"
 	    "programs made, how many interrupts came, and how many seconds\n"
-	    "of TIME the cores worked in the kernel.  The load average\n"
+	    "of TIME the cores worked in the kernel.  The interrupts have a\n"
+	    "table: who it was, how many each core got, and how many\n"
+	    "microseconds the kernel worked on them.  The load average\n"
 	    "is how many threads ran or waited for a core, on average over\n"
 	    "the last 1, 5 and 15 minutes.");
 	unsigned online = sched_ncpu();
@@ -575,7 +578,22 @@ static int proc_cpu_qopen(queue_t *q)
 	pb_str(&cpu_pb, "\nsystem calls: ");
 	pb_pad_dec(&cpu_pb, n.syscall, 0);
 	pb_str(&cpu_pb, "\ninterrupts: ");
-	pb_pad_dec(&cpu_pb, n.intr, 0);
+	unsigned long intr = 0;
+	for (int k = 0; k < INTR_KINDS; k++)
+		for (unsigned i = 0; i < online; i++) intr += n.intr[k][i];
+	pb_pad_dec(&cpu_pb, intr, 0);
+	pb_str(&cpu_pb, "\n           ");
+	for (unsigned i = 0; i < online; i++) {
+		pb_str(&cpu_pb, "     CPU ");
+		pb_pad_dec(&cpu_pb, i, 0);
+	}
+	pb_str(&cpu_pb, "     TIME, us");
+	for (int k = 0; k < INTR_KINDS; k++) {
+		pb_str(&cpu_pb, "\n  ");
+		pb_pad_str(&cpu_pb, intr_name[k], 9);
+		for (unsigned i = 0; i < online; i++) pb_pad_dec(&cpu_pb, n.intr[k][i], 10);
+		pb_pad_dec(&cpu_pb, n.intr_us[k], 13);
+	}
 	pb_str(&cpu_pb, "\nkernel time: ");
 	pb_seconds(&cpu_pb, kernel_ms, 0);
 	pb_str(&cpu_pb, "\nload average:");
@@ -600,7 +618,7 @@ static int proc_cpu_qopen(queue_t *q)
 static void pb_steps(struct procbuf *b, queue_t *q, const struct disp_step *s, unsigned n)
 {
 	const int eevdf = defaultcid == SCLASS_EEVDF;
-	static const char *const what[] = { "queue", "run", "sleep", "end" };
+	static const char *const what[] = { "queue", "run", "sleep", "end", "intr" };
 	static const char *const mode[] = { "user", "call", "kernel", "new" };
 	pb_str(b, "       US  STEP     TID  PRI  CPU  USED  MODE");
 	pb_str(b, eevdf ? "      OWED     DUE      SHARE\n" : "\n");
@@ -610,6 +628,17 @@ static void pb_steps(struct procbuf *b, queue_t *q, const struct disp_step *s, u
 		pb_str(b, "  ");
 		pb_pad_str(b, what[s->ds_what], 5);
 		pb_pad_dec(b, s->ds_tid, 7);
+		if (s->ds_what == DISP_INTR) {
+			/* Who it is, and what came of it. */
+			pb_str(b, "    -");
+			pb_pad_dec(b, s->ds_cpu, 5);
+			pb_pad_dec(b, (unsigned)s->ds_share / 10, 6);
+			pb_str(b, "  ");
+			pb_pad_str(b, intr_name[s->ds_pri], 8);
+			pb_pad_dec(b, (unsigned)s->ds_owed, 4);
+			pb_str(b, s->ds_due ? "  switch\n" : "\n");
+			continue;
+		}
 		pb_pad_dec(b, s->ds_pri, 5);
 		if (s->ds_what == DISP_QUEUE) pb_str(b, "    -");
 		else pb_pad_dec(b, s->ds_cpu, 5);
@@ -648,6 +677,10 @@ static int proc_dispq_qopen(queue_t *q)
 	    "program (user), in a system call, a thread of the kernel, or\n"
 	    "just made (new).  After 2048 steps the record is full, and\n"
 	    "nothing is written down until the next look.\n"
+	    "intr: an interrupt stopped this thread, or a core at rest when\n"
+	    "TID is 0.  USED is then how many microseconds the kernel worked\n"
+	    "on it.  Behind that is who it was, how many threads got ready,\n"
+	    "and switch when the core went to another thread.\n"
 	    "With the scheduler EEVDF all programs wait in one queue, and\n"
 	    "who is next depends on three times in milliseconds.  OWED: what\n"
 	    "the thread should have got and did not, below 0 when it had\n"

@@ -697,7 +697,8 @@ because nothing else acquires those two together.
 **CPU time.**  `switch_to_next` adds the time since the last switch on this CPU, in ticks of
 `CNTPCT_EL0`, to the thread that leaves (`t_time`).  `kthread_cpu_ms()` gives it, with the
 running turn, for `/proc/ps`.  How long a CPU has worked, in `/proc/cpuload`, is the time since it
-was switched on without that of its idle thread.
+was switched on without that of its idle thread.  The time of an interrupt is no thread's
+([below](#from-an-interrupt-to-its-handler)).
 
 ### What the kernel counts
 
@@ -709,7 +710,7 @@ and shows what happened in between.
 |---|---|---|
 | switches to another thread | `switch_to_next` | `cpu_pswitch` of the CPU |
 | system calls | `trap_sync` | `cpu_syscall` of the CPU |
-| interrupts | `trap_dispatch` | `cpu_intr` of the CPU |
+| interrupts of each kind, and the time of their handlers | `intr_begin`, `intr_end` | `cpu_intr` and `cpu_intr_time` of the CPU |
 | time in user mode | `sched_user_ends`, `sched_user_begins` | `cpu_user` of the CPU |
 | TCP segments in, out and sent again | `tcp_input`, `tcp_ip_send`, `tcp_resend` | `tcp_seg_counts` |
 | blocks read and written, for each disk | `strategy_and_wait` | `bio_counts` in `uts/os/io/buf.c` |
@@ -744,7 +745,8 @@ accounting).
 
 BSD counts switches, system calls and interrupts for `vmstat` (`struct vmmeter`).  System V
 counts switches and system calls for `sar` (`struct sysinfo`), and Solaris counts all three
-for each CPU by itself (`cpu_sysinfo`), which is the shape here.  The load average is BSD's,
+for each CPU by itself (`cpu_sysinfo`), which is the shape here.  Interrupts by device are
+`vmstat -i` of BSD, and with their time `intrstat` of Solaris.  The load average is BSD's,
 which `uptime` and `w` show; 4.4BSD computes it with 11 bits behind the point.  TCP's counts
 are those of BSD's `struct tcpstat`, which `netstat -s` prints.  Research Unix counted the
 transfers of each disk for `iostat`, and System V shows them with `sar -d`.
@@ -2458,7 +2460,10 @@ deadline, and who was interrupted may stay.
 `disp_note` writes a step down where it is made: in `dispq_push_locked` when a
 thread enters a queue, and in `switch_to_next` when one leaves its CPU and when
 one gets it.  Both hold the master's `cpu_disp_lock` there, so the record has no
-lock of its own.  A step is 16 bytes (`struct disp_step`), half of them for EEVDF, and the 2,048 of a record
+lock of its own.  `intr_begin` takes that lock to write down an interrupt (ADR-0047).  What comes of it,
+threads in a queue or another thread on the CPU, `disp_write` adds to that step (`cpu_intr_step`), so
+that nobody has to work it out from the times.
+A step is 16 bytes (`struct disp_step`), half of them for EEVDF, and the 2,048 of a record
 are the array in `disp_record`.  Its `on` is 0 until somebody looks, and again
 when the array is full; a step then costs a look at that one word.  `disp_end` and
 `disp_begin` are the two halves of a look.  When the programs change their class, a record
@@ -2571,6 +2576,19 @@ flag; the second call (from `timer_init`) is a no-op.  `kmain` calls
 `gic_dist_init()` early — after `pmm_init`, before `user_init()` —
 so the distributor is programmed before `user_init()` can remap any
 2 MB VA window that might alias the GICD physical address.
+
+### From an interrupt to its handler
+
+`irq_dispatch` (`uts/virt/timer.c`) asks the GIC for the number of the interrupt.  The timer and SGI 0
+stand there by name.  A driver has given its handler before, with `intr_add`: the number, who it is
+(`enum intr_kind` in `include/kappara/arch/intr.h`) and the function, as with `ddi_add_intr` in
+Solaris.  Only that function is called.
+
+Around each handler are `intr_begin` and `intr_end` in `uts/os/proc/sched.c` (ADR-0047).  They count it
+and its time, for each CPU, and take that time off the thread that it stopped.  A handler that gives
+the CPU to another thread does not come back to `intr_end` at once, so `sched_preempt` and `sched_tick`
+end its time before they do that (`intr_over`).  An idle CPU looks into the queue only after `intr_end`:
+what it takes there is still written down as the work of this interrupt.
 
 ### Per-CPU timer (GIC PPI 30)
 

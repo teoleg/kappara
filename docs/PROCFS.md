@@ -402,20 +402,26 @@ cores online: 4
 vector width: 128 bits
 
 CPU  STATE  DISPQ     TIME  CURRENT
-  0  IDLE       0     1.02  main
+  0  IDLE       0     0.29  main
   1  IDLE       0     0.00  idle
-  2  BUSY       0     2.00  load
-  3  BUSY       0     2.77  load
+  2  BUSY       0     0.77  load
+  3  BUSY       0     0.79  load
 
-thread switches: 2047
-system calls: 1276
-interrupts: 1468
-kernel time: 0.03
+thread switches: 1396
+system calls: 698
+interrupts: 692
+                CPU 0     CPU 1     CPU 2     CPU 3     TIME, us
+  clock           397         0        76        78         4963
+  network           0         0         0         0            0
+  model             0         0         0         0            0
+  console           0         0         0         0            0
+  cores            64         1        18        58          411
+kernel time: 0.06
 load average: 0.00 0.00 0.00
 ```
 
-`TIME` is how many seconds the CPU was not on its idle thread, since it was switched on.  Two readings
-give the load between them; the app's dashboard does that.
+`TIME` is how many seconds the CPU had work since it was switched on: a thread, or an interrupt while it
+was idle.  Two readings give the load between them; the app's dashboard does that.
 
 The lines under the rows:
 
@@ -423,7 +429,7 @@ The lines under the rows:
 |---|---|
 | `thread switches` | how often a CPU went from one thread to another |
 | `system calls` | how many calls programs made into the kernel |
-| `interrupts` | how many interrupts the CPUs took: the timer, 100 times a second on each CPU that is not idle, the devices, and the calls of one CPU to another |
+| `interrupts` | how many interrupts the CPUs took.  The table under it says who it was ([`man interrupts`](../man/interrupts.txt)), how many each CPU took, and how many microseconds the kernel worked on them (ADR-0047) |
 | `kernel time` | how many of the seconds in `TIME`, of all CPUs together, were the kernel's: system calls, interrupts, and its own threads.  The rest are the programs' |
 | `load average` | how many threads ran or waited for a CPU, on average over the last 1, 5 and 15 minutes |
 
@@ -501,35 +507,40 @@ the screen Scheduler of the app's dashboard is drawn from it.
 ```
 kappara:/# load -q -t 5 -j 8 cpu &
 kappara:/# cat - /proc/dispq
-record, begun 1104 ms ago, with 18 threads
+record, begun 718 ms ago, with 18 threads
        US  STEP     TID  PRI  CPU  USED  MODE
 ...
-    97110  queue     23   30    -     0  new
-    98025  sleep     13   30    0     0  call
-    98025  run       23   30    0     0  call
-   100937  queue      1   60    -     0  kernel
-   100938  queue      8   60    -     0  kernel
-   104393  queue     24   30    -     0  new
-   104408  run        1   60    0     0  kernel
-   104428  queue     23   30    -    10  user
+    10163  queue     29   30    -     0  new
+    10324  sleep      9   30    0     0  call
+    10325  run       29   30    0     0  call
+    13978  intr      29    -    0    29  clock      2
+    13985  queue      1   60    -     0  kernel
+    13987  queue      8   60    -     0  kernel
+    18396  queue     30   30    -     0  new
+    18403  run        1   60    0     0  kernel
 ...
-   181837  queue     24   25    -    30  user
-   181864  run       24   25    0    30  user
+    64648  intr      30    -    0    24  clock      2  switch
+    64654  queue      8   60    -     0  kernel
+    64670  queue      1   60    -     0  kernel
+    64676  run        8   60    0     0  kernel
+    64691  queue     30   25    -     0  user
+    64732  sleep      8   60    0     0  kernel
+    64733  run        1   60    0     0  kernel
 ...
 now
        US  STEP     TID  PRI  CPU  USED  MODE
-        0  run       33   30    0     0  call
-        0  run       25    0    1    20  user
-        0  run       32    0    2    20  user
-        0  run       30    0    3    10  user
-        0  queue     28    0    -     0  user
+        0  run       39   30    0     0  call
+        0  run       33   10    1    20  user
+        0  run       34   10    2    30  user
+        0  run       37   10    3    20  user
+        0  queue     36   10    -    20  user
 ...
 ```
 
 | Column | What it says |
 |---|---|
 | `US` | microseconds since the record began |
-| `STEP` | `queue`: the thread went to the end of the queue of its priority.  `run`: a CPU took it.  `sleep`: it left its CPU and waits for something, or was stopped.  `end`: it is over |
+| `STEP` | `queue`: the thread went to the end of the queue of its priority.  `run`: a CPU took it.  `sleep`: it left its CPU and waits for something, or was stopped.  `end`: it is over.  `intr`: it was interrupted, see below |
 | `TID`, `PRI` | the thread, and its priority at that step |
 | `CPU` | where it ran, `-` with `queue` |
 | `USED` | how many of the 50 ms of its turn a program's thread had used.  0 in the class EEVDF |
@@ -541,8 +552,13 @@ now
 
 For the threads of the kernel, which are in no such account, the three are 0.
 
+A line `intr` is an interrupt (ADR-0047).  `TID` is the thread that it stopped, 0 when the CPU was idle,
+and `USED` how many microseconds the kernel worked on it.  Then comes who it was, with the names of
+`/proc/cpuload`, how many threads got ready because of it, and `switch` when the CPU went to another
+thread because of it.  The steps of these threads follow.
+
 A look at this file begins a record.  First it says who runs and who waits at that moment, as
-under `now`, and then every step.  It ends after 2,048 steps, or with the next look.  So the first
+under `now`, and then every step.  It ends after 2,048 lines, or with the next look.  So the first
 look after the start shows only `now`, and when two look at the same time, each gets the steps
 since the look of the other.  When the programs change their class, a record that is on begins anew.
 

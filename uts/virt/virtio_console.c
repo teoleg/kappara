@@ -20,7 +20,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "kappara/arch/gic.h"
+#include "kappara/arch/intr.h"
 #include "kappara/arch/psci.h"
 #include "kappara/arch/virtio_console.h"
 #include "kappara/core/pmm.h"
@@ -156,7 +156,7 @@ static void window(void)
 	for (int i = 0; i < NTTY_VISIBLE; i++) tty_set_winsize(i, &w);
 }
 
-void virtio_console_irq(void)
+static void virtio_console_irq(void)
 {
 	if (!vc.mmio) return;
 	uint32_t why = rd(VMMIO_INT_STATUS);
@@ -221,7 +221,7 @@ void virtio_console_init(void)
 			wr(VMMIO_STATUS, VS_FAILED);
 			break;
 		}
-		gic_enable_irq(48 + slot);
+		intr_add(48 + slot, INTR_CONSOLE, virtio_console_irq);
 		kthread_create("monitor", monitor, NULL);
 		return;
 	}

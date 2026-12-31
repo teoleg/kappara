@@ -5,6 +5,18 @@ An interrupt stops what the CPU core is doing and calls the kernel. The clock do
 interrupts for the disk: it waits until the disk is done. On Amazon's servers it also
 asks the network card again and again.
 
+cat /proc/cpuload has a table of all interrupts since kappara started: who it was, how
+many each core got, and how long the kernel worked on them. clock is the timer, network
+the network card, model an answer of the language model on the phone, console the phone
+app that asks how kappara is, and cores one core that calls another.
+
+The dashboard of the phone app shows the same for the last second, on the screen CPU. On
+the screen Scheduler they are a row above the cores, and a snapshot shows in slow motion
+which core an interrupt stopped, and which threads it woke.
+
+The time that the kernel works on an interrupt is not counted for the program that was
+stopped.
+
 How it works
 
 A device signals the interrupt controller (GIC version 3), which has a number for each

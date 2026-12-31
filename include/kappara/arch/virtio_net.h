@@ -10,7 +10,6 @@
 #define KAPPARA_ARCH_VIRTIO_NET_H
 
 void virtio_net_init(void);
-void virtio_net_irq (void);
 
 /* Phase 2 raw TX entry: byte-buffer send.  Phase 3 replaces this with
  * the netif streamtab + mblk path. */

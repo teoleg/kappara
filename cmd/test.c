@@ -4241,11 +4241,17 @@ static int test_slabs(void)
  * two places, and the first CPU takes the first thread of the highest queue.
  * In the class EEVDF it may be another one of that queue: see the test eevdf.
  * Only the first CPU has threads that are in the kernel (ADR-0006).
+ *
+ * The interrupts between the steps have to fit too (ADR-0047): the thread that one
+ * stopped is the one which that CPU had, so many threads came into a queue as it
+ * says, and the CPU went to another thread when it says so, and not before the
+ * handler was done.  /proc/cpuload has counted all of them, and their time.
  */
 #define DISPQ_THREADS	6
 #define DISPQ_MS	300
 #define DISPQ_SEEN	512	/* threads in one record */
 #define DISPQ_CPUS	8
+#define DISPQ_KINDS	8	/* of interrupts */
 
 static volatile int dispq_stop;
 
@@ -4257,7 +4263,21 @@ static struct dispq_thread {
 } dispq_thread[DISPQ_SEEN], *dispq_on[DISPQ_CPUS];
 static int dispq_queued, dispq_in_turn;	/* in_turn: each queue is first come, first served */
 
-struct dispq_step { long us, owed, due; char what, mode; int tid, pri, cpu; };
+struct dispq_step {
+	long us, owed, due;
+	char what, mode;	/* q, r, s, e, or i: an interrupt, and then */
+	int  tid, pri, cpu;
+	long took;		/* so many us the kernel worked on it, */
+	int  woke, gives;	/* so many threads came into a queue, and the CPU goes to another one */
+	char who[9];
+};
+
+/* The last interrupt of each CPU, and what has not come of it yet. */
+static struct { long over; int tid, gives, queues; } dispq_intr[DISPQ_CPUS];
+static int dispq_queues;	/* steps into a queue, so far */
+
+/* The table of the interrupts: a row for each kind. */
+struct dispq_kind { char who[9]; long came[DISPQ_CPUS], us; };
 
 static void dispq_worker(long me)
 {
@@ -4308,6 +4328,23 @@ static long dispq_ms(char **at)
 	return minus ? -n : n;
 }
 
+/* The rest of the line of an interrupt: "-  2  109  clock  3  switch". */
+static char *dispq_interrupt(char *p, struct dispq_step *s)
+{
+	size_t n = 0;
+	while (*p == ' ' || *p == '-') p++;
+	s->cpu  = (int)strtol(p, &p, 10);
+	s->took = strtol(p, &p, 10);
+	while (*p == ' ') p++;
+	for (; *p > ' '; p++)
+		if (n < sizeof(s->who) - 1) s->who[n++] = *p;
+	s->who[n] = 0;
+	s->woke = (int)strtol(p, &p, 10);
+	while (*p == ' ') p++;
+	s->gives = *p == 's';
+	return p;
+}
+
 /* The next line of the record.  0: that was the last one, an empty line follows. */
 static int dispq_next(char **at, struct dispq_step *s)
 {
@@ -4318,6 +4355,11 @@ static int dispq_next(char **at, struct dispq_step *s)
 	s->what = *p;
 	while (*p > ' ') p++;
 	s->tid = (int)strtol(p, &p, 10);
+	if (s->what == 'i') {
+		for (p = dispq_interrupt(p, s); *p && *p != '\n'; ) p++;
+		*at = p;
+		return 1;
+	}
 	s->pri = (int)strtol(p, &p, 10);
 	while (*p == ' ') p++;
 	if (*p == '-') { s->cpu = -1; p++; }
@@ -4341,11 +4383,60 @@ static struct dispq_thread *dispq_of(int tid)
 	return t;
 }
 
+/* The rows of /proc/cpuload, or 0 when they are not together the number above them. */
+static int dispq_kinds(struct dispq_kind row[DISPQ_KINDS])
+{
+	const int cpus = (int)cpu_count();
+	const char *line = cpu_says("\ninterrupts: ");
+	long all = 0;
+	int n = 0;
+	char *p;
+	if (!line) return 0;
+	const long said = strtol(line, &p, 10);
+	for (int i = 0; p && i < 2; i++) p = strchr(p + (i > 0), '\n');	/* over the names of the columns */
+	while (p && p[1] == ' ' && n < DISPQ_KINDS) {
+		struct dispq_kind *k = &row[n++];
+		size_t length = 0;
+		memset(k, 0, sizeof(*k));
+		for (p++; *p == ' '; p++) ;
+		for (; *p > ' '; p++)
+			if (length < sizeof(k->who) - 1) k->who[length++] = *p;
+		for (int i = 0; i < cpus && i < DISPQ_CPUS; i++) all += k->came[i] = strtol(p, &p, 10);
+		k->us = strtol(p, &p, 10);
+	}
+	return all == said ? n : 0;
+}
+
+/* What an interrupt has said has to come before the next step of its CPU, or with it. */
+static const char *dispq_came(const struct dispq_step *s)
+{
+	__typeof__(&dispq_intr[0]) i = &dispq_intr[s->cpu];
+	if (s->us < i->over) return "comes while an interrupt is still at work there";
+	if (dispq_queues < i->queues) return "comes before the threads that the last interrupt has woken";
+	if (i->gives && (s->what != 'r' || s->tid == i->tid)) return "comes, but the last interrupt gave the CPU away";
+	i->gives = 0;
+	return NULL;
+}
+
 /* What does not fit, or NULL. */
 static const char *dispq_play(const struct dispq_step *s, int number)
 {
+	if (s->what != 'q' && s->cpu >= 0 && s->cpu < DISPQ_CPUS) {
+		const char *wrong = dispq_came(s);
+		if (wrong) return wrong;
+	}
+	if (s->what == 'i') {
+		if (s->cpu < 0 || s->cpu >= DISPQ_CPUS) return "is stopped on no CPU";
+		if (s->tid != (dispq_on[s->cpu] ? dispq_on[s->cpu]->tid : 0)) return "is stopped, but was not there";
+		dispq_intr[s->cpu].over   = s->us + s->took;
+		dispq_intr[s->cpu].tid    = s->tid;
+		dispq_intr[s->cpu].gives  = s->gives;
+		dispq_intr[s->cpu].queues = dispq_queues + s->woke;
+		return NULL;
+	}
 	struct dispq_thread *t = dispq_of(s->tid);
 	if (s->what == 'q') {
+		dispq_queues++;
 		/* Who has waited a second goes into a higher queue. */
 		if (t->is == DISPQ_WAITS && s->pri <= t->pri) return "waited already";
 		if (s->mode == 'n' && t->is != DISPQ_AWAY) return "is not new";
@@ -4387,20 +4478,28 @@ static const char *dispq_play(const struct dispq_step *s, int number)
 static int test_dispq(void)
 {
 	long tid[DISPQ_THREADS], first = -1, last = 0;
-	int started = 0, steps = 0, seen = 0, lowest = 63, computing = 0;
+	int started = 0, steps = 0, seen = 0, lowest = 63, computing = 0, intrs = 0, woke = 0, gave = 0;
+	const int cpus = (int)cpu_count();
 	const char *wrong = NULL;
 	struct dispq_step s = { 0 };
+	static struct dispq_kind before[DISPQ_KINDS], after[DISPQ_KINDS], found[DISPQ_KINDS];
 
-	dispq_stop = dispq_queued = 0;
+	dispq_stop = dispq_queued = dispq_queues = 0;
 	dispq_in_turn = !class_is("EEVDF");
 	memset(dispq_thread, 0, sizeof(dispq_thread));
 	memset(dispq_on, 0, sizeof(dispq_on));
+	memset(dispq_intr, 0, sizeof(dispq_intr));
+	memset(found, 0, sizeof(found));
 	for (; started < DISPQ_THREADS; started++)
 		if ((tid[started] = sys_spawn(dispq_worker, started)) < 0) break;
 	idle_nap(50);
+	const unsigned began = cpu_ms();
+	const int kinds = dispq_kinds(before);
 	char *text = dispq_look("/proc/dispq");
 	idle_nap(DISPQ_MS);
 	if (text) text = dispq_look("/proc/dispq");
+	const int again = dispq_kinds(after);
+	const unsigned lasted = cpu_ms() - began;
 	dispq_stop = 1;
 	for (int i = 0; i < started; i++) sys_wait((int)tid[i]);
 	if (!text) { puts("dispq: FAIL no /proc/dispq"); return 1; }
@@ -4409,8 +4508,21 @@ static int test_dispq(void)
 	char *at = dispq_record(text);
 	while (at && !wrong && dispq_next(&at, &s)) {
 		steps++;
-		wrong = s.tid <= 0 ? "is no thread" : s.us < last ? "comes before the step above it"
+		wrong = s.tid < (s.what != 'i') ? "is no thread" : s.us < last ? "comes before the step above it"
 		      : dispq_play(&s, steps);
+		if (s.what == 'i') {
+			int k = 0;
+			while (k < kinds && strcmp(before[k].who, s.who)) k++;
+			if (k == kinds) wrong = "is stopped by one that /proc/cpuload does not know";
+			if (wrong) break;
+			found[k].came[s.cpu]++;
+			found[k].us += s.took;
+			intrs++;
+			woke += s.woke > 0;
+			gave += s.gives;
+			last  = s.us;
+			continue;
+		}
 		for (int i = 0; i < started; i++) {
 			if (s.tid != (int)tid[i]) continue;
 			if (s.mode == 'k') wrong = "is not the kernel's";
@@ -4425,6 +4537,27 @@ static int test_dispq(void)
 		       "mode '%c')\n", steps, s.us, s.tid, wrong, s.what, s.pri, s.cpu, s.mode);
 		return 1;
 	}
+	/* /proc/cpuload was read before the record and after it, so it counted all of them, and their time.
+	 * That is the time in the record, of which each line leaves out less than a microsecond, and a little
+	 * more.  The clock came to each CPU that computed, once in 10 ms at most. */
+	for (int k = 0; k < kinds && again == kinds; k++) {
+		const long us = after[k].us - before[k].us, clock = !strcmp(before[k].who, "clock");
+		long lines = 0;
+		for (int i = 0; i < cpus && i < DISPQ_CPUS; i++) {
+			const long came = after[k].came[i] - before[k].came[i];
+			lines += found[k].came[i];
+			if (came < found[k].came[i]
+			 || (clock && (came > (long)lasted / 10 + 2 || (i < DISPQ_THREADS && !found[k].came[i]))))
+				wrong = before[k].who;
+		}
+		if (us < found[k].us || (clock && us / 2 > found[k].us + lines)) wrong = before[k].who;
+	}
+	if (!kinds || again != kinds || wrong || !woke || !gave) {
+		printf("dispq: FAIL the interrupts in /proc/cpuload do not add up, or are not those of the record "
+		       "(%s; %d kinds, then %d; %d interrupts, %d woke a thread, %d gave the CPU away)\n",
+		       wrong ? wrong : "all", kinds, again, intrs, woke, gave);
+		return 1;
+	}
 	for (int i = 0; i < started; i++) {
 		seen += dispq_of((int)tid[i])->is != DISPQ_AWAY;	/* they never sleep */
 	}
@@ -4433,9 +4566,9 @@ static int test_dispq(void)
 		       "%d times in user mode\n", steps, seen, DISPQ_THREADS, computing);
 		return 1;
 	}
-	printf("dispq: PASS (%d steps in %ld ms fit together; CPUs %ld, threads that compute %d, "
-	       "lowest queue %d)\n", steps, (last - first) / 1000, cpu_counted("cores online: "),
-	       DISPQ_THREADS, lowest);
+	printf("dispq: PASS (%d steps in %ld ms fit together, %d of them interrupts: %d woke a thread, %d gave "
+	       "the CPU away; CPUs %d, threads that compute %d, lowest queue %d)\n", steps, (last - first) / 1000,
+	       intrs, woke, gave, cpus, DISPQ_THREADS, lowest);
 	return 0;
 }
 

@@ -29,13 +29,13 @@
  *     0x100+ device config (net: MAC, link status)
  *
  * IRQ wiring: virt assigns virtio-mmio slot N to GIC SPI (16 + N);
- * the GIC INTID is (32 + 16 + N) = 48 for slot 0.  Enable via
- * gic_enable_irq + dispatch from irq_dispatch.
+ * the GIC INTID is (32 + 16 + N) = 48 for slot 0.  intr_add enables
+ * it and names the handler, which irq_dispatch calls.
  */
 
 #include <stdint.h>
 
-#include "kappara/arch/gic.h"
+#include "kappara/arch/intr.h"
 #include "kappara/core/kmem.h"
 #include "kappara/core/pmm.h"
 #include "kappara/core/printk.h"
@@ -318,7 +318,7 @@ static void rx_dispatch(const uint8_t *frame, unsigned len)
 
 /* IRQ entry: drain used rings.  Acknowledge first and look then: a packet that
  * comes after the look raises the interrupt again. */
-void virtio_net_irq(void)
+static void virtio_net_irq(void)
 {
 	if (!g_eth0.ready) return;
 
@@ -509,7 +509,7 @@ static int try_init_net(unsigned slot)
 	mw32(VMMIO_STATUS, VS_ACKNOWLEDGE | VS_DRIVER | VS_FEATURES_OK
 	                 | VS_DRIVER_OK);
 
-	gic_enable_irq(g_eth0.intid);
+	intr_add(g_eth0.intid, INTR_NETWORK, virtio_net_irq);
 
 	kprintf("virtio-net: eth0 slot %u intid %u "
 		"mac %02x:%02x:%02x:%02x:%02x:%02x\n",

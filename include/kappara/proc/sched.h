@@ -17,6 +17,7 @@
 #ifndef KAPPARA_SCHED_H
 #define KAPPARA_SCHED_H
 
+#include "kappara/arch/intr.h"
 #include <stdint.h>
 
 #include "kappara/core/spinlock.h"
@@ -410,7 +411,14 @@ struct cpu {
 	 * interrupts masked, so there is no lock, and a reader adds them up. */
 	volatile unsigned long cpu_pswitch;	/* switches to another thread */
 	volatile unsigned long cpu_syscall;	/* system calls */
-	volatile unsigned long cpu_intr;	/* interrupts */
+	/* Interrupts, by kind (intr.h), and how long their handlers took, in ticks of cntpct_el0, as
+	 * Solaris counts them for intrstat.  That time is not the thread's that was interrupted: it is a
+	 * part of its own, as in iostat of BSD. */
+	volatile unsigned long cpu_intr[INTR_KINDS];
+	volatile uint64_t cpu_intr_time[INTR_KINDS];
+	uint64_t         cpu_intr_since;	/* when the handler began that works now, or 0; */
+	uint8_t          cpu_intr_kind;	/* whose it is, */
+	uint16_t         cpu_intr_step;	/* and its step in the scheduler's record, or 0 */
 	/* How long it was in user mode, in ticks of cntpct_el0; the rest of its
 	 * busy time is the kernel's.  The clock of Research Unix and System V
 	 * looks 100 times a second which of the two it interrupts.  Here, as in
@@ -518,6 +526,7 @@ enum disp_what {
 	DISP_RUN,		/* a CPU takes it; who was there has a step of its own */
 	DISP_SLEEP,		/* it leaves its CPU and waits for something, or is stopped */
 	DISP_END,		/* it has ended */
+	DISP_INTR,		/* the CPU of this thread takes an interrupt */
 };
 enum disp_mode {		/* where the thread is at that step */
 	DISP_USER,		/* a program's thread, in user mode */
@@ -529,12 +538,14 @@ struct disp_step {
 	uint32_t ds_when;	/* microseconds since the record began */
 	uint32_t ds_tid  : 15;	/* 1 to 29999 */
 	uint32_t ds_pri  : 6;
-	uint32_t ds_what : 2;	/* enum disp_what */
+	uint32_t ds_what : 3;	/* enum disp_what */
 	uint32_t ds_mode : 2;	/* enum disp_mode */
 	uint32_t ds_cpu  : 3;	/* 0 for DISP_QUEUE */
 	uint32_t ds_used : 3;	/* ticks of its turn that a thread of the class TS has used */
 	/* The class EEVDF, in units of 10 us: what the thread is owed, how far away its deadline is,
-	 * and what the average got since the record began. */
+	 * and what the average got since the record began.
+	 * With DISP_INTR: so many threads came into a queue because of it, whether the CPU went to another
+	 * thread because of it, and how long its handler took, in units of 0.1 us. */
 	int16_t  ds_owed, ds_due;
 	int32_t  ds_share;
 };
@@ -552,7 +563,8 @@ unsigned disp_now(const struct disp_step **first);
 struct sched_counts {
 	unsigned long pswitch;		/* switches from one thread to another */
 	unsigned long syscall;		/* system calls */
-	unsigned long intr;		/* interrupts */
+	unsigned long intr[INTR_KINDS][KSCHED_NCPU];	/* interrupts */
+	unsigned long intr_us[INTR_KINDS];	/* and how long their handlers took on all CPUs */
 	unsigned long loadavg[3];	/* of 1, 5 and 15 minutes, times 100 */
 };
 void            sched_get_counts(struct sched_counts *out);
