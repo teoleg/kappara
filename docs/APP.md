@@ -492,8 +492,9 @@ number in `models/gemma4/release` changes (jobs `big` and `phone`;
 [`models/gemma4`](../models/gemma4/README.md)).  The app has their SHA-256 in it, the same as in
 `models/gemma4/sha256`.
 
-`tools/test-app.sh OUT [MODEL [ask | store]]` builds the app on a Mac, starts it in the simulated iPhone, types
-commands, and leaves what kappara wrote in `OUT`.  It asks kappara with `stty` how many letters fit
+`tools/test-app.sh OUT [MODEL [terminal | dashboard | ask] [store]]` builds the app on a Mac, starts it in the
+simulated iPhone, types commands, and leaves what kappara wrote in `OUT`.  `terminal` and `dashboard` are the
+two halves of the test; without one of them it runs both.  It asks kappara with `stty` how many letters fit
 in a row: 46, fewer after `A+`, the same after a new start of the app, and 46 again after `A-`.
 While `load net send` keeps 25 connections busy, it shows each of the twelve views of the dashboard
 (`@tour`; `@dashboard 4` opens one view, `Dashboard.h` has the numbers).  The Scheduler has more starts of its
@@ -535,9 +536,10 @@ on GitHub's Mac.  `MODEL` can be a folder that has the two files already, fetche
 `tools/model-parts.sh parts FOLDER`: they are moved into the app's folder.  GitHub keeps such a
 folder from run to run.  `MODEL` can also be the whole file, `build/gemma4.model`.
 
-GitHub runs the script on an Intel Mac for each push that changed the app (job `app-on-mac`;
-[`BUILDING.md`](BUILDING.md), "What a push starts at GitHub") and keeps the pictures for 14 days.
-It runs it with `release`, and with `app` when the push changed what fetches the model.
+GitHub runs the script for each push that changed the app, each half on an Intel Mac of its own (job
+`app-on-mac`; [`BUILDING.md`](BUILDING.md), "What a push starts at GitHub"), and keeps the pictures for 14 days.
+It runs it with the folder that it keeps, and the half `terminal` with `app` when the push changed what
+fetches the model.
 
 From April 2027 on App Store Connect takes only apps built with the SDK of Xcode 27.  On 26 December 2026
 GitHub tried it twice on a Mac with an Apple chip, and both times the job for the app failed.  Its workflow,

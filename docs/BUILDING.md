@@ -191,7 +191,7 @@ other jobs start by that:
 | Linux QEMU | `big`, `phone` | Make the model and publish it with the bundle | hours | when the number in `models/gemma4/release` is new |
 | AWS image | `image` | Builds on a PC, makes the image and runs `make smoke-ami` | | not for documents |
 | iPhone app | `emulator-on-arm` | The app's emulator and the model's numbers on an ARM server | 6 | not for documents |
-| iPhone app | `app-on-mac` | The app in the simulated iPhone; waits for no other test.  For the App Store also that build on a simulated iPad, and pictures of all screens, some 20 minutes more | 23 | only when the app changed |
+| iPhone app | `app-on-mac` | The app in the simulated iPhone, on two Macs at the same time, each with one half of the test; waits for no other test.  For the App Store also that build on a simulated iPad, and pictures of all screens, some 20 minutes more | 23, on one Mac | only when the app changed |
 | iPhone app | `kernel-tests` | Waits for Linux QEMU of the same commit | 3 | when there is something to send |
 | iPhone app | `testflight` | Sends the app to Apple; after the three before | 2 | when the number in `ios/release` is new (`docs/APP.md`), or the one in `ios/store` (`docs/APPSTORE.md`) |
 
@@ -234,9 +234,15 @@ under the sums in `models/gemma4/sha256`), and curl fetches them only when they 
 the first time, after a new model, and after a week in which the job did not run.  With the
 kept model the job took 18 minutes for version 0.22: 2 until GitHub had brought the two parts
 back, 2 to build the app, 5 until the simulated iPhone had started, and 9 for the starts of the
-app, 3 of them for the eleven views of the dashboard.  The simulated iPhone starts after the
-app is built and not beside it: started first, it took the Mac's processors, and the two
-builds then needed 12 minutes (`tools/test-app.sh`).
+app, 3 of them for the eleven views of the dashboard.
+
+**Two Macs at the same time.**  On 31 December 2026 one Mac needed 19, 34 and 26 minutes, 5 to 10 of them
+until the simulated iPhone had started.  Now each of two Macs runs one half of the starts of the app,
+`terminal` or `dashboard`, and `testflight` waits for both.  The simulated iPhone starts first, while the Mac
+waits for the kernel and for the model's parts anyway.  The builds come after its start and not beside it:
+it takes all processors, and beside it the two builds needed 12 minutes.  Nothing is left out: without the
+name of a half `tools/test-app.sh` makes the same starts, one after the other.  When the app has to fetch the
+model itself, it does so on one of the two Macs.
 
 **Pictures only of what is new.**  For version 2.0.36 the job took 39 minutes.  11 of them were for the
 build for the App Store, only because `tools/test-app.sh` had changed, and some 8 for pictures, which no
@@ -265,7 +271,7 @@ such a change breaks what only the app shows, for example the dashboard, which r
 then nothing is sent.
 
 **A newer push stops the tests of the older one.**  `build-and-test`, `image`,
-`emulator-on-arm` and `app-on-mac` are each in a group for the branch (`concurrency` in the
+`emulator-on-arm` and each half of `app-on-mac` are in a group for the branch (`concurrency` in the
 workflows).  When the job of a newer run starts, the same job of an older run is cancelled, and
 that run ends as cancelled.  The newer commit has the older one in it, and `changed` compares
 with the last run that passed, so nothing stays untested.  `testflight`, `big` and `phone` are
