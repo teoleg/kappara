@@ -297,16 +297,16 @@ void    flushq(queue_t *q);
  *                  Idempotent: a queue already on the runqueue is not
  *                  re-added.  A queue that is being closed (QWCLOSE)
  *                  is not added.
- *   streams_run()  drain the runqueue until empty.  Called from the
- *                  timer-tick path and from sys_yield, so any module
- *                  whose putp defers work via putq + qenable will see
- *                  that work picked up the next time we're idle.
+ *   streams_run()  drain the runqueue until empty; 0 when there was
+ *                  nothing on it.  It is called before any program goes
+ *                  on, as srv(9E) says, and before the CPU rests
+ *                  (ADR-0044).
  *   remove_runlist(q)  take q off the runqueue if it is on it.  A
  *                  queue has to be off before it is freed (ADR-0023);
  *                  qdetach in stream_head.c is the one caller.
  */
 void    qenable(queue_t *q);
-void    streams_run(void);
+int     streams_run(void);
 void    remove_runlist(queue_t *q);
 
 /* From one queue of a pair to the other.  The two are one object, the read

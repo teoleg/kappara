@@ -415,8 +415,8 @@ struct cpu {
 	 * pieces of work it hardly ever comes. */
 	volatile uint64_t cpu_user;
 	volatile uint64_t cpu_user_since;	/* since when it is there now, or 0 */
-	/* STREAMS service-procedure runqueue, drained from this CPU's
-	 * sched_tick + sys_yield.  qenable on this CPU pushes here;
+	/* STREAMS service-procedure runqueue, drained by streams_run
+	 * before a program goes on.  qenable on this CPU pushes here;
 	 * the per-CPU drain is what gives us "natural" SVR4 streams
 	 * scheduling on SMP. */
 	struct queue    *cpu_srvq_head;

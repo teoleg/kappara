@@ -429,7 +429,7 @@ void qenable(queue_t *q)
 
 /*
  * Per-CPU re-entrancy guard.  Now that syscalls run with IRQs
- * unmasked the timer can preempt a thread that's already inside
+ * unmasked the timer can interrupt a thread that's already inside
  * streams_run (via sys_yield); without this the IRQ-driven
  * sched_tick would walk the same runqueue from underneath us.
  * Keyed off cpu_id so different CPUs' streams_run calls don't
@@ -437,11 +437,12 @@ void qenable(queue_t *q)
  */
 static volatile int streams_running[4];
 
-void streams_run(void)
+int streams_run(void)
 {
 	struct cpu *c = curcpu();
-	if (streams_running[c->cpu_id])
-		return;
+	/* Every system call and every interrupt comes by here: one look. */
+	if (!c->cpu_srvq_head || streams_running[c->cpu_id])
+		return 0;
 	streams_running[c->cpu_id] = 1;
 
 	for (;;) {
@@ -474,6 +475,7 @@ void streams_run(void)
 	}
 
 	streams_running[c->cpu_id] = 0;
+	return 1;
 }
 
 /*

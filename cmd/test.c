@@ -2641,7 +2641,7 @@ static int test_tid(void)
 
 /* ---- push (a module goes on a stream and off again; ADR-0023) ------- */
 
-#define PUSH_ROUNDS	200	/* closes, and as many pops, of a queue that waits */
+#define PUSH_ROUNDS	200	/* closes, and as many pops, of a module with a service routine */
 #define PUSH_LDTERM	1000	/* times that ldterm goes on and off */
 #define PUSH_SLACK	4	/* objects that something else may take meanwhile */
 
@@ -2650,8 +2650,8 @@ static long push_name(const char *name)
 	return (long)(unsigned long)name;
 }
 
-/* /dev/loop with the module delay on it and a byte that delay keeps for its
- * service routine: the queue is on the kernel's list. */
+/* /dev/loop with the module delay on it and a byte that delay has given to its
+ * service routine. */
 static int push_waiting(void)
 {
 	int fd = open("/dev/loop", 2);
@@ -2702,14 +2702,44 @@ static int push_echo(int fd, char c, char first, int *n_first)
 	return back == c;
 }
 
+/* How long a byte needs through delay and back, in us: the middle one of 21, because the
+ * computer under us may be busy.  -1 when it does not come back. */
+static long push_quick(void)
+{
+	long took[21];
+	const int n = sizeof took / sizeof took[0];
+	int fd = open("/dev/loop", 2), ok = fd >= 0 && ioctl(fd, I_PUSH, push_name("delay")) == 0;
+
+	for (int i = 0; ok && i < n; i++) {
+		struct timespec a, b;
+		clock_gettime(CLOCK_MONOTONIC, &a);
+		ok = push_echo(fd, 'q', 0, NULL);
+		clock_gettime(CLOCK_MONOTONIC, &b);
+		const long us = (b.tv_sec - a.tv_sec) * 1000000 + (b.tv_nsec - a.tv_nsec) / 1000;
+		int k = i;
+		for (; k > 0 && took[k - 1] > us; k--) took[k] = took[k - 1];
+		took[k] = us;
+	}
+	if (fd >= 0) close(fd);
+	return ok ? took[n / 2] : -1;
+}
+
 static int test_push(void)
 {
 	int p[2], fd = -1, behind, wrong = 0, through = 0;
 	long before, after, ld_before, ld_after;
 
-	/* 1. A stream is closed while a queue of it waits for its service
-	 *    routine.  Before ADR-0023 the freed queue stayed on the kernel's
-	 *    list, and the kernel stopped when it ran the list. */
+	/* 0. A service routine runs before a program goes on, not at the next clock tick, which
+	 *    is up to 10 ms away (ADR-0044). */
+	const long quick = push_quick();
+	if (quick < 0 || quick >= 1000) {
+		printf("push: FAIL a byte needs %ld us through a module with a service routine\n", quick);
+		return 1;
+	}
+
+	/* 1. A stream with such a module is closed.  Before ADR-0023 the freed
+	 *    queue could stay on the kernel's list, and the kernel stopped when
+	 *    it ran the list. */
 	for (int i = 0; i < PUSH_ROUNDS && !wrong; i++) {
 		fd = push_waiting();
 		behind = push_waiting();
@@ -2727,14 +2757,9 @@ static int test_push(void)
 	/* 2. The same with I_POP in place of the close.  The stream has to
 	 *    work afterwards.
 	 *
-	 *    A clock tick can come between the write and the I_POP.  Then
-	 *    delay's service routine has passed the x on, the loop driver has
-	 *    sent it back, and it is at the stream head before the module
-	 *    goes.  It comes first then, before the y, and that is right; in
-	 *    such a round no queue waited.  In QEMU this is about one round
-	 *    in 3000.  The first form of this test took the x for a wrong
-	 *    answer and failed about one run in 15.  Most rounds must have a
-	 *    queue that waits, or this point tests nothing. */
+	 *    Before the write returns, delay's service routine has passed the
+	 *    x on and the loop driver has sent it back.  So it is at the stream
+	 *    head before the module goes, and comes first, before the y. */
 	for (int i = 0; i < PUSH_ROUNDS && !wrong; i++) {
 		fd = push_waiting();
 		behind = push_waiting();
@@ -2752,9 +2777,9 @@ static int test_push(void)
 		}
 		close(fd);
 	}
-	if (!wrong && through > PUSH_ROUNDS / 2) {
-		printf("push: FAIL in %d of %d pops the byte was through the module, so no queue waited\n",
-		       through, PUSH_ROUNDS);
+	if (!wrong && through != PUSH_ROUNDS) {
+		printf("push: FAIL in %d of %d pops the byte was not through the module when write returned\n",
+		       PUSH_ROUNDS - through, PUSH_ROUNDS);
 		wrong = 1;
 	}
 	if (wrong) return 1;
@@ -2820,8 +2845,7 @@ static int test_push(void)
 	}
 
 	/* 6. A module on one end of a pipe.  The other end cannot take it
-	 *    off, and it goes with its own end, also while it holds a byte
-	 *    for its service routine. */
+	 *    off, and it goes with its own end. */
 	if (!wrong && pipe(p) == 0) {
 		if (ioctl(p[0], I_PUSH, push_name("delay")) < 0) {
 			puts("push: FAIL cannot push delay on a pipe"); wrong = 1;
@@ -2847,10 +2871,10 @@ static int test_push(void)
 	sys_sigaction(SIGPIPE, &old, 0);
 
 	if (wrong) return 1;
-	printf("push: PASS (%d closes and %d pops of a module that held a byte, in %d of the pops a "
-	       "clock tick had passed it on first; ldterm on and off %d times, %ld objects before "
-	       "and %ld after; a refused push; two pipes)\n",
-	       PUSH_ROUNDS, PUSH_ROUNDS, through, PUSH_LDTERM, ld_before, ld_after);
+	printf("push: PASS (a byte is through a module with a service routine and back in %ld us; %d closes "
+	       "and %d pops of one; ldterm on and off %d times, %ld objects before and %ld after; a "
+	       "refused push; two pipes)\n",
+	       quick, PUSH_ROUNDS, PUSH_ROUNDS, PUSH_LDTERM, ld_before, ld_after);
 	return 0;
 }
 

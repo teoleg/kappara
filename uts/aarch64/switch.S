@@ -159,7 +159,8 @@ thread_trampoline:
  *
  * Sequence:
  *   1. bl sched_finish_switch (drops cpu_thread_lock held across swtch)
- *   2. KERNEL_EXIT epilogue (inline below to keep this self-contained)
+ *   2. bl sched_leave_kernel, as on every way to user mode (ADR-0044)
+ *   3. KERNEL_EXIT epilogue (inline below to keep this self-contained)
  *      Restores user PC + PSTATE + GPRs from the trap frame, eret to
  *      EL0 with x0=0.
  *
@@ -171,6 +172,7 @@ thread_trampoline:
 fork_trampoline:
 	bl	sched_finish_switch
 	msr	daifset, #2
+	bl	sched_leave_kernel
 	ldp	x10, x11, [sp, #16*16]
 	msr	elr_el1,  x10
 	msr	spsr_el1, x11

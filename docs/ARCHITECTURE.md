@@ -564,7 +564,7 @@ next one, switching page tables too when the process differs.
 **A thread in the kernel is not interrupted by another one.**  An interrupt
 that finds a reason to switch does it at once only if the thread was in user
 mode.  Otherwise it sets `cpu_runrun` (SVR4's `runrun`), and
-`sched_leave_kernel` switches when the system call returns.  So kernel code
+`sched_leave_kernel` switches before a program goes on.  So kernel code
 is alone until it sleeps or yields, and only what an interrupt handler also
 touches needs a lock.  The other side of it: a kernel thread must not loop
 for long without `kthread_yield` or a sleep.
@@ -783,8 +783,10 @@ and an optional `qi_srvp` (service procedure, called from
 
 A module that wants to be called later puts the message on its own queue
 and calls `qenable(q)`.  That puts the queue on the first CPU's list of
-service procedures, and `streams_run` works the list off at every clock
-tick, 100 times a second, and in `sys_yield`.
+service procedures, and `streams_run` works the list off before any program
+goes on, as System V has it: in `sched_leave_kernel`, which is on every way
+to user mode, and before the CPU rests (ADR-0044).  For the time that a
+thread of the kernel runs, the clock tick does it too, 100 times a second.
 
 The two queues of a head, a module or a driver are a pair, and a pair is
 one object of the slab cache `queue`: the read queue first and the write

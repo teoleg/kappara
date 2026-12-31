@@ -118,16 +118,17 @@ void trap_dispatch(struct trap_frame *tf, unsigned vec_id)
 		irq_dispatch();
 		curthread->t_lofault = lofault;
 		curthread->t_in_user = 0;
+		if (vec_id != VEC_IRQ_LO64) return;
 		/* A program that never makes a system call gets its signals here
 		 * (ADR-0009).  Only the first CPU may do it, so go there. */
-		if (vec_id == VEC_IRQ_LO64 && signal_waits(curthread)) {
+		if (signal_waits(curthread)) {
 			sched_enter_kernel();
 			__asm__ volatile ("msr daifclr, #2" ::: "memory");
 			check_signals(tf);
 			__asm__ volatile ("msr daifset, #2" ::: "memory");
-			sched_leave_kernel();
 		}
-		if (vec_id == VEC_IRQ_LO64) sched_user_begins();
+		sched_leave_kernel();
+		sched_user_begins();
 		return;
 	}
 	if (vec_id == VEC_SYNC_LO64) {

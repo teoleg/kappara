@@ -1353,17 +1353,36 @@ void sched_enter_kernel(void)
 		kthread_preempt();
 }
 
-/* The thread goes back to user mode, IRQs masked.  From here it may go on on
- * any CPU. */
-void sched_leave_kernel(void)
+/* What has to be done before a program goes on: a service routine of STREAMS, or giving way
+ * to a more urgent thread.  When a service routine ran, it may have woken such a one, so look
+ * again.  While the thread gives way, it may go on on any CPU. */
+static __attribute__((noinline)) void before_user(void)
 {
 	struct kthread *cur = curthread;
-	if (!curcpu()->cpu_runrun)
-		return;
-	curcpu()->cpu_runrun = 0;
-	cur->t_in_user = 1;
-	kthread_preempt();
-	cur->t_in_user = 0;
+
+	do {
+		if (curcpu()->cpu_runrun) {
+			curcpu()->cpu_runrun = 0;
+			cur->t_in_user = 1;
+			kthread_preempt();
+			cur->t_in_user = 0;
+		}
+	} while (streams_run());
+}
+
+/* The thread goes to user mode, IRQs masked, back or for the first time.  All ways there
+ * come by here: after a system call, a fault and an interrupt (trap_dispatch), a program's
+ * first step (enter_userspace), and that of a child of fork (fork_trampoline).
+ *
+ * Before that the service routines of STREAMS run, as in System V ("before any user level
+ * process are run", srv(9E); ADR-0044).  Mostly there is nothing, and that is two looks:
+ * each of them costs every system call. */
+void sched_leave_kernel(void)
+{
+	const struct cpu *c = curcpu();
+
+	if (c->cpu_runrun || c->cpu_srvq_head)
+		before_user();
 }
 
 /* An interrupt says that another thread should run. */
@@ -1384,12 +1403,15 @@ void sched_ipi(void)
 }
 
 /* What a CPU does when there is nothing to run.  IRQs stay masked between the
- * look into the queue and WFI, which wakes for a masked one as well. */
+ * look into the queue and WFI, which wakes for a masked one as well.  A service
+ * routine of STREAMS may wake a thread, so then it looks again. */
 void sched_idle_loop(void)
 {
 	for (;;) {
 		__asm__ volatile ("msr daifset, #2; dmb ish" ::: "memory");
-		kthread_preempt();
+		do
+			kthread_preempt();
+		while (streams_run());
 		__asm__ volatile ("dsb sy; wfi; msr daifclr, #2; isb" ::: "memory");
 	}
 }

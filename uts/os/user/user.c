@@ -173,6 +173,7 @@ void user_init(void)
 static void enter_userspace(uint64_t entry, uint64_t sp, uint64_t arg)
 {
 	__asm__ volatile ("msr daifset, #2" ::: "memory");
+	sched_leave_kernel();
 	sched_user_begins();
 	aarch64_enter_userspace(entry, sp, arg);
 }
