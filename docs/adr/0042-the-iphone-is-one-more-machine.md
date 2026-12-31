@@ -1,7 +1,7 @@
 ---
 id: ADR-0042
 title: The iPhone is one more machine: kappara and the app meet only at the devices
-status: proposed
+status: accepted
 date: 2026-12-31
 paths:
   - "ios/emu/devices.c"
