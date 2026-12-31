@@ -57,7 +57,7 @@ runs() { has "$1" || ! { has terminal || has dashboard; }; }
 # minute.  So these are all that it takes.  Whoever changes a screen writes the names of its pictures here,
 # in the place of the ones that are here now.  With `ask` and `store` it takes every picture.  Only pictures
 # are left out: every start of the app runs, and every screen is opened and compared, in each run.
-pictures="vi green green-kc"
+pictures="scheduler replay dashboard-1 dashboard-2"
 if has ask || has store; then pictures=all; fi
 id=org.kappara.app
 mkdir -p "$out"
