@@ -281,9 +281,10 @@ if runs terminal; then
 	looks=$(printf '@look;%.0s' $(seq 12))
 	start looks 240 '^last' "@restart;${looks}uptime;touch /home/last;ls /home"
 	[ "$(grep -ac '^looked' "$out/looks.txt")" = 12 ] || { echo "test-app: looks"; exit 1; }
-	# The network: a name, this Mac's own address, and a server on it.
+	# The network: a name, this Mac's own address, and a server on it.  The app asks this Mac for the name
+	# (ios/emu/net.c), so it is one that the Mac knows without the internet, which GitHub's Mac did not have once.
 	python3 tools/echo-server.py 7007 & echo=$!
-	start net 120 '^HELLO' "ping $(ipconfig getifaddr en0) 2;host github.com;tcpconnect 10.0.2.2 7007;hello"
+	start net 120 '^HELLO' "ping $(ipconfig getifaddr en0) 2;host localhost;tcpconnect 10.0.2.2 7007;hello"
 	kill $echo
 	grep -aq '^2 transmitted, 2 received' "$out/net.txt" && grep -aqE '^([0-9]+[.]){3}[0-9]+.?$' "$out/net.txt" ||
 	    { echo "test-app: network"; tail -30 "$out/net.txt"; exit 1; }
