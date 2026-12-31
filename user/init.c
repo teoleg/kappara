@@ -1611,11 +1611,12 @@ static void make_timezone(void)
 	static const char text[] =
 		"# The time zone of all programs.  Examples:\n"
 		"#  TZ=EST5EDT                     New York\n"
+		"#  TZ=GMT0                        UTC\n"
 		"#  TZ=PST8PDT                     Los Angeles\n"
 		"#  TZ=GMT0BST,M3.5.0/1,M10.5.0    London\n"
 		"#  TZ=CET-1CEST,M3.5.0,M10.5.0/3  Berlin\n"
 		"#  TZ=JST-9                       Tokyo\n"
-		"TZ=GMT0\n";
+		"TZ=EST5EDT\n";
 	const long n = sizeof(text) - 1;
 	long fd = sys_open(path, 0);
 	if (fd >= 0) {

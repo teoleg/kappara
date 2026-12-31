@@ -158,6 +158,8 @@ owner's choice.
 TZ=GMT0
 ```
 
+*Changed by the owner on 2026-12-31: the first start writes `TZ=EST5EDT`, and the examples have `TZ=GMT0`.*
+
 One changes it once, with `vi /etc/TIMEZONE`. It is on the disk, so it stays. The next program uses
 it, and summer time comes and goes by itself. The five examples were compared with the world's list
 of time zones, for every hour of 2026.

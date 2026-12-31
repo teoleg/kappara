@@ -1,10 +1,11 @@
 timezone - the time zone and summer time, /etc/TIMEZONE
 
-The time zone is one line in the file /etc/TIMEZONE. It is TZ=GMT0 at first, so kappara shows
-UTC. To change it, edit the file with vi /etc/TIMEZONE. The next program that starts uses it,
+The time zone is one line in the file /etc/TIMEZONE. It is TZ=EST5EDT at first, the time of New
+York. To change it, edit the file with vi /etc/TIMEZONE. The next program that starts uses it,
 and it stays after a restart. Summer time then begins and ends by itself.
 
      TZ=EST5EDT                     New York
+     TZ=GMT0                        UTC
      TZ=PST8PDT                     Los Angeles
      TZ=GMT0BST,M3.5.0/1,M10.5.0    London
      TZ=CET-1CEST,M3.5.0,M10.5.0/3  Berlin

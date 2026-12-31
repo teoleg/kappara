@@ -169,12 +169,11 @@ def ntpd(net, con):
     check("the server is 5 s ahead", 4 < net.behind[0] < 10 or net.behind[0])
     con.ready()
     check("and so is kappara now", right(con, net.now))
-    check("in words", con.do("date")[:17], "Sat Jul  4 12:00:")
+    check("in words, in New York", con.do("date")[:17], "Sat Jul  4 08:00:")
     check("ntpd runs once", con.do("ntpd"), "ntpd: runs already")
 
 
 def zone(net, con):
-    con.do("echo /etc/TIMEZONE TZ=EST5EDT")
     check("the clock is set", con.do("date -u 030806592026.58"), "Sun Mar  8 06:59:58 GMT 2026")
     seen = []
     while not seen or seen[-1] < "03:00:01" and len(seen) < 100:
@@ -184,6 +183,7 @@ def zone(net, con):
     winter, summer = r"01:59:5\d\tEST", r"03:00:0\d\tEDT"
     check("New York, summer time begins", bool(re.fullmatch(f"({winter} )+({summer} )+", " ".join(seen) + " ")) or seen)
     con.do("echo /etc/TIMEZONE TZ=GMT0")
+    check("the next program uses another zone", con.do("date +%H%t%Z"), "07\tGMT")
     check("a clock that is months off is set again", con.do("ntpdate time.test").split("\n")[-1],
           "step: the clock is set")
     check("and is right", right(con, net.now))
