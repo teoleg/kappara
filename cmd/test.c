@@ -755,6 +755,8 @@ fail:
  * order and intact. */
 #define TCPBIG_LEN	2000
 
+static const char *late_reader(void);	/* 1 MB for a reader that begins late */
+
 static int test_tcpbig(void)
 {
 	int L = -1, C = -1, R = -1;
@@ -830,7 +832,13 @@ static int test_tcpbig(void)
 	}
 
 	close(L); close(C); close(R);
-	printf("tcpbig: PASS (%d bytes)\n", TCPBIG_LEN);
+	const char *bad = late_reader();
+	if (bad) {
+		printf("tcpbig: FAIL %s\n", bad);
+		return 1;
+	}
+	printf("tcpbig: PASS (%d bytes; 1 MB to a reader that begins late, TCP alone, with upper and with "
+	       "delay on it; a writer that waits goes on when its connection ends, and at a signal)\n", TCPBIG_LEN);
 	return 0;
 fail:
 	if (L >= 0) close(L);
@@ -2724,6 +2732,8 @@ static long push_quick(void)
 	return ok ? took[n / 2] : -1;
 }
 
+static const char *push_waits(void);	/* a module goes or comes, and messages or a writer wait */
+
 static int test_push(void)
 {
 	int p[2], fd = -1, behind, wrong = 0, through = 0;
@@ -2783,6 +2793,15 @@ static int test_push(void)
 		wrong = 1;
 	}
 	if (wrong) return 1;
+
+	/* 2b. The same, and this time messages wait: the pipe behind the module is
+	 *     full.  And a writer that sleeps for room, when the module goes or
+	 *     another one comes (ADR-0044). */
+	const char *bad = push_waits();
+	if (bad) {
+		printf("push: FAIL %s\n", bad);
+		return 1;
+	}
 
 	/* 3. ldterm keeps memory for each stream that it is on.  After it
 	 *    went on and off 1000 times the kernel has as much in use as
@@ -5033,6 +5052,207 @@ static const char *full_exec(void)
 	if (tid > 0) (void)wait(tid);
 	JOB_MUST(read(b[0], said, 1) == 0, "head has ended, and its file is still open");
 	close(out[0]); close(a[0]); close(b[0]);
+	return bad;
+}
+
+/* ---- who waits for room is called (ADR-0044): more of push and tcpbig ------------ */
+
+#define WAIT_ROUNDS	100	/* closes, and as many pops, of a module in which messages wait */
+
+/* A pipe that is full to the top, with the module delay on the end that writes: 16 KB wait at the
+ * other end, 16 KB in the module, and somebody has asked for room in vain.  1: p is such a pipe. */
+static int wait_fill(int *p)
+{
+	long all = 0, n;
+	if (pipe(p) < 0) return 0;
+	(void)fcntl(p[1], F_SETFL, O_NONBLOCK);
+	if (ioctl(p[1], I_PUSH, push_name("delay")) < 0) return 0;
+	while ((n = write(p[1], full_data + all, FULL_AT)) > 0) all += n;
+	return full_again(n) && all == 2 * FULL_AT;
+}
+
+/* When the module goes, its messages go with it, and it calls the stream head because of the room.
+ * After a close the stream head goes too, and its queue has to leave the kernel's list first
+ * (ADR-0023).  This test would not see one that stays: the list is worked off before the program
+ * goes on, and a queue that is closed is passed over. */
+static const char *wait_gone(void)
+{
+	const char *bad = 0;
+	int p[2];
+	char c = 0;
+
+	for (int i = 0; i < 2 * WAIT_ROUNDS && !bad; i++) {
+		JOB_MUST(wait_fill(p), "a full pipe with delay on it does not hold 32 KB");
+		if (!bad && i % 2) {
+			JOB_MUST(ioctl(p[1], I_POP, 0) == 0 && full_again(write(p[1], full_data, 1)),
+			         "delay was popped, and the full pipe behind it takes data");
+			JOB_MUST(full_take(p[0], 0, FULL_AT), "what was through delay is not there");
+			JOB_MUST(write(p[1], "y", 1) == 1 && read(p[0], &c, 1) == 1 && c == 'y',
+			         "a pipe does not work after delay was popped");
+		}
+		close(p[1]);
+		close(p[0]);
+	}
+	return bad;
+}
+
+static const char *wait_modules(void)
+{
+	const char *bad = 0;
+	char buf[1024];
+	long tid, n, got = 0;
+	int p[2];
+
+	/* The module that is full goes, with the 16 KB in it. */
+	if (pipe(p) < 0) return "no pipe";
+	(void)ioctl(p[0], I_SRDTMO, 3000);
+	JOB_MUST(ioctl(p[1], I_PUSH, push_name("delay")) == 0, "cannot push delay on a pipe");
+	tid = full_start(p);
+	JOB_MUST(tid > 0 && !full_answer, "the writer does not wait for delay");
+	JOB_MUST(ioctl(p[1], I_POP, 0) == 0, "delay cannot be popped while a writer waits");
+	while (got < FULL_BYTES - FULL_AT && (n = read(p[0], buf, sizeof(buf))) > 0) got += n;
+	JOB_MUST(got == FULL_BYTES - FULL_AT, "delay was popped, and its writer still waits");
+	if (bad && tid > 0) (void)sys_kill((int)tid, SIGKILL);
+	if (tid > 0) (void)sys_wait((int)tid);
+	JOB_MUST(full_answer == FULL_BYTES, "a write that waited for delay does not say 256 KB");
+	close(p[0]); close(p[1]);
+
+	/* A module comes in front of the queue that is full. */
+	if (pipe(p) < 0) return "no pipe";
+	(void)ioctl(p[0], I_SRDTMO, 3000);
+	tid = full_start(p);
+	JOB_MUST(tid > 0 && !full_answer, "the writer does not wait at a full pipe");
+	JOB_MUST(ioctl(p[0], I_PUSH, push_name("delay")) == 0, "delay cannot be pushed while a writer waits");
+	JOB_MUST(full_take(p[0], 0, FULL_BYTES), "delay was pushed, and its writer still waits");
+	if (bad && tid > 0) (void)sys_kill((int)tid, SIGKILL);
+	if (tid > 0) (void)sys_wait((int)tid);
+	close(p[0]); close(p[1]);
+	return bad;
+}
+
+static const char *push_waits(void)
+{
+	const char *bad = "no memory";
+	if ((full_data = malloc(FULL_BYTES))) {
+		for (unsigned long i = 0; i < FULL_BYTES; i++) full_data[i] = find_byte(9, i);
+		bad = wait_gone();
+		if (!bad) bad = wait_modules();
+		free(full_data);
+	}
+	return bad;
+}
+
+/* 1 MB goes through a TCP connection to a reader that begins late.  The writer has to sleep: it can
+ * give TCP about 100 KB, what the reader's end takes and what waits to be sent. */
+#define LATE_BYTES	(1024 * 1024)
+
+/* No small letters: the module upper would change them. */
+static unsigned char late_byte(unsigned long at)
+{
+	return find_byte(1, at) & 0x5f;
+}
+
+static volatile unsigned long late_sent;	/* how much the writer has sent */
+static volatile long late_answer;		/* 0: it is still at it; 1: all is sent; else why not */
+
+static void late_writer(long ends)
+{
+	const int fd = (int)(ends & 0xff);
+	static unsigned char out[FIND_PIECE];
+	struct sigaction tell = { .sa_handler = full_tell };
+	struct t_tcp_data_req dreq = { .prim = T_TCP_DATA_REQ };
+	struct strbuf ctl = { .maxlen = 0, .len = sizeof(dreq), .buf = &dreq };
+	struct strbuf dat = { .maxlen = 0, .len = sizeof(out), .buf = out };
+	long why = 1;
+
+	close((int)(ends >> 8));	/* a thread has every file of its parent, the reader's end too */
+	sys_sigaction(SIGHUP, &tell, 0);
+	while (why == 1 && late_sent < LATE_BYTES) {
+		for (unsigned i = 0; i < sizeof(out); i++) out[i] = late_byte(late_sent + i);
+		if (putmsg(fd, &ctl, &dat, 0) < 0) why = -errno;
+		else late_sent += sizeof(out);
+	}
+	late_answer = why;
+	sys_exit(0);
+}
+
+/* A writer on a that waits for the reader at b, or -1. */
+static long late_start(int a, int b)
+{
+	late_sent = 0;
+	late_answer = 0;
+	const long tid = sys_spawn(late_writer, a | (long)b << 8);
+	idle_nap(50);
+	return tid > 0 && !late_answer && late_sent ? tid : -1;
+}
+
+/* The writer goes on and ends.  0: after 5 s it still waits, and it is killed. */
+static int late_ends(long tid)
+{
+	for (int i = 0; i < 100 && !late_answer; i++) idle_nap(50);
+	const int ended = late_answer != 0;
+	if (!ended) (void)sys_kill((int)tid, SIGKILL);
+	(void)sys_wait((int)tid);
+	return ended;
+}
+
+/* Everything that the writer sends comes out of fd, each byte as it went in. */
+static int late_take(int fd)
+{
+	static unsigned char in[FIND_PIECE];
+	for (unsigned long at = 0; at < LATE_BYTES; ) {
+		uint8_t ctl[16];
+		struct strbuf rc = { .maxlen = sizeof(ctl), .len = 0, .buf = ctl };
+		struct strbuf rd = { .maxlen = sizeof(in), .len = 0, .buf = in };
+		int flags = 0;
+		if (getmsg(fd, &rc, &rd, &flags) < 0 || rc.len < 1 || ctl[0] != T_TCP_DATA_IND || rd.len <= 0)
+			return 0;
+		for (int i = 0; i < rd.len; i++, at++)
+			if (in[i] != late_byte(at)) return 0;
+	}
+	return 1;
+}
+
+static const char *late_reader(void)
+{
+	static const char *const with[] = { NULL, "upper", "delay" };
+	static const struct t_tcp_discon_req over = { .prim = T_TCP_DISCON_REQ };
+	const char *bad = 0;
+	uint16_t port = 0;
+	int a = -1, b = -1, L = find_listen(&port);
+	long tid;
+	if (L < 0) return "no listener";
+
+	for (unsigned i = 0; i < 3 && !bad; i++) {
+		JOB_MUST(!find_pair(L, port, &a, &b, NULL), "no TCP connection");
+		JOB_MUST(!with[i] || ioctl(a, I_PUSH, push_name(with[i])) == 0, "a module cannot be pushed on TCP");
+		tid = bad ? -1 : late_start(a, b);
+		JOB_MUST(tid > 0, "the writer does not wait for a late reader");
+		JOB_MUST(late_take(b), "1 MB for a late reader did not arrive whole");
+		JOB_MUST(tid <= 0 || late_ends(tid), "all is read, and the writer still waits");
+		JOB_MUST(late_answer == 1, "a write for a late reader failed");
+		find_close(&a);
+		find_close(&b);
+	}
+	/* The reader closes; the writer's own side ends the connection; a signal. */
+	for (int i = 0; i < 3 && !bad; i++) {
+		JOB_MUST(!find_pair(L, port, &a, &b, NULL), "no TCP connection");
+		tid = bad ? -1 : late_start(a, b);
+		JOB_MUST(tid > 0, "the writer does not wait for a reader that does nothing");
+		if (bad) break;
+		if (i == 0) find_close(&b);
+		else if (i == 1) (void)tcp_put_prim(a, &over, sizeof(over));
+		else (void)sys_kill((int)tid, SIGHUP);
+		JOB_MUST(late_ends(tid), i == 0 ? "the reader has closed, and the writer still waits"
+		                       : i == 1 ? "the connection was ended, and the writer still waits"
+		                       : "a signal does not wake the writer");
+		JOB_MUST(i < 2 || late_answer == -EINTR, "a signal does not say EINTR to a writer at TCP");
+		find_close(&a);
+		find_close(&b);
+	}
+	find_close(&a);
+	find_close(&b);
+	find_close(&L);
 	return bad;
 }
 

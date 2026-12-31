@@ -133,18 +133,6 @@ void streams_for_each_open(void (*cb)(struct stdata *sd, void *arg),
 
 /* ---- Stream-head queue procedures ------------------------------------- */
 
-/* Something was taken from this end of a pipe.  Whoever waits at the other end for
- * room goes on when the queue is down to its low mark: getq has taken QFULL away.
- * System V's getq wakes the queue behind in the same way (getq(9F)). */
-static void made_room(struct stdata *sd)
-{
-	if ((sd->sd_rq->q_flag & (QWANTW | QFULL)) != QWANTW)
-		return;
-	sd->sd_rq->q_flag &= ~QWANTW;
-	if (sd->sd_peer)
-		kthread_wake_all(&sd->sd_peer->sd_writewait);
-}
-
 static int sh_rq_putp(queue_t *q, mblk_t *mp)
 {
 	struct stdata *sd = q->q_ptr;
@@ -238,6 +226,14 @@ static int sh_wq_putp(queue_t *q, mblk_t *mp)
 	return putnext(q, mp);
 }
 
+/* There is room below again (backenable): whoever waited to write looks again. */
+static int sh_wq_srvp(queue_t *q)
+{
+	struct stdata *sd = q->q_ptr;
+	if (sd) kthread_wake_all(&sd->sd_writewait);
+	return 0;
+}
+
 static struct module_info sh_minfo = {
 	.mi_idnum  = 0,
 	.mi_idname = "strhead",
@@ -251,7 +247,7 @@ static struct qinit sh_rinit = {
 	.qi_putp = sh_rq_putp, .qi_minfo = &sh_minfo
 };
 static struct qinit sh_winit = {
-	.qi_putp = sh_wq_putp, .qi_minfo = &sh_minfo
+	.qi_putp = sh_wq_putp, .qi_srvp = sh_wq_srvp, .qi_minfo = &sh_minfo
 };
 
 /* ---- The "console" driver -- real PL011 TX via STREAMS ---------------
@@ -506,19 +502,32 @@ static struct streamtab loop_streamtab = {
 
 /* ---- The "delay" module ----------------------------------------------- */
 
+/* It keeps what comes for its service routine, and as long as the next queue is full.  The
+ * clock tick can run that routine while a program is in here, hence splstr. */
 static int delay_putp(queue_t *q, mblk_t *mp)
 {
+	const unsigned long s = splstr();
 	putq(q, mp);
+	splx(s);
 	qenable(q);
 	return 0;
 }
 
+/* As srv(9E) has it: no room, so the message goes back, and the next queue calls when there
+ * is some.  Only data waits. */
 static int delay_srvp(queue_t *q)
 {
-	mblk_t *mp;
-	while ((mp = getq(q)) != NULL)
+	for (;;) {
+		const unsigned long s = splstr();
+		mblk_t *mp = getq(q);
+		const int waits = mp && (mp->b_datap->db_type == M_DATA || mp->b_datap->db_type == M_PROTO)
+		               && !canputnext(q);
+		if (waits) putbq(q, mp);
+		splx(s);
+		if (!mp || waits)
+			return 0;
 		putnext(q, mp);
-	return 0;
+	}
 }
 
 static struct module_info delay_minfo = {
@@ -634,7 +643,8 @@ static void drain_q(queue_t *q)
  * In this order:
  *   1. the close routine;
  *   2. both queues leave the list of service procedures;
- *   3. the messages that still wait on them are freed;
+ *   3. the messages that still wait on them are freed, and who waited for
+ *      room is called: he finds the next queue then;
  *   4. the two neighbours are pointed at each other, and the pair is freed.
  *
  * From the first line on, no service procedure of the pair is called any
@@ -669,6 +679,8 @@ static void qdetach(queue_t *rq, int clmode)
 	remove_runlist(wq);
 	drain_q(rq);
 	drain_q(wq);
+	if (rq->q_flag & QWANTW) backenable(rq);
+	if (wq->q_flag & QWANTW) backenable(wq);
 	if ((q = backq(rq)) != NULL && q->q_next == rq)
 		q->q_next = rq->q_next;
 	if ((q = backq(wq)) != NULL && q->q_next == wq)
@@ -757,12 +769,17 @@ static void detach_top(struct stdata *sd)
 
 /* ---- I_PUSH / I_POP ---------------------------------------------------- */
 
+/* Who waits for room waits for a queue that the new module now stands in front of, so he looks
+ * again.  On a pipe that is the other end too: the module takes what comes from there. */
 static int do_ipush(struct stdata *sd, const char *modname)
 {
 	struct streamtab *st = streams_lookup(modname);
-	if (!st)
+	if (!st || qattach(sd->sd_rq, st, NULL) < 0)
 		return -1;
-	return qattach(sd->sd_rq, st, NULL);
+	kthread_wake_all(&sd->sd_writewait);
+	if (sd->sd_peer)
+		kthread_wake_all(&sd->sd_peer->sd_writewait);
+	return 0;
 }
 
 /* The module on top goes.  Never the driver.  And on a pipe never what
@@ -1407,7 +1424,6 @@ static long stream_read(struct file *f, void *buf, size_t len)
 	 * has materially re-opened. */
 	if (copied > 0 && sd->sd_on_drain)
 		sd->sd_on_drain(sd, sd->sd_on_drain_arg);
-	made_room(sd);
 	return bad ? -1 : (long)copied;
 }
 
@@ -1658,43 +1674,30 @@ static long stream_ioctl(struct file *f, int cmd, long arg)
 #define STR_BLOCK	1024
 
 /*
- * SVR4 canputnext(): data waits while the module below has QFULL on its write
- * queue.  It clears that by itself, and we look once a tick, so there is no
- * wake-up to miss.
+ * Room for what a program writes: at a pipe's other end, in a driver, or in a module that keeps
+ * messages.  When there is none, the program has decided what happens (ADR-0037).  The call
+ * waits until the full queue calls back (sh_wq_srvp), or with O_NONBLOCK it says -EAGAIN at
+ * once.
  */
-static int wait_for_driver(const struct file *f, struct stdata *sd)
-{
-	while (*(volatile unsigned *)&sd->sd_wq->q_next->q_flag & QFULL) {
-		if (f->f_flags & O_NONBLOCK)
-			return -EAGAIN;
-		if (curthread && (curthread->sig_pending & SIG_FATAL_MASK))
-			return -1;
-		kthread_sleep_sig_tick();
-	}
-	return 0;
-}
-
-/*
- * A pipe: what is written fills the read queue of its other end.  When that is full
- * the program has decided what happens (ADR-0037).  The call waits until the reader
- * wakes it (made_room), or with O_NONBLOCK it says -EAGAIN at once.
- */
-static int wait_for_reader(const struct file *f, struct stdata *sd)
+static int wait_for_room(const struct file *f, struct stdata *sd)
 {
 	int no = 0;
-	unsigned long flags = spin_lock_irq_save(&sd->sd_writewait.sq_lock);
 
-	while (sd->sd_peer && (sd->sd_peer->sd_rq->q_flag & QFULL)) {
-		no = f->f_flags & O_NONBLOCK ? -EAGAIN
-		   : signal_interrupts(curthread) ? -EINTR : 0;
+	/* Mostly there is room, and every write comes by here: one look, and no lock. */
+	if ((sd->sd_drv_wq || sd->sd_peer) && canputnext(sd->sd_wq))
+		return 0;
+
+	unsigned long flags = spin_lock_irq_save(&sd->sd_writewait.sq_lock);
+	for (;;) {
+		if (!sd->sd_drv_wq && !sd->sd_peer)     no = -EPIPE;	/* a pipe that nobody reads */
+		else if (canputnext(sd->sd_wq))         break;
+		else if (f->f_flags & O_NONBLOCK)       no = -EAGAIN;
+		else if (signal_interrupts(curthread))  no = -EINTR;
 		if (no)
 			break;
-		sd->sd_peer->sd_rq->q_flag |= QWANTW;
 		kthread_sleep_sig(&sd->sd_writewait, flags);
 		flags = spin_lock_irq_save(&sd->sd_writewait.sq_lock);
 	}
-	if (!sd->sd_peer)
-		no = -EPIPE;
 	spin_unlock_irq_restore(&sd->sd_writewait.sq_lock, flags);
 
 	/* A program that writes for nobody ends, unless it has said what else is to
@@ -1702,6 +1705,23 @@ static int wait_for_reader(const struct file *f, struct stdata *sd)
 	if (no == -EPIPE && curthread->t_proc)
 		(void)kthread_signal(curthread, SIGPIPE);
 	return no;
+}
+
+/* The same for the kernel's own writers: sleep once when there is no room.  0 when there is.
+ * After a sleep the stream may be gone, so the caller looks first.  A service routine must
+ * not sleep until another one wakes it; it looks again at the next clock tick. */
+int stream_wait_room(struct stdata *sd)
+{
+	unsigned long flags = spin_lock_irq_save(&sd->sd_writewait.sq_lock);
+	const int room = canputnext(sd->sd_wq);
+
+	if (room || streams_in_service()) {
+		spin_unlock_irq_restore(&sd->sd_writewait.sq_lock, flags);
+		if (!room) kthread_sleep_on(&sched_tick_wq);
+		return !room;
+	}
+	kthread_sleep_on_locked(&sd->sd_writewait, flags);
+	return 1;
 }
 
 static long stream_putmsg(struct file *f, const struct strbuf *ctl,
@@ -1712,12 +1732,10 @@ static long stream_putmsg(struct file *f, const struct strbuf *ctl,
 	if (!sd)
 		return -1;
 	(void)flags;
-	if (!sd->sd_drv_wq)
-		no = wait_for_reader(f, sd);
-	else if (!sd->sd_wq->q_next)
+	if (sd->sd_drv_wq && !sd->sd_wq->q_next)
 		no = -1;
-	else if (data && data->len > 0)
-		no = wait_for_driver(f, sd);
+	else if (!sd->sd_drv_wq || (data && data->len > 0))
+		no = wait_for_room(f, sd);
 	if (no < 0)
 		return no;
 
@@ -1925,7 +1943,6 @@ static long stream_getmsg(struct file *f, struct strbuf *ctl,
 		if (sd->sd_on_drain)
 			sd->sd_on_drain(sd, sd->sd_on_drain_arg);
 	}
-	made_room(sd);
 	return 0;
 
 bad:	/* the message stays, as if nobody had asked */

@@ -272,6 +272,13 @@ static int model_rput(queue_t *q, mblk_t *mp)
 	return 0;
 }
 
+/* The driver has room again.  It also says that requests wait here (canputnext(9F)). */
+static int model_wsrv(queue_t *q)
+{
+	model_next(q);
+	return 0;
+}
+
 static struct module_info model_minfo = {
 	.mi_idnum = 203, .mi_idname = "model",
 	.mi_maxpsz = 4096, .mi_hiwat = 4096, .mi_lowat = 1024,
@@ -280,7 +287,9 @@ static struct qinit model_rinit = {
 	.qi_putp = model_rput, .qi_qopen = model_open, .qi_qclose = model_close,
 	.qi_minfo = &model_minfo,
 };
-static struct qinit model_winit = { .qi_putp = model_wput, .qi_minfo = &model_minfo };
+static struct qinit model_winit = {
+	.qi_putp = model_wput, .qi_srvp = model_wsrv, .qi_minfo = &model_minfo,
+};
 static struct streamtab model_streamtab = {
 	.st_rdinit = &model_rinit, .st_wrinit = &model_winit,
 };

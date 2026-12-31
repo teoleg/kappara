@@ -71,9 +71,9 @@ struct stdata {
 	struct stdata	*sd_peer;	/* pipe peer; non-NULL only for
 					 * the two ends of a sys_pipe.    */
 	struct wait_queue sd_readwait;	/* readers blocked on empty sd_rq */
-	struct wait_queue sd_writewait;	/* writers of a full pipe; whoever
-					 * reads at its other end wakes them
-					 * (ADR-0037) */
+	struct wait_queue sd_writewait;	/* writers that wait for room; the
+					 * head's service routine wakes them
+					 * (ADR-0044) */
 	unsigned	 sd_last_reader;/* tid of most recent reader, used by
 					 * the console TTY line-discipline so
 					 * Ctrl-C still finds a target when no
@@ -135,6 +135,9 @@ void           stream_destroy_kernel(struct stdata *sd);
  * through sys_ioctl. */
 int            stream_push_kernel  (struct stdata *sd,
                                     const char *modname);
+
+/* Sleep once when a write to sd would find no room; 0 when there is room. */
+int            stream_wait_room    (struct stdata *sd);
 
 /* I_LINK / I_UNLINK at the in-kernel API level.  The ioctl path
  * resolves fds to stdata and calls these.  Selftests can call them

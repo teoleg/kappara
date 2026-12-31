@@ -291,6 +291,31 @@ void    putbq(queue_t *q, mblk_t *mp);
 void    flushq(queue_t *q);
 
 /*
+ * Flow control, as in System V (ADR-0044).
+ *
+ *   canputnext(q)  is there room in the next queue?  0 when it is full; then the queue
+ *                  remembers that somebody asked (QWANTW).
+ *   backenable(q)  there is room in q again: run the service routine of the nearest
+ *                  queue behind it that has one.  getq does it.
+ */
+int     canputnext(queue_t *q);
+void    backenable(queue_t *q);
+
+/* System V's splstr(D3DK) and splx(D3DK): no interrupt comes in between.  For a module that
+ * keeps messages on its queue, because a packet or the clock tick can use the queue too. */
+static inline unsigned long splstr(void)
+{
+	unsigned long s;
+	__asm__ volatile ("mrs %0, daif; msr daifset, #2" : "=r"(s) : : "memory");
+	return s;
+}
+
+static inline void splx(unsigned long s)
+{
+	__asm__ volatile ("msr daif, %0" : : "r"(s) : "memory");
+}
+
+/*
  * Service-procedure machinery.
  *
  *   qenable(q)     schedule q's qi_srvp to be called by streams_run.
@@ -301,12 +326,15 @@ void    flushq(queue_t *q);
  *                  nothing on it.  It is called before any program goes
  *                  on, as srv(9E) says, and before the CPU rests
  *                  (ADR-0044).
+ *   streams_in_service()  a service routine is on its way.  It must not
+ *                  sleep until another one wakes it.
  *   remove_runlist(q)  take q off the runqueue if it is on it.  A
  *                  queue has to be off before it is freed (ADR-0023);
  *                  qdetach in stream_head.c is the one caller.
  */
 void    qenable(queue_t *q);
 int     streams_run(void);
+int     streams_in_service(void);
 void    remove_runlist(queue_t *q);
 
 /* From one queue of a pair to the other.  The two are one object, the read

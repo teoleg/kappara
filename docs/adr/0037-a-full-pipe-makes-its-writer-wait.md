@@ -142,6 +142,9 @@ pipe is still a stream, and modules can be pushed on it.
 - A module on a pipe that keeps messages itself is not asked for room. Only `delay` does that, a
   module for tests, and it hands everything on at the next clock tick.
 - A writer of TCP or of a terminal still looks for room at every clock tick. ADR-0038 is about that.
+  *Changed by [ADR-0044](0044-a-program-waits-with-poll.md) on 2026-12-31: a pipe, a
+  driver and TCP wait in one function, `wait_for_room`, and nobody looks at the clock tick.
+  `made_room` is gone: `getq` calls the stream head, which wakes its writers.*
 
 Done means, all in QEMU:
 

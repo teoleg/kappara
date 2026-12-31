@@ -788,6 +788,20 @@ goes on, as System V has it: in `sched_leave_kernel`, which is on every way
 to user mode, and before the CPU rests (ADR-0044).  For the time that a
 thread of the kernel runs, the clock tick does it too, 100 times a second.
 
+**Who finds a queue full is called when there is room** (ADR-0044).  A
+queue is full (`QFULL`) from its high-water mark on, until `getq` has
+brought it down to the low-water mark.  A writer asks `canputnext(q)`.
+It looks at the next queue that has a service procedure, because one
+without keeps nothing, or at the last queue of the stream.  When that one
+is full, it marks it with `QWANTW`.  `getq` sees the mark and calls
+`backenable`, which puts the nearest queue behind it that has a service
+procedure on the list.  That is a module, which sends on what it kept, or
+the stream head, which wakes the writers that sleep on `sd_writewait`.  A
+service procedure that finds no room puts its message back (`putbq`) and
+returns, as in `srv(9E)`; the module `delay` shows it.  `putq`, `getq` and
+`putbq` take no lock, so a module that keeps messages calls them between
+`splstr` and `splx`: a packet or the clock tick may use the queue too.
+
 The two queues of a head, a module or a driver are a pair, and a pair is
 one object of the slab cache `queue`: the read queue first and the write
 queue behind it, as in System V.  `WR(q)`, `RD(q)` and `OTHERQ(q)` find the
@@ -823,7 +837,8 @@ kernel makes itself at an open fails (`ldterm` on a terminal, `icmp`,
    happened (`clmode` 1);
 2. both queues leave the list of service procedures
    (`remove_runlist`);
-3. the messages that still wait on them are freed;
+3. the messages that still wait on them are freed, and who waited for
+   room in them is called (`backenable`);
 4. the two neighbours are pointed at each other (`backq` finds them),
    and the pair is freed.
 
@@ -973,13 +988,10 @@ cross-wires `a->sd_wq->q_next = b->sd_rq` (and vice versa).  Each end has
 `SD_EOF` on the peer and wakes its readers and its writers.
 
 **A full pipe makes its writer wait** (ADR-0037).  What is written stands
-in the read queue of the other end.  With 16 KB in it, its high-water mark,
-`putq` calls the queue full (`QFULL`).  The next `write` or `putmsg` then
-sleeps on `sd_writewait` and leaves `QWANTW` on the queue.  When a reader has
-left 8 KB or less in it, the low-water mark, `getq` takes `QFULL` away and
-`made_room` wakes the writers.  A long `write` goes in pieces of 4096 bytes
-(`PIPE_BUF`), and each piece needs room.  A piece never has bytes of another
-writer in it.
+in the read queue of the other end, and that is full with 16 KB.  The next
+`write` or `putmsg` then sleeps until a reader has left 8 KB or less in it.
+A long `write` goes in pieces of 4096 bytes (`PIPE_BUF`), and each piece
+needs room.  A piece never has bytes of another writer in it.
 
 The program decides whether its calls wait.  `O_NONBLOCK` stands in the open
 file: `open` sets it, or the system call `fcntl` (50).  `read`, `write`,
@@ -1499,10 +1511,13 @@ data up to `TCP_SND_BUF_MAX`; `snd_wnd` and `cwnd` limit in `tcp_try_send_pendin
 much of it is on the way at once.  `/proc/tcp` shows both as `swnd=N rwnd=M`.
 
 A program that sends faster than the network takes it waits in
-`putmsg`, as in SVR4: `tcp_flow` sets `QFULL` on TCP's write queue when
-more than 32 KB are in `snd_buf` and clears it at 16 KB, and the stream
-head looks at that flag before it sends data, once a tick.  Kernel
-callers do not go through the stream head; past 64 KB they still get
+`putmsg`, as in SVR4.  What TCP has taken lies in `snd_buf` and not on
+its queue, so `tcp_flow` does what `putq` and `getq` do for others: it
+sets `QFULL` when more than 32 KB are in `snd_buf`, and at 16 KB it clears
+it and calls who waits.  TCP's service procedure has nothing to do.  It is
+there so that `canputnext` stops at TCP, also below a module on top of it.
+Kernel callers do not go through `putmsg`.  telnetd sleeps in
+`stream_wait_room` until there is room; past 64 KB a caller still gets
 `T_DISCON_IND{PROTOERR}`.  Data may be sent in CLOSE_WAIT too, because
 a peer that has finished sending still listens.  A `T_ORDREL_REQ` while
 bytes wait in `snd_buf` sets `fin_wanted`, and the FIN goes out after

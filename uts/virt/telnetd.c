@@ -169,11 +169,9 @@ static void tty_to_tcp(int minor, const void *buf, unsigned len, void *arg)
 	struct session *s = arg;
 	struct stdata *tcp = s->tcp;
 	if (!tcp || len == 0) return;
-	while (tcp_kroom(tcp) < (int)len) {
-		if (tcp_kroom(tcp) < 0) return;
-		kthread_sleep_on(&sched_tick_wq);
+	while (stream_wait_room(tcp))
 		if (s->tcp != tcp) return;	/* closed in the meantime */
-	}
+	if (tcp_kroom(tcp) < 0) return;
 	send_data(tcp, buf, len);
 }
 
@@ -486,6 +484,7 @@ static void session_main(void *arg)
 			kprintf("telnetd: session on tty%d ended\n", s->tty);
 		}
 		s->tcp = 0;	/* first, for tty_to_tcp may wait for it */
+		kthread_wake_all(&R->sd_writewait);
 		stream_destroy_kernel(R);
 	}
 }

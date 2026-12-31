@@ -314,8 +314,9 @@ void putbq(queue_t *q, mblk_t *mp)
 		q->q_last = mp;
 	q->q_first = mp;
 	q->q_count += msgdsize(mp);
-	/* QFULL is not toggled here: we're putting back what we just
-	 * pulled out, so the original ceiling state was already correct. */
+	/* getq may have taken the mark away with this very message (putbq(9F)). */
+	if ((long)q->q_count >= q->q_hiwat)
+		q->q_flag |= QFULL;
 }
 
 mblk_t *getq(queue_t *q)
@@ -332,9 +333,12 @@ mblk_t *getq(queue_t *q)
 	mp->b_prev = NULL;
 
 	q->q_count -= msgdsize(mp);
-	if ((long)q->q_count <= q->q_lowat)
+	/* Down to the low mark: who found the queue full may go on (getq(9F)). */
+	if ((long)q->q_count <= q->q_lowat) {
 		q->q_flag &= ~QFULL;
-
+		if (q->q_flag & QWANTW)
+			backenable(q);
+	}
 	return mp;
 }
 
@@ -382,6 +386,38 @@ queue_t *backq(queue_t *q)
 		return OTHERQ(q);
 	}
 	return NULL;
+}
+
+/* ---- Flow control (ADR-0044) -------------------------------------------- */
+
+/* A queue without a service routine keeps nothing, so the one behind it counts, down to the
+ * end of the stream.  No interrupt comes between the look and the mark: it could make room
+ * just then, and nobody would be called back. */
+int canputnext(queue_t *q)
+{
+	const unsigned long s = splstr();
+	int room = 1;
+
+	q = q->q_next;			/* nobody there: putnext frees the message */
+	while (q && q->q_next && !q->q_qinfo->qi_srvp)
+		q = q->q_next;
+	if (q && (q->q_flag & QFULL)) {
+		q->q_flag |= QWANTW;
+		room = 0;
+	}
+	splx(s);
+	return room;
+}
+
+void backenable(queue_t *q)
+{
+	const unsigned long s = splstr();
+
+	q->q_flag &= ~QWANTW;
+	while ((q = backq(q)) && !q->q_qinfo->qi_srvp)
+		;
+	qenable(q);
+	splx(s);
 }
 
 /* ---- Service procedure scheduling -------------------------------------- */
@@ -476,6 +512,11 @@ int streams_run(void)
 
 	streams_running[c->cpu_id] = 0;
 	return 1;
+}
+
+int streams_in_service(void)
+{
+	return streams_running[curcpu()->cpu_id];
 }
 
 /*
