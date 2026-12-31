@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""A console comes back as it was, also with signs of two, three and four bytes (ADR-0042).
+"""A console comes back as it was, also with signs of two, three and four bytes (ADR-0042), and with
+its cursor and the colour of the next sign (ADR-0046).
 
   python3 tools/test-terminal.py build/kernel.img
 
-kappara runs in QEMU, with a file, kc and vi on console 0.  Ctrl-X 2 shows another console, and
-Ctrl-X 0 this one again: kappara draws it from what it has remembered.  The small terminal in here
+kappara runs in QEMU, with a file, vi and kc on console 0.  Ctrl-X 2 shows another console, and
+Ctrl-X 0 this one again: kappara draws each from what it has remembered.  The small terminal in here
 shows what came over the wire.  It takes nothing from kappara's, so the two have to agree on their own."""
 import atexit
 import codecs
@@ -24,12 +25,15 @@ class Screen:
     """What the terminal at the other end of the wire shows: each place has a sign and its look."""
     def __init__(self):
         self.look, self.row, self.col, self.full = {}, 0, 0, False
-        self.top, self.bottom, self.rest = 0, ROWS - 1, ""
+        self.top, self.bottom, self.rest, self.cursor, self.kept = 0, ROWS - 1, "", True, {}
         self.places = [self.empty() for _ in range(ROWS)]
         self.decode = codecs.getincrementaldecoder("utf-8")("replace").decode
 
+    def blank(self):                    # an erased place has the ground that is set
+        return " ", {what: k for what, k in self.look.items() if what == "ground"}
+
     def empty(self):
-        return [(" ", {})] * COLS
+        return [self.blank()] * COLS
 
     def down(self):
         if self.row == self.bottom:
@@ -59,7 +63,7 @@ class Screen:
                            ((y if end == "K" else 0, 0), (y if end == "K" else ROWS, COLS))][n[0]]
             for r in range(ROWS):
                 for c in range(COLS):
-                    if first <= (r, c) < last: self.places[r][c] = (" ", {})
+                    if first <= (r, c) < last: self.places[r][c] = self.blank()
         else:
             raise AssertionError(f"this terminal does not know ESC [ {numbers} {end}")
         self.full = False
@@ -70,6 +74,9 @@ class Screen:
                 r"(\x1b\[([0-9;]*)([@-~])|\x1b\[\?[0-9;]*[hl]|\x1b[=>78])|(\x1b(?:\[[0-9;?]*)?$)|(.)", text, re.S):
             if start: self.rest = start
             elif end: self.code(numbers, end)
+            elif code == "\x1b[?1049h": self.kept = self.look           # an xterm does so
+            elif code == "\x1b[?1049l": self.look = self.kept
+            elif code in ("\x1b[?25h", "\x1b[?25l"): self.cursor = code[-1] == "h"
             elif code: pass
             elif sign == "\r": self.col, self.full = 0, False
             elif sign == "\n": self.down(); self.full = False
@@ -82,6 +89,9 @@ class Screen:
                 self.places[self.row][self.col] = (sign, self.look)
                 self.full = self.col == COLS - 1
                 self.col = min(self.col + 1, COLS - 1)
+
+    def now(self):
+        return [list(row) for row in self.places], self.row, self.col, self.cursor, self.look
 
     def lines(self):
         return ["".join(sign for sign, look in row).rstrip() for row in self.places]
@@ -109,21 +119,32 @@ def press(keys, want, seconds=30):
         time.sleep(0.02)
 
 
-def there_and_back(what, want):
-    before = [list(row) for row in screen.places], screen.row, screen.col
-    lines = screen.lines()
-    press("\x182", r"tty2")
-    if screen.lines() == lines: sys.exit(f"test-terminal: {what}: Ctrl-X 2 shows the same screen")
+def same(what, was):
+    now = screen.now()
+    for r in range(ROWS):
+        for c in range(COLS):
+            if was[0][r][c] != now[0][r][c]:
+                sys.exit(f"test-terminal: {what}: row {r} column {c} was {was[0][r][c]} and is {now[0][r][c]}:\n" +
+                         "\n".join(screen.lines()))
+    if was != now:
+        sys.exit(f"test-terminal: {what}: row, column, is there a cursor, look of the next sign:\n"
+                 f"{was[1:]} and then {now[1:]}")
+
+
+def redraw(want):
+    """The kernel's own messages go to the wire only.  After this the screen has what kappara remembers."""
+    global there
+    press("\x182", "tty2")
+    there = screen.now()
     press("\x180", want)
-    after = screen.places, screen.row, screen.col
-    if after != before:
-        print(f"test-terminal: {what}: not the same after Ctrl-X 2 and Ctrl-X 0")
-        for old, new in zip(lines, screen.lines()): print(f"  {old!r}\n  {new!r}" if old != new else f"  {old!r}")
-        for r in range(ROWS):
-            for c in range(COLS):
-                if before[0][r][c] != after[0][r][c]:
-                    sys.exit(f"row {r} column {c}: {before[0][r][c]} and then {after[0][r][c]}")
-        sys.exit(f"the cursor: {before[1:]} and then {after[1:]}")
+
+
+def there_and_back(what, want):
+    here = screen.now()
+    press("\x182", "tty2")
+    same(what + ": console 2", there)
+    press("\x180", want)
+    same(what, here)
     print(f"test-terminal: {what}: the same again", flush=True)
 
 
@@ -131,16 +152,27 @@ threading.Thread(target=listen, daemon=True).start()
 PROMPT = r"kappara:/# *$"
 press("", "listening on TCP port 21")
 press("\r", PROMPT)
-press("\x182", "tty2")                  # now the screen is what kappara remembers: without the kernel's
-press("\x180", PROMPT)                  # own messages, which go to the wire only
+redraw(PROMPT)
 press("vi /home/w\r", "NORMAL w")
 press("i" + "─" * 58 + "\ré € 😀 z\r" + "═" * 90 + "\x1b", r"NORMAL w \[\+\] 3:")
 press(":wq\r", PROMPT)
 press("cat /home/w\r", "═\n" + PROMPT)
 there_and_back("a file with ─, é, € and an emoji", "═\n" + PROMPT)
-press("kc\r", "Kappara Commander")
-there_and_back("kc, with frames and colours", "Kappara Commander")
-press("q", PROMPT)
+press("ked /home/blue\r", r"\* *$")
+press("a\r\x1b[44mblue\r.\rw\rq\r", PROMPT)
+redraw(PROMPT)
+press("cat /home/blue\r", "\nblue\n" + PROMPT)
+if screen.look != {"ground": 44}: sys.exit(f"test-terminal: the prompt after a blue file: {screen.look}")
+there_and_back("a prompt in the colour that a file has left", "\nblue\n" + PROMPT)
 press("vi /home/w\r", "NORMAL w")
 there_and_back("vi, with its bar", "NORMAL w")
+press("\x182", "tty2")
+press("cat /home/blue\r", "\nblue\n")
+there = screen.now()
+press("\x180", "NORMAL w")
+press(":q!\r", PROMPT)
+if screen.look: sys.exit(f"test-terminal: the prompt after vi: {screen.look}")
+press("kc\r", "Kappara Commander")
+if screen.cursor: sys.exit("test-terminal: kc shows a cursor")
+there_and_back("kc, with frames, colours and no cursor", "Kappara Commander")
 print("==> smoke-terminal PASS")

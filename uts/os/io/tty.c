@@ -355,20 +355,37 @@ static int tty_sgr_bg(uint8_t c)
 	return 40 + (c & 0x7);
 }
 
+/* What the signs that come next look like: colours and flags. */
+static void tty_emit_look(const struct vt_cell *cell)
+{
+	tty_emit_str("\x1b[0");
+	if (cell->flags & VT_FLAG_BOLD)
+		tty_emit_str(";1");
+	if (cell->flags & VT_FLAG_UNDERLINE)
+		tty_emit_str(";4");
+	if (cell->flags & VT_FLAG_REVERSE)
+		tty_emit_str(";7");
+	uart_putc_unlocked(';');
+	tty_emit_dec(tty_sgr_fg(cell->fg));
+	uart_putc_unlocked(';');
+	tty_emit_dec(tty_sgr_bg(cell->bg));
+	uart_putc_unlocked('m');
+}
+
 /* Replay v's cell buffer as ANSI over UART.  Compresses by emitting
  * SGR only when (fg, bg, flags) change between adjacent cells, and
- * by trimming trailing blanks from each row.  Final emit positions
- * the cursor at the VT's current (row, col). */
+ * by trimming trailing blanks from each row.  At the end the cursor,
+ * the colour of the next sign, and whether the cursor shows. */
 static void tty_repaint(const struct vt *v)
 {
 	unsigned long flags = uart_acquire();
 
-	/* Clear screen, home cursor. */
-	tty_emit_str(v->full ? "\x1b[?1049h" : "\x1b[?1049l");
-	tty_emit_str("\x1b[2J\x1b[H");
-	/* Force a SGR reset so the prev attr cache below kicks off
-	 * with known state. */
+	/* Clear screen, home cursor, both without a colour: a terminal
+	 * clears with the ground it has, and an xterm keeps the colour at
+	 * "1049h" and has it again after "1049l". */
 	tty_emit_str("\x1b[0m");
+	tty_emit_str(v->full ? "\x1b[?1049h" : "\x1b[?1049l");
+	tty_emit_str("\x1b[0m\x1b[2J\x1b[H");
 	int  cur_fg    = -1;
 	int  cur_bg    = -1;
 	uint8_t cur_fl = 0xff;
@@ -396,18 +413,7 @@ static void tty_repaint(const struct vt *v)
 			int bg = tty_sgr_bg(cell->bg);
 			const uint8_t fl = cell->flags & (VT_FLAG_BOLD | VT_FLAG_UNDERLINE | VT_FLAG_REVERSE);
 			if (fg != cur_fg || bg != cur_bg || fl != cur_fl) {
-				tty_emit_str("\x1b[0");
-				if (fl & VT_FLAG_BOLD)
-					tty_emit_str(";1");
-				if (fl & VT_FLAG_UNDERLINE)
-					tty_emit_str(";4");
-				if (fl & VT_FLAG_REVERSE)
-					tty_emit_str(";7");
-				uart_putc_unlocked(';');
-				tty_emit_dec(fg);
-				uart_putc_unlocked(';');
-				tty_emit_dec(bg);
-				uart_putc_unlocked('m');
+				tty_emit_look(cell);
 				cur_fg = fg;
 				cur_bg = bg;
 				cur_fl = fl;
@@ -422,6 +428,11 @@ static void tty_repaint(const struct vt *v)
 	uart_putc_unlocked(';');
 	tty_emit_dec(v->col + 1);
 	uart_putc_unlocked('H');
+
+	/* The last place drawn may have another look than the next sign,
+	 * and the console before this one may have had no cursor. */
+	tty_emit_look(&v->pen);
+	tty_emit_str(v->cursor_visible ? "\x1b[?25h" : "\x1b[?25l");
 
 	uart_release(flags);
 }
