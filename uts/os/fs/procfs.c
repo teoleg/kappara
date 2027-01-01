@@ -1517,6 +1517,117 @@ static int proc_vfssw_qopen(queue_t *q)
 	return 0;
 }
 
+/* ---- /proc/layers -- what a read goes through (ADR-0056) ------------- */
+
+/* Files of one kind have the same functions and are in the same file system, or in none.  For those in none
+ * there are three tables of functions, and kfs mounts four disks at most: seven kinds.  A kind can be in
+ * every directory that stands right under "/"; for more than KIND_DIRS of them the line ends in "...". */
+#define FILE_KINDS	16
+#define KIND_DIRS	8
+static struct file_kind {
+	const struct file_ops *fops;
+	const struct vfs      *vfsp;
+	int                    disks;		/* the files are disks themselves, in /dev */
+	unsigned               files, dirs;
+	struct dentry         *dir[KIND_DIRS];
+	int                    more;		/* directories that had no room here */
+} file_kinds[FILE_KINDS];
+
+/* Where a file in the directory `d` is, in short: the directory right under "/", or the one that its disk
+ * is mounted on. */
+static struct dentry *place_of(struct dentry *d)
+{
+	while (d->d_parent && d->d_parent != vfs_root()
+	       && d->d_parent->d_inode->i_vfsp == d->d_inode->i_vfsp)
+		d = d->d_parent;
+	return d;
+}
+
+/* Walk over the whole tree of names and count.  Nothing else runs in the kernel meanwhile. */
+static unsigned count_kinds(void)
+{
+	unsigned n = 0;
+	for (struct dentry *d = vfs_root(); d; d = vfs_next(d)) {
+		const struct inode *i = d->d_inode;
+		if (!i || i->i_type == INODE_DIR) continue;
+		struct file_kind *k = file_kinds;
+		while (k < file_kinds + n && (k->fops != i->i_fops || k->vfsp != i->i_vfsp)) k++;
+		if (k == file_kinds + n) {
+			if (n == FILE_KINDS) continue;
+			n++;
+			kmemset(k, 0, sizeof(*k));
+			k->fops  = i->i_fops;
+			k->vfsp  = i->i_vfsp;
+			k->disks = i->i_type == INODE_BLOCKDEV;
+		}
+		k->files++;
+		struct dentry *at = place_of(d->d_parent);
+		unsigned w = 0;
+		while (w < k->dirs && k->dir[w] != at) w++;
+		if (w < k->dirs) continue;
+		if (w < KIND_DIRS) k->dir[k->dirs++] = at;
+		else k->more = 1;
+	}
+	return n;
+}
+
+static void pb_layer(struct procbuf *b, const char *name, uintptr_t reads, uintptr_t writes)
+{
+	pb_pad_str(b, name ? name : "?", 8);
+	pb_str(b, "  ");
+	pb_function(b, reads, 16);
+	pb_str(b, "  ");
+	pb_function(b, writes, 0);
+	pb_putc(b, '\n');
+}
+
+static int proc_layers_qopen(queue_t *q)
+{
+	struct procbuf *b = &mounts_pb;		/* as /proc/vfssw */
+	const unsigned n = count_kinds();
+	pb_reset(b);
+	pb_about(b,
+	    "layers -- what a read and a write go through.  There is one part\n"
+	    "for each kind of file: files of one kind have the same functions\n"
+	    "and are on the same disk.\n"
+	    "Each line is a layer: its name, the function of the kernel that\n"
+	    "reads there, and the one that writes.  '-': nothing can write.\n"
+	    "A program calls the layer at the top, and each layer calls the\n"
+	    "one under it.  The last line is the disk, and how big it is.\n"
+	    "The disks in /dev have different drivers, so what they have in\n"
+	    "common ends at the buffers.\n"
+	    "cat /proc/vfssw shows the types of file systems.");
+	for (const struct file_kind *k = file_kinds; k < file_kinds + n; k++) {
+		const struct file_ops *ops = k->fops;
+		const struct vfs *v = k->vfsp;
+		if (k > file_kinds) pb_putc(b, '\n');
+		pb_pad_dec(b, k->files, 0);
+		pb_str(b, k->files == 1 ? " file in" : " files in");
+		for (unsigned i = 0; i < k->dirs; i++) {
+			pb_putc(b, ' ');
+			pb_dentry_path(b, k->dir[i]);
+		}
+		pb_str(b, k->more ? " ...\n" : "\n");
+		pb_layer(b, "VFS", (uintptr_t)sys_read_impl, (uintptr_t)sys_write_impl);
+		pb_layer(b, v ? vfssw[v->vfs_fstype].vsw_name : ops->name, (uintptr_t)ops->read,
+			 (uintptr_t)ops->write);
+		if (v || k->disks)		/* every disk is behind the buffers */
+			pb_layer(b, "buffers", (uintptr_t)bread, (uintptr_t)bwrite);
+		if (v) {
+			const struct block_device *bd = v->vfs_bdev;
+			const struct bdev_entry *e = bdev_lookup(MAJOR(bd->bd_dev));
+			pb_layer(b, e->name, (uintptr_t)e->d_strategy, (uintptr_t)e->d_strategy);
+			pb_pad_str(b, bd->bd_name, 8);
+			pb_str(b, "  ");
+			pb_pad_dec(b, (unsigned long)bd->bd_nblocks * BLK_SIZE / 1024, 0);
+			pb_str(b, " KB\n");
+		}
+		pb_send(b, q);
+	}
+	pb_flush_to_q(b, q);
+	return 0;
+}
+
 /* ---- Read-side put: the head queues data; we never see reverse traffic. */
 
 static int proc_rq_putp(queue_t *q, mblk_t *mp)
@@ -1572,6 +1683,7 @@ PROC_DRIVER(procefi,  proc_efi_qopen);
 PROC_DRIVER(procnvme,   proc_nvme_qopen);
 PROC_DRIVER(procmounts, proc_mounts_qopen);
 PROC_DRIVER(procvfssw, proc_vfssw_qopen);
+PROC_DRIVER(proclayers, proc_layers_qopen);
 PROC_DRIVER(procarp,    proc_arp_qopen);
 
 /* ---- /proc/ftrace --------------------------------------------------- */
@@ -1741,6 +1853,7 @@ void proc_init(void)
 	cdev_register(CDEV_MAJ_PROC_NVME,   "proc-nvme",   &procnvme_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_MOUNTS, "proc-mounts", &procmounts_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_VFSSW,  "proc-vfssw",  &procvfssw_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_LAYERS, "proc-layers", &proclayers_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_ARP,    "proc-arp",    &procarp_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_TELLME, "proc-tellme", &tellme_streamtab, CDEV_CLONE);
 
@@ -1763,6 +1876,7 @@ void proc_init(void)
 	vfs_mknod_chrdev(proc, "nvme",      MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_NVME));
 	vfs_mknod_chrdev(proc, "mounts",    MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_MOUNTS));
 	vfs_mknod_chrdev(proc, "vfssw",     MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_VFSSW));
+	vfs_mknod_chrdev(proc, "layers",    MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_LAYERS));
 	vfs_mknod_chrdev(proc, "arp",       MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_ARP));
 	vfs_mknod_chrdev(proc, "tellme",    MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_TELLME));
 }

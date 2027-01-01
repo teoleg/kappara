@@ -709,6 +709,42 @@ static void scheduler(void)
 	runq_clear(&f);
 }
 
+/* What a read goes through, for each kind of file: those on the two disks, the disks in /dev, the files
+ * inside the kernel, and the devices.  Then a text with more kinds than there is room for. */
+static void layers(const struct status *s)
+{
+	struct status_layers l;
+	char *text = monitor_ask("layers"), many[1024] = "";
+	CHECK(text && status_layers(&l, text) && l.kinds == 5 && !l.more);
+	free(text);
+	for (int i = 0; i < l.kinds; i++) {
+		const struct status_kind *k = &l.kind[i];
+		CHECK(k->files > 0 && k->places > 0 && k->place[0][0] == '/' && !strcmp(k->layer[0].name, "VFS"));
+		CHECK(!strcmp(k->layer[0].reads, "sys_read_impl") && !strcmp(k->layer[0].writes, "sys_write_impl"));
+		CHECK(k->layers == (i < 2 ? 5 : i == 2 ? 3 : 2));
+		if (i > 2) continue;
+		CHECK(!strcmp(k->layer[1].name, i < 2 ? "kfs" : "blkdev") && !strcmp(k->layer[2].name, "buffers"));
+		CHECK(!strcmp(k->layer[2].reads, "bread") && !strcmp(k->layer[2].writes, "bwrite"));
+		if (i == 2) continue;
+		const struct status_disk *d = s->disk;
+		while (d < s->disk + s->disks && strcmp(d->device, k->layer[4].name)) d++;
+		CHECK(d < s->disk + s->disks && k->layer[4].kb == d->kb && !k->layer[4].reads[0]);
+		CHECK(!strcmp(k->layer[1].reads, "regfile_read") && !strcmp(k->layer[1].writes, "regfile_write"));
+		CHECK(!strncmp(d->device, k->layer[3].name, strlen(k->layer[3].name)) && !k->layer[3].kb);
+		CHECK(!strcmp(k->layer[3].reads, k->layer[3].writes) && k->layer[3].reads[0]);
+	}
+	CHECK(strcmp(l.kind[0].layer[4].name, l.kind[1].layer[4].name));
+	CHECK(!strcmp(l.kind[3].layer[1].name, "kernel") && !l.kind[3].layer[1].writes[0] && l.kind[3].places > 2);
+	CHECK(!strcmp(l.kind[4].layer[1].name, "STREAMS") && l.kind[4].layer[1].writes[0]);
+	for (int i = 9; i; i--)
+		sprintf(many + strlen(many), "%d file%s in /a /b /c\nVFS  r  w\nk%d  r  -\n\n", i, i > 1 ? "s" : "", i);
+	CHECK(status_layers(&l, many) && l.kinds == LAYERS_KINDS && l.more == 9 - LAYERS_KINDS);
+	for (int i = 0; i < l.kinds; i++)
+		CHECK(l.kind[i].files == i + 1 && l.kind[i].layer[1].name[1] == '1' + i && l.kind[i].places == 3
+		      && !strcmp(l.kind[i].place[1], "/b"));
+	CHECK(!status_layers(&l, "") && !l.kinds);
+}
+
 int main(int argc, char **argv)
 {
 	const struct machine_parts parts = { .cpus = 4, .megabytes = 256, .kernel = argv[1],
@@ -752,6 +788,7 @@ int main(int argc, char **argv)
 		CHECK(bin->kb > bin->free_kb && bin->free_kb > 0 && bin->written > 10);
 		CHECK(home->kb == s.home_kb && home->free_kb == s.home_free_kb && home->written >= 1);
 		CHECK(strcmp(home->device, bin->device) && home->read >= 0);
+		layers(&s);
 		CHECK(s.pages_free * 4 == s.ram_free_kb && s.objects > 100 && s.objects_kb > 10);
 		const struct status_net *eth = net(&s, "eth0"), *lo = net(&s, "lo0");
 		CHECK(s.nets == 2);

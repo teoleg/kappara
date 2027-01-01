@@ -101,7 +101,9 @@ int vfs_mount(const char *type, struct block_device *bd, struct dentry *dir)
 	v->vfs_vnodecovered = dir;
 	v->vfs_fstype       = i;
 	v->vfs_bdev         = bd;
+	dir->d_inode->i_vfsp = v;	/* now, because the files of the disk take it from here */
 	if (v->vfs_op->vfs_mount(v, dir, bd) < 0) {
+		dir->d_inode->i_vfsp = NULL;
 		kfree(v);
 		return -1;
 	}
@@ -126,6 +128,8 @@ static struct dentry *new_dentry(const char *name, struct inode *inode,
 	d->d_sibling = parent ? parent->d_child : NULL;
 	if (parent)
 		parent->d_child = d;
+	if (inode)
+		inode->i_vfsp = parent ? parent->d_inode->i_vfsp : NULL;
 	return d;
 }
 
@@ -139,6 +143,7 @@ static struct inode *new_inode(enum inode_type t, struct file_ops *fops,
 	i->i_fops    = fops;
 	i->i_private = priv;
 	i->i_rdev    = 0;
+	i->i_vfsp    = NULL;	/* until new_dentry knows its directory */
 	i->i_count   = 1;	/* the dentry that's about to be created
 				 * holds this initial reference */
 	return i;
@@ -178,6 +183,13 @@ void vfs_init(void)
 	for (int i = 0; i < nfstype; i++) vfssw[i].vsw_init(&vfssw[i], i);
 
 	kprintf("vfs: rootfs ready\n");
+}
+
+struct dentry *vfs_next(struct dentry *d)
+{
+	if (d->d_child) return d->d_child;
+	while (d != &root_dentry && !d->d_sibling) d = d->d_parent;
+	return d->d_sibling;		/* the root has nothing beside it */
 }
 
 struct dentry *vfs_root(void)
@@ -431,6 +443,7 @@ static long blkdev_seek(struct file *f, long offset, int whence)
 }
 
 static struct file_ops blkdev_fops = {
+	.name  = "blkdev",
 	.open  = blkdev_open,
 	.close = blkdev_close,
 	.read  = blkdev_read,

@@ -1109,6 +1109,32 @@ written in either of them.  A new type needs its functions and a line in `vfssw[
 Reading and writing a file does not touch the table: an open file has the functions of its own kind of file
 in `f_ops`.
 
+### Which file system a file is in: `i_vfsp`
+
+```
+ read(fd, buf, n)
+      |
+ sys_read_impl        VFS: takes the functions of the open file, f_ops
+      |
+ regfile_read         kfs: which block of the disk is that?
+      |
+ bread                the buffers: is this block still in memory?
+      |               if not:
+ vioblk_strategy      the driver of the disk, its row in bdevsw[]
+```
+
+`i_vfsp` of an inode is System V's `v_vfsp`: the `struct vfs` of the disk that the file is on
+([ADR-0056](adr/0056-proc-layers-says-what-a-read-goes-through.md)).  A new file takes it from its directory
+(`new_dentry`).  The directory on which a disk is mounted gets it from `vfs_mount`, and `/etc` from
+`kfs_show_as`, because its files are on the disk of `/home`.
+
+Devices, `/proc` and the files inside the kernel are in no file system here, so they have NULL there.  In
+System V they are file systems of their own.  What kappara calls them stands in their table of functions,
+`name` in `struct file_ops`: `STREAMS`, `blkdev`, `kernel`.
+
+A read does not need `i_vfsp`.  `/proc/layers` does: it walks over the tree of names with `vfs_next`, and all
+files with the same functions and the same `i_vfsp` are one kind.
+
 ### Device files: `mknod`, `unlink`, and the kernel's own list
 
 A directory says what can be done in it through the directory-side entries

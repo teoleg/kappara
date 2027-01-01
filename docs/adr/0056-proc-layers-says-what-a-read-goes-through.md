@@ -9,6 +9,7 @@ paths:
   - "uts/os/fs/procfs.c"
   - "include/kappara/fs/vfs.h"
   - "ios/app/FilesPage.m"
+  - "ios/app/LayersView.*"
   - "ios/app/StreamsView.*"
 ---
 
@@ -116,6 +117,12 @@ This is System V's `v_vfsp`.
 
 Source, so far only from a web search:
 [struct vnode with v_vfsp](https://www.fsl.cs.stonybrook.edu/docs/zadok-thesis-proposal/node80.html).
+
+*When it was built: that page could not be read from here.  BSD's manual page `vnode(9)` was read.  It has the
+same field as `v_mount`, "the file system which owns the vnode".*
+
+*The kinds stand in `/proc/layers` in the order in which the kernel finds them, so a new file can change that
+order.  The app sorts them, and its picture stays as it is.*
 
 ## Files
 

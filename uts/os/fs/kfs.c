@@ -1148,6 +1148,7 @@ int kfs_show_as(struct dentry *mountpoint, const char *name, struct dentry *plac
 	n->dentry = place;
 	place->d_inode->i_fops    = &kfs_dir_fops;
 	place->d_inode->i_private = n;
+	place->d_inode->i_vfsp    = top->i_vfsp;
 	return vfs_remove_child(mountpoint, name);
 }
 

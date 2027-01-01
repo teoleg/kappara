@@ -52,6 +52,7 @@ def looks(log):
     when there was no look before, and the one before it when this look cannot be compared."""
     log = log.replace(b"\r", b"")
     answers, before, at, drawn, record, taken = {}, None, 0, None, None, {}
+    layers = None			# the screen Files draws them, until the next answer comes
     newest = has = None			# what kappara said last of its run queues, and before this look
     head = re.compile(rb"\n(?:answer: (\w+) (\d+)|shown: (\d+) (\d+) ([\d.]+) ([\d.]+) (\d+)"
                       rb"|scheduler: \d+ steps in \S+ s with (.+))\n")
@@ -73,6 +74,7 @@ def looks(log):
                 # The screen Scheduler asks for runq after a look, and draws it with that look's ps.
                 if "runq" in answers and "ps" in answers:
                     drawn = answers["ps"], answers["runq"]
+                layers = answers.get("layers", layers)	# likewise
                 answers, has = {}, newest
             answers[m[1].decode()] = body
             if m[1] == b"dispq":
@@ -87,7 +89,10 @@ def looks(log):
         while texts and texts[-1][2] in KEYS:
             menu = texts.pop()[0] - 31		# the first key, which goes last: the menu is 62 high
         took, now = float(m[5]), told(answers)
+        if not took:			# kappara began again, or the dashboard was just opened
+            layers = None
         if now:
+            now.layers = layers
             now.drawn, now.taken = drawn, dict(taken)
             now.turned = bool(drawn) and is_eevdf(has) != is_eevdf(drawn[1])
             # When its drawing is at rest, the Scheduler asks for runq at every look.  Another thread
@@ -816,8 +821,34 @@ def memory_kernel(s, now, sec):
         s.value(b["name"] + ", memory", r[3], 1024 * b["kb"])
 
 
+def size(kb):
+    """How the app writes the size of a disk."""
+    if kb < 1024:
+        return "%d KB" % kb
+    if kb < 1024 * 1024:
+        return ("%.1f MB" if kb < 10240 else "%.0f MB") % (kb / 1024)
+    return "%.1f GB" % (kb / 1024 / 1024)
+
+
+def layers_of(text):
+    """What the drawing says for each part of /proc/layers."""
+    for m in re.finditer(r"^(\d+) (files?) in (.+)\n((?:.+\n)+)", text, re.M):
+        where, rows = m[3].split(), [row.split() for row in m[4].splitlines()]
+        yield "%s %s in %s%s: %s" % (m[1], m[2], " ".join(where[:2]), ", …" if len(where) > 2 else "", ", ".join(
+            "%s %s" % (name, size(int(one)) if other == "KB" else one) + (", only to read" if other == "-" else "")
+            for name, one, other in rows))
+
+
 def files(s, now, sec):
-    """A card for each disk, in the order of /proc/mounts, and the disk drivers."""
+    """What a read goes through, a card for each disk, in the order of /proc/mounts, and the disk drivers."""
+    drawing = [i for i, (_, _, t) in enumerate(s.texts) if re.match(r"\d+ files? in .*: VFS ", t)]
+    if now.layers:
+        kinds = sorted(layers_of(now.layers))
+        s.same("kinds of files", (s.beside("Kinds of files") or [None])[0], str(len(kinds)))
+        s.same("the layers", sorted(s.take(drawing[0]).split(".  ")[:-1]) if drawing else None, kinds)
+    elif drawing:			# it is from before the answers that count here
+        s.beside("Kinds of files")
+        s.take(drawing[0])
     s.text(disks(now))
     for i, d in enumerate(now.disks):
         space(s, d)
@@ -1001,6 +1032,7 @@ FIXED = re.compile("|".join([
     r"The kernel, in the last second|Thread|Priority|Time|Kind|Each|In use",
     r"The cores, and the threads in the run queues|Ready|[\d,]+× slower|● Program|● System call|● Kernel|○ Idle|Play|Snapshot",
     r"Stream head|Module|Driver|These are the names that push takes\..*|The number is what mknod takes.*",
+    r"A program calls the layer at the top\.  Under each name stands the kernel's function that reads there\..*",
     r"TCP and IP, since kappara started|Let other computers in|Off\.  When it is on, anyone.*",
     r"stty raw -echo; nc .*",
 ]) + "")

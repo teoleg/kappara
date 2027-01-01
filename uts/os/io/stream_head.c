@@ -1874,6 +1874,7 @@ static int stream_poll(struct file *f, short events, int any, short *revents,
 }
 
 struct file_ops stream_fops = {
+	.name   = "STREAMS",
 	.open   = stream_open,
 	.close  = stream_close,
 	.read   = stream_read,

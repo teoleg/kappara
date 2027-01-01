@@ -420,7 +420,13 @@ before.
     called; and at the end the boxes have counted all, and there are as many threads as `ps` shows.
   - **Memory** (`MemoryPage.m`).  *Memory*: what is in use, with the last minute.  *Kernel*: the
     kernel's objects (slab).
-  - **Files** (`FilesPage.m`).  A card for each disk that is mounted: its directory, how full it is, and
+  - **Files** (`FilesPage.m`, `LayersView.m`).  On top is a drawing of `/proc/layers`, with the boxes and
+    arrows of Streams: a column for each kind of file, from VFS down to the disk, and in each box the
+    kernel's function that reads there.  Columns beside each other that go through the same layer have one
+    box for it.  Where nothing can be written, no arrow goes down.  kappara is asked for it once a second,
+    only while this screen is open.  Kinds with more layers stand first, else their names decide, so a new
+    file moves nothing.  Seven have room, and the text under the drawing says how many more there are
+    (ADR-0056).  Then comes a card for each disk that is mounted: its directory, how full it is, and
     what is read from it and written to it, now and since kappara started (`/proc/mounts`).  Under them are
     the disk drivers by number (`/proc/streams`).  No name of a directory, a file system, a disk or a driver
     is written in the app.  Only the words "in memory" are its own: it says them of a disk whose name begins

@@ -42,7 +42,10 @@ scheduler). With EEVDF the rows show how many milliseconds away the deadline of 
 is. The app keeps one snapshot of each, so you can compare.
 
 The screen Files of the dashboard shows every disk that is mounted: how full it is, and
-what is read from it and written to it. The command mount prints the same numbers.
+what is read from it and written to it. The command mount prints the same numbers. At the
+top it draws what a read goes through, for each kind of file: VFS, the file system, the
+buffers, the driver and the disk. Under each name stands the function of the kernel that
+reads there. cat /proc/layers prints the same.
 
 The screen Streams of the dashboard draws the open streams, one drawing for each kind:
 the stream head on top, the modules under it, the driver at the bottom. A module that

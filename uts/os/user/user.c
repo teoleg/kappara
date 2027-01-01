@@ -1115,6 +1115,7 @@ static void strsetup_fill(struct blob_priv *bp)
 }
 
 static struct file_ops blob_fops = {
+	.name  = "kernel",
 	.open  = blob_open,
 	.close = blob_close,
 	.read  = blob_read,

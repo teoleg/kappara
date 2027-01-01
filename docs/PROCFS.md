@@ -894,6 +894,39 @@ kfs         2  kfs_init  kfs_mount  kfs_statvfs
 In System V the function `vfssw` of the debugger `crash` shows this table.  kappara has no debugger, and the
 layout is its own.
 
+### /proc/layers
+
+What a read and a write go through, for each kind of file
+([ADR-0056](adr/0056-proc-layers-says-what-a-read-goes-through.md)).  Major 38.  Two of its five parts:
+
+```
+kappara:/# cat - /proc/layers
+
+4 files in /home /etc
+VFS       sys_read_impl     sys_write_impl
+kfs       regfile_read      regfile_write
+buffers   bread             bwrite
+vioblk    vioblk_strategy   vioblk_strategy
+vioblk0   65536 KB
+
+618 files in /usr /lib /etc /bin
+VFS       sys_read_impl     sys_write_impl
+kernel    blob_read         -
+```
+
+Files of one kind have the same functions and are on the same disk.
+
+| Line | What it says |
+|---|---|
+| the first | how many files of this kind there are, and where: in which directories right under `/`, or under the directory that their disk is mounted on |
+| one for each layer | its name, the kernel's function that reads there, and the one that writes.  `-`: there is none |
+| the last, for files on a disk | the disk, and how big it is |
+
+A program calls the first layer, and each layer calls the one under it.  The disks in `/dev` are one kind,
+whatever their drivers are, so what they have in common ends at the buffers.  A disk without any file has no
+part here.  Where the names come from stands in [`ARCHITECTURE.md`](ARCHITECTURE.md), "Which file system a
+file is in".
+
 ### /proc/tellme
 
 What became of the questions that `tellme` was asked since kappara started.  Major 32.

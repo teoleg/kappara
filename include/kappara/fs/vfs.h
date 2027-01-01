@@ -66,8 +66,12 @@ enum inode_type {
 
 struct file;
 struct inode;
+struct vfs;
 
 struct file_ops {
+	/* What /proc/layers calls the files with these functions when they are in no file system.  A file
+	 * system has its name in vfssw[]. */
+	const char *name;
 	int   (*open)  (struct file *f);
 	int   (*close) (struct file *f);
 	long  (*read)  (struct file *f, void *buf, size_t len);
@@ -125,6 +129,9 @@ struct inode {
 	 * driver (think /dev/tty0 vs /dev/tty1).  Unused for dirs and
 	 * regular files. */
 	uint32_t          i_rdev;
+	/* System V's v_vfsp: the file system that it is in, or NULL.  A new file takes it from its
+	 * directory (new_dentry), and vfs_mount gives it to the directory where a disk is mounted. */
+	struct vfs       *i_vfsp;
 	/* Reference count -- vnode.v_count in SVR4 terms.  Starts at 1
 	 * (the dentry holds the inode).  Every open bumps it; every
 	 * close drops it.  When it falls to 0, vfs_iput calls
@@ -206,6 +213,10 @@ struct dentry *vfs_mknod_blkdev(struct dentry *parent, const char *name,
 struct dentry *vfs_mknod_regfile(struct dentry *parent, const char *name,
 				 struct file_ops *fops, void *priv);
 
+/* The one after `d` in a walk over the whole tree that begins with vfs_root(): first what is in a
+ * directory, then what is beside it.  NULL: that was the last one. */
+struct dentry *vfs_next(struct dentry *d);
+
 /* Pretty-print the tree rooted at d (use vfs_root() for the whole fs).
  * Walks the dentry tree recursively; chrdev nodes get tagged with
  * their inode type so you can tell directories from device files. */
@@ -235,7 +246,6 @@ long           vfs_listdir_long(struct dentry *dir, char *out, size_t cap);
  * System V has more members and more functions.  Here are those that somebody uses.
  */
 struct block_device;
-struct vfs;
 
 struct statvfs {				/* POSIX's names, <sys/statvfs.h> */
 	unsigned long        f_frsize;		/* bytes in a block */

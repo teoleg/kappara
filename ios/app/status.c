@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "status.h"
 
@@ -189,6 +190,60 @@ int status_mounts(struct status *s, const char *text)
 		}
 	}
 	return strstr(text, "MOUNTPOINT") != NULL;
+}
+
+static int stands_before(const struct status_kind *a, const struct status_kind *b)
+{
+	if (a->layers != b->layers) return a->layers > b->layers;
+	for (int i = 0; i < a->layers; i++) {
+		const int c = strcasecmp(a->layer[i].name, b->layer[i].name);
+		if (c) return c < 0;
+	}
+	return 0;
+}
+
+static void keep_kind(struct status_layers *l, const struct status_kind *k)
+{
+	int at = l->kinds;
+	if (!k->layers) return;
+	while (at && stands_before(k, &l->kind[at - 1])) at--;
+	if (l->kinds < LAYERS_KINDS) l->kinds++;
+	else l->more++;				/* the last one falls out, or this one */
+	for (int i = l->kinds - 1; i > at; i--) l->kind[i] = l->kind[i - 1];
+	if (at < l->kinds) l->kind[at] = *k;
+}
+
+/* A part for each kind of file: how many there are and in which directories, then a line for each
+ * layer with its two functions, and for the disk a line with its size. */
+int status_layers(struct status_layers *l, const char *text)
+{
+	struct lines lines = { .rest = text };
+	struct status_kind k = { 0 };
+	memset(l, 0, sizeof *l);
+	while (next_line(&lines)) {
+		struct status_layer is = { 0 };
+		const char *p = lines.line;
+		long files;
+		int in = 0;
+		sscanf(p, "%ld %*s in%n", &files, &in);
+		if (in) {				/* "9 files in /home /etc" */
+			keep_kind(l, &k);
+			memset(&k, 0, sizeof k);
+			k.files = files;
+			for (p += in; *(p += strspn(p, " ")); p += strcspn(p, " ")) {
+				if (k.places < 2) sscanf(p, "%23s", k.place[k.places]);
+				k.places++;
+			}
+		} else if (k.layers < LAYERS_DEEP && sscanf(p, "%15s", is.name) == 1) {
+			if (sscanf(p, "%*s %ld KB", &is.kb) != 1)
+				sscanf(p, "%*s %31s %31s", is.reads, is.writes);
+			if (!strcmp(is.reads, "-"))  is.reads[0]  = 0;
+			if (!strcmp(is.writes, "-")) is.writes[0] = 0;
+			k.layer[k.layers++] = is;
+		}
+	}
+	keep_kind(l, &k);
+	return l->kinds > 0;
 }
 
 static void address(const char *text, const char *name, char out[16])

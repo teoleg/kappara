@@ -144,7 +144,32 @@ struct status {
 	struct status_answers answers;
 };
 
+/* What a read of each kind of file goes through (/proc/layers).  The app asks for it only while somebody
+ * looks at the screen Files, so it is not a part of `struct status`. */
+enum { LAYERS_KINDS = 7, LAYERS_DEEP = 8 };
+
+struct status_layer {
+	char name[16];			/* VFS, kfs, vioblk0 */
+	char reads[32], writes[32];	/* the kernel's functions that do it there; "": none */
+	long kb;			/* not 0: this is the disk, and it is so big */
+};
+
+struct status_kind {			/* files that have the same functions and the same disk */
+	long files;
+	int  places;			/* in how many directories they are, */
+	char place[2][24];		/* and the first two of them */
+	int  layers;
+	struct status_layer layer[LAYERS_DEEP];	/* the one that programs call comes first */
+};
+
+struct status_layers {
+	int kinds, more;		/* `more` kinds had no room here */
+	struct status_kind kind[LAYERS_KINDS];	/* those with more layers first, else by their names: so
+						 * they keep their places, whichever file is made */
+};
+
 /* Each takes the text of one file, and returns 0 if it is not what it should be. */
+int status_layers(struct status_layers *l, const char *text);
 int status_ps(struct status *s, const char *text);
 int status_cpuload(struct status *s, const char *text);
 int status_intr(struct status *s, const char *text);	/* after status_cpuload, which has the interrupts */

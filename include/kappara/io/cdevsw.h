@@ -93,6 +93,7 @@ typedef uint32_t dev_t;
 #define CDEV_MAJ_PROC_RUNQ	35	/* /proc/runq  -- who runs and who waits now  */
 #define CDEV_MAJ_PROC_INTR	36	/* /proc/intr  -- the interrupts with a handler */
 #define CDEV_MAJ_PROC_VFSSW	37	/* /proc/vfssw -- the types of file systems   */
+#define CDEV_MAJ_PROC_LAYERS	38	/* /proc/layers -- what a read goes through   */
 
 #define CDEV_MAX		40
 

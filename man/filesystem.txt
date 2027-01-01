@@ -24,7 +24,8 @@ When a program opens a file, the kernel follows the path name by name through a 
 that it keeps in memory. The program does not see what is behind a name. A file in /home
 is on a disk, one in /bin is inside the kernel file, the kernel makes up the text of one
 in /proc at that moment, and one in /dev is a device. All are read in the same way (VFS,
-the virtual file system).
+the virtual file system). cat /proc/layers shows for each kind of file what a read and a
+write go through.
 
 The kernel has a table of the types of file systems, with the functions of each. It mounts
 a disk by the name of its type. Here there is one type, kfs: cat /proc/vfssw shows the
