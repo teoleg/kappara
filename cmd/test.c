@@ -3746,6 +3746,14 @@ static void turn_player(long who)
 	sys_exit(0);
 }
 
+/* How often the clock has interrupted CPU 0. */
+static long turn_clock(void)
+{
+	const char *p = cpu_says("\ninterrupts: ");
+	p = p ? strstr(p, " clock ") : NULL;
+	return p ? atol(p + 7) : -1;
+}
+
 static int test_turn(void)
 {
 	long tid[2 * TURN_SIDE];
@@ -3759,6 +3767,7 @@ static int test_turn(void)
 		puts("turn: FAIL no pipe");
 		return 1;
 	}
+	long clock = turn_clock();
 	unsigned t0 = turn_ms();
 	turn_end = t0 + TURN_PLAY_MS;
 	for (; started < 2 * TURN_SIDE; started++) {
@@ -3781,6 +3790,7 @@ static int test_turn(void)
 		last = now;
 		asked++;
 	}
+	clock = turn_clock() - clock;
 	/* So that each one that waits for a byte gets one and sees the time. */
 	(void)write(turn_p[0][1], bytes, sizeof(bytes));
 	(void)write(turn_p[1][1], bytes, sizeof(bytes));
@@ -3799,6 +3809,8 @@ static int test_turn(void)
 		       "%u (it asked %u times in %u s, while %d threads passed %d bytes on %lu "
 		       "times)\n", longest, TURN_MAY_WAIT, asked, (last - t0) / 1000,
 		       2 * TURN_SIDE, TURN_BYTES, passes);
+		printf("turn: in these %u s the clock came %ld times to CPU 0, and has to come about "
+		       "%u times\n", (last - t0) / 1000, clock, (last - t0) / 10);
 		return 1;
 	}
 	printf("turn: PASS (%d threads passed %d bytes on %lu times in %u s; a ninth, which "

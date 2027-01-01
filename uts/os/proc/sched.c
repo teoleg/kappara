@@ -664,7 +664,8 @@ void intr_begin(enum intr_kind kind)
 	c->cpu_intr[kind]++;
 	c->cpu_intr_kind = (uint8_t)kind;
 	if (disp_record.on) disp_intr(c, kind);
-	c->cpu_intr_since = cntpct();	/* to write its step is not the handler's work */
+	trace(IRQ_HANDLER_ENTRY, kind);
+	c->cpu_intr_since = cntpct();	/* to write that down is not the handler's work */
 }
 
 /* The handler has done its work, or it is about to give the CPU to another thread.  That time is not the
@@ -672,6 +673,7 @@ void intr_begin(enum intr_kind kind)
 static void intr_over(struct cpu *c)
 {
 	const uint64_t took = cntpct() - c->cpu_intr_since;
+	trace(IRQ_HANDLER_EXIT, c->cpu_intr_kind);
 	c->cpu_intr_since = 0;
 	c->cpu_intr_time[c->cpu_intr_kind] += took;
 	c->cpu_thread->t_time -= took;
@@ -684,7 +686,10 @@ void intr_end(void)
 {
 	struct cpu *c = curcpu();
 	if (c->cpu_intr_since) intr_over(c);
-	if (c->cpu_thread != c->cpu_idle) c->cpu_intr_step = 0;
+	if (c->cpu_thread != c->cpu_idle) {
+		c->cpu_intr_step = 0;
+		trace(IRQ_RETURNS);
+	}
 }
 
 /* The clock has interrupted the thread of the first CPU, with IRQs masked. */
@@ -902,6 +907,7 @@ static void call_core(unsigned i)
 		cpus[i].cpu_caller = (uint8_t)(curcpu()->cpu_id + 1);
 		__asm__ volatile ("dsb ishst" ::: "memory");	/* before the IRQ */
 	}
+	trace(IPI_SEND_CPU, i);
 	ipi_send(i);
 }
 
@@ -1078,6 +1084,7 @@ static struct kthread *kthread_create_internal(const char *name,
 void kthread_dispatch(struct kthread *t)
 {
 	if (!t) return;
+	trace(SCHED_WAKEUP_NEW, t);
 	dispq_push(t);
 }
 
@@ -1275,6 +1282,7 @@ static void switch_to_next(int requeue_current, spinlock_t *extra_release)
 		disp_note(prev->state == KT_DEAD ? DISP_END : DISP_SLEEP, prev, prev->t_pri, c->cpu_id);
 	if (next != c->cpu_idle)
 		disp_note(DISP_RUN, next, next->t_pri, c->cpu_id);
+	trace(SCHED_SWITCH, prev, next);
 
 	/* (5) next's t_lockp transition cpu_disp_lock -> cpu_thread_lock.
 	 * We hold both, so concurrent thread_lock(next) sees the flip
@@ -1624,14 +1632,11 @@ void kthread_sleep_on_locked(struct wait_queue *wq, unsigned long flags)
 static struct intr_woke intr_woke[INTR_KINDS][INTR_WOKE];
 _Static_assert(sizeof(((struct intr_woke *)0)->name) == sizeof(((struct kthread *)0)->comm), "the same name");
 
-/* t has slept and is ready now. */
-static void woken(const struct kthread *t)
+static void intr_has_woken(const struct cpu *c, const struct kthread *t)
 {
-	const struct cpu *c = curcpu();
 	struct intr_woke *w = intr_woke[c->cpu_intr_kind];
 	unsigned i = 0;
 
-	if (!c->cpu_intr_since) return;		/* no interrupt did it */
 	while (i < INTR_WOKE - 1 && w[i].tid != t->tid)
 		i++;
 	for (; i; i--)				/* the newest first */
@@ -1639,6 +1644,15 @@ static void woken(const struct kthread *t)
 	w[0].tid = t->tid;
 	w[0].since = c->cpu_intr_since;
 	kmemcpy(w[0].name, t->comm, sizeof w[0].name);
+}
+
+/* t has slept and is ready now.  Inline, because nearly always that is two looks. */
+static inline void woken(const struct kthread *t)
+{
+	const struct cpu *c = curcpu();
+
+	trace(SCHED_WAKEUP, t);
+	if (c->cpu_intr_since) intr_has_woken(c, t);
 }
 
 void intr_get_woke(enum intr_kind kind, struct intr_woke to[INTR_WOKE])

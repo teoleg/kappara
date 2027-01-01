@@ -45,6 +45,7 @@
 
 #include "kappara/arch/psci.h"
 #include "kappara/core/clock.h"
+#include "kappara/core/ftrace.h"
 #include "kappara/core/printk.h"
 #include "kappara/core/string.h"
 #include "kappara/proc/sched.h"
@@ -853,18 +854,25 @@ static const syscall_fn linux_syscall_table[LINUX_NR_MAX] = {
 	[226] = linux_sys_mprotect,
 };
 
+/* A system call while ftrace shows events (ADR-0067).  It stands by itself, so that all others need only a look. */
+static __attribute__((cold, noinline)) long traced(syscall_fn call, long a0, long a1, long a2, long a3, long a4, long a5)
+{
+	trace(SYS_ENTER, (uintptr_t)call, a0, a1, a2);
+	const long ret = call(a0, a1, a2, a3, a4, a5);
+	trace(SYS_EXIT, (uintptr_t)call, ret);
+	return ret;
+}
+
 long syscall_dispatch(long num, long a0, long a1, long a2,
 		      long a3, long a4, long a5)
 {
-	/* Linux-ABI dispatch first: any number behind kappara's own with a
-	 * Linux entry routes through the translation table. */
-	if ((unsigned long)num >= SYS_MAX && (unsigned long)num < LINUX_NR_MAX &&
-	    linux_syscall_table[num]) {
-		return linux_syscall_table[num](a0, a1, a2, a3, a4, a5);
-	}
-	if ((unsigned long)num >= SYS_MAX || !syscall_table[num]) {
+	/* Any number behind kappara's own is one of Linux. */
+	const syscall_fn call = (unsigned long)num < SYS_MAX      ? syscall_table[num]
+			      : (unsigned long)num < LINUX_NR_MAX ? linux_syscall_table[num] : NULL;
+	if (!call) {
 		kprintf("syscall: bad number %ld\n", num);
 		return -1;
 	}
-	return syscall_table[num](a0, a1, a2, a3, a4, a5);
+	if (ftrace_events) return traced(call, a0, a1, a2, a3, a4, a5);
+	return call(a0, a1, a2, a3, a4, a5);
 }

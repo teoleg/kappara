@@ -31,6 +31,7 @@
 #include "kappara/fs/bdevsw.h"
 #include "kappara/fs/buf.h"
 #include "kappara/core/clock.h"
+#include "kappara/core/ftrace.h"
 #include "kappara/core/kmem.h"
 #include "kappara/core/pmm.h"
 #include "kappara/core/printk.h"
@@ -303,6 +304,7 @@ static int strategy_and_wait(struct buf *bp)
 	bp->b_flags &= ~(B_DONE | B_ERROR);
 	bp->b_resid  = 0;
 	const int64_t since = bio.on ? clock_up() : 0;
+	trace(BLOCK_RQ_ISSUE, bp->b_dev, bp);
 	e->d_strategy(MINOR(bp->b_dev), bp);
 	(void)biowait(bp);
 	if (bp->b_flags & B_ERROR)
@@ -370,6 +372,7 @@ void biodone(struct buf *bp)
 	unsigned long flags = spin_lock_irq_save(&buf_lock);
 	bp->b_flags |= B_DONE;
 	spin_unlock_irq_restore(&buf_lock, flags);
+	trace(BLOCK_RQ_COMPLETE, bp->b_dev, bp, bp->b_flags & B_ERROR ? -1 : 0);
 	if (bp->b_iodone) bp->b_iodone(bp);
 	kthread_wake_all(&bp->wait);
 }
@@ -422,7 +425,12 @@ int bflush(dev_t dev)
 	struct bdev_entry *e = bdev_lookup(MAJOR(dev));
 	const int asks = e && e->d_flush;
 	const int64_t since = bio.on && asks ? clock_up() : 0;
-	if (asks && e->d_flush(MINOR(dev)) < 0) return -1;
+	if (asks) {
+		trace(BLOCK_RQ_ISSUE, dev, NULL);
+		const int rc = e->d_flush(MINOR(dev));
+		trace(BLOCK_RQ_COMPLETE, dev, NULL, rc);
+		if (rc < 0) return -1;
+	}
 	if (bio.on) bio_note(BIO_BFLUSH, dev, NULL, since);
 	return 0;
 }

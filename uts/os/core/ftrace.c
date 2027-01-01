@@ -1,7 +1,7 @@
 /*
- * uts/os/core/ftrace.c -- ftrace: which functions of the kernel run
+ * uts/os/core/ftrace.c -- ftrace: which functions of the kernel run, and what happens there
  *
- * As in Linux (ADR-0065).  docs/FTRACE.md says how to use it and how it works.
+ * As in Linux (ADR-0065, ADR-0067).  docs/FTRACE.md says how to use it and how it works.
  *
  * The compiler leaves three empty instructions at each function and makes a list of the places
  * (Makefile).  hook() writes a call into them while the kernel runs, and takes it out again.  The
@@ -12,15 +12,21 @@
  * call is written down too.
  */
 
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
 
+#include "kappara/arch/intr.h"
 #include "kappara/arch/trap.h"
 #include "kappara/core/ftrace.h"
 #include "kappara/core/kallsyms.h"
 #include "kappara/core/kmem.h"
 #include "kappara/core/printk.h"
 #include "kappara/core/string.h"
+#include "kappara/fs/bdevsw.h"
+#include "kappara/fs/blkdev.h"
+#include "kappara/fs/buf.h"
+#include "kappara/fs/vfs.h"
 #include "kappara/io/streams.h"
 #include "kappara/proc/sched.h"
 
@@ -33,21 +39,24 @@ uint64_t ftrace_leave(uint64_t sp);
 
 #define NSTEPS	2048	/* a power of two */
 
-/* One step: a function begins, or it returns. */
-struct ftrace_event {
+/* One step: a function begins, or it returns, or an event. */
+struct ftrace_step {
 	uint64_t ts;		/* cntpct_el0 */
-	uint64_t took;		/* LEAVE: how long it was under way, in the same ticks */
-	uint32_t fn;
-	uint32_t from;		/* ENTER: where it was called */
+	union {
+		uint64_t took;	/* LEAVE: how long it was under way, in the same ticks */
+		uint64_t a[3];	/* an event: its numbers, in the order of its text */
+	};
+	uint32_t fn;		/* the function.  An event: the one that its text names, or 0 */
+	uint32_t from;		/* ENTER: where it was called.  An event: the other thread, or the disk */
 	uint32_t tid;
 	uint8_t  kind;		/* 0: not written yet */
 	uint8_t  cpu;
 	uint8_t  depth;		/* how many functions are around it */
 };
-enum { ENTER = 1, LEAVE };
+enum { ENTER = 1, LEAVE, EVENT };	/* EVENT + enum ftrace_what */
 
 /* One buffer for all CPUs, so the order is exact.  The oldest steps go when it is full. */
-static struct ftrace_event ring[NSTEPS];
+static struct ftrace_step ring[NSTEPS];
 static uint64_t     written;	/* all steps since the last reset */
 static unsigned     overrun;	/* calls left out, because FTRACE_DEPTH were under way */
 static volatile int on;
@@ -97,11 +106,12 @@ static struct kthread *who(uint8_t *cpu)
 	return c->cpu_thread;
 }
 
-static struct ftrace_event *step(const struct kthread *t, uint8_t cpu, uint64_t fn, unsigned depth)
+/* The number of a thread for the buffer, which keeps its name too.  The one of a CPU at rest is called <idle>,
+ * as in Linux. */
+static uint32_t number(const struct kthread *t)
 {
-	struct ftrace_event *e = &ring[next(&written) % NSTEPS];
 	const uint32_t tid = t ? t->tid : 0;
-	const char *name = t ? t->name : "main";
+	const char *name = !t ? "main" : t->t_pri == KSCHED_PRI_IDLE ? "<idle>" : t->name;
 
 	if (names[tid % NNAMES].tid != tid + 1) {
 		char *to = names[tid % NNAMES].name;
@@ -109,10 +119,17 @@ static struct ftrace_event *step(const struct kthread *t, uint8_t cpu, uint64_t 
 		*to = '\0';
 		names[tid % NNAMES].tid = tid + 1;
 	}
+	return tid;
+}
+
+static struct ftrace_step *step(const struct kthread *t, uint8_t cpu, uint64_t fn, unsigned depth)
+{
+	struct ftrace_step *e = &ring[next(&written) % NSTEPS];
+
 	e->kind  = 0;
 	barrier();
 	e->fn    = (uint32_t)fn;
-	e->tid   = tid;
+	e->tid   = number(t);
 	e->cpu   = cpu;
 	e->depth = (uint8_t)depth;
 	return e;
@@ -122,7 +139,7 @@ static struct ftrace_event *step(const struct kthread *t, uint8_t cpu, uint64_t 
  * this function.  Gives back where it shall return to. */
 uint64_t ftrace_enter(uint64_t fn, uint64_t from, uint64_t sp, int begins)
 {
-	struct ftrace_event *e;
+	struct ftrace_step *e;
 	struct ftrace_ret *r;
 	struct kthread *t;
 	uint64_t id;
@@ -190,7 +207,7 @@ uint64_t ftrace_leave(uint64_t sp)
 	if (!d--) kpanic("ftrace: a function returns, and its list does not have it");
 	to = r->f[d].to;
 	if (on && r->turn == turn && d >= r->base) {
-		struct ftrace_event *e = step(t, cpu, r->f[d].fn, d - r->base);
+		struct ftrace_step *e = step(t, cpu, r->f[d].fn, d - r->base);
 		e->ts   = now;
 		e->took = now - r->f[d].since;
 		barrier();
@@ -217,6 +234,147 @@ uint64_t ftrace_real(uint64_t lr, uint64_t sp)
 	/* One that ends with a call of another function gives it its own way back.  So look further down. */
 	while (d && lr == (uint64_t)(uintptr_t)return_to_handler) lr = r->f[--d].to;
 	return lr;
+}
+
+/* ---- events (ADR-0067) ---------------------------------------------- */
+
+static const struct { const char *group, *name; } event_is[FTRACE_EVENTS] = {
+	[IRQ_HANDLER_ENTRY] = { "irq",      "irq_handler_entry" },
+	[IRQ_HANDLER_EXIT]  = { "irq",      "irq_handler_exit"  },
+	[SCHED_WAKEUP]      = { "sched",    "sched_wakeup"      },
+	[SCHED_WAKEUP_NEW]  = { "sched",    "sched_wakeup_new"  },
+	[SCHED_SWITCH]      = { "sched",    "sched_switch"      },
+	[IPI_SEND_CPU]      = { "ipi",      "ipi_send_cpu"      },
+	[SYS_ENTER]         = { "syscalls", "sys_enter"         },
+	[SYS_EXIT]          = { "syscalls", "sys_exit"          },
+	[BLOCK_RQ_ISSUE]    = { "block",    "block_rq_issue"    },
+	[BLOCK_RQ_COMPLETE] = { "block",    "block_rq_complete" },
+};
+
+volatile uint32_t ftrace_events;	/* bit n: enum ftrace_what n is written down.  While ftrace is off, 0 */
+static uint32_t chosen;			/* the same, also while it is off */
+static char     events_of[32];		/* only those of this program; "": of every one */
+
+/* The interrupt that a CPU is at work with.  When only one program is asked for, its lines wait here until it does
+ * something to that program: it wakes it, or the CPU goes to it or leaves it.  Without that they are dropped. */
+static struct irq_waits {
+	uint64_t came, over;	/* when; 0: that line does not wait */
+	uint8_t  kind;		/* enum intr_kind */
+	uint8_t  depth;
+	uint8_t  ours;		/* it has done something to the program */
+} irq_waits[KSCHED_NCPU];
+
+/* One event is written down, if it was asked for.  other: the thread that it is about, when that is not t. */
+static void note(const struct kthread *t, const struct kthread *other, uint8_t cpu, struct ftrace_step say)
+{
+	struct ftrace_step *e;
+
+	if (!(chosen >> (say.kind - EVENT) & 1)) return;
+	e = step(t, cpu, say.fn, say.depth);
+	e->ts   = say.ts;
+	e->from = other ? number(other) : say.from;
+	for (int i = 0; i < 3; i++) e->a[i] = say.a[i];
+	barrier();
+	e->kind = say.kind;
+}
+
+static int is_ours(const struct kthread *t)
+{
+	return t && !kstrcmp(t->name, events_of);
+}
+
+/* The letter of Linux: R can go on, S sleeps, T is stopped, X has ended. */
+static uint64_t state_of(const struct kthread *t)
+{
+	return t->state == KT_DEAD ? 'X' : t->state != KT_BLOCKED ? 'R' : t->t_stopsig ? 'T' : 'S';
+}
+
+void ftrace_event(enum ftrace_what what, ...)
+{
+	struct ftrace_step say = { .kind = (uint8_t)(EVENT + what) };
+	const struct kthread *t, *other = NULL;		/* who runs here, and whom it is about */
+	const struct ftrace_ret *r;
+	const struct buf *bp;
+	struct irq_waits *irq;
+	unsigned long daif;
+	uint8_t cpu;
+	va_list ap;
+	int in_irq;
+
+	__asm__ volatile ("mrs %0, daif; msr daifset, #2" : "=r"(daif) :: "memory");
+	say.ts = cntpct();
+	t = who(&cpu);
+	r = t ? t->t_ret : NULL;
+	if (tracer == GRAPH && r && r->turn == turn && r->depth > r->base) say.depth = (uint8_t)(r->depth - r->base);
+
+	va_start(ap, what);
+	switch (what) {
+	case IRQ_HANDLER_ENTRY:
+	case IRQ_HANDLER_EXIT:
+		say.a[0] = va_arg(ap, unsigned);
+		break;
+	case SCHED_WAKEUP:
+	case SCHED_WAKEUP_NEW:
+		other    = va_arg(ap, const struct kthread *);
+		say.a[0] = (uint64_t)other->t_pri;
+		break;
+	case SCHED_SWITCH:
+		t        = va_arg(ap, const struct kthread *);
+		other    = va_arg(ap, const struct kthread *);
+		say.a[0] = (uint64_t)t->t_pri;
+		say.a[1] = state_of(t);
+		say.a[2] = (uint64_t)other->t_pri;
+		break;
+	case IPI_SEND_CPU:
+		say.fn   = (uint32_t)(uintptr_t)__builtin_return_address(0) - 4;
+		say.a[0] = va_arg(ap, unsigned);
+		break;
+	case SYS_ENTER:
+	case SYS_EXIT:
+		say.fn = (uint32_t)va_arg(ap, uintptr_t);
+		for (int i = 0; i < (what == SYS_ENTER ? 3 : 1); i++) say.a[i] = va_arg(ap, unsigned long);
+		break;
+	case BLOCK_RQ_ISSUE:
+	case BLOCK_RQ_COMPLETE:
+		say.from = va_arg(ap, dev_t);
+		bp       = va_arg(ap, const struct buf *);
+		say.a[0] = !bp ? 'F' : bp->b_flags & B_READ ? 'R' : 'W';
+		say.a[1] = bp ? bp->b_blkno : 0;
+		say.a[2] = bp ? bp->b_bcount / BUF_BLOCK_SIZE : 0;
+		if (what == BLOCK_RQ_COMPLETE) say.a[2] |= (uint64_t)va_arg(ap, int) << 32;
+		break;
+	case IRQ_RETURNS:
+		break;
+	}
+	va_end(ap);
+
+	irq    = &irq_waits[cpu];
+	in_irq = curcpu()->cpu_intr_since != 0;
+	if (what == IRQ_RETURNS)
+		irq->came = 0;
+	else if (!events_of[0])
+		note(t, other, cpu, say);
+	else if (what == IRQ_HANDLER_ENTRY)
+		*irq = (struct irq_waits){ .came = say.ts, .kind = (uint8_t)say.a[0], .depth = say.depth };
+	else if (what == IRQ_HANDLER_EXIT && !irq->ours)
+		irq->over = say.ts;		/* and what the CPU does next may still be because of it */
+	else if (what == IRQ_HANDLER_EXIT
+	      || (in_irq ? !other && irq->ours : is_ours(t)) || is_ours(other)) {
+		if (irq->came && !irq->ours) {
+			struct ftrace_step late = { .a = { irq->kind }, .depth = irq->depth };
+			late.ts   = irq->came;
+			late.kind = EVENT + IRQ_HANDLER_ENTRY;
+			note(t, NULL, cpu, late);
+			late.ts   = irq->over;
+			late.kind = EVENT + IRQ_HANDLER_EXIT;
+			if (irq->over) note(t, NULL, cpu, late);
+			irq->ours = 1;
+		}
+		note(t, other, cpu, say);
+	}
+	if (what == SCHED_SWITCH || (what == IRQ_HANDLER_EXIT && irq->ours))
+		*irq = (struct irq_waits){ 0 };
+	__asm__ volatile ("msr daif, %0" :: "r"(daif) : "memory");
 }
 
 /* ---- the calls in the functions ------------------------------------- */
@@ -281,17 +439,25 @@ static void hook(int want)
 
 /* ---- commands ------------------------------------------------------- */
 
+/* From now on everything is written down that was asked for, or nothing. */
+static void go(int yes)
+{
+	barrier();
+	on = yes;
+	ftrace_events = yes ? chosen : 0;
+	barrier();
+}
+
 static void forget(void)
 {
 	const int was = on;
 
-	on = 0;
-	barrier();
+	go(0);
 	kmemset(ring, 0, sizeof ring);
 	kmemset(names, 0, sizeof names);
+	kmemset(irq_waits, 0, sizeof irq_waits);
 	written = overrun = 0;
-	barrier();
-	on = was;
+	go(was);
 }
 
 static void begin(void)
@@ -299,8 +465,8 @@ static void begin(void)
 	turn++;
 	lists = tracer == GRAPH;
 	if (lists) kthread_traced();
-	hook(1);
-	on = 1;
+	if (tracer) hook(1);
+	go(1);
 }
 
 void ftrace_start(void)
@@ -342,26 +508,66 @@ static void complain(const char *what, const char *name)
 	*to = '\0';
 }
 
+/* The events that a list names, with commas between them: one event, or all of a group.  0: one is not there. */
+static int events(const char *list, uint32_t *all)
+{
+	char name[24];
+
+	for (*all = 0; *list; ) {
+		uint32_t these = 0;
+		size_t n = 0;
+
+		for (; *list && *list != ','; list++)
+			if (n + 1 < sizeof name) name[n++] = *list;
+		name[n] = '\0';
+		while (*list == ',') list++;
+		for (int i = 0; i < FTRACE_EVENTS; i++)
+			if (!kstrcmp(name, event_is[i].name) || !kstrcmp(name, event_is[i].group)) these |= 1u << i;
+		if (!these) {
+			complain("event", name);
+			return 0;
+		}
+		*all |= these;
+	}
+	return 1;
+}
+
+/* After `off`, a command begins with what it asks for and nothing else.  Without `off`, the functions go on when
+ * somebody asks for events, and the events when somebody asks for functions. */
 void ftrace_command(const char *s, size_t n)
 {
-	const char *end = s + n;
-	char verb[16], fn[sizeof function], prog[sizeof program];
+	const char *end = s + n, *words;
+	char verb[16], fn[sizeof function], prog[sizeof program], list[128];
+	uint32_t these;
 	int graph;
 
-	s = word(s, end, verb, sizeof verb);
+	s = words = word(s, end, verb, sizeof verb);
 	s = word(s, end, fn, sizeof fn);
 	word(s, end, prog, sizeof prog);
 	if (!verb[0]) return;
 	wrong[0] = '\0';
 
 	if (!kstrcmp(verb, "off")) {
-		on = lists = 0;
+		go(0);
+		lists = 0;
 		hook(0);
 	} else if (!kstrcmp(verb, "reset")) {
 		forget();
 	} else if (!kstrcmp(verb, "on")) {
-		if (!tracer) tracer = FUNCTION;
+		if (!tracer && !chosen) tracer = FUNCTION;
 		begin();
+	} else if (!kstrcmp(verb, "set_event")) {
+		word(words, end, list, sizeof list);
+		if (!events(list, &these)) return;
+		chosen = these;
+		if (these) {
+			if (!on) tracer = NOTHING;
+			go(0);
+			kmemcpy(events_of, prog, sizeof events_of);
+			forget();
+			begin();
+		} else
+			go(tracer != NOTHING && on);	/* what was written down stays */
 	} else if ((graph = !kstrcmp(verb, "function_graph")) || !kstrcmp(verb, "function")) {
 		int there = !fn[0];
 		for (uint64_t *p = ftrace_places; p < ftrace_places_end && !there; p++)
@@ -370,7 +576,8 @@ void ftrace_command(const char *s, size_t n)
 			complain("function", fn);
 			return;
 		}
-		on = 0;
+		if (!on) chosen = 0;
+		go(0);
 		forget();
 		tracer = graph ? GRAPH : FUNCTION;
 		kmemcpy(function, fn, sizeof function);
@@ -424,6 +631,14 @@ static void ftb_u(struct ftbuf *b, uint64_t v, int wide, char fill)
 	while (i) ftb_putc(b, tmp[--i]);
 }
 
+static void ftb_x(struct ftbuf *b, uint64_t v)
+{
+	int at = 60;
+
+	while (at && !(v >> at)) at -= 4;
+	for (; at >= 0; at -= 4) ftb_putc(b, "0123456789abcdef"[v >> at & 15]);
+}
+
 /* The name of the function that has this address, without what the compiler puts behind it. */
 static void ftb_fn(struct ftbuf *b, uint64_t addr)
 {
@@ -434,16 +649,129 @@ static void ftb_fn(struct ftbuf *b, uint64_t addr)
 	while (*s && *s != '.') ftb_putc(b, *s++);
 }
 
+/* The name of a disk, or of its driver when it is not mounted: as in the other files of /proc. */
+static const char *disk_name(dev_t dev)
+{
+	const struct bdev_entry *e = bdev_lookup(MAJOR(dev));
+	const char *name = e ? e->name : "-";
+
+	for (const struct vfs *v = rootvfs; v; v = v->vfs_next)
+		if (v->vfs_bdev->bd_dev == dev) name = v->vfs_bdev->bd_name;
+	return name;
+}
+
+static const char *name_of(uint32_t tid)
+{
+	return names[tid % NNAMES].tid == tid + 1 ? names[tid % NNAMES].name : "<...>";
+}
+
 /* cat-39 */
 static void ftb_who(struct ftbuf *b, uint32_t tid)
 {
-	ftb_str(b, names[tid % NNAMES].tid == tid + 1 ? names[tid % NNAMES].name : "<...>");
+	ftb_str(b, name_of(tid));
 	ftb_putc(b, '-');
 	ftb_u(b, tid, 0, ' ');
 }
 
-/* cat-39 [000] 84.120934: bread <-regfile_read */
-static void ftb_function(struct ftbuf *b, const struct ftrace_event *e, uint64_t hz)
+/* " prev_comm=cat prev_pid=39 prev_prio=30", or the same with next_comm, next_pid and next_prio.  The priority of a
+ * CPU at rest is -1. */
+static void ftb_thread(struct ftbuf *b, const char *which, uint32_t tid, uint64_t prio)
+{
+	ftb_putc(b, ' ');
+	ftb_str(b, which);
+	ftb_str(b, "comm=");
+	ftb_str(b, name_of(tid));
+	ftb_putc(b, ' ');
+	ftb_str(b, which);
+	ftb_str(b, "pid=");
+	ftb_u(b, tid, 0, ' ');
+	ftb_putc(b, ' ');
+	ftb_str(b, which);
+	ftb_str(b, "prio=");
+	if ((int64_t)prio < 0) ftb_putc(b, '-');
+	ftb_u(b, (int64_t)prio < 0 ? -prio : prio, 0, ' ');
+}
+
+/* The number of an interrupt.  A driver gives each kind one handler. */
+static unsigned irq_of(uint64_t kind)
+{
+	unsigned irq = 0;
+
+	while (irq < INTR_IRQS && !(intr_handler(irq) && intr_kind_of(irq) == kind)) irq++;
+	return irq;
+}
+
+/* sched_wakeup: comm=cat pid=39 prio=30, and sys_read(3, 404000, 400).  The words are those of Linux. */
+static void ftb_event(struct ftbuf *b, const struct ftrace_step *e)
+{
+	const int what = e->kind - EVENT;
+
+	if (what == SYS_ENTER) {
+		ftb_fn(b, e->fn);
+		for (int i = 0; i < 3; i++) {
+			ftb_str(b, i ? ", " : "(");
+			ftb_x(b, e->a[i]);
+		}
+		ftb_putc(b, ')');
+		return;
+	}
+	if (what == SYS_EXIT) {
+		ftb_fn(b, e->fn);
+		ftb_str(b, " -> 0x");
+		ftb_x(b, e->a[0]);
+		return;
+	}
+
+	ftb_str(b, event_is[what].name);
+	ftb_putc(b, ':');
+	switch (what) {
+	case IRQ_HANDLER_ENTRY:
+	case IRQ_HANDLER_EXIT:
+		ftb_str(b, " irq=");
+		ftb_u(b, irq_of(e->a[0]), 0, ' ');
+		if (what == IRQ_HANDLER_EXIT) {
+			ftb_str(b, " ret=handled");
+			break;
+		}
+		ftb_str(b, " name=");
+		ftb_fn(b, (uintptr_t)intr_handler(irq_of(e->a[0])));
+		break;
+	case SCHED_WAKEUP:
+	case SCHED_WAKEUP_NEW:
+		ftb_thread(b, "", e->from, e->a[0]);
+		break;
+	case SCHED_SWITCH:
+		ftb_thread(b, "prev_", e->tid, e->a[0]);
+		ftb_str(b, " prev_state=");
+		ftb_putc(b, (char)e->a[1]);
+		ftb_str(b, " ==>");
+		ftb_thread(b, "next_", e->from, e->a[2]);
+		break;
+	case IPI_SEND_CPU:
+		ftb_str(b, " cpu=");
+		ftb_u(b, e->a[0], 0, ' ');
+		ftb_str(b, " callsite=");
+		ftb_fn(b, e->fn);
+		ftb_str(b, " callback=");
+		ftb_fn(b, (uintptr_t)intr_handler(irq_of(INTR_CORES)));
+		break;
+	case BLOCK_RQ_ISSUE:
+	case BLOCK_RQ_COMPLETE:
+		ftb_putc(b, ' ');
+		ftb_str(b, disk_name(e->from));
+		ftb_putc(b, ' ');
+		ftb_putc(b, (char)e->a[0]);
+		ftb_putc(b, ' ');
+		ftb_u(b, e->a[1], 0, ' ');
+		ftb_str(b, " + ");
+		ftb_u(b, (uint32_t)e->a[2], 0, ' ');
+		if (what == BLOCK_RQ_COMPLETE) ftb_str(b, e->a[2] >> 32 ? " [-1]" : " [0]");
+		break;
+	}
+}
+
+/* cat-39 [000] 84.120934: bread <-regfile_read, or an event */
+static void ftb_line(struct ftbuf *b, const struct ftrace_step *e, uint64_t hz)
 {
 	ftb_who(b, e->tid);
 	ftb_str(b, " [");
@@ -453,14 +781,18 @@ static void ftb_function(struct ftbuf *b, const struct ftrace_event *e, uint64_t
 	ftb_putc(b, '.');
 	ftb_u(b, e->ts % hz * 1000000 / hz, 6, '0');
 	ftb_str(b, ": ");
-	ftb_fn(b, e->fn);
-	ftb_str(b, " <-");
-	ftb_fn(b, e->from - 4);		/* the bl itself */
+	if (e->kind >= EVENT)
+		ftb_event(b, e);
+	else {
+		ftb_fn(b, e->fn);
+		ftb_str(b, " <-");
+		ftb_fn(b, e->from - 4);		/* the bl itself */
+	}
 	ftb_putc(b, '\n');
 }
 
 /* "0) + 22.6 us |   ", and without `done` no time.  The signs are those of Linux. */
-static void ftb_left(struct ftbuf *b, const struct ftrace_event *e, const struct ftrace_event *done, uint64_t hz)
+static void ftb_left(struct ftbuf *b, const struct ftrace_step *e, const struct ftrace_step *done, uint64_t hz)
 {
 	static const struct { uint32_t us; char sign; } more[] = {
 		{ 1000000, '$' }, { 100000, '@' }, { 10000, '*' }, { 1000, '#' }, { 100, '!' }, { 10, '+' },
@@ -487,7 +819,8 @@ static void ftb_left(struct ftbuf *b, const struct ftrace_event *e, const struct
 	ftb_putc(b, ' ');
 }
 
-/* One function that calls nobody is one line, and every other one is two, with what it calls between. */
+/* One function that calls nobody is one line, and every other one is two, with what it calls between.  Events stand
+ * there too, as comments. */
 static void ftb_graph(struct ftbuf *b, uint64_t from, uint64_t to, uint64_t hz)
 {
 	static uint64_t open[NNAMES];	/* of a thread: bit d, a { at depth d waits for its } */
@@ -496,7 +829,7 @@ static void ftb_graph(struct ftbuf *b, uint64_t from, uint64_t to, uint64_t hz)
 
 	kmemset(open, 0, sizeof open);
 	for (uint64_t i = from; i < to; i++) {
-		const struct ftrace_event *e = &ring[i % NSTEPS], *n = NULL;
+		const struct ftrace_step *e = &ring[i % NSTEPS], *n = NULL;
 		const unsigned cpu = e->cpu % KSCHED_NCPU;
 		uint64_t *has = &open[e->tid % NNAMES];
 
@@ -515,6 +848,13 @@ static void ftb_graph(struct ftbuf *b, uint64_t from, uint64_t to, uint64_t hz)
 		}
 		last[cpu] = e->tid + 1;
 
+		if (e->kind >= EVENT) {
+			ftb_left(b, e, NULL, hz);
+			ftb_str(b, "/* ");
+			ftb_event(b, e);
+			ftb_str(b, " */\n");
+			continue;
+		}
 		if (e->kind == LEAVE) {
 			ftb_left(b, e, e, hz);
 			ftb_putc(b, '}');
@@ -538,18 +878,34 @@ static void ftb_graph(struct ftbuf *b, uint64_t from, uint64_t to, uint64_t hz)
 	}
 }
 
+/* The line of an interrupt that has waited is written late.  It goes to where it belongs. */
+static void in_order(uint64_t from, uint64_t to)
+{
+	for (uint64_t i = from; i < to; i++) {
+		const struct ftrace_step e = ring[i % NSTEPS];
+		uint64_t k = i;
+
+		if (e.kind != EVENT + IRQ_HANDLER_ENTRY && e.kind != EVENT + IRQ_HANDLER_EXIT) continue;
+		for (; k > from && ring[(k - 1) % NSTEPS].ts > e.ts; k--)
+			ring[k % NSTEPS] = ring[(k - 1) % NSTEPS];
+		ring[k % NSTEPS] = e;
+	}
+}
+
 void ftrace_dump_to_q(queue_t *q)
 {
 	static const char *const tracers[] = { "nop", "function", "function_graph" };
 	struct ftbuf b = { .q = q };
 	const int was = on;
-	uint64_t hz, all;
+	uint64_t hz, all, first;
 	mblk_t *hup;
 
 	/* Nothing is written down meanwhile, or the buffer would be full of this. */
-	on = 0;
+	go(0);
 	__asm__ volatile ("dmb ish; mrs %0, cntfrq_el0" : "=r"(hz) :: "memory");
-	all = written;
+	all   = written;
+	first = all > NSTEPS ? all - NSTEPS : 0;
+	in_order(first, all);
 
 	if (wrong[0]) {
 		ftb_str(&b, "# ftrace: ");
@@ -571,13 +927,13 @@ void ftrace_dump_to_q(queue_t *q)
 		ftb_u(&b, overrun, 0, ' ');
 		ftb_str(&b, " calls lay too deep\n");
 	}
-	if (tracer == FUNCTION) {
-		ftb_str(&b, "# TASK-PID CPU TIMESTAMP: FUNCTION\n");
-		for (uint64_t i = all > NSTEPS ? all - NSTEPS : 0; i < all; i++)
-			if (ring[i % NSTEPS].kind) ftb_function(&b, &ring[i % NSTEPS], hz);
-	} else if (tracer == GRAPH) {
+	if (tracer == GRAPH) {
 		ftb_str(&b, "# CPU DURATION  FUNCTION CALLS\n");
-		ftb_graph(&b, all > NSTEPS ? all - NSTEPS : 0, all, hz);
+		ftb_graph(&b, first, all, hz);
+	} else if (tracer || chosen || all) {
+		ftb_str(&b, "# TASK-PID CPU TIMESTAMP: FUNCTION\n");
+		for (uint64_t i = first; i < all; i++)
+			if (ring[i % NSTEPS].kind) ftb_line(&b, &ring[i % NSTEPS], hz);
 	}
 	ftb_flush(&b);
 
@@ -587,6 +943,5 @@ void ftrace_dump_to_q(queue_t *q)
 		hup->b_datap->db_type = M_HANGUP;
 		putnext(q, hup);
 	}
-	barrier();
-	on = was;
+	go(was);
 }

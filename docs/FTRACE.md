@@ -1,7 +1,9 @@
-# ftrace: which functions of the kernel run
+# ftrace: which functions of the kernel run, and what happens there
 
-Every kernel has it, as in Linux.  While it is off, each function has one empty instruction more, and that is all.
-What is different from Linux stands in [ADR-0065](adr/0065-ftrace-as-in-linux-in-every-kernel.md).
+Every kernel has it, as in Linux.  While it is off, each function has one empty instruction more, each place of an event
+one look, and that is all.  What is different from Linux stands in
+[ADR-0065](adr/0065-ftrace-as-in-linux-in-every-kernel.md), and for the events in
+[ADR-0067](adr/0067-ftrace-shows-events.md).
 
 ## Commands
 
@@ -13,13 +15,19 @@ What is different from Linux stands in [ADR-0065](adr/0065-ftrace-as-in-linux-in
 | `ftrace function_graph` | every function |
 | `ftrace function bread` | a line for each call of `bread`, and who called |
 | `ftrace function` | a line for every call |
+| `ftrace set_event irq,sched ping` | what happens to `ping`, and the interrupts that do it: "Events" below |
+| `ftrace set_event irq,sched` | the same for every thread |
+| `ftrace set_event` | no events any more |
 | `ftrace off`, `ftrace on` | stop, and go on.  What was written down stays |
 | `ftrace reset` | the buffer is empty again |
 | `ftrace`, `ftrace dump` | show what was written down |
 
-The shell writes these words into `/proc/ftrace` and reads it, and every program can do the same.  A new tracer
-empties the buffer.  When a name is wrong, nothing changes, and the first line of the file says so until the next
-command:
+One can have functions and events together: a command for the one leaves the other as it is.  After `ftrace off` it
+begins with what it asks for, and nothing else.
+
+The shell writes these words into `/proc/ftrace` and reads it, and every program can do the same.  A command for
+functions or for events empties the buffer.  When a name is wrong, nothing changes, and the first line of the file says
+so until the next command:
 
 ```
 kappara:/# ftrace function bred
@@ -28,6 +36,24 @@ ftrace: no function with the name bred
 
 `function_graph` measures the time, and that takes time itself.  So look at which part of a call is long, and not at
 the number.
+
+## Events
+
+| Group | Event | It says |
+|---|---|---|
+| `irq` | `irq_handler_entry`, `irq_handler_exit` | an interrupt has come, and its handler begins; the handler is done, or gives the CPU to another thread |
+| `sched` | `sched_wakeup` | a thread has slept and is ready |
+| | `sched_wakeup_new` | a new thread is ready |
+| | `sched_switch` | a CPU goes from one thread to another |
+| `ipi` | `ipi_send_cpu` | a CPU calls another one |
+| `syscalls` | `sys_enter`, `sys_exit` | a program calls the kernel, with the first three values; what it gets back.  Both are hexadecimal |
+| `block` | `block_rq_issue`, `block_rq_complete` | a disk is asked; it has answered |
+
+`set_event` takes groups and events, with a comma between them and no space.
+
+**With a program behind** one gets what it does itself, what others do to it, and the interrupts that did it.  A CPU keeps
+the lines of an interrupt back until its handler wakes the program, or until the CPU goes to the program or leaves it
+because of this interrupt.  Without that they are dropped.
 
 ## What stands in /proc/ftrace
 
@@ -61,6 +87,28 @@ cat-39 [000] 84.120934: bread <-regfile_read
 ```
 
 The number is in seconds since the machine was switched on.
+
+An event has a line of the same kind.  Here IRQ 76, the network, wakes `ping`, and the CPU goes to it:
+
+```
+<idle>-0 [000] 84.120934: irq_handler_entry: irq=76 name=virtio_net_irq
+<idle>-0 [000] 84.120961: sched_wakeup: comm=ping pid=39 prio=30
+<idle>-0 [000] 84.120963: irq_handler_exit: irq=76 ret=handled
+<idle>-0 [000] 84.120966: sched_switch: prev_comm=<idle> prev_pid=0 prev_prio=-1 prev_state=R ==> next_comm=ping next_pid=39 next_prio=30
+```
+
+- `irq` is the number in `/proc/intr`, and `name` the function of its handler.
+- `<idle>` is a CPU that has nothing to do.  Its priority is -1.
+- `prev_state`: `R` the thread could go on, `S` it sleeps, `T` it is stopped, `X` it has ended.
+- `block_rq_issue: vioblk0 R 5 + 1`: the disk reads 1 block, number 5.  `W` writes.  `F` writes down all that the disk
+  has still in its own memory.  Behind `block_rq_complete` stands `[0]`, or `[-1]` when the disk could not do it.
+
+In `function_graph` an event is a comment, above the function that is called next:
+
+```
+0)           |         /* block_rq_issue: vioblk0 R 5 + 1 */
+0)           |         vioblk_strategy() {
+```
 
 Two lines stand at the top only when they are needed:
 
@@ -100,9 +148,18 @@ keeps it until it ends, because a function may be under way when ftrace is switc
 
 A backtrace knows the list too (`ftrace_real`), so a panic names the right functions while `function_graph` is on.
 
-**The buffer.**  One for all CPUs, with room for 2048 steps of 32 bytes.  Each step takes the next place in a way that no
-other CPU can disturb (`ldxr`, `stxr`), so there is no lock, and an interrupt may come at any moment.  While the text
-is made, nothing is written down.
+**The events.**  Each place where such a thing happens has one line, for example `woken()` in `uts/os/proc/sched.c`:
+
+```c
+	trace(SCHED_WAKEUP, t);
+```
+
+`trace()` looks at one number, `ftrace_events`, which is 0 while nobody asks.  Only then `ftrace_event` is called.  The
+lines are in `sched.c` and `syscall.c` in `uts/os/proc/`, and in `uts/os/io/buf.c`.
+
+**The buffer.**  One for all CPUs, with room for 2048 steps of 48 bytes, functions and events together.  Each step takes
+the next place in a way that no other CPU can disturb (`ldxr`, `stxr`), so there is no lock, and an interrupt may come at
+any moment.  While the text is made, nothing is written down.
 
 ## What one does not see
 

@@ -385,8 +385,8 @@ built) show up.
 
 ### /proc/ftrace
 
-Which functions of the kernel ran.  It also takes **writes**: the commands of the shell's `ftrace`, for example
-`echo /proc/ftrace off`.  [`FTRACE.md`](FTRACE.md) has all of them, and what stands in the file.
+Which functions of the kernel ran, and what happened there.  It also takes **writes**: the commands of the shell's
+`ftrace`, for example `echo /proc/ftrace off`.  [`FTRACE.md`](FTRACE.md) has all of them, and what stands in the file.
 
 ### /proc/cpuload
 

@@ -1,7 +1,7 @@
 /*
- * include/kappara/core/ftrace.h -- ftrace: which functions of the kernel run
+ * include/kappara/core/ftrace.h -- ftrace: which functions of the kernel run, and what happens there
  *
- * As in Linux (ADR-0065).  docs/FTRACE.md says how to use it and how it works.
+ * As in Linux (ADR-0065, ADR-0067).  docs/FTRACE.md says how to use it and how it works.
  */
 #ifndef KAPPARA_FTRACE_H
 #define KAPPARA_FTRACE_H
@@ -32,6 +32,29 @@ struct ftrace_ret {
 /* The list for a new thread.  NULL when it needs none, and when there is no memory: then
  * function_graph does not show this thread. */
 struct ftrace_ret *ftrace_ret_new(void);
+
+/*
+ * Events: what has happened.  The names are those of Linux, and behind each stands what trace() gets with it.
+ */
+enum ftrace_what {
+	IRQ_HANDLER_ENTRY,	/* enum intr_kind */
+	IRQ_HANDLER_EXIT,	/* enum intr_kind */
+	SCHED_WAKEUP,		/* struct kthread *: it slept, and is ready now */
+	SCHED_WAKEUP_NEW,	/* struct kthread *: it was just made */
+	SCHED_SWITCH,		/* struct kthread *, struct kthread *: this CPU goes from the first to the second */
+	IPI_SEND_CPU,		/* unsigned: this CPU calls that one */
+	SYS_ENTER,		/* uintptr_t, long, long, long: the function of the system call, and what it is given */
+	SYS_EXIT,		/* uintptr_t, long: the function, and what it gives back */
+	BLOCK_RQ_ISSUE,		/* dev_t, struct buf *: the disk is asked for it.  NULL: to write down all that it has */
+	BLOCK_RQ_COMPLETE,	/* dev_t, struct buf *, int: the disk has done it.  0, or -1: it could not */
+	FTRACE_EVENTS,
+	IRQ_RETURNS = FTRACE_EVENTS	/* no event and no line: the CPU goes on where it was interrupted */
+};
+
+/* While nobody asks for events, one look. */
+extern volatile uint32_t ftrace_events;
+void ftrace_event(enum ftrace_what what, ...) __attribute__((cold));
+#define trace(...)	do { if (ftrace_events) ftrace_event(__VA_ARGS__); } while (0)
 
 /* `function` for the start of the kernel, in one that was built with TRACE=1. */
 void ftrace_start(void);

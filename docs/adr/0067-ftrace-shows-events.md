@@ -171,3 +171,28 @@ The owner checks on the phone, in the terminal:
 ## Alternatives
 
 - **One program by its number, as in Linux.**  Then the IRQ that wakes `ping` is not seen: at that moment `ping` does not run.
+
+## When it was built
+
+- **Test 1**: everything compiles, and the kernel's file has the same size as that of 2.0.60.
+- **Test 2** took four starts.  The first had no network, by Claude's mistake.  In the second no IRQ 76 was to be seen,
+  because the router in the app's machine sometimes answers `ping 10.0.2.2` before `ping` sleeps.  `ping google.com 1`
+  shows it each time.  The last start was with the final kernel: all three examples are right, and `test all` passed 39 of
+  39 while every event was on, 10 million of them.
+- **Test 3**, with 20 fresh starts of each kernel: `load streams pipe` 0.3 percent less.  `load sched switch` about 3
+  percent less (two runs said 2.7 and 3.6), so more than the 1 percent above, and the owner was told before the push.  A
+  thread that is woken has 7 instructions more, of 1690.  Why that takes 3 percent of the time is not known.
+- As it was built here, the new kernel was even 9.5 percent slower in `load sched switch`.  The app's machine has a table
+  for 512 pages, and each page has only one place in it.  Two pages with the same place threw each other out.  Which
+  ones do that changes with every text that is added, because the kernel's data lie behind the texts.  2.0.60 has it too,
+  when the machine has a disk and no network.  That table is not in this ADR, so it stays as it is.
+- To find the reason, Claude compared more than this ADR names: the instructions, the pages that are looked up, and the old
+  kernel with its code and data at other places.  The owner had not asked for that and stopped it.
+- The two lines of a system call stand in a function of their own, `traced()`, and the rare part of `woken()` too,
+  `intr_has_woken()`.  So the usual way has only the look.
+- With `ping` behind, an interrupt that brings something while `ping` is awake is not shown: it does nothing to `ping`.
+- `prev_state` is `R`, `S`, `T` or `X`.  Linux's `D` is not there, because in kappara a signal ends every sleep.  Its `+`
+  is not there either, because in the kernel no thread takes the CPU from another (ADR-0006).
+- `<idle>-0` is only CPU 0.  The others have the numbers that `ps` shows, for example `<idle>-18`.
+- `F 0 + 0` is a disk that is asked to write down what it has in its own memory.
+- Functions and events can be on together.  After `ftrace off` a command begins with what it asks for, and nothing else.
