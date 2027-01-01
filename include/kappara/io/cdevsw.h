@@ -75,7 +75,7 @@ typedef uint32_t dev_t;
 #define CDEV_MAJ_PROC_PCI	23	/* /proc/pci  -- PCIe device list    */
 #define CDEV_MAJ_PROC_EFI	24	/* /proc/efi  -- EFI memory map      */
 #define CDEV_MAJ_PROC_NVME	25	/* /proc/nvme -- NVMe controller info */
-#define CDEV_MAJ_PROC_MOUNTS	26	/* /proc/mounts -- live kfs mount table */
+#define CDEV_MAJ_PROC_MOUNTS	26	/* /proc/mounts -- what is mounted     */
 #define CDEV_MAJ_KSYMS		27	/* /dev/ksyms -- kernel symbol table   */
 #define CDEV_MAJ_PROC_ARP	28	/* /proc/arp  -- ARP cache             */
 #define CDEV_MAJ_DL		29	/* /dev/eth0 -- raw datalink (mini-DLPI) */
@@ -92,6 +92,7 @@ typedef uint32_t dev_t;
 #define CDEV_MAJ_PROC_DISPQ	34	/* /proc/dispq -- run queues, scheduler steps */
 #define CDEV_MAJ_PROC_RUNQ	35	/* /proc/runq  -- who runs and who waits now  */
 #define CDEV_MAJ_PROC_INTR	36	/* /proc/intr  -- the interrupts with a handler */
+#define CDEV_MAJ_PROC_VFSSW	37	/* /proc/vfssw -- the types of file systems   */
 
 #define CDEV_MAX		40
 

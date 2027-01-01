@@ -187,6 +187,7 @@ struct dentry *vfs_mknod_regfile(struct dentry *dir, const char *name, struct fi
 /* ---- using it ------------------------------------------------------ */
 
 static struct dentry *top;
+static struct vfs mounted;			/* what VFS has of the disk */
 static struct dentry *etc;			/* the part `settings` has it, with a file of the kernel's */
 
 static void gone(struct dentry *d)
@@ -231,7 +232,7 @@ static int start(void)
 	bufs    = 0;
 	asked   = 0;
 	fail_at = fails;
-	return kfs_mount(&bd, top);
+	return kfs_mount(&mounted, top, &bd);
 }
 
 /* The phone stops.  Of the writes on their way to one block any one may be the last that arrived. */
@@ -582,7 +583,7 @@ static void rename_full(void)
 {
 	static uint8_t data[120000], got[200000];
 	int n = 2;
-	uint64_t total, unused;
+	struct statvfs st;
 	empty_disk(512);
 	struct inode *p = top->d_inode;
 	for (size_t i = 0; i < sizeof(data); i++) data[i] = (uint8_t)(i * 7);
@@ -600,7 +601,7 @@ static void rename_full(void)
 	f = opened(child(top, "n2"), 0);
 	while (f->f_ops->write(f, data, BLK_SIZE) > 0) ;
 	closed(f);
-	CHECK(kfs_space(&bd, &total, &unused) == 0 && unused == 0);
+	CHECK(kfs_statvfs(&mounted, &st) == 0 && st.f_bfree == 0);
 	CHECK(moved(top, "big", top, "other") == 0);
 	CHECK(contents(child(top, "other"), got, sizeof(got)) == sizeof(data) && !memcmp(got, data, sizeof(data)));
 	CHECK(p->i_fops->creat(p, "last") == 0);	/* now there is no place */
@@ -620,8 +621,9 @@ static void full(void)
 	empty_disk(128);
 	struct inode *p = top->d_inode;
 	static uint8_t data[1 << 20];
-	uint64_t total, unused, now;
-	CHECK(kfs_space(&bd, &total, &unused) == 0 && total == 512);
+	struct statvfs st;
+	CHECK(kfs_statvfs(&mounted, &st) == 0 && st.f_frsize == BLK_SIZE && st.f_blocks == 128);
+	const uint64_t unused = st.f_bfree;
 	CHECK(p->i_fops->creat(p, "a") == 0 && p->i_fops->creat(p, "b") == 0);
 	CHECK(p->i_fops->creat(p, "a") < 0);
 	struct file *a = opened(child(top, "a"), 0), *b = opened(child(top, "b"), 0);
@@ -631,7 +633,7 @@ static void full(void)
 		if ((j = b->f_ops->write(b, data, 3000)) > 0) nb += j;
 	}
 	CHECK(k < 0 && j < 0);
-	CHECK(na + nb > (long)unused * 1024 * 9 / 10 && na == regfile_size(a->f_inode));
+	CHECK(na + nb > (long)unused * BLK_SIZE * 9 / 10 && na == regfile_size(a->f_inode));
 	closed(a);
 	closed(b);
 	no_space_lost();
@@ -639,7 +641,7 @@ static void full(void)
 	no_space_lost();
 	p = top->d_inode;
 	CHECK(removed(top, "a") == 0 && removed(top, "b") == 0);
-	CHECK(kfs_space(&bd, &total, &now) == 0 && now + 4 == unused);	/* the directory has a block */
+	CHECK(kfs_statvfs(&mounted, &st) == 0 && st.f_bfree + 1 == unused);	/* the directory has a block */
 	/* far behind the end */
 	CHECK(p->i_fops->creat(p, "c") == 0);
 	a = opened(child(top, "c"), 0);

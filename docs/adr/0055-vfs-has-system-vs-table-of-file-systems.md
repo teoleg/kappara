@@ -117,6 +117,10 @@ Sources, so far only from web searches: [the structures](https://www.tuhs.org/pi
 [struct vfs](https://www.fsl.cs.stonybrook.edu/docs/zadok-thesis-proposal/node78.html),
 [crash](http://uw714doc.xinuos.com/en/man/html.1M/crash.1M.html).
 
+*When it was built: POSIX's manual page of `<sys/statvfs.h>` was read, and the three names and what they mean
+are as it says.  System V's own pages could still not be read, although the owner opened the two sites: one
+sends an incomplete certificate, and the other ends the connection.*
+
 ## Files
 
 | What | Files |

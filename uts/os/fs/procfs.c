@@ -1393,7 +1393,7 @@ static int proc_nvme_qopen(queue_t *q)
 	return 0;
 }
 
-/* ---- /proc/mounts -- live kfs mount table -------------------------- */
+/* ---- /proc/mounts -- what is mounted ------------------------------- */
 
 static struct procbuf mounts_pb;
 
@@ -1421,36 +1421,34 @@ static void pb_dentry_path(struct procbuf *b, struct dentry *d)
 	}
 }
 
-static int mount_row(struct block_device *bd, struct dentry *mp, void *arg)
+static void mount_row(struct procbuf *b, struct vfs *v)
 {
-	struct procbuf *b = arg;
-	pb_str(b, bd->bd_name ? bd->bd_name : "?");
+	struct statvfs st;
+	pb_str(b, v->vfs_bdev->bd_name ? v->vfs_bdev->bd_name : "?");
 	pb_str(b, "  on  ");
-	pb_dentry_path(b, mp);
-	pb_str(b, "  type kfs  ");
-	uint64_t total, unused;
-	if (kfs_space(bd, &total, &unused) == 0) {
-		pb_pad_dec(b, total, 0);
+	pb_dentry_path(b, v->vfs_vnodecovered);
+	pb_str(b, "  type ");
+	pb_str(b, vfssw[v->vfs_fstype].vsw_name);
+	pb_str(b, "  ");
+	if (v->vfs_op->vfs_statvfs(v, &st) == 0) {
+		pb_pad_dec(b, st.f_blocks * st.f_frsize / 1024, 0);
 		pb_str(b, " KB, ");
-		pb_pad_dec(b, unused, 0);
+		pb_pad_dec(b, st.f_bfree * st.f_frsize / 1024, 0);
 		pb_str(b, " KB free");
 	}
 	pb_putc(b, '\n');
-	return 0;
 }
 
 /* What the disk under a mount has read and written (buf_io_counts). */
-static int mount_io_row(struct block_device *bd, struct dentry *mp, void *arg)
+static void mount_io_row(struct procbuf *b, struct vfs *v)
 {
-	struct procbuf *b = arg;
+	const struct block_device *bd = v->vfs_bdev;
 	unsigned long reads, writes;
-	(void)mp;
 	buf_io_counts(bd->bd_dev, &reads, &writes);
 	pb_pad_str(b, bd->bd_name ? bd->bd_name : "?", 9);
 	pb_pad_dec(b, reads, 13);
 	pb_pad_dec(b, writes, 9);
 	pb_putc(b, '\n');
-	return 0;
 }
 
 static int proc_mounts_qopen(queue_t *q)
@@ -1469,10 +1467,53 @@ static int proc_mounts_qopen(queue_t *q)
 	    "kappara started.  A block that the kernel still had in memory\n"
 	    "is not read again, and so not counted.");
 	pb_str(&mounts_pb, "DEVICE     MOUNTPOINT     FSTYPE  SPACE\n");
-	kfs_for_each_mount(mount_row, &mounts_pb);
+	for (struct vfs *v = rootvfs; v; v = v->vfs_next) mount_row(&mounts_pb, v);
 	pb_str(&mounts_pb, "\nDISK       BLOCKS READ  WRITTEN\n");
-	kfs_for_each_mount(mount_io_row, &mounts_pb);
+	for (struct vfs *v = rootvfs; v; v = v->vfs_next) mount_io_row(&mounts_pb, v);
 	pb_flush_to_q(&mounts_pb, q);
+	return 0;
+}
+
+/* ---- /proc/vfssw -- the types of file systems (ADR-0055) ------------ */
+
+/* The function at this address, in a column, by its name in the kernel's own symbol table. */
+static void pb_function(struct procbuf *b, uintptr_t fn, int width)
+{
+	uint64_t offset;
+	const char *name = fn ? ksym_lookup(fn, &offset) : "-";
+	pb_pad_str(b, name ? name : "?", width);
+}
+
+/* The text is written where /proc/mounts has its own: only the first CPU runs the kernel, and it
+ * writes one text at a time. */
+static int proc_vfssw_qopen(queue_t *q)
+{
+	struct procbuf *b = &mounts_pb;
+	pb_reset(b);
+	pb_about(b,
+	    "vfssw -- the types of file systems that this kernel has, and the\n"
+	    "functions of each.  The table is that of System V.\n"
+	    "MOUNTED: how many disks are mounted as this type now.\n"
+	    "INIT: called once, when kappara starts.  MOUNT: checks a disk\n"
+	    "and puts its files into the tree of names.  STATVFS: says how\n"
+	    "big a mounted disk is, and how much of it is free.\n"
+	    "cat /proc/mounts says which disk is mounted where.");
+	pb_str(b, "TYPE  MOUNTED  INIT      MOUNT      STATVFS\n");
+	for (int i = 0; i < nfstype; i++) {
+		const struct vfssw *t = &vfssw[i];
+		unsigned mounted = 0;
+		for (struct vfs *v = rootvfs; v; v = v->vfs_next) mounted += v->vfs_fstype == i;
+		pb_pad_str(b, t->vsw_name, 5);
+		pb_column(b, mounted, 8);
+		pb_str(b, "  ");
+		pb_function(b, (uintptr_t)t->vsw_init, 8);
+		pb_str(b, "  ");
+		pb_function(b, (uintptr_t)t->vsw_vfsops->vfs_mount, 9);
+		pb_str(b, "  ");
+		pb_function(b, (uintptr_t)t->vsw_vfsops->vfs_statvfs, 0);
+		pb_putc(b, '\n');
+	}
+	pb_flush_to_q(b, q);
 	return 0;
 }
 
@@ -1530,6 +1571,7 @@ PROC_DRIVER(procpci,  proc_pci_qopen);
 PROC_DRIVER(procefi,  proc_efi_qopen);
 PROC_DRIVER(procnvme,   proc_nvme_qopen);
 PROC_DRIVER(procmounts, proc_mounts_qopen);
+PROC_DRIVER(procvfssw, proc_vfssw_qopen);
 PROC_DRIVER(procarp,    proc_arp_qopen);
 
 /* ---- /proc/ftrace --------------------------------------------------- */
@@ -1698,6 +1740,7 @@ void proc_init(void)
 	cdev_register(CDEV_MAJ_PROC_EFI,    "proc-efi",    &procefi_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_NVME,   "proc-nvme",   &procnvme_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_MOUNTS, "proc-mounts", &procmounts_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_VFSSW,  "proc-vfssw",  &procvfssw_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_ARP,    "proc-arp",    &procarp_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_TELLME, "proc-tellme", &tellme_streamtab, CDEV_CLONE);
 
@@ -1719,6 +1762,7 @@ void proc_init(void)
 	vfs_mknod_chrdev(proc, "efi",       MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_EFI));
 	vfs_mknod_chrdev(proc, "nvme",      MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_NVME));
 	vfs_mknod_chrdev(proc, "mounts",    MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_MOUNTS));
+	vfs_mknod_chrdev(proc, "vfssw",     MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_VFSSW));
 	vfs_mknod_chrdev(proc, "arp",       MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_ARP));
 	vfs_mknod_chrdev(proc, "tellme",    MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_TELLME));
 }

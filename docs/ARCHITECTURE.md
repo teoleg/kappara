@@ -1087,6 +1087,28 @@ and close removes only the name, and so does a `rename` that gives the
 name to another file; the inode hangs around until the last close drops
 the count — matching Unix removed-but-open semantics.
 
+### Types of file systems: `vfssw[]`
+
+VFS has System V's table of file systems
+([ADR-0055](adr/0055-vfs-has-system-vs-table-of-file-systems.md)).  `vfssw[]` in `uts/os/fs/vfs.c` has a
+row for each type: its name, and the functions that VFS calls.  Today there is one, kfs.
+
+```
+ vfs_mount("kfs", disk, directory)     exec_space_init, when kappara starts
+      |
+ vfssw[]                               the row with this name
+      |
+ kfs_mount                             checks the disk, puts its files into the tree
+      |
+ rootvfs                               a struct vfs for this disk, at the end of the list
+```
+
+`/proc/mounts` walks along `rootvfs`, and `/proc/vfssw` shows the table, so no name of a file system is
+written in either of them.  A new type needs its functions and a line in `vfssw[]`.
+
+Reading and writing a file does not touch the table: an open file has the functions of its own kind of file
+in `f_ops`.
+
 ### Device files: `mknod`, `unlink`, and the kernel's own list
 
 A directory says what can be done in it through the directory-side entries

@@ -1424,7 +1424,7 @@ void exec_space_init(void)
 		vfs_mknod_regfile(man, "manual", &blob_fops, &manual_priv);
 		vfs_mknod_regfile(man, "index", &blob_fops, &index_priv);
 	}
-	if (kfs_mount(ramdisk_get(), usrbin) < 0)
+	if (vfs_mount("kfs", ramdisk_get(), usrbin) < 0)
 		kprintf("exec: kfs_mount /usr/bin failed\n");
 	else
 		kprintf("exec: /usr/bin mounted from ramdisk (%u files)\n",
@@ -1443,7 +1443,7 @@ void exec_space_init(void)
 	struct dentry *home = vfs_mkdir(vfs_root(), "home");
 	if (home_bd && kfs_is_blank(home_bd) && kfs_mkimage(home_bd, NULL, 0) == 0)
 		kprintf("exec: %s formatted\n", home_bd->bd_name);
-	int mounted = home_bd && kfs_mount(home_bd, home) == 0;
+	int mounted = home_bd && vfs_mount("kfs", home_bd, home) == 0;
 	if (!mounted) {
 		if (home_bd)
 			kprintf("exec: cannot read the filesystem on %s, so /home is "
@@ -1452,7 +1452,7 @@ void exec_space_init(void)
 		home_bd  = ramdisk_home_get();
 		home_src = "ramdisk1 (volatile)";
 		kfs_mkimage(home_bd, NULL, 0);
-		mounted = kfs_mount(home_bd, home) == 0;
+		mounted = vfs_mount("kfs", home_bd, home) == 0;
 	}
 	if (mounted) kprintf("exec: /home mounted from %s\n", home_src);
 	else         kprintf("exec: kfs_mount /home failed\n");

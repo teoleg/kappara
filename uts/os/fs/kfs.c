@@ -41,7 +41,6 @@
 
 struct kfs_mnt {
 	struct block_device *bd;		/* NULL: free */
-	struct dentry       *mountpoint;	/* NULL: not mounted yet */
 	struct kfs_super     sb;
 	uint32_t             nfree;
 	uint32_t             low;		/* no block below this is free */
@@ -1068,7 +1067,10 @@ static int super_ok(const struct kfs_super *sb, const struct block_device *bd)
 	    && sb->inode_blocks <= KFS_INODES_MAX / KFS_INODES_PER_BLOCK;
 }
 
-int kfs_mount(struct block_device *bd, struct dentry *mountpoint)
+/* Show the files of bd under the mountpoint.  A v2 disk is converted first.  Returns -1
+ * when bd has no kfs or a damaged one, and then nothing was written.  Also when not every name can
+ * be shown, for want of memory or because a block cannot be read; no file was changed then. */
+static int kfs_mount(struct vfs *vfsp, struct dentry *mountpoint, struct block_device *bd)
 {
 	struct kfs_super sb = { 0 };
 	for (int i = 0; i < 2; i++) {
@@ -1124,7 +1126,7 @@ int kfs_mount(struct block_device *bd, struct dentry *mountpoint)
 		if (root) kfree(root);
 		return -1;
 	}
-	m->mountpoint = mountpoint;
+	vfsp->vfs_data = m;
 	return 0;
 }
 
@@ -1149,23 +1151,23 @@ int kfs_show_as(struct dentry *mountpoint, const char *name, struct dentry *plac
 	return vfs_remove_child(mountpoint, name);
 }
 
-int kfs_space(struct block_device *bd, uint64_t *total, uint64_t *unused)
+static int kfs_statvfs(struct vfs *vfsp, struct statvfs *sp)
 {
-	for (int i = 0; i < MAX_KFS_MOUNTS; i++) {
-		if (kfs_mnts[i].bd != bd || !kfs_mnts[i].mountpoint) continue;
-		*total  = (uint64_t)kfs_mnts[i].sb.nblocks * (BLK_SIZE / 1024);
-		*unused = (uint64_t)kfs_mnts[i].nfree * (BLK_SIZE / 1024);
-		return 0;
-	}
-	return -1;
+	const struct kfs_mnt *m = vfsp->vfs_data;
+	sp->f_frsize = BLK_SIZE;
+	sp->f_blocks = m->sb.nblocks;
+	sp->f_bfree  = m->nfree;
+	return 0;
 }
 
-int kfs_for_each_mount(int (*cb)(struct block_device *, struct dentry *, void *), void *arg)
+static struct vfsops kfs_vfsops = {
+	.vfs_mount   = kfs_mount,
+	.vfs_statvfs = kfs_statvfs,
+};
+
+int kfs_init(struct vfssw *vswp, int fstype)
 {
-	for (int i = 0; i < MAX_KFS_MOUNTS; i++) {
-		if (!kfs_mnts[i].mountpoint) continue;
-		int r = cb(kfs_mnts[i].bd, kfs_mnts[i].mountpoint, arg);
-		if (r) return r;
-	}
+	(void)fstype;
+	vswp->vsw_vfsops = &kfs_vfsops;
 	return 0;
 }

@@ -60,6 +60,7 @@
 #include "kappara/fs/bdevsw.h"
 #include "kappara/fs/blkdev.h"
 #include "kappara/fs/buf.h"
+#include "kappara/fs/kfs.h"
 #include "kappara/io/cdevsw.h"
 #include "kappara/core/kmem.h"
 #include "kappara/core/printk.h"
@@ -78,6 +79,37 @@ extern struct file_ops stream_fops;
 
 static struct dentry root_dentry;
 static struct inode  root_inode;
+
+/* ---- Types of file systems (ADR-0055) ---------------------------------- */
+
+/* Every type that is in this kernel.  A new one gets a line here. */
+struct vfssw vfssw[] = {
+	{ "kfs", kfs_init, NULL },		/* kfs_init puts its functions here */
+};
+const int nfstype = sizeof(vfssw) / sizeof(vfssw[0]);
+
+struct vfs *rootvfs;
+
+int vfs_mount(const char *type, struct block_device *bd, struct dentry *dir)
+{
+	int i = 0;
+	while (i < nfstype && kstrcmp(vfssw[i].vsw_name, type)) i++;
+	struct vfs *v = i < nfstype ? kmalloc(sizeof(*v)) : NULL;
+	if (!v) return -1;
+	kmemset(v, 0, sizeof(*v));
+	v->vfs_op           = vfssw[i].vsw_vfsops;
+	v->vfs_vnodecovered = dir;
+	v->vfs_fstype       = i;
+	v->vfs_bdev         = bd;
+	if (v->vfs_op->vfs_mount(v, dir, bd) < 0) {
+		kfree(v);
+		return -1;
+	}
+	struct vfs **last = &rootvfs;
+	while (*last) last = &(*last)->vfs_next;
+	*last = v;
+	return 0;
+}
 
 /* ---- Helpers ---------------------------------------------------------- */
 
@@ -142,6 +174,8 @@ void vfs_init(void)
 	root_dentry.d_parent  = &root_dentry;
 	root_dentry.d_sibling = NULL;
 	root_dentry.d_child   = NULL;
+
+	for (int i = 0; i < nfstype; i++) vfssw[i].vsw_init(&vfssw[i], i);
 
 	kprintf("vfs: rootfs ready\n");
 }

@@ -96,23 +96,14 @@ int  kfs_is_blank(struct block_device *bd);
 int  kfs_mkimage(struct block_device *bd,
 		 const struct kfs_payload *payloads, unsigned n);
 
-/* Show the files of bd under the mountpoint.  A v2 disk is converted first.  Returns -1
- * when bd has no kfs or a damaged one, and then nothing was written.  Also when not every name can
- * be shown, for want of memory or because a block cannot be read; no file was changed then. */
-int  kfs_mount  (struct block_device *bd, struct dentry *mountpoint);
+/* Give kfs's row in the table of file systems its functions: kfs_mount and kfs_statvfs.  VFS calls them
+ * from there (kappara/fs/vfs.h, ADR-0055). */
+struct vfssw;
+int  kfs_init   (struct vfssw *vswp, int fstype);
 
 /* The directory `name` at the top of the mounted disk becomes `place`, another directory, and is not seen
  * under the mountpoint any more: /etc (ADR-0036).  It is made when it is not there.  What `place` has
  * already stays, and no file of the disk gets such a name.  -1: no room, or it is a file. */
 int  kfs_show_as(struct dentry *mountpoint, const char *name, struct dentry *place);
-
-/* The size and the free space in KB.  -1: bd is not mounted. */
-int  kfs_space(struct block_device *bd, uint64_t *total, uint64_t *unused);
-
-/* Call cb for each mounted disk until it returns other than 0.  For /proc/mounts. */
-int  kfs_for_each_mount(int (*cb)(struct block_device *bd,
-				  struct dentry *mountpoint,
-				  void *arg),
-			void *arg);
 
 #endif

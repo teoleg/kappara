@@ -225,6 +225,54 @@ long           vfs_listdir(struct dentry *dir, char *out, size_t cap);
  * or 0 for dir/chr.  Used by SYS_lsl. */
 long           vfs_listdir_long(struct dentry *dir, char *out, size_t cap);
 
+/* ---- Types of file systems, and what is mounted (ADR-0055) ---------- */
+
+/*
+ * The tables of System V, with its names.  vfssw[] in uts/os/fs/vfs.c has a row for each type of file
+ * system that is in this kernel.  vfs_init() calls the vsw_init of each row when kappara starts, and
+ * that gives the row its functions.  rootvfs is the head of the list of what is mounted.
+ *
+ * System V has more members and more functions.  Here are those that somebody uses.
+ */
+struct block_device;
+struct vfs;
+
+struct statvfs {				/* POSIX's names, <sys/statvfs.h> */
+	unsigned long        f_frsize;		/* bytes in a block */
+	uint64_t             f_blocks;		/* how many there are */
+	uint64_t             f_bfree;		/* how many of them are free */
+};
+
+struct vfsops {					/* what a type can do */
+	/* Show the files of `bd` under the directory `dir`, and set vfs_data.  0, or -1. */
+	int (*vfs_mount)  (struct vfs *vfsp, struct dentry *dir, struct block_device *bd);
+	int (*vfs_statvfs)(struct vfs *vfsp, struct statvfs *sp);
+};
+
+struct vfssw {					/* a type of file system */
+	const char          *vsw_name;
+	int                (*vsw_init)(struct vfssw *vswp, int fstype);
+	struct vfsops       *vsw_vfsops;
+};
+extern struct vfssw vfssw[];
+extern const int    nfstype;			/* how many rows vfssw[] has */
+
+struct vfs {					/* one that is mounted */
+	struct vfs          *vfs_next;		/* mounted after this one */
+	struct vfsops       *vfs_op;
+	struct dentry       *vfs_vnodecovered;	/* the directory it is mounted on */
+	int                  vfs_fstype;	/* its row in vfssw[] */
+	struct block_device *vfs_bdev;
+	void                *vfs_data;		/* what its type knows about it */
+};
+/* System V's list begins with the file system of "/".  Here "/" is only in memory, so the first
+ * one is the disk that was mounted first. */
+extern struct vfs *rootvfs;
+
+/* Mount the disk `bd` on the directory `dir`, as the type with this name.  -1: there is no such type,
+ * or it cannot mount that disk. */
+int           vfs_mount(const char *type, struct block_device *bd, struct dentry *dir);
+
 /* ---- Inode lifecycle (SVR4 vnode v_count style) -------------------- */
 
 /* Bump i_count to register a new reference (e.g. an open file).

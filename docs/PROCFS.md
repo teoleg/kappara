@@ -845,8 +845,9 @@ Empty / "no controller" line when no PCI device with class
 
 ### /proc/mounts
 
-Live kfs mount table.  One row per mounted block_device with its
-mountpoint path, filesystem type, and the space that the file system can use and has free.  Backs the `mount` userspace
+What is mounted.  One row per mounted block_device with its
+mountpoint path, its type of file system (the names are in `/proc/vfssw`), and the space that the file system
+can use and has free.  Backs the `mount` userspace
 command.  A second table says how much each of these disks has worked.
 
 ```
@@ -869,7 +870,29 @@ a block at once, so every change of a file is in `WRITTEN`.
 is present (AWS.md stage F.1).  The iPhone bundle has `vioblk0` for `/home`
 ([`PHONE.md`](PHONE.md)), and without any disk it is `ramdisk1`, in memory.  Runtime `mount` / `umount` (taking
 device + path arguments) isn't wired yet -- the kernel's
-`kfs_mount` is only called from `exec_space_init` at boot.
+`vfs_mount` is only called from `exec_space_init` at boot.
+
+### /proc/vfssw
+
+The types of file systems that this kernel has, and the functions of each
+([ADR-0055](adr/0055-vfs-has-system-vs-table-of-file-systems.md)).  Major 37.
+
+```
+kappara:/# cat - /proc/vfssw
+TYPE  MOUNTED  INIT      MOUNT      STATVFS
+kfs         2  kfs_init  kfs_mount  kfs_statvfs
+```
+
+| Column | What it says |
+|---|---|
+| `TYPE` | the name of the type |
+| `MOUNTED` | how many disks are mounted as this type now |
+| `INIT` | the function that is called once, when kappara starts.  It gives the row the other two |
+| `MOUNT` | checks a disk and puts its files into the tree of names |
+| `STATVFS` | says how big a mounted disk is, and how much of it is free |
+
+In System V the function `vfssw` of the debugger `crash` shows this table.  kappara has no debugger, and the
+layout is its own.
 
 ### /proc/tellme
 

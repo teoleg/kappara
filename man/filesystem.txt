@@ -26,6 +26,10 @@ is on a disk, one in /bin is inside the kernel file, the kernel makes up the tex
 in /proc at that moment, and one in /dev is a device. All are read in the same way (VFS,
 the virtual file system).
 
+The kernel has a table of the types of file systems, with the functions of each. It mounts
+a disk by the name of its type. Here there is one type, kfs: cat /proc/vfssw shows the
+table. SunOS and System V have this table too.
+
 The kernel keeps the last 64 blocks in memory, so reading them again needs no disk (the
 buffer cache). A change goes to the disk at once. A file that was written to its end
 survives when the machine stops suddenly. What was written in the last moment can be lost.
