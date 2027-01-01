@@ -81,6 +81,8 @@ memory of the last one.  A decision that is only in a chat is lost.
 | [0067](adr/0067-ftrace-shows-events.md) | ftrace shows events | accepted |
 | [0068](adr/0068-an-event-is-an-empty-instruction.md) | While nobody asks, an event is an empty instruction | accepted |
 | [0069](adr/0069-a-second-is-a-second.md) | A second is a second, also when the clock comes late | accepted |
+| [0070](adr/0070-ping-says-how-long-it-took.md) | ping says how long the answer took, and can run until Ctrl-C | accepted |
+| [0071](adr/0071-a-late-clock-counts-for-what-is-missing.md) | A late clock interrupt counts for all that are missing | accepted |
 
 `tools/check-pages.py` ends the build when a file is missing in this table or has another status, so the
 table cannot get old.

@@ -1,0 +1,1 @@
+../../docs/adr/0070-ping-says-how-long-it-took.md
