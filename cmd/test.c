@@ -3806,11 +3806,10 @@ static int test_turn(void)
 	}
 	if (longest > TURN_MAY_WAIT) {
 		printf("turn: FAIL a thread that computes waited %u ms for the kernel, and may wait "
-		       "%u (it asked %u times in %u s, while %d threads passed %d bytes on %lu "
-		       "times)\n", longest, TURN_MAY_WAIT, asked, (last - t0) / 1000,
-		       2 * TURN_SIDE, TURN_BYTES, passes);
-		printf("turn: in these %u s the clock came %ld times to CPU 0, and has to come about "
-		       "%u times\n", (last - t0) / 1000, clock, (last - t0) / 10);
+		       "%u (in %u s the clock came %ld times to CPU 0, and has to come about %u times; "
+		       "the thread asked %u times, while %d others passed %d bytes on %lu times)\n",
+		       longest, TURN_MAY_WAIT, (last - t0) / 1000, clock, (last - t0) / 10,
+		       asked, 2 * TURN_SIDE, TURN_BYTES, passes);
 		return 1;
 	}
 	printf("turn: PASS (%d threads passed %d bytes on %lu times in %u s; a ninth, which "
@@ -4669,6 +4668,9 @@ static int test_queues(void)
  * Then one computes alone, and is looked at ten times.  Its turn goes by, though
  * nobody waits: its deadline is near, and then far away again (ADR-0040).  A turn
  * lasts 20 ms, and the looks come 7 ms apart, so they find it at different moments.
+ *
+ * A turn ends only when the clock interrupts.  Where not even half of its interrupts
+ * come, who got how much says nothing about the kernel, and is not judged (ADR-0069).
  */
 #define EEVDF_MS	2000	/* so long each class is measured */
 #define EEVDF_THREADS	(2 * DISPQ_CPUS + 1)
@@ -4729,14 +4731,16 @@ static int eevdf_times(const long *tid, int n, long *ms)
 	return found == n;
 }
 
-/* How much each thread gets in EEVDF_MS. */
-static int eevdf_measure(const long *tid, int n, long *ms)
+/* How much each thread gets in EEVDF_MS, and how often the clock comes meanwhile. */
+static int eevdf_measure(const long *tid, int n, long *ms, long *came)
 {
 	long before[EEVDF_THREADS];
-	if (!eevdf_times(tid, n, before)) return 0;
+	const long clock = turn_clock();
+	if (clock < 0 || !eevdf_times(tid, n, before)) return 0;
 	idle_nap(EEVDF_MS);
 	if (!eevdf_times(tid, n, ms)) return 0;
 	for (int i = 0; i < n; i++) ms[i] -= before[i];
+	*came += turn_clock() - clock;
 	return 1;
 }
 
@@ -4798,7 +4802,7 @@ static int test_eevdf(void)
 	long tid[EEVDF_THREADS], ts[EEVDF_THREADS], eq[EEVDF_THREADS], owed = 0;
 	const int equal = class_is("EEVDF"), busy = 2 * (int)cpu_count(), all = busy + 1;
 	int started = 0, ok, set = 1;
-	long changes = 1;
+	long changes = 1, came = 0;
 	const char *wrong = eevdf_calls();
 
 	if (all > EEVDF_THREADS) { puts("eevdf: FAIL more CPUs than the test knows"); return 1; }
@@ -4808,7 +4812,7 @@ static int test_eevdf(void)
 	class_set("TS");
 	set &= class_is("TS");
 	idle_nap(100);
-	ok = started == all && eevdf_measure(tid, all, ts);
+	ok = started == all && eevdf_measure(tid, all, ts, &came);
 	for (int i = 0; i < EEVDF_CHANGES; i++, changes++) {
 		class_set(i % 2 ? "TS" : "EEVDF");
 		idle_nap(EEVDF_TICK_MS);
@@ -4818,7 +4822,7 @@ static int test_eevdf(void)
 	class_set("EEVDF");
 	set &= class_is("EEVDF");
 	idle_nap(100);
-	ok = ok && eevdf_measure(tid, all, eq);
+	ok = ok && eevdf_measure(tid, all, eq, &came);
 	/* A thread on its way from a CPU into the queue is in no list for a moment. */
 	for (int i = 0; ok && i < 10; i++)
 		if ((owed = eevdf_owed()) > -100 && owed < 100) break;
@@ -4828,7 +4832,7 @@ static int test_eevdf(void)
 	class_set(equal ? "EEVDF" : "TS");
 	if (wrong) { printf("eevdf: FAIL %s\n", wrong); return 1; }
 	if (!set) { puts("eevdf: FAIL the class did not change"); return 1; }
-	if (!ok) { puts("eevdf: FAIL spawn, or a thread is not in /proc/ps"); return 1; }
+	if (!ok) { puts("eevdf: FAIL spawn, or a thread is not in /proc/ps, or the clock not in /proc/cpuload"); return 1; }
 
 	long sum[2] = { 0, 0 }, least = eq[0], most = eq[0];
 	for (int i = 0; i < busy; i++) {
@@ -4838,9 +4842,10 @@ static int test_eevdf(void)
 		if (eq[i] > most)  most  = eq[i];
 	}
 	const long in_ts = sum[0] / busy, in_eq = sum[1] / busy;
-	if (ts[busy] * 10 < in_ts * 12)
+	const int wanted = 2 * EEVDF_MS / EEVDF_TICK_MS, punctual = came > wanted / 2;
+	if (punctual && ts[busy] * 10 < in_ts * 12)
 		wrong = "in TS the one that naps got too little";
-	else if (most - least > in_eq / 10 + 2 * EEVDF_TICK_MS)
+	else if (punctual && most - least > in_eq / 10 + 2 * EEVDF_TICK_MS)
 		wrong = "in EEVDF they did not get the same";
 	else if (eq[busy] > in_eq + in_eq / 10 + EEVDF_TICK_MS)
 		wrong = "in EEVDF the one that naps got more";
@@ -4850,9 +4855,10 @@ static int test_eevdf(void)
 		wrong = "the turn of one that computes alone does not go by";
 	printf("eevdf: %s%s (%d threads compute, one naps too, %d ms each; TS: %ld ms, the one that naps %ld; "
 	       "%ld changes; EEVDF: %ld to %ld ms, the one that naps %ld; owed together %ld us; "
-	       "one alone: its deadline moves by %ld ms)\n",
+	       "one alone: its deadline moves by %ld ms; the clock came %ld times of %d%s)\n",
 	       wrong ? "FAIL " : "PASS", wrong ? wrong : "",
-	       busy, EEVDF_MS, in_ts, ts[busy], changes, least, most, eq[busy], owed * 10, moves / 100);
+	       busy, EEVDF_MS, in_ts, ts[busy], changes, least, most, eq[busy], owed * 10, moves / 100,
+	       came, wanted, punctual ? "" : ", so who got how much is not judged");
 	return wrong != NULL;
 }
 

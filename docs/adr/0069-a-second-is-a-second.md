@@ -90,3 +90,9 @@ If `turn` fails there again, the owner is told the number before anything else i
 
 - **Fewer CPUs for QEMU on the Mac, or both tests off there.**  The kernel's fault stays hidden.
 - **Repair all the counters at once.**  Right as well, but bigger.
+
+## When it was built
+
+- **Test 1**: both files compile, and the kernel's file has the same size.
+- **Test 2**, in QEMU 8.2.2 on a PC: both pass.  `turn` waited 1545 ms at most.  In `eevdf` the clock came 394 times of
+  400, so the shares were judged.

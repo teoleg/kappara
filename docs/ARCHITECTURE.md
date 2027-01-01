@@ -2442,7 +2442,7 @@ of the other two:
   threads drift downward.
 
   **A thread that waits for a CPU gets its priority back (ADR-0025).**
-  Once a second (`TS_UPDATE_TICKS = 100`) `sched_tick` on the master
+  Once a second `sched_tick` on the master
   calls `ts_update`, which walks the rows of the queue below
   `KSCHED_PRI_TS_DEFAULT` under `cpu_disp_lock`.  It counts every TS
   thread it finds there in `t_dispwait`, which goes back to 0 when the
@@ -2452,8 +2452,10 @@ of the other two:
   a new quantum, behind the threads that have 30.  This is `ts_update`
   of System V Release 4 with `ts_maxwait` = 1 second and `ts_lwait` = 30
   for every row, kept as two constants (`TS_MAXWAIT`, `TS_LWAIT`) and
-  not as a table.  kappara has no callout table, so `sched_tick` counts
-  the second itself.  Without it a thread that had computed waited for
+  not as a table.  kappara has no callout table, so `sched_tick` looks at
+  the clock for the second itself.  It does not count 100 interrupts for
+  it, because those may come late ([ADR-0069](adr/0069-a-second-is-a-second.md)).
+  Without `ts_update` a thread that had computed waited for
   the kernel as long as threads that sleep often kept the first CPU
   busy at 30; `test turn` measures that wait.
 

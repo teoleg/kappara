@@ -186,7 +186,6 @@ spinlock_t t_transition_lock = SPINLOCK_INIT;
 #define TS_QUANTUM_TICKS	5	/* ~50ms at HZ=100 */
 #define TS_DEMOTE_STEP		5	/* tqexp -- drop 5 priorities per
 					 *          quantum exhaustion */
-#define TS_UPDATE_TICKS		100	/* ts_update runs once a second */
 #define TS_MAXWAIT		1	/* maxwait -- seconds a thread may
 					 *            wait in the queue */
 #define TS_LWAIT		KSCHED_PRI_TS_DEFAULT
@@ -852,8 +851,8 @@ static struct kthread *dispq_pop_locked(struct cpu *c, const struct cpu *for_cpu
  * System V Release 4 does it in ts_update, once a second from a timeout,
  * with ts_maxwait and ts_lwait of the thread's row in ts_dptbl.  In Solaris's
  * table ts_maxwait is 0: every thread that waits is lifted, as high as one
- * that slept.  Here every row has the same numbers, and sched_tick counts the
- * second.  Threads of the class SYS stay where they are.
+ * that slept.  Here every row has the same numbers, and sched_tick looks at the
+ * clock for the second.  Threads of the class SYS stay where they are.
  */
 static void ts_update(void)
 {
@@ -1996,10 +1995,11 @@ void sched_tick(void)
 	while (timed && timed->t_until <= clock_up())
 		time_over(timed);
 	/* Before the look at the queue below: a thread that ts_update has
-	 * lifted may be the reason to switch. */
-	static unsigned ts_ticks;
-	if (++ts_ticks >= TS_UPDATE_TICKS) {
-		ts_ticks = 0;
+	 * lifted may be the reason to switch.  A second by the clock, and not
+	 * 100 interrupts, because those may come late (ADR-0069). */
+	static int64_t ts_last;
+	if (clock_up() - ts_last >= NSEC) {
+		ts_last = clock_up();
 		ts_update();
 	}
 	struct kthread *cur = curthread;

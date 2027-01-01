@@ -106,6 +106,7 @@ not run on the copy.
   Such readers do not keep the first CPU busy, and the self-test passed without the change.
 - *Found when it was built:* kappara has no table of timed calls, System V's callout table.  So
   `sched_tick` counts 100 ticks itself and then calls `ts_update`.
+  *Changed by ADR-0069 on 2027-01-01: it looks at the clock instead, because ticks can come late.*
 - *Added on 2026-12-29 by ADR-0033:* the same look gives every other thread of a program below 25
   the priority 25.
 - Not in this decision:
