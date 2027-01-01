@@ -968,6 +968,49 @@ The words of kfs are `inodes`, `bitmap`, `superblock` and `free`: the file is go
 memory.  `-`: the disk is not mounted, or the buffer is still empty.  How the kernel finds all this out stands
 in [`ARCHITECTURE.md`](ARCHITECTURE.md), "What is in the buffers".
 
+### /proc/extents
+
+Which blocks of a disk are whose ([ADR-0059](adr/0059-proc-extents-says-which-blocks-are-whose.md)).  An extent is
+a run of blocks side by side.  Major 40.  Here with five of the lines of the last list:
+
+```
+kappara:/# cat - /proc/extents
+
+DISK       BLOCKS  DRIVER
+ramdisk0      128  3 ramdisk
+vioblk0     16384  5 vioblk
+
+DISK        BLOCK  COUNT  KIND
+ramdisk0        0      1  superblock
+ramdisk0        1      1  bitmap
+ramdisk0        2      2  inodes
+ramdisk0        4     94  file
+ramdisk0       98     30  free
+vioblk0         0      1  superblock
+vioblk0         1      1  bitmap
+vioblk0         2    256  inodes
+vioblk0       258      6  file
+vioblk0       264  16120  free
+
+DISK        BLOCK  COUNT  KIND
+vioblk0       258      1  directory /home
+vioblk0       263      1  file /home/notes.txt
+ramdisk0        6      1  directory /usr/bin
+ramdisk0       20      2  file /usr/bin/cat
+vioblk0       259      1  directory /etc
+```
+
+| Where | What it says |
+|---|---|
+| the first list | the disks in the order in which they were mounted, and the number and the name of the driver of each |
+| the second list | every block of each disk, in order, and what it is for.  `file`: a file or a directory has it.  The other words are those of the file system, as in `/proc/buf`.  `-`: the file system does not use it, because the disk is bigger than that |
+| the third list | the file or directory that has the blocks, in the order of the kernel's tree of names.  One that lies in several pieces has a line for each |
+| `BLOCK`, `COUNT` | the number of the first block on the disk, and how many there are side by side |
+
+A file that was removed while a program has it open has no name any more.  Its blocks are in the second list and not
+in the third.  Which functions of a file system answer all this stands in [`ARCHITECTURE.md`](ARCHITECTURE.md), "What
+is in the buffers".
+
 ### /proc/tellme
 
 What became of the questions that `tellme` was asked since kappara started.  Major 32.
@@ -1040,7 +1083,7 @@ of the clone node is refused (ADR-0018).
 `pb_flush_to_q` automatically appends an `M_HANGUP` message so `cat`
 exits after the snapshot is drained.
 
-`cdevsw[]` has room for `CDEV_MAX` majors, 40 since `/proc/tellme` took number 32.
+`cdevsw[]` has room for `CDEV_MAX` majors, 48 since `/proc/extents` took number 40.
 
 An entry that also takes writes has a put procedure of its own on the write side instead of
 `PROC_DRIVER`: see `proc_ftrace_wq_putp` and `proc_tellme_wq_putp`.  The program opens the file,

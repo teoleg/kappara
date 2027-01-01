@@ -261,10 +261,11 @@ struct vfsops {					/* what a type can do */
 	/* Show the files of `bd` under the directory `dir`, and set vfs_data.  0, or -1. */
 	int (*vfs_mount)  (struct vfs *vfsp, struct dentry *dir, struct block_device *bd);
 	int (*vfs_statvfs)(struct vfs *vfsp, struct statvfs *sp);
-	/* What is a block that is in no file with a name?  One of the words in vfs_areas; "file", when a file has
-	 * it that lost its name and is still open; or NULL, when the block is not one of this file system.
-	 * /proc/buf asks (ADR-0057), and no Unix is known that had this. */
-	const char *(*vfs_area)(struct vfs *vfsp, uint64_t bn);
+	/* What is this block for?  One of the words in vfs_areas; "file", when a file or a directory has it; or
+	 * NULL, when it is not one of this file system.  `run` may be NULL; else it says how many more blocks of the
+	 * same kind follow, as in bmap.  /proc/buf and /proc/extents ask (ADR-0057, ADR-0059), and no Unix is
+	 * known that had this. */
+	const char *(*vfs_area)(struct vfs *vfsp, uint64_t bn, uint64_t *run);
 	const char *const *vfs_areas;		/* always in the same order, and NULL at the end */
 };
 

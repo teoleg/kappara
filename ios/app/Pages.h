@@ -76,13 +76,10 @@ enum { PAGE_OVERVIEW, PAGE_PROCESSOR, PAGE_SCHEDULER, PAGE_MEMORY, PAGE_FILES,
 @interface DiskLine : NSObject
 - (instancetype)initWithName:(UILabel *)where;		/* the directory comes into this label */
 @property (nonatomic, readonly) UIView *view;
-- (void)show:(const struct status_disk *)d more:(NSString *)more;	/* `more` stands behind the numbers */
+- (void)show:(const struct status_disk *)d;
 @end
 
 NSString *disks_there(const struct status *s);		/* 2 disks */
-/* What is on it is gone after a restart.  kappara does not say that yet, but the name of such a disk begins
- * with "ram". */
-BOOL disk_in_memory(const struct status_disk *d);
 
 /* Drivers with their numbers, three in a row. */
 void fill_numbers(UIStackView *rows, const struct status_driver *d, int n);

@@ -1181,15 +1181,40 @@ static int kfs_statvfs(struct vfs *vfsp, struct statvfs *sp)
 
 static const char *const kfs_areas[] = { "inodes", "bitmap", "superblock", "free", NULL };
 
-static const char *kfs_area(struct vfs *vfsp, uint64_t bn)
+static const char *kfs_area(struct vfs *vfsp, uint64_t bn, uint64_t *run)
 {
 	const struct kfs_mnt *m = vfsp->vfs_data;
 	const struct kfs_super *s = &m->sb;
-	if (bn >= s->nblocks) return NULL;	/* the disk is bigger than what kfs uses of it */
-	if (bn >= s->inode_start && bn < s->inode_start + s->inode_blocks) return "inodes";
-	if (bn >= s->bitmap_start && bn < s->bitmap_start + s->bitmap_blocks) return "bitmap";
-	if (!bn) return "superblock";
-	return bit(m->bitmap, (uint32_t)bn) ? "file" : "free";
+	const struct { const char *kind; uint64_t start, end; } own[] = {
+		{ "inodes",     s->inode_start,  (uint64_t)s->inode_start + s->inode_blocks },
+		{ "bitmap",     s->bitmap_start, (uint64_t)s->bitmap_start + s->bitmap_blocks },
+		{ "superblock", 0, 1 },
+	};
+	const char *kind = NULL;
+	uint64_t end = s->nblocks;		/* where something else begins */
+
+	if (bn >= end) {			/* the disk is bigger than what kfs uses of it */
+		if (run) *run = m->bd->bd_nblocks - bn - 1;
+		return NULL;
+	}
+	for (unsigned i = 0; i < sizeof own / sizeof own[0]; i++) {
+		if (bn >= own[i].start && bn < own[i].end) {
+			kind = own[i].kind;
+			end  = own[i].end;
+		} else if (own[i].start > bn && own[i].start < end) {
+			end = own[i].start;	/* of a disk that was a v2 disk, files can be before them */
+		}
+	}
+	if (!kind) {
+		const int used = bit(m->bitmap, (uint32_t)bn);
+		uint32_t b = (uint32_t)bn + 1;
+		while (run && b < end && bit(m->bitmap, b) == used)	/* eight at once where that goes */
+			b += b % 8 == 0 && m->bitmap[b / BITS][b % BITS / 8] == (used ? 0xff : 0) ? 8 : 1;
+		if (b < end) end = b;
+		kind = used ? "file" : "free";
+	}
+	if (run) *run = end - bn - 1;
+	return kind;
 }
 
 static struct vfsops kfs_vfsops = {

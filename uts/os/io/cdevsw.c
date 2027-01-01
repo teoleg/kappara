@@ -6,7 +6,8 @@
  * the streamtab and constructs a stream around it.
  *
  * No dynamic majors yet -- everyone takes their well-known number
- * from cdevsw.h.  When the table fills up (CDEV_MAX) we grow: 32 became 40.
+ * from cdevsw.h.  When the table fills up (CDEV_MAX) we grow: 32 became 40,
+ * and then 48.
  */
 
 #include <stddef.h>

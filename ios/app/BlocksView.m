@@ -10,24 +10,22 @@ enum { ACROSS = 16, BOXES = 7 };		/* so many squares stand in a row, and so many
 static const CGFloat BETWEEN = 3;		/* so much room is between two squares */
 static const double TOO_OLD = 2.5;		/* seconds: such an answer says nothing about the last one */
 
-/* A kind looks as its place in kappara's table says: the first ones have a colour, the next one is empty, and
- * those after it are empty and have gaps in their edge. */
-static void square_at(CGRect r, int kind, BOOL used)
+void square_at(CGRect r, int kind, CGFloat strong, BOOL used)
 {
 	NSArray<UIColor *> *colours = @[accent_colour(), third_colour(), second_colour(), fifth_colour(),
 	                                [UIColor colorWithWhite:0.73 alpha:1]];
-	const int coloured = (int)colours.count;
 	const CGFloat round = 0.25 * r.size.width;
-	if (kind < coloured) {
-		[colours[(NSUInteger)kind] setFill];
+	NSCAssert(colours.count == KINDS_WITH_COLOUR, @"a colour for each of them");
+	if (kind < KINDS_WITH_COLOUR) {
+		[[colours[(NSUInteger)kind] colorWithAlphaComponent:strong] setFill];
 		[[UIBezierPath bezierPathWithRoundedRect:r cornerRadius:round] fill];
 	} else {
 		UIBezierPath *edge = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(r, 0.6, 0.6)
 		                                                cornerRadius:round - 0.6];
 		const CGFloat gaps[] = { 2.5, 2 };
 		edge.lineWidth = 1.2;
-		if (kind > coloured) [edge setLineDash:gaps count:2 phase:0];
-		[[UIColor colorWithWhite:0.3 alpha:1] setStroke];
+		if (kind > KINDS_WITH_COLOUR) [edge setLineDash:gaps count:2 phase:0];
+		[[UIColor colorWithWhite:0.3 alpha:strong] setStroke];
 		[edge stroke];
 	}
 	if (!used) return;
@@ -52,7 +50,7 @@ static void arrow_at(CGFloat x, CGFloat middle, BOOL up, CGFloat big)
 	[line stroke];
 }
 
-static NSMutableAttributedString *text_in(NSString *text, CGFloat size, UIFontWeight weight, UIColor *colour)
+NSMutableAttributedString *text_in(NSString *text, CGFloat size, UIFontWeight weight, UIColor *colour)
 {
 	return [[NSMutableAttributedString alloc] initWithString:text attributes:@{
 		NSFontAttributeName: [UIFont monospacedDigitSystemFontOfSize:size weight:weight],
@@ -60,8 +58,7 @@ static NSMutableAttributedString *text_in(NSString *text, CGFloat size, UIFontWe
 	}];
 }
 
-/* One line at this height.  The name of a file that is too long for it loses its beginning. */
-static void line_at(NSMutableAttributedString *text, CGFloat from, CGFloat to, CGFloat middle, NSTextAlignment at)
+void line_at(NSMutableAttributedString *text, CGFloat from, CGFloat to, CGFloat middle, NSTextAlignment at)
 {
 	NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
 	style.alignment     = at;
@@ -110,6 +107,11 @@ static void line_at(NSMutableAttributedString *text, CGFloat from, CGFloat to, C
 	if (!_compares) return @"–";
 	if (!asked) return @"nothing asked for";
 	return [NSString stringWithFormat:@"%.0f%% found here", floor(100 * (asked - came) / asked)];
+}
+
+- (const struct status_block *)chosenBlock
+{
+	return _chosen >= 0 && _chosen < _is.buffers && _is.block[_chosen].uses ? &_is.block[_chosen] : NULL;
 }
 
 /* The chosen buffer: what its block is, where that is, and the rest. */
@@ -194,7 +196,7 @@ static void line_at(NSMutableAttributedString *text, CGFloat from, CGFloat to, C
 		const CGSize size = many.size;
 		const CGFloat side = 8 * big, middle = r.origin.y + 23 * big;
 		const CGFloat left = CGRectGetMidX(r) - (side + 4 + size.width) / 2;
-		square_at(CGRectMake(left, middle - side / 2, side, side), i, NO);
+		square_at(CGRectMake(left, middle - side / 2, side, side), i, 1, NO);
 		[many drawAtPoint:CGPointMake(left + side + 4, middle - size.height / 2)];
 	}
 
@@ -205,7 +207,7 @@ static void line_at(NSMutableAttributedString *text, CGFloat from, CGFloat to, C
 		line_at(text_in(self.found, letters, UIFontWeightMedium, text_colour()), 0, room, y, NSTextAlignmentRight);
 	}
 	_top = y + 15 * big;
-	for (int i = 0; draw && i < _is.buffers; i++) square_at([self square:i], _is.block[i].of, [self used:i]);
+	for (int i = 0; draw && i < _is.buffers; i++) square_at([self square:i], _is.block[i].of, 1, [self used:i]);
 
 	NSArray<NSString *> *chosen = self.chosen;
 	if (draw && chosen) {			/* it lies over the squares beside it, and not outside of this view */
@@ -238,7 +240,7 @@ static void line_at(NSMutableAttributedString *text, CGFloat from, CGFloat to, C
 	if (draw) {
 		NSMutableAttributedString *where = text_in(chosen[1], letters, UIFontWeightRegular, quiet_colour());
 		const CGFloat side = 14 * big, left = 23 * big;
-		square_at(CGRectMake(0, y - side / 2, side, side), _is.block[_chosen].of, [self used:_chosen]);
+		square_at(CGRectMake(0, y - side / 2, side, side), _is.block[_chosen].of, 1, [self used:_chosen]);
 		line_at(text_in(chosen[0], 14 * big, UIFontWeightSemibold, text_colour()), left,
 		        room - ceil(where.size.width) - 8, y, NSTextAlignmentLeft);
 		line_at(where, left, room, y, NSTextAlignmentRight);
@@ -266,6 +268,7 @@ static void line_at(NSMutableAttributedString *text, CGFloat from, CGFloat to, C
 	for (int i = 0; i < _is.buffers; i++)
 		if (CGRectContainsPoint(CGRectInset([self square:i], -BETWEEN / 2, -BETWEEN / 2), at)) _chosen = i;
 	[self showIt];
+	if (self.tapped) self.tapped();
 }
 
 @end

@@ -1647,7 +1647,7 @@ static void ask_buffers(void)
 		held[i].file = NULL;
 		for (struct vfs *v = rootvfs; v; v = v->vfs_next) {
 			if (v->vfs_bdev->bd_dev != bp->b_dev) continue;
-			const char *kind = v->vfs_op->vfs_area(v, bp->b_blkno);
+			const char *kind = v->vfs_op->vfs_area(v, bp->b_blkno, NULL);
 			held[i].disk = v->vfs_bdev->bd_name;
 			if (kind) held[i].kind = kind;
 		}
@@ -1732,6 +1732,72 @@ static int proc_buf_qopen(queue_t *q)
 	return 0;
 }
 
+/* ---- /proc/extents -- whose the blocks of the disks are (ADR-0059) --- */
+
+static void pb_extent(struct procbuf *b, const struct vfs *v, uint64_t bn, uint64_t run, const char *kind)
+{
+	pb_pad_str(b, v->vfs_bdev->bd_name, 8);
+	pb_column(b, bn, 9);
+	pb_column(b, run + 1, 7);
+	pb_str(b, "  ");
+	pb_str(b, kind);
+}
+
+/* As with /proc/buf, nothing was noted while kappara worked.  The file systems are asked now, and they answer from
+ * memory.  The text has a line for each file, so what is there goes up to the reader between the lines. */
+static int proc_extents_qopen(queue_t *q)
+{
+	struct procbuf *b = &mounts_pb;		/* as /proc/vfssw */
+	uint64_t bn, run;
+	pb_reset(b);
+	pb_about(b,
+	    "extents -- which blocks of a disk are whose.  A disk is a row of\n"
+	    "blocks of 4096 bytes, and an extent is a run of them side by side.\n"
+	    "The first list has the disks that are mounted, and for each the\n"
+	    "number and the name of its driver.\n"
+	    "The second list has every block of each disk, in order.  COUNT: how\n"
+	    "many there are side by side.  KIND: what they are for.  'file' are\n"
+	    "those of files and directories.  The other words are those of the\n"
+	    "file system.  '-': it does not use them.\n"
+	    "The third list says which file or directory has them.  One that\n"
+	    "has two lines lies in two pieces.\n"
+	    "cat /proc/buf shows which blocks are in memory too.");
+	pb_str(b, "DISK       BLOCKS  DRIVER\n");
+	for (const struct vfs *v = rootvfs; v; v = v->vfs_next) {
+		const unsigned major = MAJOR(v->vfs_bdev->bd_dev);
+		pb_pad_str(b, v->vfs_bdev->bd_name, 8);
+		pb_column(b, v->vfs_bdev->bd_nblocks, 9);
+		pb_str(b, "  ");
+		pb_pad_dec(b, major, 0);
+		pb_putc(b, ' ');
+		pb_str(b, bdev_lookup(major)->name);
+		pb_putc(b, '\n');
+	}
+
+	pb_str(b, "\nDISK        BLOCK  COUNT  KIND\n");
+	for (struct vfs *v = rootvfs; v; v = v->vfs_next)
+		for (bn = 0; bn < v->vfs_bdev->bd_nblocks; bn += run + 1) {
+			const char *kind = v->vfs_op->vfs_area(v, bn, &run);
+			pb_extent(b, v, bn, run, kind ? kind : "-");
+			pb_putc(b, '\n');
+			if (b->len > PB_SIZE / 2) pb_send(b, q);
+		}
+
+	pb_str(b, "\nDISK        BLOCK  COUNT  KIND\n");
+	for (struct dentry *d = vfs_root(); d; d = vfs_next(d)) {
+		struct inode *ino = d->d_inode;
+		if (!ino || !ino->i_vfsp || !ino->i_fops->bmap) continue;
+		for (uint64_t lbn = 0; ino->i_fops->bmap(ino, lbn, &bn, &run) == 0; lbn += run + 1) {
+			pb_extent(b, ino->i_vfsp, bn, run, ino->i_type == INODE_DIR ? "directory " : "file ");
+			pb_dentry_path(b, d);
+			pb_putc(b, '\n');
+			if (b->len > PB_SIZE / 2) pb_send(b, q);
+		}
+	}
+	pb_flush_to_q(b, q);
+	return 0;
+}
+
 /* ---- Read-side put: the head queues data; we never see reverse traffic. */
 
 static int proc_rq_putp(queue_t *q, mblk_t *mp)
@@ -1789,6 +1855,7 @@ PROC_DRIVER(procmounts, proc_mounts_qopen);
 PROC_DRIVER(procvfssw, proc_vfssw_qopen);
 PROC_DRIVER(proclayers, proc_layers_qopen);
 PROC_DRIVER(procbuf, proc_buf_qopen);
+PROC_DRIVER(procextents, proc_extents_qopen);
 PROC_DRIVER(procarp,    proc_arp_qopen);
 
 /* ---- /proc/ftrace --------------------------------------------------- */
@@ -1960,6 +2027,7 @@ void proc_init(void)
 	cdev_register(CDEV_MAJ_PROC_VFSSW,  "proc-vfssw",  &procvfssw_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_LAYERS, "proc-layers", &proclayers_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_BUF,    "proc-buf",    &procbuf_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_EXTENTS, "proc-extents", &procextents_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_ARP,    "proc-arp",    &procarp_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_TELLME, "proc-tellme", &tellme_streamtab, CDEV_CLONE);
 
@@ -1984,6 +2052,7 @@ void proc_init(void)
 	vfs_mknod_chrdev(proc, "vfssw",     MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_VFSSW));
 	vfs_mknod_chrdev(proc, "layers",    MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_LAYERS));
 	vfs_mknod_chrdev(proc, "buf",       MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_BUF));
+	vfs_mknod_chrdev(proc, "extents",   MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_EXTENTS));
 	vfs_mknod_chrdev(proc, "arp",       MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_ARP));
 	vfs_mknod_chrdev(proc, "tellme",    MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_TELLME));
 }

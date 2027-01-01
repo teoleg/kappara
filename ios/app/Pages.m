@@ -48,11 +48,11 @@
 	return self;
 }
 
-- (void)show:(const struct status_disk *)d more:(NSString *)more
+- (void)show:(const struct status_disk *)d
 {
 	const long used = d->kb - d->free_kb;
 	_where.text  = @(d->where);
-	_space.text  = [NSString stringWithFormat:@"%@ of %@%@%@", size(used), size(d->kb), more,
+	_space.text  = [NSString stringWithFormat:@"%@ of %@%@", size(used), size(d->kb),
 	                used > d->kb * 0.9 ? @", almost full" : @""];
 	_meter.share = d->kb ? (double)used / d->kb : 0;
 }
@@ -63,8 +63,6 @@ NSString *disks_there(const struct status *s)
 {
 	return [NSString stringWithFormat:s->disks == 1 ? @"%d disk" : @"%d disks", s->disks];
 }
-
-BOOL disk_in_memory(const struct status_disk *d) { return !strncmp(d->device, "ram", 3); }
 
 void fill_numbers(UIStackView *rows, const struct status_driver *d, int n)
 {

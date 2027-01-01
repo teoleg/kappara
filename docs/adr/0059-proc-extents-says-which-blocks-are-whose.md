@@ -111,6 +111,16 @@ Sources, so far only from web searches:
 [fsmap](https://sort.veritas.com/public/documents/sf/5.0/aix/manpages/vxfs/fsmap_1m.html),
 [fsvmap](https://sort.veritas.com/public/documents/sf/5.0/aix/manpages/vxfs/fsvmap_1m.html).
 
+*When it was built:*
+
+- *These three pages could not be read from here.  What stands above about the three commands is only what the web
+  searches said.*
+- *The disks stand in the order in which they were mounted, so `ramdisk0` comes first.  The files stand in the order
+  of the kernel's tree of names.*
+- *In the second list the blocks of a directory are `file`.  The third list says which are of a directory, and on the
+  map they have the colour of one, as in the buffers.*
+- *2.0.53 did not reach Apple, because its server did not answer in time.  So 2.0.54 brings ADR-0058 too.*
+
 ## Files
 
 | What | Files |

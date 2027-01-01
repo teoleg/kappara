@@ -14,7 +14,8 @@ describes one file: how big it is, and where its blocks are. The files themselve
 
 A file lies in up to 12 pieces, called extents. When a file grows, kfs first takes the blocks
 right behind it, so most files are one piece. A directory is a file with a list of names,
-and each name has the number of an inode.
+and each name has the number of an inode. cat /proc/extents shows which blocks each file
+has, and which are free.
 
 When kappara starts, it checks the disk before it writes anything. An empty disk gets a file
 system. A disk of an older version is converted, and all files stay. A disk with something

@@ -95,8 +95,9 @@ typedef uint32_t dev_t;
 #define CDEV_MAJ_PROC_VFSSW	37	/* /proc/vfssw -- the types of file systems   */
 #define CDEV_MAJ_PROC_LAYERS	38	/* /proc/layers -- what a read goes through   */
 #define CDEV_MAJ_PROC_BUF	39	/* /proc/buf -- what is in the buffers        */
+#define CDEV_MAJ_PROC_EXTENTS	40	/* /proc/extents -- whose the blocks of a disk are */
 
-#define CDEV_MAX		40
+#define CDEV_MAX		48
 
 /* What a driver says about itself when it registers. */
 #define CDEV_OPEN_EXCL	0x1	/* every open builds a fresh stream even

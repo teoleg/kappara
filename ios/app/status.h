@@ -189,9 +189,29 @@ struct status_buf {
 /* Was this buffer used between two answers?  Then its block was asked for again, or it has another one. */
 int status_used(const struct status_buf *before, const struct status_buf *now, int buffer);
 
+/* What the blocks of each disk are for (/proc/extents), counted for a map: the disk in parts of the same size.
+ * This is asked for only while somebody looks at it, too. */
+enum { MAP_PARTS = 128 };
+
+struct status_map {			/* a disk that is mounted */
+	char disk[16], driver[24];	/* vioblk0, and the number of its driver with the name: 5 vioblk */
+	long blocks;
+	int  parts;			/* MAP_PARTS, or as many as it has blocks when those are fewer */
+	int  of[MAP_PARTS][BUF_KINDS + 1];	/* so many blocks of a part are of each kind, numbered as in struct
+					 * status_block */
+};
+
+struct status_extents {
+	int    disks;
+	struct status_map map[STATUS_DISKS];		/* in the order of /proc/mounts */
+};
+
+int status_part(const struct status_map *m, long block);	/* in which part is this block? */
+
 /* Each takes the text of one file, and returns 0 if it is not what it should be. */
 int status_layers(struct status_layers *l, const char *text);
 int status_buf(struct status_buf *b, const char *text);
+int status_extents(struct status_extents *e, const struct status_buf *b, const char *text);	/* `b` has the kinds */
 int status_ps(struct status *s, const char *text);
 int status_cpuload(struct status *s, const char *text);
 int status_intr(struct status *s, const char *text);	/* after status_cpuload, which has the interrupts */

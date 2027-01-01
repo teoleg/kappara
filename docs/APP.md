@@ -420,10 +420,9 @@ before.
     called; and at the end the boxes have counted all, and there are as many threads as `ps` shows.
   - **Memory** (`MemoryPage.m`).  *Memory*: what is in use, with the last minute.  *Kernel*: the
     kernel's objects (slab).
-  - **Files** (`FilesPage.m`, `LayersView.m`, `BlocksView.m`).  Each of its two drawings is asked for once a
-    second, and only while one looks at it.  No name of a directory, a file system, a disk, a driver or a kind
-    of block is written in the app.  Only the words "in memory" are its own: it says them of a disk whose name
-    begins with `ram`, because what is on it is gone when kappara stops (ADR-0054).
+  - **Files** (`FilesPage.m`, `LayersView.m`, `BlocksView.m`, `MapView.m`).  Each of its three drawings is asked
+    for once a second, and only while one looks at it.  No name of a directory, a file system, a disk, a driver or
+    a kind of block is written in the app.
     *Layers*: a drawing of `/proc/layers`, with the boxes and arrows of Streams: a column for each kind of
     file, from VFS down to the disk, and in each box the kernel's function that reads there.  Columns beside
     each other that go through the same layer have one box for it.  Where nothing can be written, no arrow
@@ -438,6 +437,11 @@ before.
     a white edge for each buffer that was used between them, how many of the blocks asked for were found in
     memory, and how many were read from a disk and written to one.  A tap on a square shows its file, its disk,
     the number of the block there, and how often it was asked for (ADR-0057).
+    Under the buffers is a map of each disk, a drawing of `/proc/extents`: the disk in 128 parts of the same size,
+    or a part for each block when it has fewer.  A part has the colour of what most of its blocks in use are for,
+    the same colour as above, and is empty when none is in use.  It is bright when one of its blocks is in a
+    buffer too.  A tap on a buffer puts a ring around the part with that block.  The parts themselves take no tap:
+    they are too small for a finger (ADR-0059).
   - **Streams** (`StreamsPage.m`, `StreamsView.m`).  *Open*: the open streams as a drawing, one for
     each kind however many are open, the stream head on top and the driver at the bottom, and the
     streams that are linked under a multiplexor below it.  All of it is what `/proc/streams` said a

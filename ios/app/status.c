@@ -246,6 +246,14 @@ int status_layers(struct status_layers *l, const char *text)
 	return l->kinds > 0;
 }
 
+/* The number of this kind of block, or BUF_KINDS. */
+static int kind_named(const struct status_buf *b, const char *name)
+{
+	for (int k = 0; k < b->kinds; k++)
+		if (!strcmp(b->kind[k].name, name)) return k;
+	return BUF_KINDS;
+}
+
 /* Three parts: what was counted since the start, how many buffers have a block of each kind, and the buffers. */
 int status_buf(struct status_buf *b, const char *text)
 {
@@ -270,8 +278,7 @@ int status_buf(struct status_buf *b, const char *text)
 			if (l.length - at > most) at = l.length - most;
 			while ((l.whole[at] & 0xc0) == 0x80) at++;	/* not in the middle of a letter */
 			memcpy(k.file, l.whole + at, l.length - at);
-			while (k.of < b->kinds && strcmp(b->kind[k.of].name, k.kind)) k.of++;
-			if (k.of == b->kinds) k.of = BUF_KINDS;
+			k.of = kind_named(b, k.kind);
 			b->block[b->buffers++] = k;
 		}
 	}
@@ -282,6 +289,49 @@ int status_used(const struct status_buf *before, const struct status_buf *now, i
 {
 	const struct status_block *a = &before->block[buffer], *b = &now->block[buffer];
 	return a->uses != b->uses || a->block != b->block || strcmp(a->disk, b->disk);
+}
+
+int status_part(const struct status_map *m, long block) { return (int)(block * m->parts / m->blocks); }
+
+/* Three lists: the disks, what each of their blocks is for, and whose those of files and directories are.  The
+ * second one has every block once, in order.  The third one says more about some of them, so that is put over what
+ * the second one said: a directory is a file there. */
+int status_extents(struct status_extents *e, const struct status_buf *b, const char *text)
+{
+	unsigned char *kind[STATUS_DISKS] = { NULL };	/* of each block */
+	long next[STATUS_DISKS] = { 0 };
+	struct lines l = { .rest = text };
+	int list = 0, right = 1;
+	memset(e, 0, sizeof *e);
+	while (next_line(&l)) {
+		char disk[16], of[16];
+		long at, many;
+		int i = 0;
+		if (!strncmp(l.line, "DISK ", 5)) {
+			list++;
+		} else if (list == 1 && e->disks < STATUS_DISKS) {
+			struct status_map *m = &e->map[e->disks];
+			if (sscanf(l.line, "%15s %ld %23[^\n]", m->disk, &m->blocks, m->driver) != 3 || m->blocks < 1)
+				continue;
+			if (!(kind[e->disks] = calloc((size_t)m->blocks, 1))) break;
+			m->parts = m->blocks < MAP_PARTS ? (int)m->blocks : MAP_PARTS;
+			e->disks++;
+		} else if (list > 1 && sscanf(l.line, "%15s %ld %ld %15s", disk, &at, &many, of) == 4) {
+			while (i < e->disks && strcmp(e->map[i].disk, disk)) i++;
+			if (i == e->disks) continue;		/* there was no room for this disk */
+			right &= at >= 0 && many > 0 && many <= e->map[i].blocks - at && (list > 2 || at == next[i]);
+			if (!right) break;
+			memset(kind[i] + at, kind_named(b, of), (size_t)many);
+			if (list == 2) next[i] = at + many;
+		}
+	}
+	for (int i = 0; i < e->disks; i++) {
+		struct status_map *m = &e->map[i];
+		right &= next[i] == m->blocks;
+		for (long k = 0; k < m->blocks; k++) m->of[status_part(m, k)][kind[i][k]]++;
+		free(kind[i]);
+	}
+	return right && e->disks > 0;
 }
 
 static void address(const char *text, const char *name, char out[16])

@@ -795,6 +795,62 @@ static void buffers(const struct status *s)
 	CHECK(!status_buf(&b, "") && !b.buffers);
 }
 
+/* What the blocks of the disks are for.  The reader takes only a list that has every block once.  As many are free
+ * as /proc/mounts says, and a block that is in a buffer too is of the same kind there.  Then a disk that cannot be cut
+ * into parts of quite the same size, one with few blocks, more disks than there is room for, and a list with a hole. */
+static void extents(const struct status *s)
+{
+	static struct status_buf b;
+	static struct status_extents e;
+	char *text = monitor_ask("buf"), *more = monitor_ask("extents"), many[1024] = "";
+	int there = 0;
+	CHECK(text && status_buf(&b, text) && more && status_extents(&e, &b, more) && e.disks == s->disks);
+	free(text);
+	free(more);
+	for (int i = 0; i < e.disks; i++) {
+		const struct status_map *m = &e.map[i];
+		long of[BUF_KINDS + 1] = { 0 }, all = 0;
+		CHECK(!strcmp(m->disk, s->disk[i].device) && m->blocks == s->disk[i].kb / 4 && m->parts == MAP_PARTS);
+		CHECK(atoi(m->driver) > 0 && strchr(m->driver, ' '));
+		CHECK(!strncmp(m->disk, strchr(m->driver, ' ') + 1, strlen(strchr(m->driver, ' ') + 1)));
+		for (int p = 0; p < m->parts; p++)
+			for (int k = 0; k <= BUF_KINDS; k++) {
+				of[k] += m->of[p][k];
+				all   += m->of[p][k];
+			}
+		CHECK(all == m->blocks && !of[BUF_KINDS] && of[0] > 0 && of[1] > 0);	/* file, directory */
+		for (int k = 0; k < b.kinds; k++) {
+			if (!strcmp(b.kind[k].name, "free")) CHECK(of[k] == s->disk[i].free_kb / 4);
+			if (!strcmp(b.kind[k].name, "superblock")) CHECK(of[k] == 1);
+		}
+		CHECK(m->blocks == m->parts);		/* these disks are small, so a part is one block */
+		for (int k = 0; k < b.buffers; k++) {
+			if (strcmp(b.block[k].disk, m->disk)) continue;
+			CHECK(m->of[status_part(m, (long)b.block[k].block)][b.block[k].of] == 1);
+			there++;
+		}
+	}
+	CHECK(there > 0);
+
+	strcpy(many, "# about\nDISK  BLOCKS  DRIVER\nd0  1000  7 seven\nd1  5  8 eight\n"
+	             "d2  1  9 nine\nd3  1  9 nine\nd4  1  9 nine\n\nDISK  BLOCK  COUNT  KIND\n"
+	             "d0  0  500  file\nd0  500  500  free\nd1  0  5  free\nd2  0  1  new\nd3  0  1  -\n"
+	             "d4  0  1  free\n\nDISK  BLOCK  COUNT  KIND\n"
+	             "d0  496  4  directory /a b\nd0  0  3  file /a b/c\nd4  0  1  file /d\n");
+	CHECK(status_extents(&e, &b, many) && e.disks == STATUS_DISKS && !strcmp(e.map[0].driver, "7 seven"));
+	CHECK(e.map[0].parts == MAP_PARTS && e.map[1].parts == 5 && e.map[2].of[0][BUF_KINDS] == 1);
+	CHECK(status_part(&e.map[0], 0) == 0 && status_part(&e.map[0], 999) == 127 && status_part(&e.map[1], 4) == 4);
+	for (int p = 0, now = 0; p < MAP_PARTS; p++) {
+		const int *of = e.map[0].of[p];
+		for (int k = now = 0; k <= BUF_KINDS; k++) now += of[k];
+		CHECK(now == 7 || now == 8);
+		CHECK(p < 63 ? of[0] == now : p == 63 ? of[0] + of[1] == now && of[1] == 4 : !of[0] && !of[1]);
+	}
+	*strstr(many, "500  500") = '6';
+	CHECK(!status_extents(&e, &b, many));
+	CHECK(!status_extents(&e, &b, "") && !e.disks);
+}
+
 int main(int argc, char **argv)
 {
 	const struct machine_parts parts = { .cpus = 4, .megabytes = 256, .kernel = argv[1],
@@ -840,6 +896,7 @@ int main(int argc, char **argv)
 		CHECK(strcmp(home->device, bin->device) && home->read >= 0);
 		layers(&s);
 		buffers(&s);
+		extents(&s);
 		CHECK(s.pages_free * 4 == s.ram_free_kb && s.objects > 100 && s.objects_kb > 10);
 		const struct status_net *eth = net(&s, "eth0"), *lo = net(&s, "lo0");
 		CHECK(s.nets == 2);

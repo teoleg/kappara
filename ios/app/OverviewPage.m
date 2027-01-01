@@ -145,7 +145,7 @@
 	for (int i = 0; i < STATUS_DISKS; i++) {
 		DiskLine *d = _disks[i];
 		d.view.hidden = i >= s->disks;
-		if (!d.view.hidden) [d show:&s->disk[i] more:disk_in_memory(&s->disk[i]) ? @", in memory" : @""];
+		if (!d.view.hidden) [d show:&s->disk[i]];
 	}
 
 	/* All interfaces together.  What kappara sends to itself is among it, so that a test

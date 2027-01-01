@@ -1257,10 +1257,12 @@ the kernel asks the file systems, and they answer from memory
 | Function | In | The question |
 |---|---|---|
 | `bmap` | `struct file_ops` | where on its disk is block `lbn` of this file or directory, and how many more of its blocks follow there in one piece?  BSD has it as `VOP_BMAP` |
-| `vfs_area` | `struct vfsops` | what is a block that is in no file?  The answer is one of the file system's own words, `vfs_areas` |
+| `vfs_area` | `struct vfsops` | what is this block for, and how many more of the same kind follow it?  The answer is `file`, or one of the file system's own words, `vfs_areas` |
 
 So `/proc/buf` walks over the tree of names with `vfs_next`, as `/proc/layers` does, and looks for each piece of
-each file whether a buffer has a block of it.
+each file whether a buffer has a block of it.  `/proc/extents` asks the same two questions and prints all that it
+hears: `vfs_area` from the first block of each disk to its last, and `bmap` for every file and directory
+([ADR-0059](adr/0059-proc-extents-says-which-blocks-are-whose.md)).
 
 ### Disks and their drivers
 

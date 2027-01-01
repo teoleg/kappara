@@ -52,7 +52,8 @@ def looks(log):
     when there was no look before, and the one before it when this look cannot be compared."""
     log = log.replace(b"\r", b"")
     answers, before, at, drawn, record, taken = {}, None, 0, None, None, {}
-    layers, buf = None, []	# the screen Files draws them, until the next answer comes: of buf the last two
+    # The screen Files draws these until the next answer comes: of buf the last two.
+    layers, buf, extents = None, [], None
     newest = has = None			# what kappara said last of its run queues, and before this look
     head = re.compile(rb"\n(?:answer: (\w+) (\d+)|shown: (\d+) (\d+) ([\d.]+) ([\d.]+) (\d+)"
                       rb"|scheduler: \d+ steps in \S+ s with (.+))\n")
@@ -75,6 +76,7 @@ def looks(log):
                 if "runq" in answers and "ps" in answers:
                     drawn = answers["ps"], answers["runq"]
                 layers = answers.get("layers", layers)	# likewise
+                extents = answers.get("extents", extents)
                 if "buf" in answers:
                     buf = buf[-1:] + [answers["buf"]]
                 answers, has = {}, newest
@@ -92,9 +94,9 @@ def looks(log):
             menu = texts.pop()[0] - 31		# the first key, which goes last: the menu is 62 high
         took, now = float(m[5]), told(answers)
         if not took:			# kappara began again, or the dashboard was just opened
-            layers, buf = None, []
+            layers, buf, extents = None, [], None
         if now:
-            now.layers, now.buf = layers, buf
+            now.layers, now.buf, now.extents = layers, buf, extents
             now.drawn, now.taken = drawn, dict(taken)
             now.turned = bool(drawn) and is_eevdf(has) != is_eevdf(drawn[1])
             # When its drawing is at rest, the Scheduler asks for runq at every look.  Another thread
@@ -356,15 +358,11 @@ def disks(now):
     return "%d disk%s" % (len(now.disks), "" if len(now.disks) == 1 else "s")
 
 
-def in_memory(d):
-    return ", in memory" if d["dev"].startswith("ram") else ""
-
-
-def space(s, d, more=""):
+def space(s, d):
     """How full a disk is, beside its directory."""
     used = d["kb"] - d["free"]
     s.of(d["where"], (s.beside(d["where"]) or [None])[0], 1024 * used, 1024 * d["kb"],
-         more + (", almost full" if used > 0.9 * d["kb"] else ""))
+         ", almost full" if used > 0.9 * d["kb"] else "")
 
 
 # ---- each screen ------------------------------------------------------------
@@ -389,7 +387,7 @@ def overview(s, now, sec):
     s.of("memory", (s.beside("Memory") or [None])[0], 1024 * (now.ram - now.free), 1024 * now.ram)
     s.same("disks", (s.beside("Files") or [None])[0], disks(now))
     for d in now.disks:
-        space(s, d, in_memory(d))
+        space(s, d)
     s.same("network", (s.beside("Network") or [None])[0], "Up, " + now.card["ip"] if now.card else "No address yet")
     came, went = s.under("● In now, a second"), s.under("● Out now, a second")
     if sec:
@@ -854,7 +852,7 @@ def files(s, now, sec):
     s.text(disks(now))
     for i, d in enumerate(now.disks):
         space(s, d)
-        s.text("%s, %s%s" % (d["dev"], d["type"], in_memory(d)))
+        s.text("%s, %s" % (d["dev"], d["type"]))
         for what, key in (("Read", "read"), ("Written", "written")):
             shown = s.under(what + " now, a second", i)
             if sec:
@@ -877,12 +875,40 @@ def buffers(text):
             re.findall(r"^ *\d+  (\S+) +(\d+) +(\d+)  (\S+)(?: (.+))?$", rows, re.M))
 
 
+def maps(text, buf):
+    """What the map of each disk in /proc/extents has to say: its driver, how full it is, how many of its parts
+    are mostly for each kind of block, and how many have a block that is in a buffer too."""
+    _, kinds, rows = buffers(buf)
+    kinds = [name for name, _ in kinds]
+    in_use = kinds[:kinds.index("free")]
+    _, mounted, what, whose = re.split(r"^DISK .*\n", text, flags=re.M)
+    # The third list says which blocks of files are those of directories.
+    kind = {(disk, n): k for disk, first, many, k in re.findall(r"^(\S+) +(\d+) +(\d+)  (\S+)", what + whose, re.M)
+            for n in range(int(first), int(first) + int(many))}
+    for disk, many, driver in re.findall(r"^(\S+) +(\d+)  (.+)$", mounted, re.M):
+        many = int(many)
+        parts = [Counter() for _ in range(min(many, 128))]
+        for n in range(many):
+            parts[n * len(parts) // many][kind[disk, n]] += 1
+        most = Counter(max(in_use if any(of[k] for k in in_use) else kinds, key=lambda k: of[k]) for of in parts)
+        used, room = size(4 * sum(of[k] for of in parts for k in in_use)), size(4 * many)
+        yield "%s, driver %s, %s of %s.  In %d parts: %s.  Also in memory: %d.  " % (
+            disk, driver, used.removesuffix(room[-3:]), room, len(parts),
+            ", ".join("%s %d" % (k, most[k]) for k in kinds if most[k]),
+            len({int(n) * len(parts) // many for on, n, uses, *_ in rows if on == disk and uses != "0"}))
+
+
 def files_blocks(s, now, sec):
-    """What is in the kernel's buffers, and what was done with them between its last two answers."""
+    """What is in the kernel's buffers, and what was done with them between its last two answers; then the map of
+    each disk."""
     s.text(disks(now))
     drawing = [i for i, (_, _, t) in enumerate(s.texts) if re.match(r"\d+ buffers: ", t)]
     many = s.beside("Buffers") if drawing or now.buf else []
     says = s.take(drawing[0]) if drawing else ""
+    under = [i for i, (_, _, t) in enumerate(s.texts) if re.match(r"\S+, driver \d+ ", t)]
+    shown = s.take(under[0]) if under else None
+    if now.extents and now.buf:
+        s.same("the maps of the disks", shown, "".join(maps(now.extents, now.buf[-1])))
     if not now.buf:			# nothing is drawn yet, or it is from before the answers that count here
         return
     counted, kinds, rows = buffers(now.buf[-1])
@@ -1069,6 +1095,7 @@ FIXED = re.compile("|".join([
     r"Stream head|Module|Driver|These are the names that push takes\..*|The number is what mknod takes.*",
     r"A program calls the layer at the top\.  Under each name stands the kernel's function that reads there\..*",
     r"Each square is one block of a disk that the kernel keeps in memory\.  Tap on it to see what it is\.",
+    r"Disks|bright: also in memory|A disk in 128 parts\.  The colour says what most of the blocks in use there are .*",
     r"TCP and IP, since kappara started|Let other computers in|Off\.  When it is on, anyone.*",
     r"stty raw -echo; nc .*",
 ]) + "")

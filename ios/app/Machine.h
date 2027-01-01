@@ -67,8 +67,10 @@ struct model_work {
 /* What a read of each kind of file goes through, the text of /proc/layers, or nil.  On the main thread,
  * later. */
 - (void)layers:(void (^)(NSString *text))then;
-/* What is in its buffers, the text of /proc/buf, likewise. */
+/* What is in its buffers, the text of /proc/buf, and what the blocks of its disks are for, the text of
+ * /proc/extents, likewise. */
 - (void)buffers:(void (^)(NSString *text))then;
+- (void)extents:(void (^)(NSString *text))then;
 /* All programs go over to the scheduler EEVDF, or to that of System V, while they run (ADR-0034).  The
  * answer is who has a core and who waits then, as from now:. */
 - (void)use:(BOOL)eevdf then:(void (^)(NSString *text))then;
