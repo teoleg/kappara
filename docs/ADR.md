@@ -75,6 +75,7 @@ memory of the last one.  A decision that is only in a chat is lost.
 | [0061](adr/0061-play-shows-the-way-of-each-block.md) | Play shows the way of each block, from `/proc/bio` | superseded |
 | [0062](adr/0062-calls-shows-one-read-from-top-to-bottom-and-back.md) | Calls shows one `read()` from top to bottom and back | accepted |
 | [0063](adr/0063-snapshot-shows-one-file-and-its-blocks.md) | Snapshot shows one file and its blocks | accepted |
+| [0064](adr/0064-the-kernel-is-built-once.md) | The kernel is built once, and every platform takes that file | accepted |
 
 `tools/check-pages.py` ends the build when a file is missing in this table or has another status, so the
 table cannot get old.
