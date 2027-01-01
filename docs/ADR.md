@@ -64,6 +64,7 @@ memory of the last one.  A decision that is only in a chat is lost.
 | [0049](adr/0049-kappara-says-which-process-each-irq-woke.md) | kappara says which process each IRQ woke | accepted |
 | [0051](adr/0051-the-cpu-page-shows-the-irq-table.md) | the CPU page shows the IRQ table | accepted |
 | [0052](adr/0052-the-replay-shows-one-irq-at-a-time.md) | the replay shows one IRQ at a time | accepted |
+| [0053](adr/0053-the-replay-shows-which-core-called.md) | the replay shows which core called | accepted |
 
 `tools/check-pages.py` ends the build when a file is missing in this table or has another status, so the
 table cannot get old.
