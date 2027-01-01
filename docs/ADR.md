@@ -69,6 +69,8 @@ memory of the last one.  A decision that is only in a chat is lost.
 | [0055](adr/0055-vfs-has-system-vs-table-of-file-systems.md) | VFS has System V's table of file systems | accepted |
 | [0056](adr/0056-proc-layers-says-what-a-read-goes-through.md) | `/proc/layers` says what a read goes through | accepted |
 | [0057](adr/0057-proc-buf-says-what-is-in-the-buffers.md) | `/proc/buf` says what is in the 64 buffers | accepted |
+| [0058](adr/0058-the-last-answers-lists-only-answers.md) | "The last answers" lists only answers | accepted |
+| [0059](adr/0059-proc-extents-says-which-blocks-are-whose.md) | `/proc/extents` says which blocks of a disk are whose | accepted |
 
 `tools/check-pages.py` ends the build when a file is missing in this table or has another status, so the
 table cannot get old.
