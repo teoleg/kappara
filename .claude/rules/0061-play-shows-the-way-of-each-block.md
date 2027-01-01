@@ -1,1 +1,0 @@
-../../docs/adr/0061-play-shows-the-way-of-each-block.md

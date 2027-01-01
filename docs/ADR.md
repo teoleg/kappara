@@ -72,7 +72,8 @@ memory of the last one.  A decision that is only in a chat is lost.
 | [0058](adr/0058-the-last-answers-lists-only-answers.md) | "The last answers" lists only answers | accepted |
 | [0059](adr/0059-proc-extents-says-which-blocks-are-whose.md) | `/proc/extents` says which blocks of a disk are whose | accepted |
 | [0060](adr/0060-the-sums-in-proc-slabinfo.md) | the sums in `/proc/slabinfo` stand under their columns | accepted |
-| [0061](adr/0061-play-shows-the-way-of-each-block.md) | Play shows the way of each block, from `/proc/bio` | accepted |
+| [0061](adr/0061-play-shows-the-way-of-each-block.md) | Play shows the way of each block, from `/proc/bio` | superseded |
+| [0062](adr/0062-calls-shows-one-read-from-top-to-bottom-and-back.md) | Calls shows one `read()` from top to bottom and back | accepted |
 
 `tools/check-pages.py` ends the build when a file is missing in this table or has another status, so the
 table cannot get old.

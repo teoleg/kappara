@@ -1,7 +1,7 @@
 ---
 id: ADR-0061
 title: Play shows the way of each block, from /proc/bio
-status: accepted
+status: superseded
 date: 2027-01-01
 paths:
   - "uts/os/io/buf.c"
@@ -13,6 +13,9 @@ paths:
 ---
 
 # ADR-0061: Play shows the way of each block, from /proc/bio
+
+*Superseded on 2027-01-01 by [ADR-0062](0062-calls-shows-one-read-from-top-to-bottom-and-back.md).  The owner
+on Play: "sorry i cant understand what i see i know vfs very well".*
 
 ## Context
 
