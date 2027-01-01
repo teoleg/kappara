@@ -459,13 +459,16 @@ before.
     of its own and compares every file, and every square of both disks and of the buffers.
   - **Streams** (`StreamsPage.m`, `StreamsView.m`).  *Open*: the open streams as a drawing, one for
     each kind however many are open, the stream head on top and the driver at the bottom, and the
-    streams that are linked under a multiplexor below it.  All of it is what `/proc/streams` said a
+    streams that are linked under a multiplexor below it.  Over the streams that programs have open stands
+    VFS, as it does over the files in Stack, with the kernel's function that reads there, and under the name of
+    their stream heads stands the one that VFS calls.  Over those that the kernel built for itself is an empty
+    place with the word `kernel` (ADR-0066).  All of it is what `/proc/streams` said a
     second ago; no name of a module or a driver is written in the app, so a module that `push`
     puts on a stream is in the drawing a second later, and a kind that is new has a ring around
-    it for six seconds.  Only what the kinds are made of decides their order, the one with the
-    most pieces first and then by the names of the pieces, so the same streams give the same
+    it for six seconds.  Only what the kinds are made of decides their order: those of programs first, then
+    the one with the most pieces, then by the names of the pieces, so the same streams give the same
     drawing at every look.  A pipe is two heads; when one end is closed, the other is a head
-    alone, a kind of its own that stands last, with kappara's remark `EOF` under its name.  Of a
+    alone, a kind of its own that stands behind the others, with kappara's remark `EOF` under its name.  Of a
     stream with more modules than fit, the head, the first modules, "N more" and the driver are
     drawn.  The card "Queues and messages" counts the stream heads, the pairs of queues, the
     messages and TCP's connections in `/proc/slabinfo`.  *Modules and drivers*: the names

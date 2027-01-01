@@ -280,9 +280,11 @@ minute after it, and watch `USED`, `SLABS`, or the totals climb.
 
 ### /proc/streams
 
-Four sections.  First the static registry (anything `streams_register`'d
+Five sections.  First the static registry (anything `streams_register`'d
 at boot): the names that `push` knows.  Then the two tables by number,
-`cdevsw` and `bdevsw`, three drivers to a line.  Last the **live** stdata
+`cdevsw` and `bdevsw`, three drivers to a line.  Then the kernel's functions
+that a `read()` and a `write()` of a program go through before they reach a
+module, in the form of [`/proc/layers`](#proclayers).  Last the **live** stdata
 list, one row per open stream, showing refcount + the module name walk
 from the stream head down.  The text goes to the reader in pieces, as
 that of `/proc/tcp` does, so no list has a limit: every open stream has
@@ -323,16 +325,29 @@ drivers by number:
 disk drivers by number:
    1 ram           3 ramdisk
 
+a read and a write of a program:
+  VFS       sys_read_impl     sys_write_impl
+  strhead   stream_read       stream_write
+
 open streams:
   console    refs= 1  stack: strhead -> console
   loop       refs= 1  stack: strhead -> upper -> loop
   pipe-a     refs= 2  stack: strhead  [pipe]
 ```
 
+VFS is the same as for a file of a disk.  There it calls a function of the file
+system next, here one of the stream head
+([ADR-0066](adr/0066-vfs-stands-over-the-streams.md)).
+
 The `[pipe]` tag marks the two ends of a `sys_pipe`; their write side
 points at the peer's read queue instead of a driver, so the stack
 walk stops after the head.  `[EOF]` shows up when `SD_EOF` is set
 (peer closed; M_HANGUP was processed).
+
+`[kernel]` marks a stream that the kernel built for itself, with
+`stream_build_kernel`: for the network and for telnet.  No program has it
+open, and so no `read()` comes to it.  The sign is our own.  System V has
+none: there a stream head points to its vnode, `sd_vnode`.
 
 The numbers 31 and 33 are not in the table of a kernel without a
 language model.  With a model there is `33 weights`, and where a
@@ -358,9 +373,9 @@ kernel-side handle holding the reference), which is why `eth0_drv`
 and `lo0` look free-standing without the tag:
 
 ```
-  eth0_drv   refs= 1  stack: strhead -> eth0  [linked under ip_ctl]
-  lo0        refs= 1  stack: strhead -> lo0   [linked under ip_ctl]
-  ip_ctl     refs= 1  stack: strhead -> ip
+  eth0_drv   refs= 1  stack: strhead -> eth0  [kernel]  [linked under ip_ctl]
+  lo0        refs= 1  stack: strhead -> lo0   [kernel]  [linked under ip_ctl]
+  ip_ctl     refs= 1  stack: strhead -> ip  [kernel]
 ```
 
 You can correlate this with `ll /dev` and `ll /proc` — every chrdev

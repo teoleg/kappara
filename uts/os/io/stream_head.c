@@ -2149,7 +2149,9 @@ extern struct streamtab fbcon_streamtab;
 struct stdata *stream_build_kernel(struct streamtab *drv_st,
                                     const char *name, unsigned minor)
 {
-	return stream_build(drv_st, name, minor);
+	struct stdata *sd = stream_build(drv_st, name, minor);
+	if (sd) sd->sd_flags |= SD_KERNEL;	/* no program has it open */
+	return sd;
 }
 
 int stream_push_kernel(struct stdata *sd, const char *modname)

@@ -106,3 +106,12 @@ The owner checks on the phone, in Streams:
 
 - A read and a write get no slower.  One bit is set when the kernel builds a stream.
 - Each row of the drawing gets one box higher.
+
+## When it was built
+
+- The words under the drawing are new too.  They are those of the drawing that the owner saw: "A read() or write() of a
+  program comes in through VFS, as it does for a file.  There VFS calls the file system, here the stream head.  kernel:
+  kappara built these streams for itself, and no program has them open."
+- The first lines of `/proc/streams`, which explain the file, say what the two lines and the sign mean.
+- TCP had one column in the drawing.  Now it has two, because a program has one of its streams open and the kernel has the
+  others.

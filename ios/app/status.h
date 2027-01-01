@@ -10,7 +10,7 @@
  * TCP (cdevsw.h), so all have room.  Should it have more connections one day, `more_peers` says so. */
 enum { STATUS_CORES = 4, STATUS_THREADS = 256, STATUS_PORTS = 16, STATUS_PEERS = 64, STATUS_SLABS = 32,
        STATUS_NETS = 4, STATUS_DISKS = 4, STATUS_STREAMS = 32, STATUS_NEIGHBOURS = 8,
-       STATUS_MODULES = 64, STATUS_DRIVERS = 64, STATUS_DISK_DRIVERS = 16, STATUS_PIECES = 12,
+       STATUS_MODULES = 64, STATUS_DRIVERS = 64, STATUS_DISK_DRIVERS = 16, STATUS_PIECES = 12, STATUS_ENTRIES = 4,
        STATUS_INTRS = 5, STATUS_WOKES = 6 };
 
 struct status_thread {
@@ -64,6 +64,13 @@ struct status_disk {			/* a file system that is mounted */
 	double read, written;		/* blocks of 4096 bytes since the start */
 };
 
+/* One of the layers that a read goes through, as /proc/layers and /proc/streams have them. */
+struct status_layer {
+	char name[16];			/* VFS, kfs, vioblk0 */
+	char reads[32], writes[32];	/* the kernel's functions that do it there; "": none */
+	long kb;			/* not 0: this is the disk, and it is so big */
+};
+
 /* One kind of open stream: all that have the same pieces, as /proc/streams lists them. */
 struct status_stream {
 	char name[16];			/* what they are called: the beginning that their names share,
@@ -72,6 +79,7 @@ struct status_stream {
 	char piece[STATUS_PIECES][16];	/* the stream head first, then the modules, the driver last */
 	int  left_out;			/* modules that had no room here, all just above the driver */
 	char note[32];			/* what kappara remarks about them: "pipe", "EOF" */
+	int  kernel;			/* the kernel built them for itself, and no program has them open */
 	char under[16];			/* the stream that they are linked under, as kappara names it */
 	int  count;			/* how many are open */
 	int  group;			/* not 0: a driver has streams linked under it, a multiplexor,
@@ -132,6 +140,8 @@ struct status {
 	char   module[STATUS_MODULES][16];	/* the modules and drivers that it knows by name, */
 	int    drivers, disk_drivers;		/* and the drivers by number */
 	struct status_driver driver[STATUS_DRIVERS], disk_driver[STATUS_DISK_DRIVERS];
+	int    entries;				/* what a read of a program goes through before the modules: */
+	struct status_layer entry[STATUS_ENTRIES];	/* VFS first, then the stream head */
 	int    open_streams;			/* all that are open, */
 	int    streams_cut;			/* or, if not 0, those that kappara's list had room for */
 	int    streams;
@@ -147,12 +157,6 @@ struct status {
 /* What a read of each kind of file goes through (/proc/layers).  The app asks for it only while somebody
  * looks at the screen Files, so it is not a part of `struct status`. */
 enum { LAYERS_KINDS = 7, LAYERS_DEEP = 8, LAYERS_PLACES = 8 };
-
-struct status_layer {
-	char name[16];			/* VFS, kfs, vioblk0 */
-	char reads[32], writes[32];	/* the kernel's functions that do it there; "": none */
-	long kb;			/* not 0: this is the disk, and it is so big */
-};
 
 struct status_kind {			/* files that have the same functions and the same disk */
 	long files;

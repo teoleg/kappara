@@ -70,10 +70,17 @@
 	                                      open, s->streams];
 	_open.text = open;
 
-	/* What the drawing shows, and of each multiplexor what it is: kappara's lines say which
-	 * driver has streams linked under it. */
-	NSMutableString *about = [NSMutableString stringWithString:@"One drawing for each kind of stream, "
-		"however many are open.  A program writes at the top, and the driver is at the bottom."];
+	/* What the drawing shows: what stands over the streams, and of each multiplexor what it is.
+	 * kappara's lines say which driver has streams linked under it. */
+	const char *first = s->entries ? s->entry[0].name : "";
+	int own = 0;
+	for (int i = 0; i < s->streams; i++) own += s->stream[i].kernel;
+	NSMutableString *about = [NSMutableString stringWithString:!s->entries
+		? @"One drawing for each kind of stream, however many are open."
+		: [NSString stringWithFormat:@"A read() or write() of a program comes in through %s, as it does for a file.  "
+			"There %s calls the file system, here the stream head.", first, first]];
+	if (own)
+		[about appendString:@"  kernel: kappara built these streams for itself, and no program has them open."];
 	int said[STATUS_STREAMS] = { 0 }, groups = 0;
 	for (int i = 0; i < s->streams; i++) {
 		const int group = s->stream[i].group;

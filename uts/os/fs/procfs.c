@@ -460,6 +460,7 @@ static void stream_one_open(struct stdata *sd, void *arg)
 	stream_room();
 	if (sd->sd_flags & SD_EOF) pb_str(&stream_pb, "  [EOF]");
 	if (sd->sd_peer)           pb_str(&stream_pb, "  [pipe]");
+	if (sd->sd_flags & SD_KERNEL) pb_str(&stream_pb, "  [kernel]");
 	/* A stream that is linked under a multiplexor with I_LINK: which
 	 * one, by the table of links.  (Until this was so, the read queues
 	 * were followed from the driver up for eight steps, and a stream
@@ -473,6 +474,8 @@ static void stream_one_open(struct stdata *sd, void *arg)
 	pb_putc(&stream_pb, '\n');
 }
 
+static void pb_layer(struct procbuf *b, const char *name, uintptr_t reads, uintptr_t writes);	/* at /proc/layers */
+
 static int proc_stream_qopen(queue_t *q)
 {
 	pb_reset(&stream_pb);
@@ -485,9 +488,14 @@ static int proc_stream_qopen(queue_t *q)
 	    "Then come the drivers by number: a file in /dev or /proc has\n"
 	    "the number of its driver, as ll shows.  Number 30 is the\n"
 	    "driver clone: such a file has the real driver as its second\n"
-	    "number, and every open gets a stream of its own.  The last\n"
-	    "list is every stream currently open, shown top (nearest the\n"
-	    "program) to bottom (nearest the device).");
+	    "number, and every open gets a stream of its own.\n"
+	    "A read and a write of a program come to VFS first, as they do\n"
+	    "for every file, and VFS calls the stream head.  The functions\n"
+	    "that do it stand beside them: first reading, then writing.\n"
+	    "The last list is every stream currently open, shown top\n"
+	    "(nearest the program) to bottom (nearest the device).\n"
+	    "[kernel]: the kernel built it for itself, and no program has\n"
+	    "it open.");
 	_Static_assert(CDEV_MAJ_CLONE == 30, "the text above says 30");
 	stream_rows_q = q;
 	pb_str(&stream_pb, "registered modules/drivers:\n");
@@ -501,6 +509,12 @@ static int proc_stream_qopen(queue_t *q)
 	pb_str(&stream_pb, "\ndisk drivers by number:\n");
 	bdev_for_each(stream_one_disk, NULL);
 	stream_numbers_end();
+	stream_room();
+	pb_str(&stream_pb, "\na read and a write of a program:\n  ");
+	pb_layer(&stream_pb, "VFS", (uintptr_t)sys_read_impl, (uintptr_t)sys_write_impl);
+	stream_room();
+	pb_str(&stream_pb, "  ");
+	pb_layer(&stream_pb, "strhead", (uintptr_t)stream_fops.read, (uintptr_t)stream_fops.write);
 	stream_room();
 	pb_str(&stream_pb, "\nopen streams:\n");
 	streams_for_each_open(stream_one_open, NULL);

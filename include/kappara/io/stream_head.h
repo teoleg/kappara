@@ -55,6 +55,8 @@
 /* sd_flags bits. */
 #define SD_EOF		(1u << 0)	/* peer (if any) has closed; reads
 					 * past the queued backlog return 0 */
+#define SD_KERNEL	(1u << 1)	/* the kernel built it for itself, and
+					 * no program has it open (ADR-0066) */
 
 struct stdata {
 	queue_t		*sd_rq;	/* read queue at top of stack */
@@ -64,7 +66,7 @@ struct stdata {
 	queue_t		*sd_drv_wq;	/* driver's write queue           */
 	int		 sd_refs;
 	const char	*sd_name;
-	unsigned	 sd_flags;	/* SD_EOF / future SD_ERR etc.   */
+	unsigned	 sd_flags;	/* SD_EOF, SD_KERNEL             */
 	struct stdata	*sd_peer;	/* pipe peer; non-NULL only for
 					 * the two ends of a sys_pipe.    */
 	struct wait_queue sd_readwait;	/* readers blocked on empty sd_rq */

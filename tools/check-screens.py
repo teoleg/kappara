@@ -184,14 +184,19 @@ class Told:
         self.slabs = [dict(name=m[1], each=int(m[2]), used=int(m[3]), all=int(m[4]), kb=int(m[5])) for m in
                       re.finditer(r"^(\S+) +(\d+) +(\d+) +\d+ +(\d+) +\d+ +(\d+)$", self.files["slabinfo"], re.M)]
         streams = self.files["streams"]
-        part = re.split(r"^(registered modules/drivers|drivers by number|disk drivers by number|open streams):$",
-                        streams, flags=re.M)
+        part = re.split(r"^(registered modules/drivers|drivers by number|disk drivers by number|a read and a write of a program|"
+                        r"open streams):$", streams, flags=re.M)
         part = dict(zip(part[1::2], part[2::2]))
         self.modules = part["registered modules/drivers"].split()
         self.drivers = [(int(a), b) for a, b in re.findall(r"(\d+) (\S+)", part["drivers by number"])]
         self.disk_drivers = [(int(a), b) for a, b in re.findall(r"(\d+) (\S+)", part["disk drivers by number"])]
-        self.streams = [dict(name=m[1], stack=m[2].split(" -> "), note=m[3] or "") for m in
-                        re.finditer(r"^  (\S+) +refs=.*?stack: (\S+(?: -> \S+)*)(?:  \[(.*)\])?$", part["open streams"], re.M)]
+        self.entries = re.findall(r"^  (\S+) +(\S+) +(\S+)$", part["a read and a write of a program"], re.M)
+        self.streams = []
+        for m in re.finditer(r"^  (\S+) +refs=.*?stack: (\S+(?: -> \S+)*)((?:  \[[^]]*\])*)$", part["open streams"], re.M):
+            notes = re.findall(r"\[([^]]*)\]", m[3])
+            under = [n[len("linked under "):] for n in notes if n.startswith("linked under ")]
+            self.streams.append(dict(name=m[1], stack=m[2].split(" -> "), kernel="kernel" in notes, under="".join(under),
+                                     note=", ".join(n for n in notes if n != "kernel" and not n.startswith("linked under "))))
         self.arp = re.findall(r"^(\d[\d.]+) +(\S+) +(\S+) +(\d+)s$", self.files["arp"], re.M)
         self.answers = {k: int(v) for k, v in re.findall(r"^(.+?): +(\d+)$", self.files["tellme"], re.M)}
 
@@ -1083,9 +1088,7 @@ def kinds_of(now):
     """The open streams, those together that have the same pieces and the same remarks."""
     kinds = {}
     for t in now.streams:
-        under = re.fullmatch(r"linked under (\S+)", t["note"])
-        key = (" ".join(t["stack"]), under[1] if under else "", "" if under else t["note"])
-        kinds.setdefault(key, []).append(t["name"])
+        kinds.setdefault((" ".join(t["stack"]), t["under"], t["kernel"], t["note"]), []).append(t["name"])
     return kinds
 
 
@@ -1106,20 +1109,30 @@ def streams_line(s, now):
 def streams_open(s, now, sec):
     streams_line(s, now)
     s.same("open", (s.beside("Open streams") or [None])[0], str(len(now.streams)))
-    drawn = [i for i, (_, _, t) in enumerate(s.texts) if re.match(r"\S+, \d+ open:", t)]
+    drawn = [i for i, (_, _, t) in enumerate(s.texts) if re.search(r"\S+, \d+ open(, kernel)?:", t)]
     if len(drawn) != 1:
         s.fault("no drawing")
         return
-    got = Counter((m[1], int(m[2]), m[3], m[4] or "") for m in
-                  re.finditer(r"(\S+), (\d+) open: (.*?)(?:, linked under (\S+))?\.  ", s.take(drawn[0])))
-    want = Counter((called(stack, names), len(names), stack, under)
-                   for (stack, under, _), names in kinds_of(now).items())
+    drawing = s.take(drawn[0])
+    s.same("the functions over the streams", re.match(r"(?:\S+, \S+\.  )*", drawing)[0],
+           "".join("%s, %s.  " % (name, reads) for name, reads, _ in now.entries))
+    got = Counter((m[1], int(m[2]), bool(m[3]), m[4], m[5] or "") for m in
+                  re.finditer(r"(\S+), (\d+) open(, kernel)?: (.*?)(?:, linked under (\S+))?\.  ", drawing))
+    want = Counter((called(stack, names), len(names), kernel, stack, under)
+                   for (stack, under, kernel, _), names in kinds_of(now).items())
     s.same("the drawing", sorted((got - want).elements()), sorted((want - got).elements()))
-    linked = sum(1 for t in now.streams if t["note"].startswith("linked under"))
-    about = [i for i, (_, _, t) in enumerate(s.texts) if t.startswith("One drawing for each kind")]
+    linked = sum(1 for t in now.streams if t["under"])
+    about = [i for i, (_, _, t) in enumerate(s.texts) if t.startswith("A read() or write() of a program comes in through")]
+    s.same("the text under the drawing", len(about), 1)
     if about:
-        said = re.search(r"  (\S+) is a multiplexor: several streams share it, and (\d+) streams? (?:is|are) linked under it",
-                         s.take(about[0]))
+        says = s.take(about[0])
+        first = now.entries[0][0]
+        s.same("what stands over the streams", says.startswith(
+            "A read() or write() of a program comes in through %s, as it does for a file.  There %s calls the file system, here "
+            "the stream head." % (first, first)), True)
+        s.same("the kernel's own streams", "  kernel: kappara built these streams for itself" in says,
+               any(t["kernel"] for t in now.streams))
+        said = re.search(r"  (\S+) is a multiplexor: several streams share it, and (\d+) streams? (?:is|are) linked under it", says)
         if linked:
             s.same("linked under the multiplexor", (said and said[1], said and int(said[2])), ("ip", linked))
 

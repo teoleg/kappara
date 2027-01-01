@@ -214,6 +214,18 @@ static void keep_kind(struct status_layers *l, const struct status_kind *k)
 	if (at < l->kinds) l->kind[at] = *k;
 }
 
+/* "VFS       sys_read_impl     sys_write_impl", or "vioblk0     65536 KB".  0: no layer stands in this line. */
+static int read_layer(struct status_layer *is, const char *line)
+{
+	memset(is, 0, sizeof *is);
+	if (sscanf(line, "%15s", is->name) != 1) return 0;
+	if (sscanf(line, "%*s %ld KB", &is->kb) != 1)
+		sscanf(line, "%*s %31s %31s", is->reads, is->writes);
+	if (!strcmp(is->reads, "-"))  is->reads[0]  = 0;
+	if (!strcmp(is->writes, "-")) is->writes[0] = 0;
+	return 1;
+}
+
 /* A part for each kind of file: how many there are and in which directories, then a line for each
  * layer with its two functions, and for the disk a line with its size. */
 int status_layers(struct status_layers *l, const char *text)
@@ -222,7 +234,7 @@ int status_layers(struct status_layers *l, const char *text)
 	struct status_kind k = { 0 };
 	memset(l, 0, sizeof *l);
 	while (next_line(&lines)) {
-		struct status_layer is = { 0 };
+		struct status_layer is;
 		const char *p = lines.line;
 		long files;
 		int in = 0;
@@ -235,11 +247,7 @@ int status_layers(struct status_layers *l, const char *text)
 				if (k.places < LAYERS_PLACES) sscanf(p, "%23s", k.place[k.places]);
 				k.places++;
 			}
-		} else if (k.layers < LAYERS_DEEP && sscanf(p, "%15s", is.name) == 1) {
-			if (sscanf(p, "%*s %ld KB", &is.kb) != 1)
-				sscanf(p, "%*s %31s %31s", is.reads, is.writes);
-			if (!strcmp(is.reads, "-"))  is.reads[0]  = 0;
-			if (!strcmp(is.writes, "-")) is.writes[0] = 0;
+		} else if (k.layers < LAYERS_DEEP && read_layer(&is, p)) {
 			k.layer[k.layers++] = is;
 		}
 	}
@@ -1131,7 +1139,7 @@ static const char *find(const char *p, size_t n, const char *what)
 /* One open stream, as kappara writes it:
  *
  *   tty        refs= 3 dev=14,7  stack: strhead -> ldterm -> tty
- *   eth0_drv   refs= 1  stack: strhead -> eth0  [linked under ip_ctl]
+ *   eth0_drv   refs= 1  stack: strhead -> eth0  [kernel]  [linked under ip_ctl]
  *
  * A stream can have any number of modules, so the line is read where it stands, at its whole
  * length.  The pieces that have no room in `x` are counted, and the last place stays for the
@@ -1168,7 +1176,9 @@ static int read_stream(struct status_stream *x, const char *l, size_t length)
 		const char *close = memchr(p, ']', (size_t)(end - p));
 		const size_t has = strlen(x->note);
 		n = close ? (size_t)(close - p) : (size_t)(end - p);
-		if (n > 13 && !memcmp(p, "linked under ", 13)) {
+		if (n == 6 && !memcmp(p, "kernel", 6)) {
+			x->kernel = 1;
+		} else if (n > 13 && !memcmp(p, "linked under ", 13)) {
 			n = n - 13 < sizeof x->under ? n - 13 : sizeof x->under - 1;
 			memcpy(x->under, p + 13, n);
 			x->under[n] = 0;
@@ -1188,7 +1198,7 @@ static void add_stream(struct status *s, const struct status_stream *x)
 	for (int i = 0; i < s->streams; i++) {
 		struct status_stream *o = &s->stream[i];
 		if (o->pieces != x->pieces || o->left_out != x->left_out
-		    || memcmp(o->piece, x->piece, sizeof x->piece)
+		    || memcmp(o->piece, x->piece, sizeof x->piece) || o->kernel != x->kernel
 		    || strcmp(o->note, x->note) || strcmp(o->under, x->under)) continue;
 		o->count++;
 		if (strcmp(o->name, x->name)) {		/* what do their names share? */
@@ -1218,8 +1228,9 @@ static int driver_of(const char *open, const char *name, char *driver)
 	return 0;
 }
 
-/* Four lists: the modules and drivers that kappara knows by name, one a line; the drivers and
- * the disk drivers by number, a number and a name for each; and the open streams.
+/* Five lists: the modules and drivers that kappara knows by name, one a line; the drivers and
+ * the disk drivers by number, a number and a name for each; what a read of a program goes
+ * through before the modules; and the open streams.
  *
  * A stream that is linked under another names it.  The driver of that other one is a
  * multiplexor: the streams that end in it are above it, and the linked ones below.  Nothing
@@ -1230,17 +1241,18 @@ static int driver_of(const char *open, const char *name, char *driver)
  * was cut there: it and what would follow are missing, and `streams_cut` says so. */
 int status_streams(struct status *s, const char *text)
 {
-	enum { NONE, MODULES, DRIVERS, DISKS, OPEN } part = NONE;
+	enum { NONE, MODULES, DRIVERS, DISKS, ENTRIES, OPEN } part = NONE;
 	char shared[STATUS_STREAMS][16];
 	const char *open = NULL;
 	int  groups = 0;
 	struct lines l = { .rest = text };
-	s->modules = s->drivers = s->disk_drivers = 0;
+	s->modules = s->drivers = s->disk_drivers = s->entries = 0;
 	s->open_streams = s->streams = s->streams_cut = s->more_streams = 0;
 	while (next_line(&l)) {
 		if (!strncmp(l.line, "registered modules", 18)) part = MODULES;
 		else if (!strncmp(l.line, "drivers by number", 17)) part = DRIVERS;
 		else if (!strncmp(l.line, "disk drivers by number", 22)) part = DISKS;
+		else if (!strncmp(l.line, "a read and a write", 18)) part = ENTRIES;
 		else if (!strncmp(l.line, "open streams", 12)) {
 			part = OPEN;
 			open = l.rest;
@@ -1252,6 +1264,9 @@ int status_streams(struct status *s, const char *text)
 		} else if (part == DISKS) {
 			s->disk_drivers = add_drivers(s->disk_driver, s->disk_drivers, STATUS_DISK_DRIVERS,
 			                              l.line);
+		} else if (part == ENTRIES) {
+			if (s->entries < STATUS_ENTRIES && read_layer(&s->entry[s->entries], l.line))
+				s->entries++;
 		} else if (part == OPEN) {
 			struct status_stream x;
 			if (!l.rest) {

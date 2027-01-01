@@ -39,12 +39,13 @@ static void *run(void *unused) { machine_run(); return unused; }
 
 #define CHECK(x) do { if (!(x)) { printf("check-status: no: %s\n", #x); exit(1); } } while (0)
 
-/* The kind of open stream with this name. */
-static const struct status_stream *stream(const struct status *s, const char *name)
+/* The kind of open stream with this name: those that programs have open, or the kernel's own. */
+enum { PROGRAM, KERNEL };
+static const struct status_stream *stream(const struct status *s, const char *name, int kernel)
 {
 	for (int i = 0; i < s->streams; i++)
-		if (!strcmp(s->stream[i].name, name)) return &s->stream[i];
-	printf("check-status: no open stream %s\n", name);
+		if (!strcmp(s->stream[i].name, name) && s->stream[i].kernel == kernel) return &s->stream[i];
+	printf("check-status: no open stream %s%s\n", name, kernel ? " of the kernel" : "");
 	exit(1);
 }
 
@@ -74,16 +75,16 @@ static void long_list(const char *real)
 	strcpy(p, at);
 	CHECK(status_streams(&s, text) && !s.streams_cut && !s.more_streams);
 	CHECK(s.open_streams == was.open_streams + MORE + 1 && s.streams == was.streams + 1);
-	CHECK(stream(&s, "tcp")->count == stream(&was, "tcp")->count + MORE);
-	const struct status_stream *deep = stream(&s, "deep");
+	CHECK(stream(&s, "tcp", PROGRAM)->count == stream(&was, "tcp", PROGRAM)->count + MORE);
+	const struct status_stream *deep = stream(&s, "deep", PROGRAM);
 	CHECK(deep->count == 1 && deep->pieces == STATUS_PIECES && deep->left_out == DEEP + 2 - STATUS_PIECES);
 	CHECK(!strcmp(deep->piece[0], "strhead") && !strcmp(deep->piece[1], "mod_number_0"));
 	CHECK(!strcmp(deep->piece[STATUS_PIECES - 1], "loop") && !strcmp(deep->note, "EOF") && !deep->group);
-	const struct status_stream *card = stream(&s, "eth0_drv");
+	const struct status_stream *card = stream(&s, "eth0_drv", KERNEL);
 	int linked = 0;
 	const char *mux = status_multiplexor(&s, card->group, &linked);
 	CHECK(card->below && mux && !strcmp(mux, "ip") && linked == 2);
-	CHECK(stream(&s, "tcp")->group == card->group && stream(&s, "ip_ctl")->group == card->group);
+	CHECK(stream(&s, "tcp", PROGRAM)->group == card->group && stream(&s, "ip_ctl", KERNEL)->group == card->group);
 
 	p = list;
 	for (int i = 0; i < KINDS; i++)
@@ -1297,20 +1298,28 @@ int main(int argc, char **argv)
 		CHECK(status_objects(&s, "mblk").all >= 28 && status_objects(&s, "mblk").kb >= 4);
 		CHECK(status_objects(&s, "databuf_").all >= 3 && status_objects(&s, "databuf_").kb >= 4);
 		CHECK(!status_objects(&s, "nothing").all);
-		const struct status_stream *tty = stream(&s, "tty"), *card = stream(&s, "eth0_drv");
-		const struct status_stream *ctl = stream(&s, "ip_ctl"), *tcp = stream(&s, "tcp");
+		const struct status_stream *tty = stream(&s, "tty", PROGRAM), *card = stream(&s, "eth0_drv", KERNEL);
+		const struct status_stream *ctl = stream(&s, "ip_ctl", KERNEL), *tcp = stream(&s, "tcp", PROGRAM);
+		const struct status_stream *inner = stream(&s, "tcp", KERNEL);
 		CHECK(tty->count == 8 && tty->pieces == 3 && !strcmp(tty->piece[0], "strhead"));
 		CHECK(!strcmp(tty->piece[1], "ldterm") && !strcmp(tty->piece[2], "tty"));
 		CHECK(!tty->note[0] && !tty->under[0] && !tty->group && !tty->below);
+		/* A read of a program comes to VFS first, and then to the head of the stream (ADR-0066). */
+		CHECK(s.entries == 2 && !strcmp(s.entry[0].name, "VFS") && !strcmp(s.entry[1].name, tty->piece[0]));
+		CHECK(!strcmp(s.entry[0].reads, "sys_read_impl") && !strcmp(s.entry[0].writes, "sys_write_impl"));
+		CHECK(!strcmp(s.entry[1].reads, "stream_read") && !strcmp(s.entry[1].writes, "stream_write"));
 		/* IP is a multiplexor.  The network card's stream is linked under the stream ip_ctl,
 		 * whose driver is ip, and so is below ip.  The streams of TCP end in ip: they are
-		 * above it, three of them with three names, which share too little to be a name. */
+		 * above it.  A program has one of them open.  The kernel's own have names that share too
+		 * little to be a name. */
 		CHECK(card->count == 1 && card->pieces == 2 && !strcmp(card->piece[1], "eth0"));
 		CHECK(!strcmp(card->under, "ip_ctl") && card->group && card->below && !card->note[0]);
 		CHECK(ctl->count == 1 && ctl->pieces == 2 && !strcmp(ctl->piece[1], "ip"));
 		CHECK(ctl->group == card->group && !ctl->below);
-		CHECK(tcp->count >= 3 && tcp->pieces == 3 && !strcmp(tcp->piece[1], "tcp"));
+		CHECK(tcp->count >= 1 && tcp->pieces == 3 && !strcmp(tcp->piece[1], "tcp"));
 		CHECK(!strcmp(tcp->piece[2], "ip") && tcp->group == card->group && !tcp->below);
+		CHECK(inner->count >= 2 && inner->pieces == 3 && !strcmp(inner->piece[1], "tcp"));
+		CHECK(!strcmp(inner->piece[2], "ip") && inner->group == card->group && !inner->below);
 		int linked = 0;
 		const char *mux = status_multiplexor(&s, card->group, &linked);
 		CHECK(mux && !strcmp(mux, "ip") && linked == 2);	/* the network card and lo0 */
@@ -1413,7 +1422,7 @@ int main(int argc, char **argv)
 				for (int k = 0; k < m.ports; k++) all += m.connected[k];
 				if (all > connected) connected = all;
 				CHECK(status_streams(&m, text) && !m.streams_cut);
-				CHECK(stream(&m, "ip_ctl")->count == 1 && stream(&m, "tty")->count == 8);
+				CHECK(stream(&m, "ip_ctl", KERNEL)->count == 1 && stream(&m, "tty", PROGRAM)->count == 8);
 				now = m.open_streams;
 				if (now > most) most = now;
 				if (strlen(text) > longest) longest = strlen(text);

@@ -63,6 +63,10 @@ The screen Streams of the dashboard draws the open streams, one drawing for each
 the stream head on top, the modules under it, the driver at the bottom. A module that
 push puts on a stream is in the drawing a second later.
 
+VFS stands over the streams that programs have open, as it stands over the files on the
+screen Files: a read of a program comes to VFS first, and VFS calls the stream head. Over
+the streams that the kernel built for itself stands kernel: no program has them open.
+
 The switch "In the background" of the dashboard, on the screen Model under This iPhone,
 lets kappara go on while another app is on the screen. iOS allows that only to an app
 that asks for the location of the phone, so the app asks for it while the switch is on
