@@ -1,0 +1,145 @@
+# The kernel of kappara.  Each push builds it here, once, and every platform takes this file (tools/take-kernel.sh):
+# "Linux QEMU" and "Mac" start it, "iPhone app" puts it into the app, for the tests and for the phone, and "AMI deploy"
+# makes the image for AWS from it.  No other workflow builds it (docs/BUILDING.md, "What a push starts at GitHub").
+#
+# It is built for documents too: they are in the kernel file, for man, for tellme and in /usr/src.
+#
+# The kernel file has the index of kappara's texts, which the language model makes (ADR-0028, docs/BUILDING.md "The
+# index of the texts").  GitHub keeps the index at the release `phone`.  This takes it from there, lets the model read
+# the pieces of texts that are new, and the job `index` puts it back.  The first run, and a run after a new model, makes
+# all of it, which takes about two hours.
+#
+# A newer push stops no run here.  It waits until the one before has ended, and finds its texts in the index: so the
+# model reads no text twice.
+
+name: Kernel
+
+on:
+  push:
+    branches-ignore: [main]   # so that the badge shows the branch (docs/BUILDING.md)
+  workflow_dispatch:
+
+concurrency: kernel-${{ github.ref }}
+
+jobs:
+  # An ARM server: it has the compiler, and it reads new texts fast.
+  kernel:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180      # when the whole index has to be made; else 1 to 10
+    permissions:
+      contents: read
+    outputs:
+      index: ${{ steps.index.outputs.new }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the version is the commit count
+
+      - name: Install QEMU
+        timeout-minutes: 12
+        run: |
+          # A package mirror can hang for good.  Only the downloads are cut
+          # off and tried again, never an installation.
+          for try in 1 2 3; do
+            sudo timeout 60 apt-get update &&
+            sudo timeout 150 apt-get install -y -d --no-install-recommends qemu-system-arm && break
+            echo "download failed or hung, try $try"
+          done
+          sudo apt-get install -y --no-install-recommends qemu-system-arm
+
+      # With the index that GitHub keeps.  Before the first one is there this finds none, and the run makes all of it.
+      - name: Build
+        run: |
+          make fetch-index || echo "::notice title=No index at the release::this run makes all of it"
+          tools/ci-run.sh make -j$(nproc)
+
+      # Pieces that have no entry in the index: a text is new or was changed.  The model reads
+      # them, which needs its file, 3 GB, and about a second for a piece.  First this chip
+      # shows that it computes the model as every other machine does: what it computes here is
+      # kept and used by every later build.
+      - name: The model reads the texts that are new
+        id: index
+        run: |
+          if [ -f build/kappara.index.missing ]; then
+            echo "$(cat build/kappara.index.missing) pieces have no entry yet"
+            tools/ci-run.sh make fetch-model
+            make -o build/gemma4.model model-check
+            tools/ci-run.sh make -j$(nproc)
+          fi
+          if [ -f build/kappara.index.missing ]; then
+            echo "::error title=Index::pieces of kappara's texts still have no entry"
+            exit 1
+          fi
+          cmp -s build/kappara.index build/kappara.index.fetched || echo "new=yes" >> "$GITHUB_OUTPUT"
+
+      # At once: what the model has read is not lost when a later step fails.
+      - uses: actions/upload-artifact@v4
+        if: steps.index.outputs.new == 'yes'
+        with:
+          name: kappara-index
+          path: build/kappara.index
+          overwrite: true   # a job that is run again hands over its new file
+          retention-days: 1
+
+      # Nobody gets a kernel that does not come to its prompt.  The keys Ctrl-A x end QEMU.
+      - name: It starts
+        run: |
+          out=$RUNNER_TEMP/started
+          : > "$out"
+          ( for i in $(seq 120); do sleep 1; grep -aq 'kappara:/# ' "$out" && break; done; printf '\001x' ) \
+            | timeout 150 qemu-system-aarch64 -M virt,gic-version=3 -cpu cortex-a72 -smp 4 -m 256 -nographic \
+                -nic none -kernel build/kernel.img > "$out" 2>&1 || true
+          grep -aq 'kappara:/# ' "$out" || {
+            tail -40 "$out"
+            echo "::error title=Kernel::it does not come to its prompt in QEMU"
+            exit 1
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel
+          path: build/kernel.img
+          overwrite: true
+          retention-days: 90   # a release takes it from here (release.yml)
+
+      # All files of this build, for the machines that run `make test` and `make smoke-emu`: so make
+      # finds nothing of kappara to compile there.  A tar keeps which files are programs.
+      - name: Pack all files of the build
+        run: tar -cf build.tar --exclude='build/gemma4.model*' build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build
+          path: build.tar
+          overwrite: true
+          retention-days: 7
+
+  # Put the index back at the release `phone`, for the next build here and for `make
+  # fetch-index` anywhere.  A job of its own, so that the token that can write to the
+  # repository never runs code from it (as `phone` in linux.yml).  It also runs when a step
+  # after the index failed: an entry is right or wrong by what the model computed, and that
+  # was checked before the model read.
+  index:
+    needs: kernel
+    if: >-
+      !cancelled() &&
+      needs.kernel.outputs.index == 'yes' &&
+      github.ref_name == 'claude/custom-os-build-kUWVJ'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: phone-release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: kappara-index
+
+      - name: Publish
+        run: |
+          gh release view phone > /dev/null 2>&1 ||
+            gh release create phone --prerelease --target "$GITHUB_SHA" \
+              --title "kappara for iPhone (latest build)" --notes ""
+          gh release upload phone kappara.index --clobber

@@ -1415,7 +1415,7 @@ $(INDEX): build/manual
 SRC_KINDS  := %.c %.h %.S %.m %.ld %.py %.sh %.in %.txt %.md \
               %.plist %.json %.xcprivacy %.pbxproj ios/release ios/store %/COPYRIGHT %/LICENSE
 NOT_IN_SRC := tools/adr-gate.py docs/adr/0001-% docs/adr/0017-% \
-              tools/ci-changed.sh tools/ci-run.sh docs/releases/%
+              tools/ci-changed.sh tools/ci-run.sh tools/take-kernel.sh docs/releases/%
 USR_SRC := Makefile README.md COPYRIGHT attic/raspi3b/font8x8.c \
            $(filter-out $(NOT_IN_SRC),$(filter $(SRC_KINDS),$(sort $(shell \
              find uts lib cmd user include ios tools man docs models -type f ! -name '.*' ! -path '*/xcuserdata/*'))))

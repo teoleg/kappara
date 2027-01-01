@@ -1,7 +1,8 @@
 # kappara
 
+[![Kernel](https://github.com/teoleg/kappara/actions/workflows/kernel.yml/badge.svg)](https://github.com/teoleg/kappara/actions/workflows/kernel.yml)
 [![Linux QEMU](https://github.com/teoleg/kappara/actions/workflows/linux.yml/badge.svg)](https://github.com/teoleg/kappara/actions/workflows/linux.yml)
-[![AWS image](https://github.com/teoleg/kappara/actions/workflows/aws.yml/badge.svg)](https://github.com/teoleg/kappara/actions/workflows/aws.yml)
+[![Mac](https://github.com/teoleg/kappara/actions/workflows/mac.yml/badge.svg)](https://github.com/teoleg/kappara/actions/workflows/mac.yml)
 [![iPhone app](https://github.com/teoleg/kappara/actions/workflows/iphone.yml/badge.svg)](https://github.com/teoleg/kappara/actions/workflows/iphone.yml)
 [![AMI deploy](https://github.com/teoleg/kappara/actions/workflows/deploy.yml/badge.svg)](https://github.com/teoleg/kappara/actions/workflows/deploy.yml)
 

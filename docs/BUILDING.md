@@ -50,15 +50,19 @@ kernel file.  It is not in the repository.
 The source code is among the texts, so with the model file in `build/` every `make` after a
 change of the code lets the model read again what comes after the change in that file.
 `make MODEL=none` builds without waiting for that, and `tellme` does not find those pieces.
+After a small change this compiles what changed, and takes the texts and the index of the last build:
+
+```
+make -o build/manual -o build/kappara.index -o build/usrsrc.S -o build/usrsrc.list
+```
 
 An entry fits while the piece's text, the model file (`models/gemma4/sha256`) and the words that
 the model is asked with (`cmd/rules.h`) are the same.  The file has the entries of today's
 pieces and no others, in the order of their checksums.  Two machines do not make quite the
 same file ([`BENCHMARK.md`](BENCHMARK.md#the-same-numbers-on-every-machine)).
 
-GitHub keeps the index at the release `phone`, beside the model.  The job that builds the kernel
-for the iPhone app fetches it, lets the model read what is missing, and puts it back
-(`.github/workflows/iphone.yml`).
+GitHub keeps the index at the release `phone`, beside the model.  The workflow "Kernel" fetches it, lets
+the model read what is missing, and puts it back ("What a push starts at GitHub" below).
 
 ### The source in the image
 
@@ -76,7 +80,7 @@ there, so only the others are added: about 340 KB.
 
 Left out is what belongs to Claude or to git (the owner, 2026-12-28): `.claude`, `CLAUDE.md`,
 `.github`, `.gitignore`, `tools/adr-gate.py`, `tools/ci-changed.sh`, `tools/ci-run.sh`,
-`docs/releases`, and ADR-0001 and ADR-0017, which are about nothing else.  Left out too:
+`tools/take-kernel.sh`, `docs/releases`, and ADR-0001 and ADR-0017, which are about nothing else.  Left out too:
 pictures, what the converter of the model in `models/` reads and writes, and `attic/`, but for the
 letters that the app's green terminal uses.
 
@@ -140,8 +144,8 @@ A shallow clone cannot count commits and gives `0.0`; run
 | `make cross`    | Fetches a cross compiler into `cross/`, for a computer that has none, such as a Mac: gcc 15.2.1 for `aarch64-none-elf` as the xPack project builds it, 150 MB, checked against its SHA-256.  When it is there, `make` uses it |
 | `make ami`      | Build a GPT+ESP raw disk image at `build/kappara-ami.img` (AWS.md stage G) -- requires `parted`, `dosfstools`, `mtools` |
 | `make ami-run`  | Smoke-boot that image under QEMU + AAVMF -- requires `qemu-efi-aarch64` |
-| `make smoke-ami` | Test that image: it is started twice under QEMU + AAVMF, as EC2 starts it.  The firmware has to load the kernel, `/home` on an NVMe disk has to keep a file from the first start to the second, `/etc` the scheduler, and `test all` has to pass.  Not part of `make test`; the workflow "AWS image" runs it |
-| `make smoke-boot` | The shortest test: kappara starts in QEMU and passes `test all`.  It needs QEMU and a shell and nothing else.  Not part of `make test`, which starts kappara many times |
+| `make smoke-ami` | Test that image: it is started twice under QEMU + AAVMF, as EC2 starts it.  The firmware has to load the kernel, `/home` on an NVMe disk has to keep a file from the first start to the second, `/etc` the scheduler, and `test all` has to pass.  Not part of `make test`; the workflow "AMI deploy" runs it before it sends the image |
+| `make smoke-boot` | The shortest test: kappara starts in QEMU and passes `test all`.  It needs QEMU and a shell and nothing else.  Not part of `make test`, which starts kappara many times; the workflow "Mac" runs it |
 | `make phone`    | Pack the kernel as a ready-made UTM virtual machine for iPhone, `build/kappara.utm.zip` (see `docs/PHONE.md`).  It has no language model (ADR-0014) |
 | `make model`    | Make the language model of `tellme`, `build/gemma4.model`, from Google's weights (`models/gemma4/README.md`).  Not part of `make`: it downloads 10 GB once, needs python3 with NumPy 2.5.5 and 16 GB of memory, and takes an hour and a half on 4 CPUs |
 | `make fetch-index` | Take the index of kappara's texts that GitHub keeps, for the next `make` ("The index of the texts" above) |
@@ -161,62 +165,59 @@ line it gives up after two minutes.  On a PC with 4 CPUs it takes about 25 secon
 
 ### What a push starts at GitHub
 
-Every push to a branch starts three workflows, one for each place where kappara runs.  None waits
-for another, so the result for the kernel does not wait for the iPhone app, and each has a badge
-at the top of [`README.md`](../README.md).
+Every push to a branch starts four workflows.  "Kernel" builds the kernel, once, and the other three take that
+file (ADR-0064).  They wait for the kernel and not for one another, so the result for Linux does not wait for the
+iPhone app, and each has a badge at the top of [`README.md`](../README.md).
 
 A badge names no branch.  GitHub then shows the last run on `main`, and when there is none, the
-last run on any branch.  So these three do not run on `main`, and the badges show the branch that
+last run on any branch.  So these four do not run on `main`, and the badges show the branch that
 is worked on.  `main` gets only what has passed there: GitHub merges a pull request when
 `build-and-test` has passed for its last commit and the branch has everything that `main` has.
 A pull request starts no run of its own.
 
 | Workflow | File in `.github/workflows` | What it shows |
 |----------|------|---------------|
-| Linux QEMU | `linux.yml` | kappara builds on a Linux PC and passes `make test` in QEMU |
-| AWS image | `aws.yml` | The image for EC2 starts by UEFI and keeps `/home` on NVMe (`make smoke-ami`) |
+| Kernel | `kernel.yml` | kappara builds, the language model has read each of its texts ("The index of the texts" above), and the kernel comes to its prompt in QEMU |
+| Linux QEMU | `linux.yml` | The kernel passes `make test` in QEMU on a Linux PC |
+| Mac | `mac.yml` | It starts in QEMU on a Mac with an Apple chip and passes `test all`.  This is no app for the Mac |
 | iPhone app | `iphone.yml` | The app's emulator on an ARM server, and the app in the simulated iPhone |
 
-Three more run only when they are wanted, and test nothing.  `phone.yml`, "To the phone", sends the
-app to TestFlight ([`APP.md`](APP.md), "Sending it to the phone").  `release.yml` makes the page of a
-release ([`APP.md`](APP.md), "A release").  `deploy.yml`, "AMI deploy", sends the image to Amazon
+**Everywhere it is the same file.**  `tools/take-kernel.sh` waits for the kernel of the same commit and fetches it.
+So what is tested is what the phone gets, and the script prints the sum of the file on each machine.
+Where `make test` or `make smoke-emu` runs it fetches all files of that build (`take-kernel.sh all`), and make compiles
+only programs for the tests: `make -o build/kernel.img -o build/version.h test`.  When "Kernel" fails, the
+others fail too, because there is nothing to take.
+
+Two more run only when they are wanted.  `release.yml` makes the page of a
+release ([`APP.md`](APP.md), "A release").  `deploy.yml`, "AMI deploy", sends the image for AWS to Amazon
 when somebody starts it ([`AWS.md`](AWS.md), "Pushing to AWS").
 
-The first job of each of the three above, `changed`, says what the push changed (`tools/ci-changed.sh`), and the
-other jobs start by that:
+The first job of each of the three that test, `changed`, says what the push changed (`tools/ci-changed.sh`), and
+their other jobs start by that:
 
 | Workflow | Job | What it does | Minutes | Starts |
 |----------|-----|--------------|---------|--------|
-| each of the three | `changed` | Code, or only documents?  Did the app change, and what fetches the model? | under 1 | always |
-| Linux QEMU | `build-and-test` | Builds on a PC and runs `make test` | 9 | always; for documents it runs the short test |
+| Kernel | `kernel` | Builds the kernel, lets the model read the texts that are new, and starts the kernel once | 1, and up to 10 with many new texts | always |
+| Kernel | `index` | Puts the index of the texts back at the release `phone` | under 1 | when a text was new |
+| each of the other three | `changed` | Code, or only documents?  Did the app change, and what fetches the model? | under 1 | always |
+| Linux QEMU | `build-and-test` | Runs `make test` on a PC, all but `smoke-emu` | 8 | always; for documents it runs the short test |
 | Linux QEMU | `big`, `phone` | Make the model and publish it with the bundle | hours | when the number in `models/gemma4/release` is new |
-| AWS image | `image` | Builds on a PC, makes the image and runs `make smoke-ami` | | not for documents |
-| iPhone app | `emulator-on-arm` | The app's emulator and the model's numbers on an ARM server | 6 | not for documents |
-| iPhone app | `app-on-mac` | The app in the simulated iPhone, on two Macs at the same time, each with one half of the test; waits for no other test.  For the App Store also that build on a simulated iPad, and pictures of all screens, some 20 minutes more | 14 and 19 | only when the app changed |
-| iPhone app | `kernel-tests` | Waits for Linux QEMU of the same commit | 3 | when there is something for the App Store |
+| Mac | `qemu` | Runs `make smoke-boot` on a Mac | | not for documents |
+| iPhone app | `testflight` | Builds the app around the kernel and sends it to Apple; waits for no test | 3 | when the number in `ios/release` is new ([`APP.md`](APP.md), "Sending it to the phone") |
+| iPhone app | `emulator-on-arm` | `make smoke-emu` and the model's numbers on an ARM server | 7 | not for documents |
+| iPhone app | `app-on-mac` | The app in the simulated iPhone, on two Macs at the same time, each with one half of the test.  For the App Store also that build on a simulated iPad, and pictures of all screens, some 20 minutes more | 14 and 19 | only when the app changed |
+| iPhone app | `kernel-tests` | Waits for Linux QEMU of the same commit | | when there is something for the App Store |
 | iPhone app | `app-store` | Sends the App Store's build to Apple; after the three before | 3 | when the number in `ios/store` is new (`docs/APPSTORE.md`) |
-| To the phone | `kernel` | Builds the kernel, and the model reads the texts that are new | 1, or 3 with new texts | when the number in `ios/release` is new (`docs/APP.md`) |
-| To the phone | `send` | Builds the app and sends it to Apple; waits only for `kernel` | 4 | the same |
 
-The minutes are those of the run for the commit `140c163`, version 0.21 of the app, in which
-`image` did not pass.  The result for the kernel is there after about 9 minutes.  No test waits
-for another test: the Mac starts together with the ARM server and waits only for the kernel file,
-which that server hands over before its own tests, 2 and a half minutes after the push.  Before,
-the Mac came after the tests of the ARM server, 7 minutes later: version 0.21 was sent 36 minutes
-after its push, and version 0.22 after 30.  A job for a Mac also waits until GitHub has a Mac
-free, which took 5 to 10 minutes for three of the four such jobs of the push for version 0.21, and
-2 minutes for version 0.22.
-
-**What the AWS image does not show.**  QEMU has no ENA card, the network card of EC2, and no
-Graviton chip, so "AWS image" says that the image is made and starts as EC2 would start it, not
-that it runs on EC2.
+The minutes are without the time that a job waits for the kernel, or until GitHub has a machine free: for a Mac
+that was 2 to 10 minutes.
 
 **A push that changes only documents gets the short test.**  A document is a file under `docs/`
 or `.claude/`, a manual page (`man/*.txt`), and every file whose name ends in `.md`.  Manual
 pages and documents are in the kernel file, as the manual and as what the model reads for
-`tellme`.  So the short test still builds, which checks the pages (`tools/check-pages.py`), and
-then runs `make smoke-tellme`: `man`, `status` and `teach` work with them.  The other two
-workflows run nothing: not the image for AWS, not the emulator and the app.  What that
+`tellme`.  So "Kernel" builds it for them too, which checks the pages (`tools/check-pages.py`), and
+"Linux QEMU" runs `make smoke-tellme` with it: `man`, `status` and `teach` work with them.  The other two
+workflows run nothing: not the Mac, not the emulator and the app.  What that
 leaves out: the ARM server asks the model questions too (`tools/test-emu-model.py`).  When a
 changed page changes one of those answers, that shows at the next push with code.
 
@@ -265,7 +266,7 @@ the app, GitHub does not show it.  The phone does.
 
 The app is the code under `ios/` and the files from outside that it is compiled with ([`APP.md`](APP.md),
 "What the app takes from kappara").  The job also runs when one of its own files changed:
-`tools/test-app.sh`, `tools/send-app.sh`, `tools/store-build.py`, `tools/model-parts.sh`,
+`tools/test-app.sh`, `tools/send-app.sh`, `tools/take-kernel.sh`, `tools/store-build.py`, `tools/model-parts.sh`,
 `tools/check-screens.py`, `tools/echo-server.py`, `models/gemma4/sha256`, and its workflow, `iphone.yml`.  The numbers in
 `ios/release` and `ios/store` are under `ios/`, so the job runs for each version that goes to
 Apple.  What that leaves out: the kernel file is in the app, and a push that
@@ -273,19 +274,23 @@ changes only the kernel is tested in the app's emulator on the ARM server, not i
 such a change breaks what only the app shows, for example the dashboard, which reads files of
 `/proc`, that shows at the next push that changes the app, at the latest with the next version.
 
-**A newer push stops the tests of the older one.**  `build-and-test`, `image`,
+**A newer push stops the tests of the older one.**  `build-and-test`, `qemu`,
 `emulator-on-arm` and each half of `app-on-mac` are in a group for the branch (`concurrency` in the
 workflows).  When the job of a newer run starts, the same job of an older run is cancelled, and
 that run ends as cancelled.  The newer commit has the older one in it, and `changed` compares
-with the last run that passed, so nothing stays untested.  `send`, `app-store`, `big` and `phone` are
+with the last run that passed, so nothing stays untested.  `testflight`, `app-store`, `big` and `phone` are
 in no such group: a job that sends or publishes is not stopped in the middle.
+
+"Kernel" is not stopped either.  The newer run waits until the older one has ended, and finds its texts in the index, so
+the model reads none twice.  Only one run can wait: of three pushes in a row the second gets no kernel, and so no
+results.
 
 **What is compared** is the commit of the last run of the same workflow that passed on the
 branch, not the push before.  A run that failed has shown nothing, so a push with only a
 document after it runs every test of that workflow again, and only of that one: the workflows
 that passed stay as they are.  The file of a workflow is code for that workflow alone: a push
-that changes only `aws.yml` starts the test of the AWS image, and is to the other workflows what
-a push without a change is.  Whenever the script cannot tell (a run started by hand, a branch
+that changes only `mac.yml` starts the test on the Mac, and is to the other workflows what
+a push without a change is.  Only `kernel.yml` is code for all of them.  Whenever the script cannot tell (a run started by hand, a branch
 without a run that passed), every test runs, `app-on-mac` too.
 `tools/ci-changed.sh OLD NEW WORKFLOW.yml` says the same for two commits on a PC, with the
 reason.

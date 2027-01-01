@@ -1,5 +1,9 @@
-# AMI deployment: build kernel.img + AMI image, upload to S3, register
-# as an EC2 snapshot-backed AMI.
+# AMI deployment: take the kernel that "Kernel" built for this commit,
+# make the AMI image from it, start that as EC2 does (make smoke-ami),
+# upload it to S3, register it as an EC2 snapshot-backed AMI.
+#
+# What the test cannot show: QEMU has no ENA card, the network card of
+# EC2, and no Graviton chip.
 #
 # Runs ONLY when somebody starts it: on GitHub, Actions, "AMI deploy",
 # Run workflow.  A push or a merge sends nothing to Amazon.  And only
@@ -42,6 +46,7 @@ jobs:
     permissions:
       id-token: write   # required for OIDC credential exchange
       contents: read
+      actions: read     # the kernel is a file of another run
     steps:
       - uses: actions/checkout@v4
         with:
@@ -52,13 +57,34 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             gcc-aarch64-linux-gnu \
+            qemu-system-arm qemu-efi-aarch64 \
             parted dosfstools mtools \
             python3 jq
 
-      - name: Build kernel + AMI image
+      # The same file as on every other platform.
+      - name: Take the kernel
+        if: github.ref_name != 'main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tools/take-kernel.sh
+
+      # "Kernel" does not run on `main`, and a merge is a new commit.  So there it is built here, by
+      # the same steps.  The index of the texts is not put back: the branch has the newer one.
+      - name: Build the kernel
+        if: github.ref_name == 'main'
         run: |
+          make fetch-index
           make -j$(nproc)
-          make ami
+          if [ -f build/kappara.index.missing ]; then
+            make fetch-model
+            make -j$(nproc)
+          fi
+          [ ! -f build/kappara.index.missing ]
+
+      # It is made, and started twice: a file in /home has to survive, and `test all` has to pass.
+      # When that fails, nothing goes to Amazon.
+      - name: The image, started by UEFI
+        run: tools/ci-run.sh make -o build/kernel.img smoke-ami
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4

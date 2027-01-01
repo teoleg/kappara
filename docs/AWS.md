@@ -517,8 +517,8 @@ to `/home`.
 that way and checks that the firmware loaded the kernel, that
 `/home` on the NVMe disk got its format at the first start and
 kept a file to the second, and that `test all` passes.  GitHub
-runs it at every push with code (`.github/workflows/aws.yml`, the
-badge "AWS image" on `README.md`).  It cannot show what only EC2
+runs it before it sends an image ("Pushing to AWS" below), and not
+at every push.  It cannot show what only EC2
 has: QEMU has no ENA card and no Graviton chip, and here the
 kernel and `/home` are on two disks.
 
@@ -555,10 +555,12 @@ normal `make`; only when you explicitly ask for an AMI.
 
 #### Pushing to AWS
 
-At GitHub: Actions, "AMI deploy", Run workflow.  It builds the image and
-runs `tools/upload-ami.sh`, which does steps 2 to 5.  Nothing else starts
-it, no push and no merge.  What it needs is written at the top of
-`.github/workflows/deploy.yml`.  By hand:
+At GitHub: Actions, "AMI deploy", Run workflow.  It takes the kernel that
+was built for this commit and for every other platform, makes the image,
+tests it with `make smoke-ami`, and runs `tools/upload-ami.sh`, which does
+steps 2 to 5.  On `main` it builds the kernel itself, because a merge is a
+new commit.  Nothing else starts it, no push and no merge.  What it needs
+is written at the top of `.github/workflows/deploy.yml`.  By hand:
 
 ```
 # 1. Build the disk image

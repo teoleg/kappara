@@ -606,8 +606,8 @@ a chip does the loops of the model.
 
 ### Sending it to the phone
 
-A push with a new number in `ios/release` sends the app to TestFlight by the shortest way: an ARM server builds
-the kernel, a Mac builds the app around it, and Apple gets it (`.github/workflows/phone.yml`,
+A push with a new number in `ios/release` sends the app to TestFlight by the shortest way: a Mac builds it around
+the kernel that "Kernel" has built, and Apple gets it (the job `testflight` of `.github/workflows/iphone.yml`,
 `tools/send-app.sh`).  It waits for no test, so that the owner sees a change on the phone while the tests of the
 same push run beside it.  What they find is repaired in the next version.  These steps took 6 and a half
 minutes of the 22 that version 2.0.42 needed from the push to Apple; the others were for the tests, which it still
@@ -626,7 +626,7 @@ A release has a number such as 1.0 and is made from a version that was in TestFl
 To make one, add `docs/releases/1.0.md`.  Its first line names the commit of that version, and the file is the
 text of the release page.  The push that brings it starts `.github/workflows/release.yml`.  That makes the tag
 `v1.0` on the commit and a page under [Releases](https://github.com/teoleg/kappara/releases), with the source and
-with the kernel file that was tested; the phone's was built from the same commit.  Nothing is built again, and
+with the kernel file that was tested and that the phone got.  Nothing is built again, and
 nothing is sent: on the phone the
 release keeps the number that it had in TestFlight.  GitHub keeps the kernel file of a version for 90 days, and
 TestFlight the app, so a release is made in that time.

@@ -1,23 +1,27 @@
-# kappara in QEMU on a Linux PC: the build and all of `make test`, the smoke suite under QEMU and
-# the self-tests (`cmd/test all`), on x86 GitHub runners.  What `make test` has is listed in the
+# kappara in QEMU on a Linux PC: all of `make test`, the smoke suite under QEMU and the
+# self-tests (`cmd/test all`), on x86 GitHub runners.  What `make test` has is listed in the
 # Makefile and in docs/BUILDING.md, not here: this file changes only when what GitHub does
 # changes.
 #
-# There is one workflow for each place where kappara runs, each with a badge on README.md, so
-# that the result for the kernel does not wait for the iPhone app (docs/BUILDING.md, "What a
-# push starts at GitHub"):
+# The kernel is not built here.  It is the file that "Kernel" builds for every platform
+# (kernel.yml), and it comes with all files of that build: so make compiles only programs for
+# the tests.
 #
+# There is one workflow for each place where kappara runs, each with a badge on README.md, so
+# that no result waits for another (docs/BUILDING.md, "What a push starts at GitHub"):
+#
+#   kernel.yml   Kernel       the file that all of them take
 #   linux.yml    Linux QEMU   this file
-#   aws.yml      AWS image    the image for EC2, started by UEFI with /home on NVMe
-#   iphone.yml   iPhone app   the app's emulator on ARM, the app on a Mac, the App Store's build
+#   mac.yml      Mac          the kernel in QEMU on a Mac
+#   iphone.yml   iPhone app   the app's emulator on ARM, the app on a Mac, its way to Apple
 #
 # None of them runs on `main`, which gets only what has passed on the branch.  So the badges,
 # which name no branch, show the branch.
 #
 # What a push starts depends on what it changed.  The job `changed` decides (tools/ci-changed.sh):
-#   - only documents: the short test, a few minutes: the build, which checks the manual pages,
-#     and `make smoke-tellme`.
-#   - code: all of `make test`.  About 8 minutes.
+#   - only documents: the short test, `make smoke-tellme`, about a minute.
+#   - code: all of `make test`, but for the app's emulator, which iphone.yml tests on an ARM
+#     chip.  About 8 minutes.
 #
 # A newer push to a branch stops the test job of the run before it.  The jobs that publish
 # (big, phone) are never stopped in the middle.
@@ -29,7 +33,7 @@
 # made and published, together with the bundle, when the number in models/gemma4/release is not
 # the one that was published last.
 #
-# Sending the image to Amazon is deploy.yml, and runs only when somebody starts it.
+# The image for AWS is made, tested and sent by deploy.yml, and only when somebody starts that.
 
 name: Linux QEMU
 
@@ -66,6 +70,9 @@ jobs:
     concurrency:              # a newer push to the branch stops this job of the run before it
       group: pc-${{ github.ref }}
       cancel-in-progress: true
+    permissions:
+      contents: read
+      actions: read
     outputs:
       big: ${{ steps.big.outputs.wanted }}
     steps:
@@ -73,11 +80,10 @@ jobs:
         with:
           fetch-depth: 0   # the version is the commit count
 
-      - name: Install build + test deps
+      - name: Install test deps
         timeout-minutes: 12
         run: |
-          pkgs="gcc-aarch64-linux-gnu qemu-system-arm qemu-efi-aarch64
-                parted dosfstools mtools ftp python3 clang"
+          pkgs="gcc-aarch64-linux-gnu qemu-system-arm ftp python3 clang"
           # A package mirror can hang for good.  Only the downloads are cut
           # off and tried again, never an installation.
           for try in 1 2 3; do
@@ -87,19 +93,12 @@ jobs:
           done
           sudo apt-get install -y --no-install-recommends $pkgs
 
-      - name: Build
-        run: tools/ci-run.sh make -j$(nproc)
-
-      # The smoke suite and the self-tests.
-      - name: Test
-        if: needs.changed.outputs.code != 'no'
-        run: tools/ci-run.sh make test
-
-      # Only documents changed.  The build above has checked the pages (tools/check-pages.py)
-      # and put them into the kernel file; here man, status and teach work with them.
-      - name: Test of the documents
-        if: needs.changed.outputs.code == 'no'
-        run: tools/ci-run.sh make smoke-tellme
+      # These two need no kernel.  They come first, because with a new model there is none yet (`big`).
+      - name: Is a new phone bundle wanted?
+        id: big
+        run: |
+          last=$(curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/phone/release.txt" || true)
+          [ "$last" = "$(cat models/gemma4/release)" ] || echo "wanted=yes" >> "$GITHUB_OUTPUT"
 
       - name: Pack the phone test
         run: tools/ci-run.sh make phonetest
@@ -111,17 +110,31 @@ jobs:
             build/phonetest.utm.zip
           if-no-files-found: error
 
-      - name: Is a new phone bundle wanted?
-        id: big
-        run: |
-          last=$(curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/phone/release.txt" || true)
-          [ "$last" = "$(cat models/gemma4/release)" ] || echo "wanted=yes" >> "$GITHUB_OUTPUT"
+      - name: Take the kernel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tools/take-kernel.sh all
+
+      # The smoke suite and the self-tests, without the app's emulator (-o smoke-emu).
+      - name: Test
+        if: needs.changed.outputs.code != 'no'
+        run: tools/ci-run.sh make -o build/kernel.img -o build/version.h -o smoke-emu test
+
+      # Only documents changed.  The build of the kernel has checked the pages (tools/check-pages.py)
+      # and put them into the kernel file; here man, status and teach work with them.
+      - name: Test of the documents
+        if: needs.changed.outputs.code == 'no'
+        run: tools/ci-run.sh make -o build/kernel.img smoke-tellme
 
   # The model from Google's weights (ADR-0005, point 5), tested in kappara in QEMU, and the bundle
   # for UTM, which has no model (ADR-0014, point 8).
+  # It also runs when `build-and-test` failed.  For a new model that is so at first: "Kernel" lets the
+  # published model read kappara's texts, and this job makes the one that is to be published.  Until
+  # then it builds a kernel of its own, and after it "Kernel" is to be started again.
   big:
     needs: build-and-test
     if: >-
+      !cancelled() &&
       needs.build-and-test.outputs.big == 'yes' &&
       github.ref_name == 'claude/custom-os-build-kUWVJ'
     runs-on: ubuntu-latest
@@ -173,8 +186,8 @@ jobs:
           key: ${{ steps.kept.outputs.cache-primary-key }}
 
       # With the model here the build lets it read every piece of kappara's texts that has no
-      # entry in the index (ADR-0028).  The index that the iPhone workflow keeps at the release
-      # has them, but for those of a new model: these are read here, about half an hour.
+      # entry in the index (ADR-0028).  The index that "Kernel" keeps at the release has them, but for
+      # those of a new model: these are read here, about two hours.
       - name: Build
         run: |
           touch build/gemma4.model    # from the cache it is older than the files it was made from
@@ -212,6 +225,7 @@ jobs:
   # last: it says that the rest is there.
   phone:
     needs: big
+    if: ${{ !cancelled() && needs.big.result == 'success' }}   # also when `build-and-test` failed before `big`
     runs-on: ubuntu-latest
     permissions:
       contents: write

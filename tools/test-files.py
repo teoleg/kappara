@@ -156,7 +156,7 @@ for path in made_from:
 for folder, names in folders.items():
     if names != (got := set(ls(folder))):
         done(f"{folder} should have {sorted(names)} and has {sorted(got)}")
-theirs = re.compile(r"claude|(^|/)\.git|adr-gate|/ci-|/adr/00(01|17)-|/releases/", re.I)
+theirs = re.compile(r"claude|(^|/)\.git|adr-gate|/ci-|/take-kernel|/adr/00(01|17)-|/releases/", re.I)
 if wrong := [p for p in made_from if theirs.search(p)]:
     done(f"these belong to Claude or to git: {wrong}")
 # Also the files that are new and not committed yet: without them this passes here and fails on GitHub.

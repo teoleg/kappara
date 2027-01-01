@@ -118,6 +118,13 @@
     the other end of the cable, as QEMU does, and is no part of
     kappara.
 
+- **The kernel is built once, at GitHub** (the owner, 2027-01-01: "what
+  i asked stop bulding same thing twice", "u have to build ai part").
+  "Kernel" builds it for each push, with the AI part, and every platform
+  takes that file (ADR-0064).  Claude does not build it here too.  Here it
+  compiles only the files that it changed.  When it needs a whole build
+  here to look for a fault, it says so first.
+
 - **Linux was not the model; the whole history of Unix is** (the
   owner, 2026-12-26).  kappara takes from Research Unix, BSD, SVR4,
   SunOS and Solaris what the owner judges the best answer.  The docs

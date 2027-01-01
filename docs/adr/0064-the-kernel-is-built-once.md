@@ -101,3 +101,24 @@ The owner checks: 2.0.58 arrives and looks like 2.0.57.
 - **One workflow for everything.**  No waiting between workflows.  But then there is one badge for all platforms, and
   the kernel's result waits for the iPhone.
 - **Each platform builds its own kernel, as today.**  No hand-over.  The same work four times.
+
+## When it was built
+
+- The `Makefile` and `tools/test-files.py` changed too, by one name each: what belongs to git is not in `/usr/src`, and
+  so `tools/take-kernel.sh` is not.  `docs/APPSTORE.md` needed no change.
+- Claude does not build this version at home once more.  Its texts are new, so the model would read them here too.
+- **One job still compiles the kernel a second time**: `big`, which runs only for a new language model.  "Kernel" needs
+  the published model, and `big` makes the one that is to be published.  So it no longer waits for the tests, which need
+  the kernel of "Kernel".
+- `take-kernel.sh` asks GitHub every 15 seconds whether the kernel is there.  GitHub can also start a workflow when
+  another one has ended (`workflow_run`), but then it takes the workflow's file from `main`, and the result belongs to
+  no commit of the branch.
+- Three pushes in a row: "Kernel" works on the first, the third waits, and GitHub drops the second.
+- A push with only documents lets the model read too, because documents are in the kernel file.
+- The PC still compiles the app's emulator: `smoke-jobs` and `smoke-clock` use it.
+- "To the phone" is called `testflight` now, as it was up to 2.0.42.  A start by hand no longer sends the app.  When
+  the sending fails, GitHub's "Re-run failed jobs" does it again with the same kernel.
+- "Mac" needs a free Mac with an Apple chip, and GitHub has few.  In December a job for one was dropped after 15
+  minutes of waiting.  When that happens the badge is red, and kappara has no fault.
+- The whole index takes the model about two hours, not half an hour as the workflows said.  So every job that takes the
+  kernel may wait up to three hours.
