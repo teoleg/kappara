@@ -560,14 +560,14 @@ record, begun 718 ms ago, with 18 threads
     10324  sleep      9   30    0     0  call
     10325  run       29   30    0     0  call
     13978  intr      29    -    0    29  clock      2
-    13985  queue      1   60    -     0  kernel
-    13987  queue      8   60    -     0  kernel
+    13985  queue      1   60    -     0  kernel  clock
+    13987  queue      8   60    -     0  kernel  clock
     18396  queue     30   30    -     0  new
     18403  run        1   60    0     0  kernel
 ...
     64648  intr      30    -    0    24  clock      2  switch
-    64654  queue      8   60    -     0  kernel
-    64670  queue      1   60    -     0  kernel
+    64654  queue      8   60    -     0  kernel  clock
+    64670  queue      1   60    -     0  kernel  clock
     64676  run        8   60    0     0  kernel
     64691  queue     30   25    -     0  user
     64732  sleep      8   60    0     0  kernel
@@ -601,7 +601,8 @@ For the threads of the kernel, which are in no such account, the three are 0.
 A line `intr` is an interrupt (ADR-0047).  `TID` is the thread that it stopped, 0 when the CPU was idle,
 and `USED` how many microseconds the kernel worked on it.  Then comes who it was, with the names of
 `/proc/cpuload`, how many threads got ready because of it, and `switch` when the CPU went to another
-thread because of it.  The steps of these threads follow.
+thread because of it.  The steps of these threads follow, and the `queue` of each one that it made ready
+has the same name at its end (ADR-0052).
 
 A look at this file begins a record.  First it says who runs and who waits at that moment, as
 under `now`, and then every step.  It ends after 2,048 lines, or with the next look.  So the first

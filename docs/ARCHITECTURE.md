@@ -2461,8 +2461,9 @@ deadline, and who was interrupted may stay.
 thread enters a queue, and in `switch_to_next` when one leaves its CPU and when
 one gets it.  Both hold the master's `cpu_disp_lock` there, so the record has no
 lock of its own.  `intr_begin` takes that lock to write down an interrupt (ADR-0047).  What comes of it,
-threads in a queue or another thread on the CPU, `disp_write` adds to that step (`cpu_intr_step`), so
-that nobody has to work it out from the times.
+threads in a queue or another thread on the CPU, `disp_write` adds to that step (`cpu_intr_step`).  The
+step of a thread that it put into a queue says which kind of interrupt it was (ADR-0052).  So nobody has to
+work that out from the times.
 A step is 16 bytes (`struct disp_step`), half of them for EEVDF, and the 2,048 of a record
 are the array in `disp_record`.  Its `on` is 0 until somebody looks, and again
 when the array is full; a step then costs a look at that one word.  `disp_end` and

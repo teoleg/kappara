@@ -724,18 +724,22 @@ static void pb_steps(struct procbuf *b, queue_t *q, const struct disp_step *s, u
 			pb_str(b, s->ds_due ? "  switch\n" : "\n");
 			continue;
 		}
+		/* The interrupt that put it into that queue (ADR-0052), at the end of the line. */
+		const char *by = s->ds_what == DISP_QUEUE && s->ds_cpu ? intr_name[s->ds_cpu - 1] : NULL;
 		pb_pad_dec(b, s->ds_pri, 5);
 		if (s->ds_what == DISP_QUEUE) pb_str(b, "    -");
 		else pb_pad_dec(b, s->ds_cpu, 5);
 		pb_pad_dec(b, s->ds_used * 10u, 6);
 		pb_str(b, "  ");
+		pb_pad_str(b, mode[s->ds_mode], eevdf || by ? 6 : 0);
 		if (eevdf) {
-			pb_pad_str(b, mode[s->ds_mode], 6);
 			pb_ms(b, s->ds_owed, 8);
 			pb_ms(b, s->ds_due, 8);
 			pb_ms(b, s->ds_share, 11);
-		} else {
-			pb_str(b, mode[s->ds_mode]);
+		}
+		if (by) {
+			pb_str(b, "  ");
+			pb_str(b, by);
 		}
 		pb_putc(b, '\n');
 	}
@@ -765,7 +769,8 @@ static int proc_dispq_qopen(queue_t *q)
 	    "intr: an interrupt stopped this thread, or a core at rest when\n"
 	    "TID is 0.  USED is then how many microseconds the kernel worked\n"
 	    "on it.  Behind that is who it was, how many threads got ready,\n"
-	    "and switch when the core went to another thread.\n"
+	    "and switch when the core went to another thread.  The line queue\n"
+	    "of each thread that it made ready ends with the same word.\n"
 	    "With the scheduler EEVDF all programs wait in one queue, and\n"
 	    "who is next depends on three times in milliseconds.  OWED: what\n"
 	    "the thread should have got and did not, below 0 when it had\n"

@@ -610,6 +610,7 @@ static __attribute__((noinline)) void disp_write(enum disp_what what, const stru
 		struct disp_step *i = &disp_record.step[c->cpu_intr_step];
 		if (what == DISP_QUEUE) {
 			i->ds_owed++;
+			s->ds_cpu = i->ds_pri + 1;	/* who put it there: the end of its line says so */
 		} else if (what == DISP_RUN && s->ds_tid != i->ds_tid) {
 			i->ds_due = 1;
 			c->cpu_intr_step = 0;

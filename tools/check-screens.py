@@ -625,13 +625,18 @@ def under_the_drawing(s, record):
         s.value("thread %s, core time" % tid, ms, got.get(tid, 0))
 
 
+def in_box(kind):
+    """What stands in the box of an interrupt: its number, when it has a handler, and its name."""
+    return kind["name"] if kind["irq"] == "-" else "%(irq)s %(name)s" % kind
+
+
 def not_running(s, now):
     """The tab of the other scheduler: its lanes, and nobody in them."""
     s.name += ", not running"
     unit, names = SYSTEM_V if now.eevdf else EEVDF
     s.take_all(s.find("Not running"))		# the words, and what VoiceOver says of the drawing
     for wanted in ("System V", "EEVDF", "IRQ", "Ready", unit, "Sleep", *names,
-                   *("Core %d" % core for core in range(4)), *(kind["name"] for kind in now.intrs)):
+                   *("Core %d" % core for core in range(4)), *map(in_box, now.intrs)):
         s.text(wanted)
     s.same("no interrupts", len(s.find("–")), len(now.intrs))
     for i in s.find("–"):
@@ -684,13 +689,13 @@ def scheduler(s, now, sec):
     s.take_all(at[1]), s.take_all(at[2])
     scale = (x3 - x0) / (core_x(3) - core_x(0))
     left, top = x0 - scale * (core_x(0) - 32), y0 - scale * (ROW + 51.5)
-    # Above the cores: a box for each kind of interrupt, 55 points from one to the next.  In it are the name,
-    # and under that how many came in the last second.
+    # Above the cores: a box for each kind of interrupt, 55 points from one to the next.  In it are the number and the
+    # name, and under them how many came in the last second.
     for i, kind in enumerate(now.intrs):
         def box(y):
             return [s.take(k) for k, (y2, x2, _) in enumerate(s.texts)
                     if abs(y2 - top - scale * y) <= 3 and -3 <= x2 - left - scale * (62 + 55 * i) <= 25 * scale]
-        s.same("the name of box %d" % i, box(8.5), [kind["name"]])
+        s.same("the name of box %d" % i, box(8.5), [in_box(kind)])
         came = box(20.25)
         if sec and len(came) == 1:
             s.value(kind["name"] + " in the last second", came[0], sum(sec.intrs[i][0]), 0.001)

@@ -4,7 +4,8 @@
  * /proc/runq says who runs and who waits now.  /proc/dispq has the steps that kappara's scheduler
  * made in a second, a snapshot, and they are played in slow motion (ADR-0032).  A thread is a ball
  * that moves only on tracks: out of its queue and up to a core, and from there back into a queue,
- * or to those that sleep.  SchedulerView.m draws what stands here.
+ * or to those that sleep.  When an interrupt is seen, nothing else moves (ADR-0052).  SchedulerView.m
+ * draws what stands here.
  *
  * Plain C, so that `make check-status` can test it on a PC with a real kappara.
  */
@@ -35,6 +36,7 @@ struct runq_step {
 	int    fresh;			/* it was made just now */
 	double owed, due, share;	/* with EEVDF, in ms: what it is owed, how far away its deadline is, and
 					 * what each should have got since the record began */
+	int    by;			/* the interrupt that put it there, its place in intr[]; -1: none did */
 };
 /* An interrupt, and what kappara says that came of it (ADR-0047).  It is no step: the thread stays on its
  * core while the handler works there. */
@@ -43,7 +45,9 @@ struct runq_intr {
 	int    core, tid;		/* the thread that it interrupted; 0: the core had nothing to do */
 	int    queued;			/* so many threads came into a queue because of it, */
 	int    switched;		/* and the core went to another thread because of it */
-	int    step;			/* so many steps stand before it in the record */
+	int    step;			/* so many steps stand before it in the record, */
+	int    made;			/* and so many right behind it came of it.  0: nothing did, or another core did
+					 * something at the same time, whose step is between them */
 	char   who[9];
 };
 struct runq_record {
@@ -111,6 +115,7 @@ struct runq_ball {
 	enum runq_kind kind;
 	float x, y, size, shown;	/* size: 1 on a core.  shown: 0 to 1 */
 	float light;			/* 1: awake.  It goes out while a thread sleeps */
+	float ring;			/* the interrupt that is seen put it into its queue: so much of a ring, 0 to 1 */
 	int   moves;			/* on its way now, */
 	float done, trail;		/* with so much of it behind it, and a trail so strong: 0 to 1 */
 	struct runq_path way;
@@ -128,8 +133,9 @@ struct runq {
 		enum runq_kind kind;	/* of that thread */
 		float used;		/* how much of its turn it has used, 0 to 1 */
 		float idle;		/* how much of the idle thread is to be seen */
-		int   source;		/* an interrupt whose handler works here, */
-		float handles;		/* and how much of that is to be seen */
+		int   source;		/* the box of the interrupt that is seen here, */
+		float lit;		/* how much of its light: on the box, on the line and here, */
+		float handles;		/* and how much of its handler, which goes when the core gets another thread */
 	} core[RUNQ_CORES];
 	struct {			/* who interrupts, in the order of kappara */
 		char  name[9];		/* empty: there is no such one */
@@ -147,16 +153,19 @@ struct runq {
 	double times;			/* a replay is so many times slower than kappara was */
 
 	/* The rest is for runq.c. */
-	double now, until, began, ends, begins[RUNQ_STEPS + 1];
+	double now, until, began, ends, begins[2 * RUNQ_STEPS + 2];
 	int    many;			/* so many of the moments are shown, */
 	short  nth[RUNQ_STEPS];		/* in this order, */
 	unsigned char keep[RUNQ_STEPS];	/* and these besides: */
 	int    adds;			/* 1: with a moment for each thread and queue not in them, which is */
 	short  runs[RUNQ_THREADS], fills[RUNQ_LANES];	/* after this step; -1: it is never there */
+	int    hits;			/* which interrupts are seen.  2: those below, and each that has made a moment that
+					 * is shown.  1: one from each box.  0: none */
+	unsigned char want[RUNQ_STEPS];	/* of each interrupt.  1: it is seen in any case.  2: and it is the one of its box */
 	int    next, first, visits, waits, threads;
-	int    shown;			/* the moment on the screen has the steps from this one on */
-	double till;			/* so long its interrupts are seen */
-	int    hit[RUNQ_CORES];		/* the thread that each of them has interrupted; -1: there is none */
+	int    hit;			/* the interrupt that is seen in this moment, its place in intr[]; -1: none is */
+	int    upto;			/* the boxes have counted so many interrupts */
+	double came, hands, till;	/* when its light comes, when its handler goes, and when the light goes out */
 	int    people;			/* the threads, in the order of their numbers */
 	struct runq_thread {
 		int tid, kernel;

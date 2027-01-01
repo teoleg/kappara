@@ -12,10 +12,12 @@
 #define PACE		1.4
 /* A moment of a replay lasts so many times as long as in kappara, but until its balls have arrived and
  * have stayed on their cores for a while, and never longer than MOST ms.  While threads wait for a
- * core there is more to see, and all of it is quicker. */
+ * core there is more to see, and all of it is quicker.  What an interrupt does has more time. */
 static const struct pace { double slower, stays, moves; } pace_calm = { 95, 800, 1 },
-                                                          pace_busy = { 24, 250, 0.55 };
-#define A_HIT		420.0		/* ms: first the interrupts of a moment are seen, then the balls go */
+                                                          pace_busy = { 24, 250, 0.55 },
+                                                          pace_hit  = { 24, 400, 0.8 };
+#define A_HIT		700.0		/* ms: first the interrupt is seen, then the balls go, */
+#define GOES_OUT	250.0		/* and its light goes out so long after the last one has arrived */
 #define MOST		2500.0
 #define LONGEST		26.0		/* seconds that a replay may take */
 #define A_LOOK		850.0		/* ms: the balls have arrived before the next look at kappara */
@@ -38,25 +40,66 @@ static int read_intr(struct runq_record *r, const char *line)
 	return 1;
 }
 
+/* The clock writes a step for the thread that it has stopped, when that is in a system call now and was not, or
+ * the other way round.  It stays on its core. */
+static int only_looks(const struct runq_intr *is, const struct runq_step *s)
+{
+	return s->what == RUNQ_RUN && s->tid == is->tid;
+}
+
+/* Which interrupt has made this step (ADR-0052)?  A thread that one put into a queue has its name at the end of its
+ * line.  Only the first core's do that, for no other core runs the kernel.  `last` is the interrupt that came last
+ * to each core; -1: the core has gone on since. */
+static int made_by(const struct runq_record *r, const struct runq_step *s, const char *name, int last[RUNQ_CORES])
+{
+	const int i = last[s->what == RUNQ_QUEUE ? 0 : s->core];
+	if (i < 0) return -1;
+	const struct runq_intr *is = &r->intr[i];
+	if (s->what == RUNQ_QUEUE) return strcmp(is->who, name) ? -1 : i;
+	if (only_looks(is, s)) return i;
+	last[s->core] = -1;
+	return s->what == RUNQ_RUN && is->switched ? i : -1;
+}
+
+/* How many steps right behind an interrupt came of it: all that it made, or 0. */
+static int made_of(const struct runq_record *r, int i)
+{
+	const struct runq_intr *is = &r->intr[i];
+	int n = 0, looks = 0;
+	while (is->step + n < r->steps && r->step[is->step + n].by == i) {
+		looks += only_looks(is, &r->step[is->step + n]);
+		n++;
+	}
+	return n > looks && n - looks == is->queued + is->switched ? n : 0;
+}
+
 /* The lines behind the names of the columns, until an empty one or the end.  Returns 0 if there are
  * no such names. */
 static int read_steps(struct runq_record *r, const char *at)
 {
 	static const char *const what[] = { "queue", "run", "sleep", "end" };
 	static const char *const mode[] = { "user", "call", "kernel" };
+	int last[RUNQ_CORES];
+	for (int i = 0; i < RUNQ_CORES; i++) last[i] = -1;
 	r->steps = r->eevdf = r->intrs = 0;
 	if (!(at = strstr(at, "US  STEP "))) return 0;
 	const char *owed = strstr(at, " OWED");	/* a column that only EEVDF has */
 	at = strchr(at, '\n');
 	r->eevdf = owed && at && owed < at;
 	for (; at && at[1] && at[1] != '\n' && r->steps < RUNQ_STEPS; at = strchr(at + 1, '\n')) {
-		char name[8], core[8], where[8];
+		char line[128], name[8], core[8], where[8], by[9] = "";
 		double us;
 		struct runq_step s = { 0 };
-		if (read_intr(r, at + 1)) continue;
-		if (sscanf(at + 1, "%lf %7s %d %d %7s %d %7s %lf %lf %lf", &us, name, &s.tid, &s.priority, core,
-		           &s.used, where, &s.owed, &s.due, &s.share) < (r->eevdf ? 10 : 7)) break;
-		if (!r->eevdf) s.owed = s.due = s.share = 0;	/* it has read on, in the next line */
+		snprintf(line, sizeof line, "%.*s", (int)strcspn(at + 1, "\n"), at + 1);
+		const int intrs = r->intrs;
+		if (read_intr(r, line)) {
+			if (r->intrs > intrs) last[r->intr[intrs].core] = intrs;
+			continue;
+		}
+		if (r->eevdf ? sscanf(line, "%lf %7s %d %d %7s %d %7s %lf %lf %lf %8s", &us, name, &s.tid, &s.priority,
+		                      core, &s.used, where, &s.owed, &s.due, &s.share, by) < 10
+		             : sscanf(line, "%lf %7s %d %d %7s %d %7s %8s", &us, name, &s.tid, &s.priority, core,
+		                      &s.used, where, by) < 7) break;
 		for (int i = 0; i < 4; i++) {
 			if (!strcmp(name, what[i])) s.what = (enum runq_what)i;
 			if (i < 3 && !strcmp(where, mode[i])) s.kind = (enum runq_kind)i;
@@ -65,8 +108,10 @@ static int read_steps(struct runq_record *r, const char *at)
 		s.ms   = us / 1000;
 		s.core = atoi(core);
 		if (s.core < 0 || s.core >= RUNQ_CORES || s.tid <= 0) break;
+		s.by = made_by(r, &s, by, last);
 		r->step[r->steps++] = s;
 	}
+	for (int i = 0; i < r->intrs; i++) r->intr[i].made = made_of(r, i);
 	/* The kernel knows only later that a new thread is one of its own. */
 	for (int i = 0; i < r->steps; i++)
 		for (int k = i + 1; r->step[i].fresh && k < r->steps; k++)
@@ -168,14 +213,14 @@ static int lane_for(const struct runq *f, const struct runq_wait *w)
 }
 
 /* The record goes on to this step.  With EEVDF the deadlines of those that wait come nearer while others
- * have a core, and they climb. */
+ * have a core, and they climb: not while an interrupt is seen, but in the next moment. */
 static void go_on(struct runq *f, const struct runq_step *s)
 {
 	for (int i = 0; i < RUNQ_CORES; i++) f->on[i].used += s->ms - f->at;
 	f->at = s->ms;
 	if (!has_account(f, s->priority)) return;
 	f->share = s->share;
-	for (int i = 0; i < f->waits; i++) f->wait[i].lane = lane_for(f, &f->wait[i]);
+	for (int i = 0; i < f->waits && f->hit < 0; i++) f->wait[i].lane = lane_for(f, &f->wait[i]);
 }
 
 /* Corners of a way, which become a track with round corners. */
@@ -418,6 +463,15 @@ static double used_of(const struct runq *f, const struct runq_step *s)
 	return has_account(f, s->priority) ? fmin(PIECE, fmax(0, PIECE - s->due - s->owed)) : s->used;
 }
 
+/* Who was on a core when another one took it goes back into a queue a few steps later, if it does not sleep: the
+ * place of that step, or -1. */
+static int goes_back(const struct runq_record *r, int tid, int from)
+{
+	for (int i = from; tid && i < from + 12 && i < r->steps; i++)
+		if (r->step[i].what == RUNQ_QUEUE && r->step[i].tid == tid) return i;
+	return -1;
+}
+
 static void step(struct runq *f)
 {
 	struct runq_step *s = &f->record.step[f->next++];
@@ -432,14 +486,11 @@ static void step(struct runq *f)
 		f->on[s->core].tid   = s->tid;
 		f->on[s->core].used  = used_of(f, s);
 		f->on[s->core].since = s->ms;
-		/* Who was there goes back into a queue a few steps later.  For the replay that is one step. */
-		for (int i = f->next; before && i < f->next + 12 && i < f->record.steps; i++) {
-			struct runq_step *q = &f->record.step[i];
-			if (q->what != RUNQ_QUEUE || q->tid != before) continue;
-			enter(f, q);
-			q->tid = 0;
-			break;
-		}
+		/* For the replay that is one step. */
+		const int back = goes_back(&f->record, before, f->next);
+		if (back < 0) return;
+		enter(f, &f->record.step[back]);
+		f->record.step[back].tid = 0;
 		return;
 	}
 	for (int i = 0; i < RUNQ_CORES; i++)
@@ -465,33 +516,63 @@ static int as_before(const struct runq *f)
 	return 1;
 }
 
+static int chosen(const struct runq *f, int step) { return f->nth[step] < f->many || f->keep[step]; }
+
+/* The interrupt whose steps come next, when it is to be seen; -1: there is none.  It is one of those that are seen
+ * in any case, or it has made a moment that is shown. */
+static int seen_next(const struct runq *f)
+{
+	const struct runq_record *r = &f->record;
+	const int i = f->next < r->steps ? r->step[f->next].by : -1;
+	if (i < 0 || !f->hits || r->intr[i].step != f->next || !r->intr[i].made) return -1;
+	const int end = f->next + r->intr[i].made;
+	if (f->want[i] + f->hits > 2) return i;
+	if (f->hits < 2) return -1;
+	for (int k = f->next; k < end; k++) if (chosen(f, k)) return i;
+	/* What lasts is mostly the step after these, with which the thread that has lost its core comes into a queue. */
+	const int back = r->intr[i].switched ? goes_back(r, r->intr[i].tid, end) : -1;
+	return back >= 0 && chosen(f, back) ? i : -1;
+}
+
 /* On to the next moment that is to be shown and in which something is different.  It begins at *from.
+ * An interrupt that is seen has one moment for the threads that it woke, and one for its core when that goes to
+ * another thread.  Before them comes one with all that was before, so that nothing else moves then.
  * 0: the record is over. */
 static int moment(struct runq *f, double *from)
 {
-	const int n = f->record.steps;
-	f->shown = f->next;
-	while (f->next < n) {
-		*from = f->record.step[f->next].ms;
-		step(f);
-		if ((f->next == n || f->nth[f->next - 1] < f->many || f->keep[f->next - 1]) && !as_before(f))
-			return 1;
-	}
-	return 0;
-}
-
-/* What has interrupted this core in the moment that comes, while it had the thread that is seen there?  The
- * first of which kappara says that it did something: it brought threads into a queue, or it took the core
- * from its thread, and that one is not back at the end of the moment.  All others are in the count. */
-static const struct runq_intr *hit_by(const struct runq *f, int core)
-{
 	const struct runq_record *r = &f->record;
-	for (int i = 0; i < r->intrs && r->intr[i].step < f->next; i++) {
-		const struct runq_intr *is = &r->intr[i];
-		if (is->step >= f->shown && is->core == core && is->tid == f->was_on[core].tid
-		 && (is->queued || (is->switched && f->on[core].tid != is->tid))) return is;
+	const int was = f->hit;
+	*from = f->next ? r->step[f->next - 1].ms : 0;
+	if (was >= 0 && f->next < r->intr[was].step + r->intr[was].made) {
+		*from = r->step[f->next].ms;
+		step(f);
+		return 1;
 	}
-	return NULL;
+	f->hit = -1;
+	while (f->next < r->steps) {
+		const int i = seen_next(f);
+		if (i >= 0 && (f->upto < i || !as_before(f))) {
+			f->upto = i;
+			return 1;
+		}
+		if (i >= 0) {
+			f->hit    = i;
+			f->upto   = i + 1;
+			f->visits = 0;		/* whoever had a core for a moment before it has nothing to do with it */
+			for (int n = r->intr[i].made - (r->intr[i].queued && r->intr[i].switched); n; n--) {
+				*from = r->step[f->next].ms;
+				step(f);
+			}
+			return 1;
+		}
+		*from = r->step[f->next].ms;
+		step(f);
+		if ((f->next < r->steps && !chosen(f, f->next - 1)) || as_before(f)) continue;
+		while (f->upto < r->intrs && r->intr[f->upto].step < f->next) f->upto++;
+		return 1;
+	}
+	*from = r->lasts;
+	return was >= 0;			/* its light goes out, and the boxes count what came after it */
 }
 
 static int source_of(const struct runq *f, const char *who)
@@ -501,28 +582,25 @@ static int source_of(const struct runq *f, const char *who)
 	return i;
 }
 
-/* The interrupts of this moment.  The boxes count those before its last step, so a number goes up together
- * with its flash, and at the end all that kappara wrote down.  Returns whether one is seen. */
-static int interrupts(struct runq *f)
+/* Has this interrupt put the thread into a queue? */
+static int woke(const struct runq_record *r, const struct runq_intr *is, int tid)
+{
+	for (int i = is->step; i < is->step + is->made; i++)
+		if (r->step[i].what == RUNQ_QUEUE && r->step[i].tid == tid) return 1;
+	return 0;
+}
+
+/* The boxes count the interrupts up to this moment, so a number goes up by one when its interrupt is seen, and at the
+ * end all that kappara wrote down. */
+static void count(struct runq *f)
 {
 	const struct runq_record *r = &f->record;
-	const int last = f->moment == f->moments;
-	int seen = 0;
+	const int n = f->moment == f->moments ? r->intrs : f->upto;
 	for (int i = 0; i < RUNQ_SOURCES; i++) f->source[i].came = 0;
-	for (int i = 0; i < r->intrs && (last || r->intr[i].step < f->next); i++) {
+	for (int i = 0; i < n; i++) {
 		const int from = source_of(f, r->intr[i].who);
 		if (from < RUNQ_SOURCES) f->source[from].came++;
 	}
-	for (int i = 0; i < RUNQ_CORES; i++) {
-		const struct runq_intr *is = f->first ? NULL : hit_by(f, i);
-		const int from = is ? source_of(f, is->who) : RUNQ_SOURCES;
-		f->hit[i] = -1;
-		if (from == RUNQ_SOURCES) continue;
-		f->hit[i] = is->tid;
-		f->core[i].source = from;
-		seen = 1;
-	}
-	return seen;
 }
 
 /* It is on the screen now. */
@@ -537,7 +615,10 @@ static void remember(struct runq *f)
 
 /* ---- from one moment to the next -------------------------------------- */
 
-static const struct pace *pace_of(const struct runq *f) { return f->waits ? &pace_busy : &pace_calm; }
+static const struct pace *pace_of(const struct runq *f)
+{
+	return f->hit >= 0 ? &pace_hit : f->waits ? &pace_busy : &pace_calm;
+}
 
 static struct runq_ball *ball_of(struct runq *f, int tid)
 {
@@ -605,15 +686,27 @@ struct thread { int tid, rank; enum runq_kind kind; struct runq_place go; };
 
 /* Everybody goes to where he is in this moment.  First those who leave a core, then those who take
  * one, then the queues close up, and at last those who come from sleep.  In the record the moment is
- * from `from` to `until`; it has no length when it is now.  Returns how long it lasts here. */
+ * from `from` to `until`; it has no length when it is now.  When an interrupt is seen, its light comes first.
+ * Returns how long it lasts here. */
 static double show(struct runq *f, double from, double until)
 {
 	struct thread all[RUNQ_CORES + RUNQ_THREADS + RUNQ_BALLS];
 	const struct pace *pace = pace_of(f);
 	int n = 0, of[RUNQ_LANES] = { 0 }, nth[RUNQ_LANES] = { 0 }, running = 0;
-	const int hit = f->moments && interrupts(f);
-	double longest = 0, late = hit ? A_HIT * 0.85 : 0, there = 0;
-	f->till = hit ? f->now + A_HIT : f->now;
+	const struct runq_intr *is = f->hit < 0 ? NULL : &f->record.intr[f->hit];
+	const int more = is && f->next < is->step + is->made;	/* its core goes to another thread, but not yet; */
+	const int goes = is && is->switched && !more;		/* now it does, */
+	const int on   = goes && is->queued;			/* and the light is on since those came that it woke */
+	const double hold = !is ? 0 : on ? 100 : A_HIT;
+	double longest = 0, late = hold, there = 0;
+	if (f->moments) count(f);
+	if (is && !on) f->came = f->now;
+	for (int i = 0; i < RUNQ_BALLS; i++) {		/* a handler has pushed one aside: it goes from its place */
+		struct runq_ball *b = &f->ball[i];
+		if (!b->tid || b->moves) continue;
+		b->x    = b->place.x;
+		b->size = size_at(&b->place);
+	}
 	for (int i = 0; i < RUNQ_CORES; i++)
 		if (f->on[i].tid) {
 			running++;
@@ -655,13 +748,13 @@ static double show(struct runq *f, double from, double until)
 		const int known = b != NULL;
 		int moves = 1;
 		if (b) {
-			const struct runq_place *is = &b->place;
-			moves = is->kind != go->kind || is->where != go->where || (!runs && core >= 0 && go->kind != RUNQ_ASLEEP);
-			if (runs && v->lane == is->where) core = -1;	/* round to the same queue: too long a way */
+			const struct runq_place *at = &b->place;
+			moves = at->kind != go->kind || at->where != go->where || (!runs && core >= 0 && go->kind != RUNQ_ASLEEP);
+			if (runs && v->lane == at->where) core = -1;	/* round to the same queue: too long a way */
 			b->becomes = all[i].kind;
 			/* It ran for a moment that is too short to be shown: it only lights up. */
 			if (core >= 0 && !moves) b->light = 1;
-			if (!moves && (go->kind == RUNQ_RUNS || fabsf(is->x - go->x) < 0.5f)) {
+			if (!moves && (go->kind == RUNQ_RUNS || fabsf(at->x - go->x) < 0.5f)) {
 				b->place = *go;
 				b->kind  = b->becomes;
 				continue;
@@ -677,16 +770,22 @@ static double show(struct runq *f, double from, double until)
 			b->x = b->place.x;
 			b->y = b->place.y;
 		}
-		const double takes = send(f, b, go, moves ? late : 160, core, v->lane);
+		const double takes = send(f, b, go, moves ? late : fmax(160, hold), core, v->lane);
 		longest = fmax(longest, takes);
 		if (go->kind == RUNQ_RUNS) there = fmax(there, takes);
 		if (moves) late += known ? 110 : 140;
 	}
 	double lasts = longest;
-	if (until > from) {
+	if (f->moments) {
 		/* Whoever came to a core stays long enough for his name to be read. */
 		lasts = fmax(longest + 120, there + pace->stays);
 		if (running || f->waits) lasts = fmax(lasts, fmin(MOST, (until - from) * pace->slower));
+	}
+	if (is) {
+		const double over = fmax(A_HIT, longest + GOES_OUT);
+		f->till  = more ? HUGE_VAL : f->now + over;
+		f->hands = goes ? f->now + hold : f->till;
+		if (!more) lasts = fmax(lasts, over + 50);	/* before the next moment begins it is dark */
 	}
 
 	for (int i = 0; i < RUNQ_CORES; i++) {
@@ -743,29 +842,36 @@ static void settle(struct runq *f)
 /* What is to be seen now, `ms` after the time before. */
 static void draw(struct runq *f, double ms)
 {
-	const double left = f->till - f->now;		/* of the flashes: they come and go softly */
-	const float handles = (float)fmin(1, fmax(0, fmin((A_HIT - left) / 70, left / 90)));
-	for (int i = 0; i < RUNQ_CORES; i++) f->core[i].handles = f->hit[i] < 0 ? 0 : handles;
+	/* The light of an interrupt and its handler come and go softly. */
+	const struct runq_intr *is = f->hit < 0 ? NULL : &f->record.intr[f->hit];
+	const float lit     = !is ? 0 : (float)fmin(1, fmax(0, fmin((f->now - f->came) / 70, (f->till - f->now) / 90)));
+	const float handles = !is ? 0 : (float)fmin(lit, fmax(0, (f->hands - f->now) / 90));
+	for (int i = 0; i < RUNQ_CORES; i++) {
+		const int here = is && is->core == i;
+		if (here) f->core[i].source = source_of(f, is->who);
+		f->core[i].lit     = here ? lit : 0;
+		f->core[i].handles = here ? handles : 0;
+	}
 	for (int i = 0; i < RUNQ_BALLS; i++) {
 		struct runq_ball *b = &f->ball[i];
-		int on = -1;			/* the core on which an interrupt has stopped it */
-		for (int k = 0; k < RUNQ_CORES; k++) if (b->tid && f->hit[k] == b->tid) on = k;
-		const float aside = on < 0 ? 0 : handles;
+		if (!b->tid) continue;
+		const int stopped = is && is->tid == b->tid;
+		const float aside = stopped ? handles : 0;
+		b->ring  = is && woke(&f->record, is, b->tid) ? lit : 0;
 		b->light = b->moves || b->place.kind != RUNQ_ASLEEP ? 1 - 0.75f * aside
 		                                                    : fmaxf(0, b->light - (float)ms / 1000);
 		if (b->light <= 0 && b->kind == RUNQ_CALL) b->kind = b->becomes = RUNQ_PROGRAM;	/* it sleeps */
-		/* There it is small and dim beside the handler, until that goes. */
-		if (on >= 0 && (b->moves ? f->now < b->start : b->place.kind == RUNQ_RUNS && b->place.where == on)) {
-			b->x    = runq_core_x(on) - 19.5f * aside;
+		/* On its core it is small and dim beside the handler, until that goes. */
+		if (stopped && (b->moves ? f->now < b->start : b->place.kind == RUNQ_RUNS)) {
+			b->x    = runq_core_x(is->core) - 19.5f * aside;
 			b->size = b->size0 = 1 - 0.38f * aside;
 		}
-		if (!b->tid || !b->moves || f->now < b->start) continue;
+		if (!b->moves || f->now < b->start) continue;
 		const float p = (float)fmin(1, (f->now - b->start) / b->takes);
 		const float q = p < 0.5f ? 2 * p * p : 1 - 2 * (1 - p) * (1 - p);
 		const int hides = hidden(&b->place);
 		b->kind = b->becomes;
 		along(&b->way, q * length(&b->way), &b->x, &b->y);
-		b->x    -= 19.5f * aside;
 		b->size  = b->size0 + (size_at(&b->place) - b->size0) * q;
 		b->shown = hides ? 1 - fmaxf(0, (p - 0.85f) / 0.15f) : fminf(1, fmaxf(b->shown0, p * 5));
 		b->done  = q;
@@ -843,13 +949,13 @@ static void begin(struct runq *f, const struct runq_record *r)
 {
 	settle(f);
 	f->record = *r;
-	f->next = f->waits = f->visits = f->moment = f->moments = 0;
+	f->next = f->waits = f->visits = f->moment = f->moments = f->hits = f->upto = 0;
 	f->at = f->share = 0;
 	f->first = 1;
+	f->hit   = -1;
 	f->times = 0;
 	memset(f->on, 0, sizeof f->on);
-	memset(f->hit, -1, sizeof f->hit);
-	f->until = f->began = f->ends = f->till = f->now;
+	f->until = f->began = f->ends = f->came = f->hands = f->till = f->now;
 }
 
 static int waited(struct runq *f, int tid)
@@ -944,6 +1050,44 @@ static void find_best(struct runq *f, struct runq *g)
 	}
 }
 
+/* Does this interrupt show something that those do not which are seen already: a thread that it woke, or that it woke
+ * nobody and only took the core from its thread? */
+static int shows_more(const struct runq *f, int i)
+{
+	const struct runq_record *r = &f->record;
+	const struct runq_intr *is = &r->intr[i];
+	for (int k = is->step; k < is->step + is->made; k++) {
+		int seen = 0;
+		if (is->queued && r->step[k].what != RUNQ_QUEUE) continue;
+		for (int j = 0; j < r->intrs && !seen; j++)
+			seen = f->want[j] && !strcmp(r->intr[j].who, is->who)
+			    && (is->queued ? woke(r, &r->intr[j], r->step[k].tid) : !r->intr[j].queued);
+		if (!seen) return 1;
+	}
+	return 0;
+}
+
+/* Which interrupts are seen in any case (ADR-0052)?  From each box so many that every thread is there that they woke.
+ * First come those with which the core goes to another thread, for then there is more to see.  One of a kind that has
+ * no box is never seen. */
+static void find_hits(struct runq *f)
+{
+	struct runq_record *r = &f->record;
+	memset(f->want, 0, sizeof f->want);
+	for (int i = 0; i < r->intrs; i++) if (source_of(f, r->intr[i].who) == RUNQ_SOURCES) r->intr[i].made = 0;
+	for (int switched = 1; switched >= 0; switched--)
+		for (int i = 0; i < r->intrs; i++)
+			if (r->intr[i].made && r->intr[i].switched == switched && shows_more(f, i)) f->want[i] = 1;
+	/* When there is time for one from each box only, it is one that woke somebody, if there is such a one. */
+	for (int k = 0; k < RUNQ_SOURCES; k++) {
+		int best = -1;
+		for (int i = 0; i < r->intrs; i++)
+			if (f->want[i] && source_of(f, r->intr[i].who) == k
+			 && (best < 0 || (r->intr[i].queued && !r->intr[best].queued))) best = i;
+		if (best >= 0) f->want[best] = 2;
+	}
+}
+
 /* There is no time to show every moment.  First come those that last longest.  The clock makes many that
  * last the same but for some µs: however many of those are shown, they are spread evenly over the
  * record.  A moment is what a step has made, until the next step. */
@@ -1014,9 +1158,11 @@ static double rehearse(struct runq *f, struct runq *g, int many, double room)
 	return all;
 }
 
-/* The whole record, in LONGEST seconds, with as many of its moments as fit into them. */
+/* The whole record, in LONGEST seconds, with as many of its moments as fit into them.  With very many threads
+ * something has to go: first most of the interrupts, then the moments for each thread and queue, then the rest. */
 void runq_play(struct runq *f, const struct runq_record *r, const struct runq_thread *all, int n)
 {
+	static const struct { int hits, adds; } with[] = { { 2, 1 }, { 1, 1 }, { 1, 0 }, { 0, 0 } };
 	const double room = LONGEST * 1000 * PACE;
 	struct runq *g = malloc(sizeof *g);
 	int many = 0;
@@ -1026,14 +1172,16 @@ void runq_play(struct runq *f, const struct runq_record *r, const struct runq_th
 	take_seats(f, all, n, r->threads);
 	put_in_order(f);
 	find_best(f, g);
-	for (f->adds = 1; f->adds >= 0; f->adds--) {
-		int most = r->steps;
-		for (many = 0; many < most; ) {
-			const int half = (many + most + 1) / 2;
-			if (rehearse(f, g, half, room) <= room) many = half;
-			else most = half - 1;
-		}
-		if (rehearse(f, g, many, room) <= room) break;	/* else there are too many threads for that */
+	find_hits(f);
+	for (int i = 0; i < 4; i++) {
+		f->hits = with[i].hits;
+		f->adds = with[i].adds;
+		if (i == 3 || rehearse(f, g, 0, room) <= room) break;
+	}
+	for (int most = r->steps; many < most; ) {
+		const int half = (many + most + 1) / 2;
+		if (rehearse(f, g, half, room) <= room) many = half;
+		else most = half - 1;
 	}
 	const double lasts = rehearse(f, g, many, 1e9);
 	f->ends  = f->now + lasts;
@@ -1084,5 +1232,6 @@ void runq_clear(struct runq *f)
 	char name[RUNQ_SOURCES][sizeof f->source[0].name];
 	for (int i = 0; i < RUNQ_SOURCES; i++) memcpy(name[i], f->source[i].name, sizeof name[i]);
 	memset(f, 0, sizeof *f);
+	f->hit = -1;
 	for (int i = 0; i < RUNQ_SOURCES; i++) runq_came(f, i, name[i], -1);
 }

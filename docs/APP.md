@@ -367,7 +367,8 @@ before.
     the threads of the kernel.
   - **Scheduler** (`SchedulerPage.m`, `SchedulerView.m`).  The four cores, under them the run queue
     of each priority, and under those the threads that sleep.  Above the cores is a box for each kind
-    of interrupt, with how many came in the last second.  A thread is a ball with its number.
+    of interrupt, with its number in [`/proc/intr`](PROCFS.md) and how many came in the last second.  A
+    thread is a ball with its number.
     The screen shows where they are now.  It looks at [`/proc/runq`](PROCFS.md) about once a second,
     each time up to 50 ms later, by chance: else every look could find a turn at the same moment
     (ADR-0040).  Then the balls go on tracks to their new places: out of a queue to a core, and from
@@ -391,10 +392,14 @@ before.
     is switched off, so that one can compare them.  Under the drawing are bars
     then: how long each program thread had a core in that second.  With more than about 14 threads
     only some of the bars have a number.
-    In a replay an interrupt that made a thread ready, or took the core from one, is a flash
-    (ADR-0047).  Its box, the line to the core and the edge of the core turn yellow, and in the core is
-    the handler, a yellow ball with the stopped thread small beside it.  Then the threads go.  The boxes
-    count every interrupt from the beginning of the snapshot.
+    A replay shows an interrupt by itself (ADR-0052).  First everything before it moves.  Then its box, the
+    line to the core and the edge of the core turn yellow, and in the core is the handler, a yellow ball
+    with the stopped thread small beside it.  Each thread that it woke gets a yellow ring and goes into its
+    queue.  When the core goes to another thread because of it, that comes next, and then the yellow goes
+    out.  Until then nobody else moves, but that a queue closes up.
+    Each interrupt that did something is seen at least once with every thread that it woke, and again where it
+    made one of the moments that are shown, see below.  When another core did something in the same few
+    microseconds, it is only counted.  The boxes count every interrupt from the beginning of the snapshot.
     kappara's record has room for 2,048 steps and interrupts.  Eight threads that compute make about
     1,500 in a second, but work with files or TCP can fill it in 0.02 s, so the card under the drawing
     says how long the snapshot is, and "full" when the record ended before the second was over.
@@ -403,13 +408,15 @@ before.
     `runq.c` works out the replay, which takes 26 seconds at most: a whole second is shown about 26
     times slower.  That is not enough for every step.  The moments that last longest come first, and
     of those that last about the same, some from every part of the snapshot.  Every thread that ran
-    and every queue in which somebody waited is seen at least once.
+    and every queue in which somebody waited is seen at least once.  With very many threads there is no
+    time for all that: then one interrupt from each box is seen, or in the worst case none.
     In a queue ten threads have room, and of more the first eight are drawn and the others are a
     number at its end.  30 threads have room to sleep, and there it is the same.
     `make check-status` plays real pieces of both on a PC and looks at each picture of them: every ball
     is in the drawing, moves without a jump, and none lies on another; only on the first core is one
-    in a system call; a flash is only where the kernel wrote down an interrupt that did something; and
-    at the end the boxes have counted all, and there are as many threads as `ps` shows.
+    in a system call; yellow is only an interrupt of which the kernel wrote down that it did something, and
+    as long as it is seen only its threads move; and at the end the boxes have counted all, and there are as
+    many threads as `ps` shows.
   - **Memory** (`MemoryPage.m`).  *Memory*: what is in use, with the last minute; every file system
     that is mounted; what the disk of `/home` reads and writes.  *Kernel*: the kernel's objects
     (slab).

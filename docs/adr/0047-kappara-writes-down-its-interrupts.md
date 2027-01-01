@@ -98,6 +98,8 @@ After 10.016 ms the clock interrupted thread 29 on core 0.  Its handler took 109
 - A flash stays for 0.3 s.  At 25 times slower, 10 microseconds would be 0.25 ms.
 - In one moment of a replay a core has one flash: the first interrupt that did something there.  The
   boxes count all.
+  *Changed by [ADR-0052](0052-the-replay-shows-one-irq-at-a-time.md) on 2027-01-01: these two.  A replay
+  shows one interrupt at a time, with the threads that it woke, and until that is over nobody else moves.*
 - The yellow part of the bar is at least 2 points wide.  Interrupts take about 0.1% on my PC, which would
   be thinner than one point.  The number beside it is exact, with one decimal below 1%.
 - The rows of both tables always stand in kappara's order and have kappara's words, as the boxes do.

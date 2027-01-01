@@ -120,6 +120,7 @@ The owner checks on the phone:
 - Between two IRQs, many steps still move at once, without yellow.
 - If another core did something in the same few microseconds, that IRQ is only counted.
 - With very many threads, 26 seconds are not enough.  Then each IRQ is shown once, or in the worst case
-  none.
+  none.  *Found when it was built: with the System V scheduler, nine busy threads were enough for that in
+  one of six snapshots.*
 - Once a second the clock also lifts waiting threads into a higher queue.  They get the ring too.
 - Yellow is only in the replay, not in the live picture.

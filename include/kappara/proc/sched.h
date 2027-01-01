@@ -540,7 +540,7 @@ struct disp_step {
 	uint32_t ds_pri  : 6;
 	uint32_t ds_what : 3;	/* enum disp_what */
 	uint32_t ds_mode : 2;	/* enum disp_mode */
-	uint32_t ds_cpu  : 3;	/* 0 for DISP_QUEUE */
+	uint32_t ds_cpu  : 3;	/* with DISP_QUEUE: 1 + the kind of the interrupt that put it there, or 0 */
 	uint32_t ds_used : 3;	/* ticks of its turn that a thread of the class TS has used */
 	/* The class EEVDF, in units of 10 us: what the thread is owed, how far away its deadline is,
 	 * and what the average got since the record began.

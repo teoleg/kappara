@@ -78,14 +78,14 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 	return l;
 }
 
-/* A thread, and the trail that it leaves on the tracks. */
+/* A thread, the trail that it leaves on the tracks, and the ring that it has when an interrupt woke it. */
 @interface BallView : UIView {
 @public
 	UILabel      *_number;
-	CAShapeLayer *_trail;
+	CAShapeLayer *_trail, *_ring;
 	int           _tid;
 	enum runq_kind _kind;
-	float         _light, _x, _y;
+	float         _light, _woken, _x, _y;
 	double        _start;			/* of the way that the trail has now */
 	BOOL          _moves;
 }
@@ -104,13 +104,15 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 	UILabel      *_rings[RUNQ_CORES], *_idleNames[RUNQ_CORES], *_names[RUNQ_CORES];
 	int           _runs[RUNQ_CORES];
 	enum runq_kind _barKinds[RUNQ_CORES];
-	/* Those that interrupt, and in each core the handler and how much of it is to be seen. */
+	/* Those that interrupt, with the numbers of kappara, and in each core the handler.  How much of its light is to
+	 * be seen: at its box, at the core, and the handler itself. */
 	UIView       *_boxes[RUNQ_SOURCES], *_handlers[RUNQ_CORES];
 	UILabel      *_kinds[RUNQ_SOURCES], *_came[RUNQ_SOURCES];
 	UIImageView  *_flashes[RUNQ_SOURCES];
+	int           _numbers[RUNQ_SOURCES];
 	CAShapeLayer *_wires[RUNQ_CORES];
 	int           _wiredTo[RUNQ_CORES];
-	CGFloat       _shines[RUNQ_SOURCES], _handles[RUNQ_CORES];
+	CGFloat       _shines[RUNQ_SOURCES], _lit[RUNQ_CORES], _handles[RUNQ_CORES];
 	UILabel      *_unseen, *_notRunning;
 	NSMutableArray<BallView *> *_balls;	/* the first is for the first ball of runq.c */
 
@@ -128,6 +130,7 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 	_is     = calloc(1, sizeof *_is);
 	runq_clear(_is);
 	_balls  = [NSMutableArray array];
+	for (int i = 0; i < RUNQ_SOURCES; i++) _numbers[i] = -1;
 	self.isAccessibilityElement = YES;
 	/* As high as it is wide on a phone, but no bigger than it was drawn.  On a short display it gives
 	 * way to what is under it (the 740 in Dashboard.m), until its letters would be too small. */
@@ -176,7 +179,7 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 	[_scene.layer addSublayer:l];
 }
 
-/* A box for each kind of interrupt: its name, and under it a flash and a number. */
+/* A box for each kind of interrupt: its number and its name, and under them a flash and how many came. */
 - (void)buildRow
 {
 	text_at(_scene, CGRectMake(0, 5.5, 54, 18), 13, UIFontWeightSemibold, text_colour(),
@@ -350,6 +353,19 @@ static UIColor *colour_of(enum runq_kind kind)
 	return kind == RUNQ_KERNEL ? second_colour() : kind == RUNQ_CALL ? third_colour() : accent_colour();
 }
 
+/* Around a ball, with a soft shine. */
+static CAShapeLayer *new_ring(void)
+{
+	UIBezierPath *circle = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(-2, -2, BALL + 4, BALL + 4)];
+	CAShapeLayer *ring = line_layer(fourth_colour(), 3), *shine = line_layer(fourth_colour(), 9);
+	ring.path     = circle.CGPath;
+	shine.path    = circle.CGPath;
+	shine.opacity = 0.28;
+	ring.opacity  = 0;
+	[ring addSublayer:shine];
+	return ring;
+}
+
 - (BallView *)ballAt:(NSUInteger)i
 {
 	while (_balls.count <= i) {
@@ -365,6 +381,8 @@ static UIColor *colour_of(enum runq_kind kind)
 		b->_number.adjustsFontSizeToFitWidth = YES;
 		b->_number.minimumScaleFactor = 0.5;
 		b->_trail = line_layer(UIColor.whiteColor, 4);
+		b->_ring  = new_ring();
+		[b.layer addSublayer:b->_ring];
 		b.hidden  = YES;
 		[_trails addSublayer:b->_trail];
 		[_scene addSubview:b];
@@ -396,8 +414,11 @@ static UIColor *dimmed(UIColor *colour, CGFloat light)
 	}
 	BallView *b = [self ballAt:i];
 	const BOOL other = b->_tid != is->tid, changes = other || b->_kind != is->kind || b->_light != is->light;
-	if (!changes && !b->_moves && !is->moves && b->_x == is->x && b->_y == is->y) return;	/* it rests */
+	if (!changes && !b->_moves && !is->moves && b->_x == is->x && b->_y == is->y && b->_woken == is->ring)
+		return;						/* it rests */
 	b->_moves = is->moves;
+	b->_woken = is->ring;
+	b->_ring.opacity = is->ring;
 	if (changes) {
 		static const CGFloat dim[3] = { 196, 196, 198 }, white[3] = { 255, 255, 255 };
 		UIColor *colour = colour_of(is->kind);
@@ -425,12 +446,12 @@ static UIColor *dimmed(UIColor *colour, CGFloat light)
 	b.transform = CGAffineTransformMakeScale(is->size, is->size);
 	b.alpha     = is->shown;
 	b.layer.shadowOpacity = is->moves || is->place.kind != RUNQ_ASLEEP ? 0.5 : 0;
-	b.layer.zPosition = is->moves ? 5 : 2;
+	b.layer.zPosition = is->moves ? 5 : is->ring > 0 ? 4 : 2;
 	b->_trail.strokeEnd = is->done;
 	b->_trail.opacity   = is->trail;
 }
 
-/* The box of one that interrupts: dim when nothing came from it, and bright while its handler works. */
+/* The box of one that interrupts: dim when nothing came from it, and bright while its interrupt is seen. */
 - (void)drawBox:(int)i
 {
 	static const CGFloat dark[3] = { 0x1f, 0x1f, 0x22 }, lit[3] = { 0x2b, 0x2b, 0x2f };
@@ -446,12 +467,13 @@ static UIColor *dimmed(UIColor *colour, CGFloat light)
 }
 
 /* An interrupt comes to this core: its way from the box, and the handler where the thread was, or, when the
- * thread is still there, beside it. */
+ * thread is still there, beside it.  The handler goes before the core gets another thread, and the light stays
+ * until that is there. */
 - (void)drawHandler:(int)i
 {
-	const CGFloat much = _is->core[i].handles;
+	const CGFloat lit = _is->core[i].lit, much = _is->core[i].handles;
 	const int from = _is->core[i].source;
-	if (much == _handles[i]) return;
+	if (lit == _lit[i] && much == _handles[i]) return;
 	if ((much > 0.5) != (_handles[i] > 0.5)) {	/* whose name stands in it */
 		_runs[i] = -1;
 		_idleNames[i].hidden = much > 0.5;
@@ -461,6 +483,7 @@ static UIColor *dimmed(UIColor *colour, CGFloat light)
 	/* It stays where it came, also when the thread goes. */
 	if (_handles[i] <= 0)
 		_handlers[i].center = CGPointMake(runq_core_x(i) + (_is->core[i].tid ? 8 : 0), RUNQ_CORE_TOP + 38);
+	_lit[i]     = lit;
 	_handles[i] = much;
 	if (_wiredTo[i] != from) {
 		struct runq_path p;
@@ -470,9 +493,9 @@ static UIColor *dimmed(UIColor *colour, CGFloat light)
 		CGPathRelease(way);
 		_wiredTo[i] = from;
 	}
-	_wires[i].opacity = much;
-	_cores[i].layer.borderColor = yellow(EDGE, much).CGColor;
-	_cores[i].layer.borderWidth = 1.5 + 0.5 * much;
+	_wires[i].opacity = lit;
+	_cores[i].layer.borderColor = yellow(EDGE, lit).CGColor;
+	_cores[i].layer.borderWidth = 1.5 + 0.5 * lit;
 	_handlers[i].alpha     = much;
 	_handlers[i].transform = CGAffineTransformMakeScale(0.4 + 0.6 * much, 0.4 + 0.6 * much);
 }
@@ -488,7 +511,7 @@ static UIColor *dimmed(UIColor *colour, CGFloat light)
 		const int tid = _is->core[i].tid, from = _is->core[i].source;
 		const CGFloat much = _is->core[i].handles;
 		const enum runq_kind kind = _is->core[i].kind;
-		shines[from] = MAX(shines[from], much);
+		shines[from] = MAX(shines[from], _is->core[i].lit);
 		[self drawHandler:i];
 		if (tid != _runs[i]) {
 			_runs[i] = tid;
@@ -524,7 +547,8 @@ static UIColor *dimmed(UIColor *colour, CGFloat light)
 - (void)countBox:(int)i
 {
 	const int came = _is->source[i].came;
-	_kinds[i].text = @(_is->source[i].name);
+	NSString *name = @(_is->source[i].name);
+	_kinds[i].text = _numbers[i] < 0 ? name : [NSString stringWithFormat:@"%d %@", _numbers[i], name];
 	_came[i].text  = came < 0 ? @"–" : [NSString stringWithFormat:@"%d", came];
 	_came[i].center    = CGPointMake(came > 0 ? 28.4 : 25, _came[i].center.y);
 	_flashes[i].center = CGPointMake(23.8 - MIN(_came[i].intrinsicContentSize.width, 40) / 2, 19.8);
@@ -615,9 +639,10 @@ static UIColor *dimmed(UIColor *colour, CGFloat light)
 
 - (void)idle:(int)tid on:(int)core { _rings[core].text = [NSString stringWithFormat:@"%d", tid]; }
 
-- (void)interrupts:(double)times from:(const char *)name in:(int)box
+- (void)interrupts:(double)times number:(int)irq from:(const char *)name in:(int)box
 {
 	if (box >= RUNQ_SOURCES) return;
+	_numbers[box] = irq;
 	runq_came(_is, box, name, times);
 	[self countBox:box];
 }

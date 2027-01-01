@@ -422,7 +422,7 @@ static NSString *about(double times)
 	for (int i = 0; i < s->intrs; i++) {
 		double all = c && !self.off ? 0 : -1;
 		for (int k = 0; all >= 0 && k < s->cores; k++) all += c->came[i][k];
-		[_drawing interrupts:all from:s->intr[i].name in:i];
+		[_drawing interrupts:all number:s->intr[i].irq from:s->intr[i].name in:i];
 	}
 	[self look];
 }
