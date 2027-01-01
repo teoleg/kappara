@@ -1607,6 +1607,7 @@ static void woken(const struct kthread *t)
 	for (; i; i--)				/* the newest first */
 		w[i] = w[i - 1];
 	w[0].tid = t->tid;
+	w[0].since = c->cpu_intr_since;
 	kmemcpy(w[0].name, t->comm, sizeof w[0].name);
 }
 

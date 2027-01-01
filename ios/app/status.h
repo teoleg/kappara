@@ -11,7 +11,7 @@
 enum { STATUS_CORES = 4, STATUS_THREADS = 256, STATUS_PORTS = 16, STATUS_PEERS = 64, STATUS_SLABS = 32,
        STATUS_NETS = 4, STATUS_DISKS = 4, STATUS_STREAMS = 32, STATUS_NEIGHBOURS = 8,
        STATUS_MODULES = 64, STATUS_DRIVERS = 64, STATUS_DISK_DRIVERS = 16, STATUS_PIECES = 12,
-       STATUS_INTRS = 5 };
+       STATUS_INTRS = 5, STATUS_WOKES = 6 };
 
 struct status_thread {
 	int    tid;
@@ -22,10 +22,20 @@ struct status_thread {
 	double seconds;			/* CPU time used; of an idle one, how long its CPU rested */
 };
 
+struct status_woke {			/* a thread that an interrupt woke */
+	int    tid;
+	double ago;			/* so many seconds ago */
+	char   name[32];
+};
+
 struct status_intr {			/* the interrupts of one kind since the start */
 	char   name[16];		/* clock, network: kappara's own word */
+	int    irq;			/* its number, or -1: it has no handler */
+	char   handler[24];
 	double came[STATUS_CORES];	/* so many on each core */
 	double seconds;			/* and so long the kernel worked on them, on all cores */
+	int    wokes;
+	struct status_woke woke[STATUS_WOKES];	/* the last ones, the newest first */
 };
 
 struct status_peer {			/* a connection */
@@ -98,6 +108,7 @@ struct status {
 	double switches, calls, interrupts;	/* of all cores, since the start */
 	int    intrs;
 	struct status_intr intr[STATUS_INTRS];	/* in the order of /proc/cpuload */
+	int    irqs, irq[STATUS_INTRS];	/* those of them that have a handler, in the order of /proc/intr */
 	double loadavg[3];		/* threads that ran or waited, over 1, 5 and 15 minutes */
 	long   ram_kb, ram_free_kb;
 	long   home_kb, home_free_kb;	/* 0: /home is not there */
@@ -136,6 +147,7 @@ struct status {
 /* Each takes the text of one file, and returns 0 if it is not what it should be. */
 int status_ps(struct status *s, const char *text);
 int status_cpuload(struct status *s, const char *text);
+int status_intr(struct status *s, const char *text);	/* after status_cpuload, which has the interrupts */
 int status_meminfo(struct status *s, const char *text);
 int status_mounts(struct status *s, const char *text);
 int status_netif(struct status *s, const char *text);

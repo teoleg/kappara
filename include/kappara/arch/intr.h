@@ -30,8 +30,9 @@ enum intr_kind intr_kind_of(unsigned irq);	/* only for one that has a handler */
 /* The last threads that an interrupt of this kind woke, the newest first.  Where tid is 0 there are no more. */
 #define INTR_WOKE	6
 struct intr_woke {
-	unsigned tid;
-	char     name[32];
+	unsigned      tid;
+	char          name[32];
+	unsigned long since;	/* when the handler began, in ticks of cntpct_el0 */
 };
 void intr_get_woke(enum intr_kind kind, struct intr_woke to[INTR_WOKE]);
 

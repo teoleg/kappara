@@ -122,11 +122,19 @@ class Told:
                       re.finditer(r"^ +(\d+)  \w+ +(\d+) +([\d.]+)  (.+)$", load, re.M)]
         self.switches, self.calls, self.interrupts = (
             float(self.number(load, name)) for name in ("thread switches", "system calls", "interrupts"))
-        # Under the number of all interrupts and the heads of the columns: who it was, how many came on
-        # each core, and the time in microseconds.
+        # Under the number of all interrupts and the heads of the columns: the number of each, who it was, how
+        # many came on each core, and the time in microseconds.
         rows = re.search(r"^interrupts: +\d+\n.*\n((?: .*\n)+)", load, re.M)[1].splitlines()
-        self.intrs = [dict(name=r[0], came=[float(v) for v in r[1:-1]], time=float(r[-1]) / 1e6)
+        self.intrs = [dict(irq=r[0], name=r[1], came=[float(v) for v in r[2:-1]], time=float(r[-1]) / 1e6)
                       for r in map(str.split, rows)]
+        # Those that have a handler, in the order of /proc/intr: which of them it is, the handler, and the threads
+        # that it woke, each with its number, the seconds since then, and its name.
+        table, woke = self.files["intr"].strip("\n").split("\n\n")
+        woke = [re.fullmatch(r" *(\d+) +(\d+) +([\d.]+) (.+)", line).groups() for line in woke.split("\n")[1:]]
+        self.irqs = []
+        for irq, *_, handler in map(str.split, table.split("\n")[1:]):
+            self.irqs.append(dict(at=[kind["irq"] for kind in self.intrs].index(irq), handler=handler,
+                                  woke=[(tid, float(ago), name) for by, tid, ago, name in woke if by == irq]))
         self.kernel = float(self.number(load, "kernel time"))
         self.average = re.search(r"^load average: (\S+) (\S+) (\S+)$", load, re.M).groups()
         self.threads = threads(self.files["ps"])
@@ -396,28 +404,51 @@ def busy(s, now, sec):
 FLASH = "\ufffc "			# a picture in a text is this sign
 
 
+def numbered(digits, number, name):
+    """A number and a name.  Before a short number stands a figure space, as wide as a digit."""
+    return number.rjust(digits, "\u2007") + "  " + name
+
+
+def when(ago):
+    """How long ago an interrupt woke a thread."""
+    for unit, seconds in (("h", 3600), ("min", 60), ("s", 1)):
+        if ago >= seconds:
+            return "%d %s ago" % (ago / seconds, unit)
+    return "now"
+
+
 def interrupts(s, now, sec):
-    """The table with a row for each kind of interrupt, in kappara's order and with its words."""
+    """Each interrupt that has a handler, in the order of /proc/intr: its number and kappara's word for it, how many
+    came on each core and the time; below that the handler, and the threads that it woke."""
     total = (s.beside("Interrupts, in the last second") or [None])[0]
-    s.same("the heads of the interrupts", s.beside("Core 0", 1), ["1", "2", "3", "Time"])
-    line = 0
-    for i, kind in enumerate(now.intrs):
+    rows = []
+    for r in rows_of(s, "IRQ"):
+        if s.texts[r[0]][2] == "The kernel, in the last second":
+            break
+        rows.append([s.take(i) for i in r])
+    rows = iter(rows)
+    s.same("the heads of the interrupts", s.beside("IRQ"), ["Core 0", "1", "2", "3", "Time"])
+    for irq in now.irqs:
+        kind = now.intrs[irq["at"]]
         name = kind["name"]
-        at = s.find(name)
-        shown = s.beside(name)
-        s.same(name + ", columns", len(shown), 5)
-        s.same(name + ", at its place", bool(at) and s.texts[at[0]][0] > line, True)
-        line = s.texts[at[0]][0] if at else line
+        shown = next(rows, [])
+        s.same(name + ", at its place", shown[:1], [numbered(2, kind["irq"], name)])
+        s.same(name + ", columns", len(shown), 6)
         if not sec:
-            s.same(name, set(shown), {"–"})
-        elif len(shown) == 5:
-            came, share = sec.intrs[i]
+            s.same(name, set(shown[1:]), {"–"})
+        elif len(shown) == 6:
+            came, share = sec.intrs[irq["at"]]
             for core, wanted in enumerate(came):
-                s.value("%s on core %d" % (name, core), shown[core], wanted, 0.001)
-            if share and shown[4] != "0":
-                s.value(name + ", time", shown[4], share, 0.001)
+                s.value("%s on core %d" % (name, core), shown[1 + core], wanted, 0.001)
+            if share and shown[5] != "0":
+                s.value(name + ", time", shown[5], share, 0.001)
             else:
-                s.same(name + ", time", shown[4], "%g" % share)
+                s.same(name + ", time", shown[5], "%g" % share)
+        s.same(name + ", its handler", next(rows, []), [irq["handler"] + (" woke" if irq["woke"] else "")])
+        digits = max([2] + [len(tid) for tid, _, _ in irq["woke"]])
+        for tid, ago, who in irq["woke"]:
+            s.same("%s woke %s" % (name, who), next(rows, []), [numbered(digits, tid, who), when(ago)])
+    s.same("more than the interrupts", list(rows), [])
     if sec:
         s.value("all interrupts", total, sum(sum(came) for came, _ in sec.intrs), 0.001)
 

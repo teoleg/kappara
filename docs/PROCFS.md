@@ -396,27 +396,26 @@ are waiting.  Under the rows: what all CPUs together have counted since kappara
 started, and the load average.
 
 ```
-kappara:/# load -q -t 5 -j 2 cpu &
 kappara:/# cat - /proc/cpuload
 cores online: 4
 vector width: 128 bits
 
 CPU  STATE  DISPQ     TIME  CURRENT
-  0  IDLE       0     0.29  main
+  0  IDLE       0     0.04  main
   1  IDLE       0     0.00  idle
-  2  BUSY       0     0.77  load
-  3  BUSY       0     0.79  load
+  2  IDLE       0     0.00  idle
+  3  IDLE       0     0.00  idle
 
-thread switches: 1396
-system calls: 698
-interrupts: 692
-                CPU 0     CPU 1     CPU 2     CPU 3     TIME, us
-  clock           397         0        76        78         4963
-  network           0         0         0         0            0
-  model             0         0         0         0            0
-  console           0         0         0         0            0
-  cores            64         1        18        58          411
-kernel time: 0.06
+thread switches: 2417
+system calls: 2305
+interrupts: 820
+IRQ               CPU 0     CPU 1     CPU 2     CPU 3     TIME, us
+ 30 clock           786         0         0         0         6147
+ 76 network           9         0         0         0          156
+ 78 model             0         0         0         0            0
+ 77 console           0         0         0         0            0
+  0 cores            11         0         2        12           16
+kernel time: 0.04
 load average: 0.00 0.00 0.00
 ```
 
@@ -429,7 +428,7 @@ The lines under the rows:
 |---|---|
 | `thread switches` | how often a CPU went from one thread to another |
 | `system calls` | how many calls programs made into the kernel |
-| `interrupts` | how many interrupts the CPUs took.  The table under it says who it was ([`man interrupts`](../man/interrupts.txt)), how many each CPU took, and how many microseconds the kernel worked on them (ADR-0047) |
+| `interrupts` | how many interrupts the CPUs took.  The table under it has the number of each in `/proc/intr`, or `-` without a handler, who it was ([`man interrupts`](../man/interrupts.txt)), how many each CPU took, and how many microseconds the kernel worked on them (ADR-0047) |
 | `kernel time` | how many of the seconds in `TIME`, of all CPUs together, were the kernel's: system calls, interrupts, and its own threads.  The rest are the programs' |
 | `load average` | how many threads ran or waited for a CPU, on average over the last 1, 5 and 15 minutes |
 
@@ -483,22 +482,21 @@ APIC/INT#, which describe PC hardware.
 How often each one came is in `/proc/cpuload`.
 
 Below the table stands whom each interrupt woke
-([ADR-0049](adr/0049-kappara-says-which-process-each-irq-woke.md)), here after `ping 192.0.2.1 1`, an
-address that nobody has:
+([ADR-0049](adr/0049-kappara-says-which-process-each-irq-woke.md)), here 7 seconds after the start:
 
 ```
-IRQ   TID WOKE
- 30     9 uart_rx
- 30     1 tcp_rtx
- 30    26 ping
- 76    25 ntpd
- 76    22 dhcpagent
+IRQ   TID      AGO WOKE
+ 30     9     0.00 uart_rx
+ 30     1     0.00 tcp_rtx
+ 76    25     6.93 ntpd
+ 76    22     6.95 dhcpagent
 ```
 
 Each interrupt has the last six threads that its handler woke from their sleep, the newest first.  `TID`
-is the number in `ps`.  A program stays in the list after it has ended.  `ping` waited for an answer of
-the network, and when its time was over, the clock woke it.  Interrupt 0 wakes nobody: it tells a core to
-look at the run queue.
+is the number in `ps`.  `AGO` is how many seconds ago the handler was called.  A program stays in the list
+after it has ended.  One that waits for the network stands at 76 when its answer came, and at 30 when the
+clock woke it because its time was over.  Interrupt 0 wakes nobody: it tells a core to look at the run
+queue.
 
 ### /proc/runq
 

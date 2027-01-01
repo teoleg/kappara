@@ -351,9 +351,10 @@ before.
     then runs `dispadmin`, which changes it while the programs run and keeps it for the next start
     (ADR-0036), and answers with `/proc/runq`.
   - **CPU** (`ProcessorPage.m`).  *Load*: the last minute, who uses the cores now, each core with
-    what it runs and how many interrupts it took, and what the kernel did in the last second: the
-    interrupts by who it was and by core, thread switches, system calls, the ready threads in the run
-    queues, the load average.  Who uses the cores has five parts: programs in user mode, the system
+    what it runs and how many interrupts it took, and what the kernel did in the last second: each
+    interrupt of [`/proc/intr`](PROCFS.md) with its handler, how many came on each core, and the threads
+    that it woke and how long ago (ADR-0051), then thread switches, system calls, the ready threads in the
+    run queues, the load average.  Who uses the cores has five parts: programs in user mode, the system
     calls of programs, the threads of the kernel, interrupts, and nobody.  `ps` has the time of the
     kernel's threads, the table in [`/proc/cpuload`](PROCFS.md) that of the interrupts (ADR-0047), and
     what else is `kernel time` there is the kernel's work for programs.  *Threads*: first the

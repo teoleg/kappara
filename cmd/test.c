@@ -4399,6 +4399,7 @@ static int dispq_kinds(struct dispq_kind row[DISPQ_KINDS])
 		size_t length = 0;
 		memset(k, 0, sizeof(*k));
 		for (p++; *p == ' '; p++) ;
+		for (p = strchr(p, ' '); *p == ' '; p++) ;	/* over the number of the interrupt */
 		for (; *p > ' '; p++)
 			if (length < sizeof(k->who) - 1) k->who[length++] = *p;
 		for (int i = 0; i < cpus && i < DISPQ_CPUS; i++) all += k->came[i] = strtol(p, &p, 10);

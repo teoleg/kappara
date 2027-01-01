@@ -528,6 +528,16 @@ static int proc_stream_qopen(queue_t *q)
  */
 static struct procbuf cpu_pb;
 
+/* The number of the interrupt of this kind, or "-": it has no handler. */
+static void pb_irq(struct procbuf *b, enum intr_kind kind)
+{
+	unsigned irq = 0;
+	while (irq < INTR_IRQS && !(intr_handler(irq) && intr_kind_of(irq) == kind)) irq++;
+	if (irq < INTR_IRQS) pb_pad_dec(b, irq, 3);
+	else                 pb_str(b, "  -");
+	pb_putc(b, ' ');
+}
+
 static int proc_cpu_qopen(queue_t *q)
 {
 	pb_reset(&cpu_pb);
@@ -549,10 +559,10 @@ static int proc_cpu_qopen(queue_t *q)
 	    "core went from one thread to another, how many system calls\n"
 	    "programs made, how many interrupts came, and how many seconds\n"
 	    "of TIME the cores worked in the kernel.  The interrupts have a\n"
-	    "table: who it was, how many each core got, and how many\n"
-	    "microseconds the kernel worked on them.  The load average\n"
-	    "is how many threads ran or waited for a core, on average over\n"
-	    "the last 1, 5 and 15 minutes.");
+	    "table: the number in /proc/intr (IRQ), who it was, how many\n"
+	    "each core got, and how many microseconds the kernel worked on\n"
+	    "them.  The load average is how many threads ran or waited for\n"
+	    "a core, on average over the last 1, 5 and 15 minutes.");
 	unsigned online = sched_ncpu();
 	pb_str(&cpu_pb, "cores online: ");
 	pb_pad_dec(&cpu_pb, online, 0);
@@ -594,14 +604,15 @@ static int proc_cpu_qopen(queue_t *q)
 	for (int k = 0; k < INTR_KINDS; k++)
 		for (unsigned i = 0; i < online; i++) intr += n.intr[k][i];
 	pb_pad_dec(&cpu_pb, intr, 0);
-	pb_str(&cpu_pb, "\n           ");
+	pb_str(&cpu_pb, "\nIRQ          ");
 	for (unsigned i = 0; i < online; i++) {
 		pb_str(&cpu_pb, "     CPU ");
 		pb_pad_dec(&cpu_pb, i, 0);
 	}
 	pb_str(&cpu_pb, "     TIME, us");
 	for (int k = 0; k < INTR_KINDS; k++) {
-		pb_str(&cpu_pb, "\n  ");
+		pb_putc(&cpu_pb, '\n');
+		pb_irq(&cpu_pb, k);
 		pb_pad_str(&cpu_pb, intr_name[k], 9);
 		for (unsigned i = 0; i < online; i++) pb_column(&cpu_pb, n.intr[k][i], 10);
 		pb_column(&cpu_pb, n.intr_us[k], 13);
@@ -639,7 +650,8 @@ static int proc_intr_qopen(queue_t *q)
 	    "many handlers share it.  ISR(s): the function that is called.\n"
 	    "cat /proc/cpuload says how often each one came.\n"
 	    "The second list has the threads that each interrupt woke, the\n"
-	    "last six, the newest first.  TID is the number in ps.");
+	    "last six, the newest first.  TID is the number in ps, and AGO\n"
+	    "says how many seconds ago it was.");
 	pb_str(b, "IRQ IPL Trg Type  CPU Share ISR(s)\n");
 	for (unsigned irq = 0; irq < INTR_IRQS; irq++) {
 		const intr_fn isr = intr_handler(irq);
@@ -659,7 +671,9 @@ static int proc_intr_qopen(queue_t *q)
 		pb_str(b, name ? name : "?");
 		pb_putc(b, '\n');
 	}
-	pb_str(b, "\nIRQ   TID WOKE\n");
+	unsigned long hz;
+	__asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(hz));
+	pb_str(b, "\nIRQ   TID      AGO WOKE\n");
 	for (unsigned irq = 0; irq < INTR_IRQS; irq++) {
 		struct intr_woke woke[INTR_WOKE];
 		if (!intr_handler(irq)) continue;
@@ -667,6 +681,7 @@ static int proc_intr_qopen(queue_t *q)
 		for (unsigned i = 0; i < INTR_WOKE && woke[i].tid; i++) {
 			pb_pad_dec(b, irq, 3);
 			pb_pad_dec(b, woke[i].tid, 6);
+			pb_seconds(b, (cntpct() - woke[i].since) / (hz / 1000), 9);
 			pb_putc(b, ' ');
 			pb_str(b, woke[i].name);
 			pb_putc(b, '\n');

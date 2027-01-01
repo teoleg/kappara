@@ -8,9 +8,11 @@
 #include <math.h>
 
 /* The table of threads: after the name what it does now, its priority, and the time it used.  That of the
- * interrupts: how many came on each core, and the time the kernel worked on them. */
+ * interrupts: how many came on each core, and the time the kernel worked on them.  That of the threads that
+ * an interrupt woke: how long ago. */
 #define THREAD_COLUMNS @[@60, @58, @66]
 #define INTR_COLUMNS   @[@38, @28, @28, @28, @52]
+#define WOKE_COLUMNS   @[@90]
 
 @implementation ProcessorPage {
 	UILabel   *_load;
@@ -22,7 +24,11 @@
 	UILabel   *_switches, *_calls, *_interrupts;
 	UIStackView *_counts;
 	UILabel   *_intrs;
-	UIStackView *_intrRows;			/* one for each kind of interrupt */
+	NSArray<UIView *>      *_irqParts;	/* one for each interrupt that has a handler, the rest hidden: */
+	NSArray<UIStackView *> *_irqRows;	/* its number, how many came, and the time */
+	NSArray<UILabel *>     *_handlers;
+	NSArray<UIStackView *> *_woke;		/* the threads that it woke */
+	NSArray<UIView *>      *_wokeParts;	/* hidden when there are none */
 
 	UILabel   *_count;
 	NSArray<UILabel *>     *_groups;	/* a line above each kind of thread */
@@ -41,6 +47,14 @@
 - (NSArray<UIView *> *)cards:(NSUInteger)view
 {
 	return view ? self.threadCards : self.loadCards;
+}
+
+/* It begins under the name of the interrupt, not under its number. */
+static UIView *indented(UIView *part)
+{
+	UIView *room = [UIView new];
+	[room.widthAnchor constraintEqualToConstant:27 * text_scale()].active = YES;
+	return stack(UILayoutConstraintAxisHorizontal, 0, @[room, part]);
 }
 
 - (NSArray<UIView *> *)loadCards
@@ -94,11 +108,33 @@
 	}
 	UIView *cores = card(@[title(@"Cores"), down(14, pairs)]);
 
-	/* Who interrupted them.  The names are kappara's. */
-	_intrs    = label(15, UIFontWeightRegular, quiet_colour());
-	_intrRows = down(8, @[]);
+	/* Who interrupted them, and whom that woke (ADR-0051).  The numbers and the names are kappara's. */
+	_intrs = label(15, UIFontWeightRegular, quiet_colour());
+	NSMutableArray<UIView *>      *irqParts = [NSMutableArray array], *wokeParts = [NSMutableArray array];
+	NSMutableArray<UIStackView *> *irqRows  = [NSMutableArray array], *woke      = [NSMutableArray array];
+	NSMutableArray<UILabel *>     *handlers = [NSMutableArray array];
+	for (int i = 0; i < STATUS_INTRS; i++) {
+		UIView *above = rule();
+		UIStackView *row = down(0, @[]), *threads = down(5, @[]);
+		UILabel *handler = label(13, UIFontWeightRegular, quiet_colour());
+		UIView *wokePart = hideable(indented(threads));
+		UIStackView *irq = down(5, @[above, row, indented(handler), wokePart]);
+		[irq setCustomSpacing:9 afterView:above];
+		[irq setCustomSpacing:1 afterView:row];
+		[irqRows addObject:row];
+		[handlers addObject:handler];
+		[woke addObject:threads];
+		[wokeParts addObject:wokePart];
+		[irqParts addObject:hideable(irq)];
+	}
+	_irqParts  = irqParts;
+	_irqRows   = irqRows;
+	_handlers  = handlers;
+	_woke      = woke;
+	_wokeParts = wokeParts;
 	UIView *table = card(@[line(title(@"Interrupts, in the last second"), _intrs),
-	                       table_head(INTR_COLUMNS, @[@"", @"Core 0", @"1", @"2", @"3", @"Time"]), _intrRows]);
+	                       table_head(INTR_COLUMNS, @[@"IRQ", @"Core 0", @"1", @"2", @"3", @"Time"]),
+	                       down(9, irqParts)]);
 
 	_switches   = label(22, UIFontWeightSemibold, text_colour());
 	_calls      = label(22, UIFontWeightSemibold, text_colour());
@@ -213,33 +249,90 @@ static NSString *used(double seconds)
 	   colours:@[accent_colour(), third_colour(), second_colour(), fourth_colour()]];
 }
 
-/* How many came in the last second, on each core and from whom, and how long the kernel worked on them; in
- * the other view also how long since kappara started. */
+/* A number and a name.  A short number gets room before it, a figure space as wide as a digit, so that the names
+ * under each other begin at one place. */
+static NSString *numbered(NSUInteger digits, int number, const char *name)
+{
+	NSString *n = [NSString stringWithFormat:@"%d", number];
+	while (n.length < digits) n = [@"\u2007" stringByAppendingString:n];
+	return [NSString stringWithFormat:@"%@  %s", n, name];
+}
+
+/* How long ago an interrupt woke a thread. */
+static NSString *when(double ago)
+{
+	if (ago < 1)    return @"now";
+	if (ago < 60)   return [NSString stringWithFormat:@"%d s ago", (int)ago];
+	if (ago < 3600) return [NSString stringWithFormat:@"%d min ago", (int)(ago / 60)];
+	return [NSString stringWithFormat:@"%d h ago", (int)(ago / 3600)];
+}
+
+/* The threads that an interrupt woke, as kappara lists them: the newest first. */
+static void show_woke(UIStackView *rows, const struct status_intr *irq)
+{
+	NSMutableArray<NSArray<NSString *> *> *texts = [NSMutableArray array];
+	NSUInteger digits = 2;
+	for (int i = 0; i < irq->wokes; i++) {
+		const NSUInteger wide = @(irq->woke[i].tid).stringValue.length;
+		if (wide > digits) digits = wide;
+	}
+	for (int i = 0; i < irq->wokes; i++)
+		[texts addObject:@[numbered(digits, irq->woke[i].tid, irq->woke[i].name), when(irq->woke[i].ago)]];
+	fill_table(rows, WOKE_COLUMNS, texts);
+	for (NSUInteger i = 0; i < texts.count; i++) {
+		UIColor *colour = irq->woke[i].ago < 1 ? text_colour() : quiet_colour();
+		UILabel *who = cell(rows, i, 0);
+		NSMutableAttributedString *text = [[NSMutableAttributedString alloc]
+			initWithString:texts[i][0]
+			    attributes:@{ NSFontAttributeName: who.font, NSForegroundColorAttributeName: colour }];
+		[text addAttribute:NSForegroundColorAttributeName value:quiet_colour() range:NSMakeRange(0, digits)];
+		who.attributedText = text;
+		cell(rows, i, 1).textColor = colour;
+	}
+}
+
+/* Each interrupt that has a handler, in the order of /proc/intr: how many came in the last second on each core,
+ * and how long the kernel worked on them; the handler; and whom it woke. */
+- (void)showIrqs:(const struct status *)s changed:(const struct status_change *)c
+{
+	for (NSUInteger n = 0; n < STATUS_INTRS; n++) {
+		const BOOL there = n < (NSUInteger)s->irqs;
+		_irqParts[n].hidden = !there;
+		if (!there) continue;
+		const int i = s->irq[n];
+		const struct status_intr *irq = &s->intr[i];
+		NSMutableArray<NSString *> *row = [NSMutableArray arrayWithObject:numbered(2, irq->irq, irq->name)];
+		for (int k = 0; k < STATUS_CORES; k++) [row addObject:c ? count(c->came[i][k]) : @"–"];
+		[row addObject:c ? worked(c->intr[i]) : @"–"];
+		fill_table(_irqRows[n], INTR_COLUMNS, @[row]);
+		cell(_irqRows[n], 0, 0).font = [UIFont monospacedDigitSystemFontOfSize:15 * text_scale()
+		                                                                weight:UIFontWeightSemibold];
+		for (NSUInteger k = 1; k <= STATUS_CORES; k++)
+			cell(_irqRows[n], 0, k).textColor = [row[k] isEqual:@"0"] ? quiet_colour() : text_colour();
+		_handlers[n].text = [NSString stringWithFormat:irq->wokes ? @"%s woke" : @"%s", irq->handler];
+		show_woke(_woke[n], irq);
+		_wokeParts[n].hidden = !irq->wokes;
+	}
+}
+
+/* How many interrupts came on each core in the last second, and how long the kernel worked on them; in the other
+ * view also how long since kappara started. */
 - (void)showInterrupts:(const struct status *)s changed:(const struct status_change *)c
 {
 	double on[STATUS_CORES] = { 0 }, all = 0;
-	NSMutableArray<NSArray<NSString *> *> *rows = [NSMutableArray array], *times = [NSMutableArray array];
+	NSMutableArray<NSArray<NSString *> *> *times = [NSMutableArray array];
 	for (int i = 0; i < s->intrs; i++) {
-		NSString *name = @(s->intr[i].name);
-		NSMutableArray<NSString *> *row = [NSMutableArray arrayWithObject:name];
-		for (int k = 0; k < STATUS_CORES; k++) {
-			[row addObject:c ? count(c->came[i][k]) : @"–"];
-			if (c) on[k] += c->came[i][k];
-		}
-		[row addObject:c ? worked(c->intr[i]) : @"–"];
-		[rows addObject:row];
-		[times addObject:@[name, c ? fine(c->intr[i]) : @"–", @"–", used(s->intr[i].seconds)]];
+		for (int k = 0; c && k < STATUS_CORES; k++) on[k] += c->came[i][k];
+		[times addObject:@[@(s->intr[i].name), c ? fine(c->intr[i]) : @"–", @"–", used(s->intr[i].seconds)]];
 	}
-	fill_table(_intrRows, INTR_COLUMNS, rows);
 	fill_table(_intrTimes, THREAD_COLUMNS, times);
-	for (NSUInteger i = 0; i < rows.count; i++) {
-		for (NSUInteger k = 0; k < STATUS_CORES; k++)
-			cell(_intrRows, i, k + 1).textColor = [rows[i][k + 1] isEqual:@"0"] ? quiet_colour() : text_colour();
+	for (NSUInteger i = 0; i < times.count; i++) {
 		UILabel *who = cell(_intrTimes, i, 0);
-		who.attributedText = flash(who.font, text_colour(), [@"  " stringByAppendingString:rows[i][0]]);
-		who.accessibilityLabel = rows[i][0];
+		who.attributedText = flash(who.font, text_colour(), [@"  " stringByAppendingString:times[i][0]]);
+		who.accessibilityLabel = times[i][0];
 		cell(_intrTimes, i, 1).textColor = c && c->intr[i] >= 0.0005 ? text_colour() : quiet_colour();
 	}
+	[self showIrqs:s changed:c];
 	_intrPart.hidden = !s->intrs;
 	for (int k = 0; k < STATUS_CORES; k++) {
 		all += on[k];
@@ -350,7 +443,7 @@ static int rank(const struct status_thread *t)
 	for (UIView *part in _groupParts) part.hidden = YES;
 	_intrPart.hidden = YES;
 	_intrs.text = @"–";
-	fill_table(_intrRows, INTR_COLUMNS, @[]);
+	for (UIView *part in _irqParts) part.hidden = YES;
 	for (UILabel *l in _coreIntrs) l.attributedText = nil;
 }
 

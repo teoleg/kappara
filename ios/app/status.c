@@ -66,8 +66,8 @@ static double count(const char *text, const char *name)
 }
 
 
-/* The lines under the number of the interrupts, and under the names of their columns: who it was, how many
- * came on each core, and the time in microseconds. */
+/* The lines under the number of the interrupts, and under the names of their columns: its number, who it was,
+ * how many came on each core, and the time in microseconds. */
 static void interrupts(struct status *s, const char *text)
 {
 	const char *at = strstr(text, "\ninterrupts:");
@@ -76,13 +76,40 @@ static void interrupts(struct status *s, const char *text)
 	if (!next_line(&l) || !next_line(&l)) return;
 	while (s->intrs < STATUS_INTRS && next_line(&l) && *l.line == ' ') {
 		struct status_intr *i = &s->intr[s->intrs++];
+		char irq[8] = "-";
 		int n = 0;
 		memset(i, 0, sizeof *i);
-		sscanf(l.line, "%15s%n", i->name, &n);
+		sscanf(l.line, "%7s %15s%n", irq, i->name, &n);
+		i->irq = *irq == '-' ? -1 : atoi(irq);
 		char *p = l.line + n;
 		for (int k = 0; k < s->cores; k++) i->came[k] = strtod(p, &p);
 		i->seconds = strtod(p, NULL) / 1e6;
 	}
+}
+
+/* The handler of each interrupt that has one, and in the second list the threads that it woke. */
+int status_intr(struct status *s, const char *text)
+{
+	struct lines l = { .rest = text };
+	s->irqs = 0;
+	while (next_line(&l)) {
+		struct status_woke w;
+		char handler[24];
+		int irq;
+		const int woke = sscanf(l.line, "%d %d %lf %31[^\n]", &irq, &w.tid, &w.ago, w.name) == 4;
+		if (!woke && sscanf(l.line, "%d %*s %*s %*s %*s %*s %23s", &irq, handler) != 2) continue;
+		for (int i = 0; i < s->intrs; i++) {
+			struct status_intr *k = &s->intr[i];
+			if (k->irq != irq) continue;
+			if (woke) {
+				if (k->wokes < STATUS_WOKES) k->woke[k->wokes++] = w;
+			} else if (s->irqs < STATUS_INTRS) {
+				strcpy(k->handler, handler);
+				s->irq[s->irqs++] = i;
+			}
+		}
+	}
+	return s->irqs > 0;
 }
 
 /* Under the table kappara counts since it started: how often a core went from one thread to

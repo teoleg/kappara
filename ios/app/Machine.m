@@ -214,7 +214,8 @@ static BOOL ask(struct status *s, const char *file, int (*parse)(struct status *
 {
 	dispatch_async(self.asking, ^{
 		struct status s = { 0 };
-		BOOL ok = ask(&s, "cpuload", status_cpuload) && ask(&s, "ps", status_ps)
+		BOOL ok = ask(&s, "cpuload", status_cpuload) && ask(&s, "intr", status_intr)
+		       && ask(&s, "ps", status_ps)
 		       && ask(&s, "meminfo", status_meminfo) && ask(&s, "mounts", status_mounts)
 		       && ask(&s, "netif", status_netif) && ask(&s, "tcp", status_tcp)
 		       && ask(&s, "slabinfo", status_slabinfo);
