@@ -1,0 +1,1 @@
+../../docs/adr/0051-the-cpu-page-shows-the-irq-table.md
