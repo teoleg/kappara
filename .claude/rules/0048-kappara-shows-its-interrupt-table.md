@@ -1,0 +1,1 @@
+../../docs/adr/0048-kappara-shows-its-interrupt-table.md

@@ -60,6 +60,7 @@ memory of the last one.  A decision that is only in a chat is lost.
 | [0044](adr/0044-a-program-waits-with-poll.md) | A program waits with poll, and what it waits for wakes it | accepted |
 | [0046](adr/0046-a-console-comes-back-with-its-cursor-and-its-colour.md) | A console comes back with its cursor and its colour | accepted |
 | [0047](adr/0047-kappara-writes-down-its-interrupts.md) | kappara writes down its interrupts, and the app shows them | accepted |
+| [0048](adr/0048-kappara-shows-its-interrupt-table.md) | kappara shows its interrupt table | accepted |
 
 `tools/check-pages.py` ends the build when a file is missing in this table or has another status, so the
 table cannot get old.
