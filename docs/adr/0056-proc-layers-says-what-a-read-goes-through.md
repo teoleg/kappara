@@ -124,6 +124,9 @@ same field as `v_mount`, "the file system which owns the vnode".*
 *The kinds stand in `/proc/layers` in the order in which the kernel finds them, so a new file can change that
 order.  The app sorts them, and its picture stays as it is.*
 
+*2.0.50 never went out.  A function in `LayersView.m` was called `wide`, and Apple's headers have a type with
+that name, so the app did not compile.  The first version with this picture is 2.0.51.*
+
 ## Files
 
 | What | Files |

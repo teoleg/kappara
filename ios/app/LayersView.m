@@ -6,7 +6,7 @@
 #import "Parts.h"
 #import "StreamsView.h"
 
-static CGFloat wide(NSString *text, UIFont *font)
+static CGFloat width_of(NSString *text, UIFont *font)
 {
 	return [text sizeWithAttributes:@{ NSFontAttributeName: font }].width;
 }
@@ -112,14 +112,14 @@ static void disk_at(CGRect r, const struct status_layer *l, CGFloat big)
 	for (int c = 0; c < n; c++) {
 		rows = MAX(rows, _is.kind[c].layers);
 		need[c] = 44 * big;
-		for (int i = 0; i < 2; i++) need[c] = MAX(need[c], wide(place(&_is.kind[c], i), bold) + 2);
+		for (int i = 0; i < 2; i++) need[c] = MAX(need[c], width_of(place(&_is.kind[c], i), bold) + 2);
 	}
 	for (int r = 0; r < rows; r++)
 		for (int c = 0, e; c < n; c = e) {
 			for (e = c + 1; e < n && shared(&_is.kind[c], &_is.kind[e], r); ) e++;
 			if (r >= _is.kind[c].layers) continue;
 			const struct status_layer *l = &_is.kind[c].layer[r];
-			const CGFloat text = MAX(wide(@(l->name), name), wide(@(l->reads), small)) + 8;
+			const CGFloat text = MAX(width_of(@(l->name), name), width_of(@(l->reads), small)) + 8;
 			for (int i = c; i < e; i++) need[i] = MAX(need[i], (text - (e - c - 1) * gap) / (e - c));
 			end[r][c] = e;
 		}
