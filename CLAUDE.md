@@ -6,12 +6,24 @@
   owner, 2026-12-26).  Say in the chat what would change, in which
   files and why, and wait for a yes.  A request from the owner is the
   yes for what it names, and for nothing more: "show me" is not "do
-  it", and finding a fault is not permission to fix it.  When what
-  the owner asks for needs an ADR, the request is the yes for writing
-  the proposal, not for building (ADR-0017).  An ADR's full
-  text is shown in the chat before its file is written.  Reading,
-  building, testing and measuring need no yes.  A trial of a change is
-  made on a copy outside the repository, and the report says so.
+  it", and finding a fault is not permission to fix it.
+
+- **Nothing is done outside an accepted ADR** (the owner, 2027-01-01:
+  "Everything that you do should be within any ADR scope.  You can't do
+  anything if it's outside of ADR.  You can't do anything unless it was
+  actually agreed.", "you have to actually put documentation before you
+  touch anything").
+  - A request is the yes for writing the proposal, not for building
+    (ADR-0017).  Until the owner has accepted it, Claude reads, answers
+    and writes the proposal, and nothing else: no code, no build, no
+    test and no measurement, also not in a copy outside the repository.
+  - The ADR is short: short sentences, the pieces of code that change,
+    every file, and every test with what it does, what it shows and how
+    long it takes.  Its full text is shown in the chat before its file
+    is written.
+  - A test that the ADR does not name is not written and not run.
+  - What turns up on the way and is not in the ADR is told to the owner
+    and left alone, until the ADR has it and they have said yes to that.
 
 - **When Claude waits for the owner, it asks in a question prompt**
   (the owner, 2026-12-27: "im not mind reader").  Whatever Claude
@@ -19,8 +31,8 @@
   version to publish) is asked with the app's question card
   (`AskUserQuestion`), one question for each decision, and each answer
   says what it leads to.  A line such as "waiting for your word" inside
-  a report is not asking.  Meanwhile Claude goes on with the work that
-  does not depend on the answer.
+  a report is not asking.  Meanwhile Claude goes on only with work that
+  an accepted ADR has and that does not depend on the answer.
 
 - **No code that works out what a person means** (the owner,
   2026-12-27: "understading of question must be done by llm not tellme
@@ -255,9 +267,8 @@ matches an already-merged PR was that PR squashed; `/git-sync` covers it.
 
 ## Decisions (ADRs)
 
-Choices that are expensive to reverse or span files (register-save
-policy, on-disk format, lock order, ABI) get an ADR in `docs/adr/`.
-So does the fix of a serious problem.
+All work gets an ADR in `docs/adr/` before it begins (house rule
+"Nothing is done outside an accepted ADR").
 Draft it as `proposed` and stop; only the owner accepts.  Accepting
 adds a link in `.claude/rules/`, which is what makes it load when the
 code it covers is opened.  See ADR-0001 for the format.
