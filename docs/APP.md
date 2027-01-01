@@ -394,8 +394,9 @@ before.
     only some of the bars have a number.
     A replay shows an interrupt by itself (ADR-0052).  First everything before it moves.  Then its box, the
     line to the core and the edge of the core turn yellow, and in the core is the handler, a yellow ball
-    with the stopped thread small beside it.  Each thread that it woke gets a yellow ring and goes into its
-    queue.  When the core goes to another thread because of it, that comes next, and then the yellow goes
+    with the stopped thread small beside it.  When another core called, the edge of that one and its line to
+    the box turn pink (ADR-0053).  Each thread that the interrupt woke gets a yellow ring and goes into its
+    queue.  When the core goes to another thread because of it, that comes next, and then the light goes
     out.  Until then nobody else moves, but that a queue closes up.
     Each interrupt that did something is seen at least once with every thread that it woke, and again where it
     made one of the moments that are shown, see below.  When another core did something in the same few
@@ -415,8 +416,8 @@ before.
     `make check-status` plays real pieces of both on a PC and looks at each picture of them: every ball
     is in the drawing, moves without a jump, and none lies on another; only on the first core is one
     in a system call; yellow is only an interrupt of which the kernel wrote down that it did something, and
-    as long as it is seen only its threads move; and at the end the boxes have counted all, and there are as
-    many threads as `ps` shows.
+    as long as it is seen only its threads move; pink is only the core of which the kernel wrote down that it
+    called; and at the end the boxes have counted all, and there are as many threads as `ps` shows.
   - **Memory** (`MemoryPage.m`).  *Memory*: what is in use, with the last minute; every file system
     that is mounted; what the disk of `/home` reads and writes.  *Kernel*: the kernel's objects
     (slab).

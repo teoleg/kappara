@@ -26,14 +26,16 @@ static UIColor *between(const CGFloat a[3], const CGFloat b[3], CGFloat t)
 	return grey(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t);
 }
 
-/* From a grey to the yellow of an interrupt: 0 to 1. */
-static UIColor *yellow(const CGFloat from[3], CGFloat t)
+/* From a grey to a light: 0 to 1. */
+static UIColor *toward(UIColor *light, const CGFloat from[3], CGFloat t)
 {
 	CGFloat to[3], alpha;
-	[fourth_colour() getRed:&to[0] green:&to[1] blue:&to[2] alpha:&alpha];
+	[light getRed:&to[0] green:&to[1] blue:&to[2] alpha:&alpha];
 	for (int i = 0; i < 3; i++) to[i] *= 255;
 	return between(from, to, t);
 }
+/* To the yellow of an interrupt. */
+static UIColor *yellow(const CGFloat from[3], CGFloat t) { return toward(fourth_colour(), from, t); }
 
 /* The flash of an interrupt, so many points high, around this place. */
 static UIImageView *flash_at(UIView *in, CGFloat x, CGFloat y, CGFloat high, UIColor *colour)
@@ -105,14 +107,14 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 	int           _runs[RUNQ_CORES];
 	enum runq_kind _barKinds[RUNQ_CORES];
 	/* Those that interrupt, with the numbers of kappara, and in each core the handler.  How much of its light is to
-	 * be seen: at its box, at the core, and the handler itself. */
+	 * be seen: at its box, at the core, and the handler itself.  And when another core called, at that one. */
 	UIView       *_boxes[RUNQ_SOURCES], *_handlers[RUNQ_CORES];
 	UILabel      *_kinds[RUNQ_SOURCES], *_came[RUNQ_SOURCES];
 	UIImageView  *_flashes[RUNQ_SOURCES];
 	int           _numbers[RUNQ_SOURCES];
-	CAShapeLayer *_wires[RUNQ_CORES];
+	CAShapeLayer *_wires[RUNQ_CORES], *_callWires[RUNQ_CORES];
 	int           _wiredTo[RUNQ_CORES];
-	CGFloat       _shines[RUNQ_SOURCES], _lit[RUNQ_CORES], _handles[RUNQ_CORES];
+	CGFloat       _shines[RUNQ_SOURCES], _lit[RUNQ_CORES], _handles[RUNQ_CORES], _calls[RUNQ_CORES];
 	UILabel      *_unseen, *_notRunning;
 	NSMutableArray<BallView *> *_balls;	/* the first is for the first ball of runq.c */
 
@@ -205,6 +207,11 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 	[self addSubview:_scene];
 	[self lines:runq_rail colour:grey(0x3c, 0x3c, 0x40) width:3];
 	[self lines:runq_line colour:grey(0x4a, 0x45, 0x36) width:1.6];
+	for (int i = 0; i < RUNQ_CORES; i++) {		/* the way of a call from this core, under the yellow ones */
+		_callWires[i] = line_layer(fifth_colour(), 2.6);
+		_callWires[i].opacity = 0;
+		[_scene.layer addSublayer:_callWires[i]];
+	}
 	for (int i = 0; i < RUNQ_CORES; i++) {		/* the way of an interrupt to this core */
 		_wires[i] = line_layer(fourth_colour(), 2.6);
 		_wires[i].opacity = 0;
@@ -468,12 +475,12 @@ static UIColor *dimmed(UIColor *colour, CGFloat light)
 
 /* An interrupt comes to this core: its way from the box, and the handler where the thread was, or, when the
  * thread is still there, beside it.  The handler goes before the core gets another thread, and the light stays
- * until that is there. */
+ * until that is there.  Or this core called the one that gets it: then it has the other light. */
 - (void)drawHandler:(int)i
 {
-	const CGFloat lit = _is->core[i].lit, much = _is->core[i].handles;
+	const CGFloat lit = _is->core[i].lit, much = _is->core[i].handles, calls = _is->core[i].calls;
 	const int from = _is->core[i].source;
-	if (lit == _lit[i] && much == _handles[i]) return;
+	if (lit == _lit[i] && much == _handles[i] && calls == _calls[i]) return;
 	if ((much > 0.5) != (_handles[i] > 0.5)) {	/* whose name stands in it */
 		_runs[i] = -1;
 		_idleNames[i].hidden = much > 0.5;
@@ -485,17 +492,20 @@ static UIColor *dimmed(UIColor *colour, CGFloat light)
 		_handlers[i].center = CGPointMake(runq_core_x(i) + (_is->core[i].tid ? 8 : 0), RUNQ_CORE_TOP + 38);
 	_lit[i]     = lit;
 	_handles[i] = much;
+	_calls[i]   = calls;
 	if (_wiredTo[i] != from) {
 		struct runq_path p;
 		runq_wire(from, i, &p);
 		CGPathRef way = new_path(&p);
 		_wires[i].path = way;
+		_callWires[i].path = way;
 		CGPathRelease(way);
 		_wiredTo[i] = from;
 	}
-	_wires[i].opacity = lit;
-	_cores[i].layer.borderColor = yellow(EDGE, lit).CGColor;
-	_cores[i].layer.borderWidth = 1.5 + 0.5 * lit;
+	_wires[i].opacity     = lit;
+	_callWires[i].opacity = calls;
+	_cores[i].layer.borderColor = (calls > 0 ? toward(fifth_colour(), EDGE, calls) : yellow(EDGE, lit)).CGColor;
+	_cores[i].layer.borderWidth = 1.5 + 0.5 * MAX(lit, calls);
 	_handlers[i].alpha     = much;
 	_handlers[i].transform = CGAffineTransformMakeScale(0.4 + 0.6 * much, 0.4 + 0.6 * much);
 }

@@ -721,7 +721,12 @@ static void pb_steps(struct procbuf *b, queue_t *q, const struct disp_step *s, u
 			pb_str(b, "  ");
 			pb_pad_str(b, intr_name[s->ds_pri], 8);
 			pb_pad_dec(b, (unsigned)s->ds_owed, 4);
-			pb_str(b, s->ds_due ? "  switch\n" : "\n");
+			if (s->ds_due) pb_str(b, "  switch");
+			if (s->ds_used) {		/* the core that called this one (ADR-0053) */
+				pb_str(b, "  from ");
+				pb_pad_dec(b, s->ds_used - 1u, 0);
+			}
+			pb_putc(b, '\n');
 			continue;
 		}
 		/* The interrupt that put it into that queue (ADR-0052), at the end of the line. */
@@ -771,6 +776,7 @@ static int proc_dispq_qopen(queue_t *q)
 	    "on it.  Behind that is who it was, how many threads got ready,\n"
 	    "and switch when the core went to another thread.  The line queue\n"
 	    "of each thread that it made ready ends with the same word.\n"
+	    "cores: another core called this one, from says which.\n"
 	    "With the scheduler EEVDF all programs wait in one queue, and\n"
 	    "who is next depends on three times in milliseconds.  OWED: what\n"
 	    "the thread should have got and did not, below 0 when it had\n"

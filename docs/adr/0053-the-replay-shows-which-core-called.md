@@ -106,6 +106,10 @@ that kappara wrote down is pink.  Before the version is sent:
 3. `make check-status` once, under a minute.  It plays real snapshots and looks at every picture for a wrong
    colour.
 
+*Found when it was built: in the second check no core called another one, because `load cpu` kept all four busy.
+So `from` was not in that record.  The third check showed it: in the snapshot of `load fs write`, 738 of 775
+calls had a name, and the others came at the same moment as another one.*
+
 The owner checks on the phone:
 
 1. `load -t 60 fs write &`, then Scheduler, Snapshot, Play.  At `0 cores`, one core is pink and another is

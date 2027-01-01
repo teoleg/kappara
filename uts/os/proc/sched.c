@@ -638,6 +638,10 @@ static __attribute__((noinline)) void disp_intr(struct cpu *c, enum intr_kind ki
 		s->ds_owed  = s->ds_due = 0;
 		s->ds_share = 0;
 		s->ds_when  = disp_us();
+		if (kind == INTR_CORES) {	/* another CPU called: call_core */
+			s->ds_used    = c->cpu_caller & 7;
+			c->cpu_caller = 0;
+		}
 		c->cpu_intr_step = (uint16_t)disp_record.n++;
 		disp_record.on = disp_record.n < DISP_STEPS;
 	}
@@ -733,7 +737,10 @@ unsigned disp_now(const struct disp_step **first)
 static void disp_start(void)
 {
 	uint64_t hz;
-	for (unsigned i = 0; i < KSCHED_NCPU; i++) cpus[i].cpu_intr_step = 0;	/* it was of the old record */
+	for (unsigned i = 0; i < KSCHED_NCPU; i++) {	/* they were of the old record */
+		cpus[i].cpu_intr_step = 0;
+		cpus[i].cpu_caller    = 0;
+	}
 	__asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(hz));
 	disp_record.us    = (1000000ULL << 32) / hz;
 	disp_record.since = cntpct();
@@ -887,6 +894,16 @@ static void ts_update(void)
 	spin_unlock_irq_restore(&c->cpu_disp_lock, f);
 }
 
+/* One CPU calls another: there is something for it in the queue.  The record says who called (ADR-0053). */
+static void call_core(unsigned i)
+{
+	if (disp_record.on) {
+		cpus[i].cpu_caller = (uint8_t)(curcpu()->cpu_id + 1);
+		__asm__ volatile ("dsb ishst" ::: "memory");	/* before the IRQ */
+	}
+	ipi_send(i);
+}
+
 /*
  * Wake a CPU that sleeps for the threads in the queue.  Not under its lock.
  *
@@ -899,13 +916,13 @@ static void dispq_notify(void)
 	struct cpu *me = curcpu();
 	__asm__ volatile ("dmb ish" ::: "memory");
 	if (me != MASTER && MASTER->cpu_nrunnable > MASTER->cpu_nmovable)
-		ipi_send(0);		/* only the master can run that one */
+		call_core(0);		/* only the master can run that one */
 	if (!MASTER->cpu_nmovable)
 		return;
 	/* The master last: it is needed for the kernel. */
 	for (unsigned i = KSCHED_NCPU; i-- > 0; )
 		if (&cpus[i] != me && cpus[i].cpu_online && cpus[i].cpu_idling) {
-			ipi_send(i);
+			call_core(i);
 			return;
 		}
 }

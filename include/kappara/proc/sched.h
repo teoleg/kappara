@@ -419,6 +419,7 @@ struct cpu {
 	uint64_t         cpu_intr_since;	/* when the handler began that works now, or 0; */
 	uint8_t          cpu_intr_kind;	/* whose it is, */
 	uint16_t         cpu_intr_step;	/* and its step in the scheduler's record, or 0 */
+	volatile uint8_t cpu_caller;	/* while a record is on: 1 + the CPU that calls this one; 0: not known */
 	/* How long it was in user mode, in ticks of cntpct_el0; the rest of its
 	 * busy time is the kernel's.  The clock of Research Unix and System V
 	 * looks 100 times a second which of the two it interrupts.  Here, as in
@@ -541,7 +542,8 @@ struct disp_step {
 	uint32_t ds_what : 3;	/* enum disp_what */
 	uint32_t ds_mode : 2;	/* enum disp_mode */
 	uint32_t ds_cpu  : 3;	/* with DISP_QUEUE: 1 + the kind of the interrupt that put it there, or 0 */
-	uint32_t ds_used : 3;	/* ticks of its turn that a thread of the class TS has used */
+	uint32_t ds_used : 3;	/* ticks of its turn that a thread of the class TS has used.  With DISP_INTR:
+				 * 1 + the CPU that called this one, or 0 */
 	/* The class EEVDF, in units of 10 us: what the thread is owed, how far away its deadline is,
 	 * and what the average got since the record began.
 	 * With DISP_INTR: so many threads came into a queue because of it, whether the CPU went to another

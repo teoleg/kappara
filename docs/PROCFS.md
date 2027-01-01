@@ -602,7 +602,9 @@ A line `intr` is an interrupt (ADR-0047).  `TID` is the thread that it stopped, 
 and `USED` how many microseconds the kernel worked on it.  Then comes who it was, with the names of
 `/proc/cpuload`, how many threads got ready because of it, and `switch` when the CPU went to another
 thread because of it.  The steps of these threads follow, and the `queue` of each one that it made ready
-has the same name at its end (ADR-0052).
+has the same name at its end (ADR-0052).  With `cores` another core called this one, and `from 3` at the
+end of the line says that it was core 3 (ADR-0053).  When two call the same one at the same moment, only one
+of them is named.
 
 A look at this file begins a record.  First it says who runs and who waits at that moment, as
 under `now`, and then every step.  It ends after 2,048 lines, or with the next look.  So the first

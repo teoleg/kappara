@@ -27,7 +27,7 @@ static const struct pace { double slower, stays, moves; } pace_calm = { 95, 800,
 /* An interrupt has no priority, and at the end of its line is who it was and what came of it. */
 static int read_intr(struct runq_record *r, const char *line)
 {
-	struct runq_intr i = { .step = r->steps };
+	struct runq_intr i = { .step = r->steps, .from = -1 };
 	double us, took;
 	char then[8] = "";
 	if (sscanf(line, "%lf intr %d - %d %lf %8s %d %7[a-z]", &us, &i.tid, &i.core, &took, i.who, &i.queued, then) < 6)
@@ -36,6 +36,9 @@ static int read_intr(struct runq_record *r, const char *line)
 	i.ms       = us / 1000;
 	i.took     = took / 1000;
 	i.switched = !strcmp(then, "switch");
+	const char *from = strstr(line, "  from ");	/* one core called another */
+	if (from) i.from = atoi(from + 7);
+	if (i.from >= RUNQ_CORES || i.from == i.core) i.from = -1;
 	r->intr[r->intrs++] = i;
 	return 1;
 }
@@ -848,9 +851,10 @@ static void draw(struct runq *f, double ms)
 	const float handles = !is ? 0 : (float)fmin(lit, fmax(0, (f->hands - f->now) / 90));
 	for (int i = 0; i < RUNQ_CORES; i++) {
 		const int here = is && is->core == i;
-		if (here) f->core[i].source = source_of(f, is->who);
+		if (here || (is && is->from == i)) f->core[i].source = source_of(f, is->who);
 		f->core[i].lit     = here ? lit : 0;
 		f->core[i].handles = here ? handles : 0;
+		f->core[i].calls   = is && is->from == i ? lit : 0;
 	}
 	for (int i = 0; i < RUNQ_BALLS; i++) {
 		struct runq_ball *b = &f->ball[i];

@@ -251,12 +251,13 @@ static int picture(void)
 static const char *const kinds[RUNQ_SOURCES] = { "clock", "network", "model", "console", "cores" };
 
 /* Those in the text of /proc/dispq, read here with other code than the app's. */
-static struct told { int step, tid, core, took, woke, gives, seen; char who[16]; } told[RUNQ_STEPS];
-static int tolds;			/* `step`: so many steps of the scheduler stand before it */
+static struct told { int step, tid, core, took, woke, gives, from, seen; char who[16]; } told[RUNQ_STEPS];
+static int tolds;			/* `step`: so many steps of the scheduler stand before it; `from`: who called, or -1 */
 /* And each of those steps: whether the thread has a core then, or waits for one, and which interrupt did it; -1: none. */
 static struct made { int tid, runs, by; } made[RUNQ_STEPS];
 static int rests;			/* so often an interrupt ended the rest of a core */
-static int stays;			/* us that the clock's took which left their core to its thread */
+static int stays;			/* so many of the clock's left their core to its thread */
+static int calls, named;		/* so many were of one core to another, and of those kappara says who called */
 
 /* Has this interrupt made the thread ready, or given it its core?  All that it did stands right behind it. */
 static int did(int i, int tid, int runs)
@@ -272,7 +273,7 @@ static void interrupts_in(const char *text)
 	int last[RUNQ_CORES];			/* the interrupt that came last to this core, until the core goes on */
 	int woke[RUNQ_STEPS] = { 0 }, first = -1;	/* `first`: to the first core, which alone makes threads ready */
 	int steps = 0, on[RUNQ_CORES] = { 0 };		/* who has it; 0: it rests */
-	tolds = rests = stays = 0;
+	tolds = rests = stays = calls = named = 0;
 	memset(last, -1, sizeof last);
 	while (at && (at = strchr(at, '\n')) && *++at == ' ') {
 		char line[128], what[8], gives[8] = "";
@@ -309,7 +310,12 @@ static void interrupts_in(const char *text)
 		CHECK(sscanf(line, "%*d intr %d - %d %d %15s %d %7s", &t->tid, &t->core, &t->took, t->who, &t->woke, gives) >= 5);
 		t->step  = steps;
 		t->gives = !strcmp(gives, "switch");
-		stays   += t->gives || strcmp(t->who, "clock") ? 0 : t->took;
+		stays   += !t->gives && !strcmp(t->who, "clock");
+		const char *from = strstr(line, "  from ");
+		t->from  = from ? atoi(from + 7) : -1;
+		calls   += !strcmp(t->who, "cores");
+		named   += !!from;
+		CHECK(!from || (!strcmp(t->who, "cores") && t->from >= 0 && t->from < RUNQ_CORES && t->from != t->core));
 		CHECK(t->tid == on[t->core]);
 		if (!t->core) first = tolds;
 		last[t->core] = tolds++;
@@ -367,9 +373,10 @@ static void boxes(void)
 }
 
 /* A picture of a replay.  Yellow is one interrupt at a time, and something came of it: its box, its core, and a ring
- * around each thread that it woke.  As long as it is seen, only the threads move of which kappara wrote down that it
- * did that: those, and when the core goes to another one, this one and the one that was there.  Of the others some
- * only close up in their queue.  The boxes have counted all that came until then. */
+ * around each thread that it woke.  Pink is the core that called, when kappara wrote one down.  As long as the yellow
+ * is seen, only the threads move of which kappara wrote down that it did that: those, and when the core goes to
+ * another one, this one and the one that was there.  Of the others some only close up in their queue.  The boxes have
+ * counted all that came until then. */
 static void flashes(int *seen)
 {
 	const int i = f.hit;
@@ -384,6 +391,10 @@ static void flashes(int *seen)
 		const struct runq_ball *b = t->tid ? ball(t->tid) : NULL;	/* its handler is beside that thread */
 		CHECK(f.core[k].tid == t->tid);
 		CHECK(!t->tid || (b && b->x < runq_core_x(k) && b->size < 1 && b->light < 1));
+	}
+	for (int k = 0; k < RUNQ_CORES; k++) {
+		CHECK(f.core[k].calls == (t && k == t->from ? lit : 0));
+		CHECK(f.core[k].calls <= 0 || !strcmp(f.source[f.core[k].source].name, "cores"));
 	}
 	for (int k = 0; k < RUNQ_BALLS; k++) {
 		const struct runq_ball *b = &f.ball[k], *old = &was.ball[k];
@@ -541,6 +552,10 @@ static struct seen snapshot(void)
 	       " %d interrupts in yellow%s, %.0f times slower, %.0f%% of that with a system call on core 0; %d threads,"
 	       " ps shows %d\n", r.steps, r.intrs, r.lasts / 1000, f.moments, lasts, see.flashes,
 	       f.hits < 2 ? ", one from each box" : "", f.times, 100 * see.calls, f.running + f.waiting + f.asleep, n);
+	int pink = 0;
+	for (int i = 0; i < tolds; i++) pink += told[i].seen && told[i].from >= 0;
+	printf("check-status: %d calls from core to core, of %d kappara says who called, %d of them in pink\n",
+	       calls, named, pink);
 	CHECK(f.moment == f.moments && f.running + f.waiting + f.asleep == n);
 	CHECK(came == tolds && tolds > 0 && see.flashes > 0);
 	all_seen();
@@ -613,7 +628,9 @@ static void two_loads(void)
 		now();
 		const struct status_change c = second();
 		if (!k) {
-			CHECK(see.fewest >= 8 && see.most == 4 && c.busy > 0.9 && c.programs > 0.9 * c.busy && stays > 0);
+			CHECK(see.fewest >= 8 && see.most == 4);
+			CHECK(c.busy > 0.9 && c.programs > 0.9 * c.busy);
+			CHECK(stays > 0);
 			for (int i = 0; i <= 25; i += 5) CHECK(see.lanes >> lane_with(i) & 1);
 		} else {
 			/* How much is the kernel's work changes from second to second. */

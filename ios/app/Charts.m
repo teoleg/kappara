@@ -18,6 +18,7 @@ UIColor *accent_colour(void)  { return rgb(0x338ced); }
 UIColor *second_colour(void)  { return rgb(0xe76624); }	/* the second line of a picture; the kernel's threads */
 UIColor *third_colour(void)   { return rgb(0x00a888); }	/* a program in a system call */
 UIColor *fourth_colour(void)  { return rgb(0xffd60a); }	/* an interrupt */
+UIColor *fifth_colour(void)   { return rgb(0xff7ab8); }	/* the core that called another one */
 UIColor *good_colour(void)    { return rgb(0x0aac23); }
 UIColor *warning_colour(void) { return rgb(0xfbb315); }
 

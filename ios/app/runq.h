@@ -48,6 +48,7 @@ struct runq_intr {
 	int    step;			/* so many steps stand before it in the record, */
 	int    made;			/* and so many right behind it came of it.  0: nothing did, or another core did
 					 * something at the same time, whose step is between them */
+	int    from;			/* the core that called this one (ADR-0053); -1: none did, or it is not known */
 	char   who[9];
 };
 struct runq_record {
@@ -136,6 +137,7 @@ struct runq {
 		int   source;		/* the box of the interrupt that is seen here, */
 		float lit;		/* how much of its light: on the box, on the line and here, */
 		float handles;		/* and how much of its handler, which goes when the core gets another thread */
+		float calls;		/* this core called that one: so much of a light of its own, and on its line */
 	} core[RUNQ_CORES];
 	struct {			/* who interrupts, in the order of kappara */
 		char  name[9];		/* empty: there is no such one */
