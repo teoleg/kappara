@@ -1248,6 +1248,78 @@ long sys_fcntl_impl(int fd, int cmd, long arg)
 	return -EINVAL;
 }
 
+/* ---- The record of read() and write(), for /proc/bio (ADR-0062) ------- */
+
+/* The name of a file.  When it is longer than there is room, its end, after "...".  A file that was removed has none
+ * any more. */
+static void path_of(const struct inode *ino, char *to, size_t size)
+{
+	struct dentry *d = vfs_root();
+	size_t at = size - 1, n;
+	while (d && d->d_inode != ino) d = vfs_next(d);
+	to[at] = 0;
+	if (!d) to[--at] = '-';
+	for (; d && d != vfs_root(); d = d->d_parent) {
+		n = kstrlen(d->d_name);
+		if (at < n + 4) {
+			at -= 3;
+			kmemcpy(to + at, "...", 3);
+			break;
+		}
+		at -= n;
+		kmemcpy(to + at, d->d_name, n);
+		to[--at] = '/';
+	}
+	for (n = 0; at < size; ) to[n++] = to[at++];
+}
+
+/* A read() or a write() begins: who calls, which file, from which byte.  A stream has no blocks, so it is not noted.  A
+ * pipe is one that has not even an inode. */
+static __attribute__((noinline)) void bio_call(struct file *f, int fd, size_t len, int writes)
+{
+	struct inode *ino = f->f_inode;
+	if (!ino || ino->i_type == INODE_CHRDEV || bio.calls == BIO_CALLS || bio.blocks == BIO_BLOCKS) return;
+	const struct kthread *t = curthread;
+	struct bio_call *c = &bio.call[bio.calls++];
+	kmemcpy(c->who, t->comm, sizeof(c->who));
+	path_of(ino, c->path, sizeof(c->path));
+	c->ops    = f->f_ops;
+	c->vfsp   = ino->i_vfsp;
+	c->ino    = ino;
+	c->pos    = f->f_ops->seek ? (uint64_t)f->f_ops->seek(f, 0, 1) : 0;
+	c->len    = len;
+	c->result = 0;
+	c->tid    = (int)t->tid;
+	c->fd     = fd;
+	c->more   = 0;
+	c->writes = (uint8_t)writes;
+	c->open   = 1;
+	bio.open++;
+}
+
+/* What is this block for?  NULL: the file itself has it.  Else one of the file system's words. */
+static const char *bio_kind(struct inode *ino, uint64_t blkno)
+{
+	uint64_t bn, run;
+	if (!ino->i_vfsp) return NULL;		/* the file is a disk */
+	for (uint64_t lbn = 0; ino->i_fops->bmap && !ino->i_fops->bmap(ino, lbn, &bn, &run); lbn += run + 1)
+		if (blkno >= bn && blkno <= bn + run) return NULL;
+	return ino->i_vfsp->vfs_op->vfs_area(ino->i_vfsp, blkno, NULL);
+}
+
+/* It returns n.  A full record ends with the last call that is in it. */
+static __attribute__((noinline)) long bio_return(long n)
+{
+	struct bio_call *c = bio_call_of(curthread);
+	if (!c) return n;			/* it is in no record */
+	for (struct bio_block *b = bio.block; b < bio.block + bio.blocks; b++)
+		if (b->call == c - bio.call && b->fn != BIO_BFLUSH) b->kind = bio_kind(c->ino, b->blkno);
+	c->result = n;
+	c->open   = 0;
+	if (!--bio.open && (bio.calls == BIO_CALLS || bio.blocks == BIO_BLOCKS)) bio.on = 0;
+	return n;
+}
+
 long sys_read_impl(int fd, void *buf, size_t len)
 {
 	if (syscall_from_user && !user_ptr_ok(buf, len)) {
@@ -1258,7 +1330,9 @@ long sys_read_impl(int fd, void *buf, size_t len)
 	struct file *f = fd_get(fd);
 	if (!f || !f->f_ops->read)
 		return -1;
-	return f->f_ops->read(f, buf, len);
+	if (!bio.on) return f->f_ops->read(f, buf, len);
+	bio_call(f, fd, len, 0);
+	return bio_return(f->f_ops->read(f, buf, len));
 }
 
 long kread(struct file *f, void *kbuf, size_t len)
@@ -1280,7 +1354,9 @@ long sys_write_impl(int fd, const void *buf, size_t len)
 	struct file *f = fd_get(fd);
 	if (!f || !f->f_ops->write)
 		return -1;
-	return f->f_ops->write(f, buf, len);
+	if (!bio.on) return f->f_ops->write(f, buf, len);
+	bio_call(f, fd, len, 1);
+	return bio_return(f->f_ops->write(f, buf, len));
 }
 
 long sys_ioctl_impl(int fd, int cmd, long arg)

@@ -47,18 +47,12 @@ top it draws what a read goes through, for each kind of file: VFS, the file syst
 buffers, the driver and the disk. Under each name stands the function of the kernel that
 reads there. cat /proc/layers prints the same.
 
-The switch at the top leads to Blocks: one square for each of the 64 blocks that the
-kernel keeps in memory. The colour says what a block is for. A white edge: it was used in
-the last second. Tap on a square to see its file. cat /proc/buf prints the same.
-
-Under the buffers is a map of each disk, in 128 parts. The colour says what most of the
-blocks in use there are for. Bright: one of them is also in memory. cat /proc/extents
-prints where each file is.
-
-Record writes down the next 64 blocks that programs read or write. Close the dashboard,
-type a command, come back and tap Play: it shows them one after the other, slowly. The
-yellow line is the way of a block, from the program to the buffer, and to the disk when it
-was not in memory. cat /proc/bio prints the same.
+The switch at the top leads to Calls: one read or write of a program, from top to bottom
+and back. Tap Record, close the dashboard, type a command that reads a file, for example
+cat /etc/TIMEZONE, and come back. Then each tap on the arrow to the right is one step. On
+the left the calls go down, on the right the answers come back, and the yellow box is the
+one at work. When the block is in memory already, the way turns back at the buffers.
+cat /proc/bio prints the same.
 
 The screen Streams of the dashboard draws the open streams, one drawing for each kind:
 the stream head on top, the modules under it, the driver at the bottom. A module that

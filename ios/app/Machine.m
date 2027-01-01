@@ -241,8 +241,6 @@ static BOOL ask(struct status *s, const char *file, int (*parse)(struct status *
 - (void)now:(void (^)(NSString *))then   { [self file:"runq" then:then]; }
 - (void)steps:(void (^)(NSString *))then { [self file:"dispq" then:then]; }
 - (void)layers:(void (^)(NSString *))then { [self file:"layers" then:then]; }
-- (void)buffers:(void (^)(NSString *))then { [self file:"buf" then:then]; }
-- (void)extents:(void (^)(NSString *))then { [self file:"extents" then:then]; }
 - (void)blocks:(void (^)(NSString *))then { [self file:"bio" then:then]; }
 - (void)use:(BOOL)eevdf then:(void (^)(NSString *))then { [self file:eevdf ? "eevdf" : "ts" then:then]; }
 

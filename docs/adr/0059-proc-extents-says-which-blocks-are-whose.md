@@ -7,11 +7,12 @@ paths:
   - "include/kappara/fs/vfs.h"
   - "uts/os/fs/kfs.c"
   - "uts/os/fs/procfs.c"
-  - "ios/app/FilesPage.m"
-  - "ios/app/BlocksView.m"
 ---
 
 # ADR-0059: /proc/extents says which blocks of a disk are whose
+
+*Changed on 2027-01-01 by [ADR-0062](0062-calls-shows-one-read-from-top-to-bottom-and-back.md): the app does not draw
+the maps of the disks any more.  `/proc/extents` stays.*
 
 ## Context
 

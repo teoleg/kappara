@@ -9,8 +9,8 @@ room ends with "…" in that file, as on the screen, so it is not the text that 
 
 Left out is what does not come from kappara: the version, the numbers of the model and of the
 phone.  The Scheduler is compared as it stands between two looks, with every thread at its place.
-The replay of a snapshot is not in this file: `make check-status` looks at each of its pictures.  Of the
-replay of blocks (Files, Blocks) the words are compared, and not where its line goes.
+The replay of a snapshot is not in this file: `make check-status` looks at each of its pictures.  Of a
+call (Files, Calls) all words are compared, and not where they stand.
 
 It prints one line for each screen, and each fault with what was expected.  Every screen has to be in
 the file, or only those that are named.  With the other scheduler the screen Scheduler is a screen of
@@ -23,12 +23,12 @@ import sys
 from collections import Counter
 
 NAMES = {(0, 0): "Overview", (1, 0): "CPU, Load", (1, 1): "CPU, Threads", (2, 0): "Scheduler",
-         (3, 0): "Memory", (3, 1): "Memory, Kernel", (4, 0): "Files, Layers", (4, 1): "Files, Blocks",
+         (3, 0): "Memory", (3, 1): "Memory, Kernel", (4, 0): "Files, Layers", (4, 1): "Files, Calls",
          (5, 0): "Streams, Open", (5, 1): "Streams, Modules and drivers", (6, 0): "Network, Traffic",
          (6, 1): "Network, Connections", (7, 0): "Model", (7, 1): "Model, This iPhone"}
 MORE_NAMES = {"Scheduler, EEVDF", "Scheduler, not running"}
 KEYS = ["Overview", "CPU", "Scheduler", "Memory", "Files", "Streams", "Network", "Model"]
-VIEWS = ["Load", "Threads", "Memory", "Kernel", "Layers", "Blocks", "Open", "Modules and drivers",
+VIEWS = ["Load", "Threads", "Memory", "Kernel", "Layers", "Calls", "Open", "Modules and drivers",
          "Traffic", "Connections", "Model", "This iPhone"]
 
 
@@ -53,10 +53,8 @@ def looks(log):
     when there was no look before, and the one before it when this look cannot be compared."""
     log = log.replace(b"\r", b"")
     answers, before, at, drawn, record, taken = {}, None, 0, None, None, {}
-    # The screen Files draws these until the next answer comes: of buf the last two.
-    layers, buf, extents = None, [], None
-    # A replay of blocks has four answers of its own, which come one after the other.
-    recent, played = [], None
+    layers = None			# the screen Files draws these until the next answer comes
+    record_of, name = None, None	# a record of calls has two answers of its own, one right after the other
     newest = has = None			# what kappara said last of its run queues, and before this look
     head = re.compile(rb"\n(?:answer: (\w+) (\d+)|shown: (\d+) (\d+) ([\d.]+) ([\d.]+) (\d+)"
                       rb"|scheduler: \d+ steps in \S+ s with (.+))\n")
@@ -79,19 +77,12 @@ def looks(log):
                 if "runq" in answers and "ps" in answers:
                     drawn = answers["ps"], answers["runq"]
                 layers = answers.get("layers", layers)	# likewise
-                extents = answers.get("extents", extents)
-                if "buf" in answers:
-                    buf = buf[-1:] + [answers["buf"]]
                 answers, has = {}, newest
-            name = m[1].decode()
-            recent = recent[-3:] + [(name, body, answers.get(name))]
-            answers[name] = body
-            if [name for name, _, _ in recent] == ["bio", "buf", "extents", "layers"]:
-                played = {name: text for name, text, _ in recent}
-                for name, _, drawn_now in recent:	# the other pictures of the screen get none of these
-                    del answers[name]
-                    if drawn_now:
-                        answers[name] = drawn_now
+            before_it, name = name, m[1].decode()
+            if (before_it, name) == ("bio", "layers"):
+                record_of = answers.pop("bio"), body	# the picture of all layers does not get this one
+            else:
+                answers[name] = body
             if m[1] == b"dispq":
                 record = body
             elif m[1] in (b"runq", b"eevdf", b"ts"):	# the last two are the switch on Overview
@@ -105,9 +96,9 @@ def looks(log):
             menu = texts.pop()[0] - 31		# the first key, which goes last: the menu is 62 high
         took, now = float(m[5]), told(answers)
         if not took:			# kappara began again, or the dashboard was just opened
-            layers, buf, extents = None, [], None
+            layers = None
         if now:
-            now.layers, now.buf, now.extents, now.played = layers, buf, extents, played
+            now.layers, now.record_of = layers, record_of
             now.drawn, now.taken = drawn, dict(taken)
             now.turned = bool(drawn) and is_eevdf(has) != is_eevdf(drawn[1])
             # When its drawing is at rest, the Scheduler asks for runq at every look.  Another thread
@@ -876,116 +867,95 @@ def files(s, now, sec):
         s.text("%d  %s" % (number, name))
 
 
-def buffers(text):
-    """/proc/buf: what was counted since the start, how many buffers have a block of each kind, and for each
-    buffer the disk, the number of the block, how often it was used, its kind, and the name of the file."""
-    text = re.sub(r"^#.*\n", "", text, flags=re.M)
-    first, kinds, rows = re.split(r"^(?:KIND|BUF) .*\n", text, flags=re.M)
-    return ({name: int(n) for name, n in re.findall(r"^(\w+) +(\d+) ", first, re.M)},
-            [(name, int(n)) for name, n in re.findall(r"^(\S+) +(\d+)$", kinds, re.M)],
-            re.findall(r"^ *\d+  (\S+) +(\d+) +(\d+)  (\S+)(?: (.+))?$", rows, re.M))
+def calls_of(bio):
+    """The calls in /proc/bio: for each the program, its thread, the file, and the steps, which are a sign, a
+    function, and what stands behind it."""
+    calls = []
+    for line in re.sub(r"^#.*\n", "", bio, flags=re.M).splitlines():
+        step, call = re.match(r" *(=>|->|<-|<=) (\S+) +(.+)$", line), re.match(r"(.+) (\d+)  (\S.*)$", line)
+        if step:
+            calls[-1][3].append(step.groups())
+        elif call:
+            calls.append((*call.groups(), []))
+    return calls
 
 
-def maps(text, buf):
-    """What the map of each disk in /proc/extents has to say: its driver, how full it is, how many of its parts
-    are mostly for each kind of block, and how many have a block that is in a buffer too."""
-    _, kinds, rows = buffers(buf)
-    kinds = [name for name, _ in kinds]
-    in_use = kinds[:kinds.index("free")]
-    _, mounted, what, whose = re.split(r"^DISK .*\n", text, flags=re.M)
-    # The third list says which blocks of files are those of directories.
-    kind = {(disk, n): k for disk, first, many, k in re.findall(r"^(\S+) +(\d+) +(\d+)  (\S+)", what + whose, re.M)
-            for n in range(int(first), int(first) + int(many))}
-    for disk, many, driver in re.findall(r"^(\S+) +(\d+)  (.+)$", mounted, re.M):
-        many = int(many)
-        parts = [Counter() for _ in range(min(many, 128))]
-        for n in range(many):
-            parts[n * len(parts) // many][kind[disk, n]] += 1
-        most = Counter(max(in_use if any(of[k] for k in in_use) else kinds, key=lambda k: of[k]) for of in parts)
-        used, room = size(4 * sum(of[k] for of in parts for k in in_use)), size(4 * many)
-        yield "%s, driver %s, %s of %s.  In %d parts: %s.  Also in memory: %d.  " % (
-            disk, driver, used.removesuffix(room[-3:]), room, len(parts),
-            ", ".join("%s %d" % (k, most[k]) for k in kinds if most[k]),
-            len({int(n) * len(parts) // many for on, n, uses, *_ in rows if on == disk and uses != "0"}))
+def bytes_(n):
+    return "%s byte%s" % (n, "" if n == "1" else "s")
 
 
-def steps_of(played):
-    """What Play has to say of each step in /proc/bio: the program, its number, the kind of the block, the buffer, the
-    file system, and the yellow words of each row.  The names of the functions stand in /proc/layers."""
-    way = {}
-    for m in re.finditer(r"^\d+ files? in .+\n((?:.+\n)+)", played["layers"] + "\n", re.M):
-        rows = [row.split() for row in m[1].splitlines()]
-        if rows[-1][-1] == "KB":		# above a disk are its driver, the buffers and the file system
-            way[rows[-1][0]] = rows[-4:-1]
-    for does, who, tid, buf, disk, block, took, kind, name in re.findall(
-            r"^ *\d+  (found|read|write) +(.+?) +(\d+) +(\d+)  (\S+) +(\d+) +(-|\d+)  (\S+)(?: (.+))?$",
-            re.split(r"^ *US .*\n", played["bio"], flags=re.M)[-1], re.M):
-        system, memory_, driver = way.get(disk, (None, None, None))
-        one = 2 if does == "write" else 1	# the function that does it
-        where = {"found": "in memory", "read": "not in memory", "write": "to the disk"}[does]
-        yield who, tid, kind, buf, system and system[0], [
-            "%s %s" % ("writes" if does == "write" else "reads", name or ("a block" if kind == "-" else kind)),
-            "block %s of %s" % (block, disk), "%s: %s" % (memory_[one], where) if memory_ else where,
-            "" if does == "found" else "%s: %s µs" % (driver[one] if driver else disk, took)]
+def call_drawn(record_of, call, at):
+    """What the picture of a read() has to say in this step.  It is one that needs no block, or one block: then each
+    function calls the next one, and they return in the other order."""
+    bio, layers = record_of
+    who, thread, path, steps = call
+    down = [(fn, *what.split(None, 1)) for sign, fn, what in steps if ">" in sign]
+    back = [what for sign, _, what in steps if "<" in sign][::-1]
+    deep = len(down)
+    # The kind of this file in /proc/layers has the names of what is not used, and how big the disk is.
+    kinds = [(len(place), rows) for where, rows in re.findall(r"^\d+ files? in (.+)\n((?:.+\n)+)", layers + "\n", re.M)
+             for place in where.split() if path.startswith(place + "/")]
+    way = [row.split() for row in max(kinds)[1].splitlines()]
+    disk, kb, _ = way.pop()
+    (fd, asked), first, got, system = down[0][2].split(", "), down[1][2].split()[1], back[0], down[1][1]
+    boxes = [(who, "thread " + thread)] + [(layer, fn) for fn, layer, _ in down] + [row[:2] for row in way[deep:]]
+    handed = [("read(%s, buf, %s)" % (fd, asked), bytes_(got)), (path, bytes_(got))]
+    inside = [[], ["%s is a file of %s" % (fd, system)], ["the file ends here"], [], []]
+    says = ["File %s of %s is %s. It is a file of %s." % (fd, who, path, system)]
+    if deep == 2:
+        says += ["The file ends here. There is nothing more to read."]
+    else:
+        block, held = down[2][2].split()[1], back[2].split()[1]
+        handed += [("block " + block, "buffer " + held)]
+        inside[2] = ["byte %s is in block %s" % (first, block), "copies %s to buf" % bytes_(got)]
+        says += ["%s is at byte %s of the file. That byte is in block %s of the disk." % (who, first, block)]
+        if deep == 3:
+            inside[3] = ["in memory already"]
+            says += ["Block %s is in memory already, in buffer %s. The disk is not needed." % (block, held)]
+        else:
+            took = back[3].split()[0]
+            inside[3] = ["not in memory"]
+            handed += [("block %s into buffer %s" % (block, held), took + " µs")]
+            says += ["Block %s is in none of the %s buffers. It gets buffer %s." % (
+                         block, re.search(r"^record of \S+ ms, (\d+) buffers", bio, re.M)[1], held),
+                     "%s reads block %s from %s into buffer %s. That took %s µs." % (
+                         down[3][1], block, down[3][2], held, took), "Now block %s is in memory." % block]
+        says += ["%s copies %s from buffer %s to buf, in the memory of %s." % (system, bytes_(got), held, who)]
+    says += ["%s passes the number on." % down[0][1], "read() gives %s to %s." % (got, who)]
+    all_ = says[at - 1]
+    for i, (name, fn) in enumerate(boxes):
+        if 0 < i <= deep:
+            all_ += "  %d down: %s.  %d up: %s." % (i, handed[i - 1][0], 2 * deep + 1 - i, handed[i - 1][1])
+        all_ += "  %s, %s%s%s." % (name, fn, ", at work" if i == min(at, 2 * deep - at) else ", not used" if i > deep else "",
+                                   "".join(": " + text for text in inside[i]))
+    return all_ + "  %s, %s." % (disk, size(int(kb)))
 
 
-def replay(s, now, drawing):
-    """One block on its way.  The words come one after the other, as the line gets there."""
-    says = s.take(drawing)
-    steps = list(steps_of(now.played)) if now.played else []
-    at = int(re.match(r"Block (\d+)", says)[1])
-    if at > len(steps):
-        s.fault('"%s", but the record has %d' % (says, len(steps)))
-        return
-    who, tid, kind, buf, system, row = steps[at - 1]
-    s.same("the block", says, "Block %d of %d: %s, %s, %s.  %s%s, %s.  In buffer %s, %s.  %s" % (
-        at, len(steps), who, tid, row[0], "In %s: " % system if system else "", kind, row[1], buf, row[2],
-        row[3] and row[3] + ".  "))
-    s.text("block %d of %d" % (at, len(steps)))
-    for text in ("Programs", "Buffers", "Disks", tid):
-        s.text(text)
-    alone = "%s %s" % (who, row[0])		# the program's name stands there when none has room beside its ball
-    s.text(alone if s.find(alone) else row[0])
-    known = {system, *row, *(step[0] for step in steps), *(step[1] for step in steps)}
-    for i, (_, _, t) in enumerate(s.texts):
-        if t in known:
-            s.take(i)
-
-
-def files_blocks(s, now, sec):
-    """What is in the kernel's buffers, and what was done with them between its last two answers; then the map of
-    each disk.  Or a replay, in the place of both."""
+def files_calls(s, now, sec):
+    """One read() from top to bottom and back, in the step that one sees, and the list of all calls."""
     s.text(disks(now))
-    for i, (_, _, t) in enumerate(s.texts):
-        if re.match(r"Block \d+ of \d+: ", t):
-            replay(s, now, i)
-            return
-        if now.played and re.fullmatch(r"no blocks|\d+ blocks?(, full)?", t):	# the record, beside Play
-            many = len(list(steps_of(now.played)))
-            s.same("blocks in the record", s.take(i), "%s block%s%s" % (
-                many or "no", "" if many == 1 else "s", ", full" if many == 64 else ""))
-    drawing = [i for i, (_, _, t) in enumerate(s.texts) if re.match(r"\d+ buffers: ", t)]
-    many = s.beside("Buffers") if drawing or now.buf else []
-    says = s.take(drawing[0]) if drawing else ""
-    under = [i for i, (_, _, t) in enumerate(s.texts) if re.match(r"\S+, driver \d+ ", t)]
-    shown = s.take(under[0]) if under else None
-    if now.extents and now.buf:
-        s.same("the maps of the disks", shown, "".join(maps(now.extents, now.buf[-1])))
-    if not now.buf:			# nothing is drawn yet, or it is from before the answers that count here
+    at = [re.fullmatch(r"(step|call) (\d+) of (\d+)", t) for _, _, t in s.texts]
+    at = {m[1]: (int(m[2]), int(m[3])) for m in at if m}
+    if not at:				# there is no record yet
         return
-    counted, kinds, rows = buffers(now.buf[-1])
-    s.same("blocks in memory", (many or [None])[0], "%d blocks in memory" % sum(row[2] != "0" for row in rows))
-    want = "%d buffers: %s.  " % (len(rows), ", ".join("%s %d" % kind for i, kind in enumerate(kinds)
-                                                       if kind[1] or i < len(kinds) - 1))
-    compared = says.find("Used in the last second: ")
-    if compared < 0:			# its answer before this one came too long ago
-        s.same("the buffers", says, want)
-    elif len(now.buf) > 1:
-        was, _, old = buffers(now.buf[0])
-        asked, came, went = (counted[name] - was[name] for name in ("LREAD", "BREAD", "BWRITE"))
-        found = "%d%% found here" % (100 * (asked - came) // asked) if asked else "nothing asked for"
-        s.same("the buffers", says, want + "Used in the last second: %d.  %s, %d read from a disk, %d written to "
-               "a disk.  " % (sum(a[:3] != b[:3] for a, b in zip(old, rows)), found, came, went))
+    bio, _ = now.record_of
+    calls = calls_of(bio)
+    (step, steps), (which, many) = at["step"], at["call"]
+    who, _, path, way = calls[which - 1]
+    s.same("the calls in the record", many, len(calls))
+    s.same("the steps of this one", steps, len(way))
+    s.text("step %d of %d" % (step, steps))
+    s.same("the call", s.beside("%s reads %s" % (who, path)), ["call %d of %d" % (which, many)])
+    s.text(call_drawn(now.record_of, calls[which - 1], step))
+    s.same("the list", s.beside("Calls", len(s.find("Calls")) - 1),
+           ["%d%s" % (many, ", full" if re.search("^full$", bio, re.M) else "")])
+    rows = Counter()
+    for who, _, _, way in calls:
+        row = "%s  %s(%s)" % (who, way[0][1].split("_")[1], way[0][2].split(None, 1)[1].replace(", ", ", buf, "))
+        got = way[-1][2]
+        s.same(row, s.beside(row, rows[row]), ["%s, %s" % (
+            bytes_(got), "disk" if len(way) > 6 else "end" if got == "0" else "memory")])
+        rows[row] += 1
 
 
 def kinds_of(now):
@@ -1141,7 +1111,7 @@ def model(s, now, sec):
 
 
 CHECKS = {(0, 0): overview, (1, 0): cpu_load, (1, 1): cpu_threads, (2, 0): scheduler, (3, 0): memory,
-          (3, 1): memory_kernel, (4, 0): files, (4, 1): files_blocks, (5, 0): streams_open,
+          (3, 1): memory_kernel, (4, 0): files, (4, 1): files_calls, (5, 0): streams_open,
           (5, 1): streams_modules, (6, 0): network_traffic, (6, 1): network_connections, (7, 0): model,
           (7, 1): lambda s, now, sec: None}
 
@@ -1156,9 +1126,7 @@ FIXED = re.compile("|".join([
     r"The cores, and the threads in the run queues|Ready|[\d,]+× slower|● Program|● System call|● Kernel|○ Idle|Play|Snapshot",
     r"Stream head|Module|Driver|These are the names that push takes\..*|The number is what mknod takes.*",
     r"A program calls the layer at the top\.  Under each name stands the kernel's function that reads there\..*",
-    r"Each square is one block of a disk that the kernel keeps in memory\.  Tap on it to see what it is\.",
-    r"Record|Recording|Pause",
-    r"Disks|bright: also in memory|A disk in 128 parts\.  The colour says what most of the blocks in use there are .*",
+    r"Record|Recording|One step back|One step on|Tap Record, then Done, .*|kappara writes down each read and write .*",
     r"TCP and IP, since kappara started|Let other computers in|Off\.  When it is on, anyone.*",
     r"stty raw -echo; nc .*",
 ]) + "")

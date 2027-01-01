@@ -1013,46 +1013,55 @@ is in the buffers".
 
 ### /proc/bio
 
-Each block that was read or written since the last look
-([ADR-0061](adr/0061-play-shows-the-way-of-each-block.md)).  Major 41.  A look ends the record and begins a new one, as
-with `/proc/dispq`.  So look once, run a command, and look again.  Here with three of the 64 lines of the first list:
+Each `read()` and `write()` of a file since the last look, from top to bottom and back
+([ADR-0062](adr/0062-calls-shows-one-read-from-top-to-bottom-and-back.md)).  Major 41.  A look ends the record and
+begins a new one, as with `/proc/dispq`.  So look once, run a command, and look again:
 
 ```
 kappara:/# cat /home/notes.txt
 some words
 kappara:/# cat - /proc/bio
 
-record, begun 2003 ms ago
+record of 2003 ms, 64 buffers of 4096 bytes
 
-BUF  DISK      BLOCK  KIND
- 15  vioblk0       2  inodes
- 21  ramdisk0     20  file /usr/bin/cat
- 23  ramdisk0     21  file /usr/bin/cat
+cat 39  /home/notes.txt
+=> sys_read_impl       VFS      3, 1024
+ -> regfile_read       kfs      byte 0
+  -> bread             buffers  block 263
+   -> vioblk_strategy  vioblk   vioblk0
+   <- vioblk_strategy           25 us
+  <- bread                      buffer 24
+ <- regfile_read                11
+<= sys_read_impl                11
 
-       US  STEP   PROGRAM       TID  BUF  DISK      BLOCK  TOOK  KIND
-   994184  found  user-init-0    10   21  ramdisk0     20     -  file /usr/bin/cat
-   994196  found  user-init-0    10   23  ramdisk0     21     -  file /usr/bin/cat
-   997394  read   cat            39   24  vioblk0     263    25  file /home/notes.txt
-  2000450  found  user-init-0    10   21  ramdisk0     20     -  file /usr/bin/cat
-  2000458  found  user-init-0    10   23  ramdisk0     21     -  file /usr/bin/cat
+cat 39  /home/notes.txt
+=> sys_read_impl       VFS      3, 1024
+ -> regfile_read       kfs      byte 11
+ <- regfile_read                0
+<= sys_read_impl                0
 ```
 
-The last two are those of the second `cat`, which printed this.
+The second call tells `cat` that the file is over.
 
 | Where | What it says |
 |---|---|
-| the first line | how long ago the record began.  Before the first look there is none, and the file says so |
-| the first list | what was in the buffers then.  One with `-` for a disk was still empty |
-| the second list | each step since then.  `found`: the block was in memory.  `read`: it came from the disk.  `write`: it went to the disk |
-| `US` | when that was, in microseconds since the record began |
-| `PROGRAM`, `TID` | the thread that asked for the block.  The shell, `user-init-0`, reads a program before it starts it, so the first blocks of a command are asked for by the shell |
-| `BUF` | the buffer that has the block, by its number in the first list |
-| `TOOK` | how many microseconds the driver needed |
-| `KIND` | as in `/proc/buf`: what the block is for when one looks, and not when the step was |
+| the first line | how long the record is, and how many buffers the kernel has.  Before the first look there is no record, and the file says so |
+| `cat 39` | the program, and the number of its thread.  Behind it stands the file.  `-`: it was removed meanwhile.  Of a path with more than 60 characters only the end is there, after `...` |
+| `=>`, `->` | a function of the kernel is called.  Beside it stands its layer, as in `/proc/layers`, and then what it is asked for.  These signs are those of Solaris's `dtrace -F` |
+| `<-`, `<=` | the function returns.  Beside it stands what it gives back |
+| `3, 1024` | the number of the open file, and how many bytes the program has room for, or sends |
+| `byte 0` | where in the file the call begins |
+| `block 263` | the number of the block on the disk.  When the file system needs it for itself, its word for it follows, as in `/proc/buf`: `block 1 bitmap` |
+| `25 us` | how many microseconds the driver took.  When the block is in memory already, no driver is called |
+| `buffer 24` | the buffer that has the block.  `bwrite` gives back `0, buffer 24`: the block is on the disk |
+| `... 6 more` | so many more blocks of this call had no room |
 
-After 64 steps the record is full, and nothing is written down until the next look.  What goes through no buffer is
-not in it: `/bin` and the other files inside the kernel, `/proc`, and the model.  The app's Play takes the record
-too, so a look there and one with `cat` end each other's record.
+A `write()` can have `bflush` in it: kfs waits there until the disk has put down all that was written before.
+
+After 32 calls or 64 blocks the record is full.  Then its last line is `full`, and nothing is written down until the
+next look.  What is not in it: streams, which are the terminal, pipes, network connections and `/proc`; a call that has
+not returned yet; a block that the driver could not read or write; and what the kernel reads for itself, as when it
+starts a program.  The app's Calls takes the record too, so a look there and one with `cat` end each other's record.
 
 ### /proc/tellme
 

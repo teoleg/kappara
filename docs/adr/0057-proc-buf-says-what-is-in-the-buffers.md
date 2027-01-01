@@ -9,10 +9,12 @@ paths:
   - "include/kappara/fs/vfs.h"
   - "uts/os/fs/kfs.c"
   - "uts/os/fs/procfs.c"
-  - "ios/app/FilesPage.m"
 ---
 
 # ADR-0057: /proc/buf says what is in the 64 buffers
+
+*Changed on 2027-01-01 by [ADR-0062](0062-calls-shows-one-read-from-top-to-bottom-and-back.md): the app does not draw
+the 64 squares any more.  `/proc/buf` stays.*
 
 ## Context
 

@@ -1264,13 +1264,13 @@ each file whether a buffer has a block of it.  `/proc/extents` asks the same two
 hears: `vfs_area` from the first block of each disk to its last, and `bmap` for every file and directory
 ([ADR-0059](adr/0059-proc-extents-says-which-blocks-are-whose.md)).
 
-What programs do with blocks is written down only when somebody wants to see it
-([ADR-0061](adr/0061-play-shows-the-way-of-each-block.md)).  A look at `/proc/bio` begins a record (`bio_begin`).
-From then on `bread` and `strategy_and_wait` call `bio_note` at each step: the block was in a buffer, or the driver
-has read or written it.  A step has the time, the thread, the block and its buffer, and how long the driver needed.
-After 64 steps the record is full, and `bio.on` is 0 again.  BSD has such a record in the same two functions, with the
-same three steps, and a system call, `vtrace`, switches it on.  The blocks are asked about as for `/proc/buf`, at the
-look that ends the record.
+What programs do with files is written down only when somebody wants to see it
+([ADR-0062](adr/0062-calls-shows-one-read-from-top-to-bottom-and-back.md)).  A look at `/proc/bio` begins a record
+(`bio_begin`).  From then on `sys_read_impl` and `sys_write_impl` note each call that is for a file (`bio_call`,
+`bio_return`), and `bread`, `bwrite` and `bflush` note each block that such a call needs: its number, its buffer, and
+how long the driver took (`bio_note`).  What a block is for is asked when the call returns, as for `/proc/buf`.  When
+the record is full, `bio.on` is 0 again.  BSD has such a record in `bread` and `bwrite`, and a system call, `vtrace`,
+switches it on.
 
 ### Disks and their drivers
 

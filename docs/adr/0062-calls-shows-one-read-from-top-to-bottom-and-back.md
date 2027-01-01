@@ -177,3 +177,18 @@ The owner checks on the phone, in Files, Calls:
 - While nobody records, I expect each `read()` and `write()` to cost about 3 more machine instructions.  A block costs
   nothing more.
 - A record takes about 7 KB of memory instead of 5.
+
+## When it was built
+
+- While nobody records, each `read()` and `write()` costs 4 more machine instructions, not 3.  `load fs read` had 108.1
+  and 108.6 MB/s before, and 105.1 and 108.5 after: two runs of the same kernel differ by as much.
+- `/proc/bio` begins with one more line, `record of 2003 ms, 64 buffers of 4096 bytes`.  Step 3 needs the number of
+  buffers.  The last line is `full` when the record is full.
+- `bwrite` gives back `0, buffer 24`, so that one sees which buffer the block is in.
+- A block that the driver could not read or write is not in the record.
+- A pipe has no inode.  The first version of `bio_call` did not look for that, and `cat file | wc` would have crashed
+  kappara while a record runs.  It was repaired before the push, and `make check-status` has such a pipe in its record.
+- Three files that the list does not have: `ios/app/LayersView.h` and `LayersView.m`, so that both views draw the same
+  disk, and a comment in `ios/app/main.m`.
+- Before there is a record, a card says: "Tap Record, then Done, and type a command that reads or writes a file.  Back
+  here, each tap on the arrow to the right is one step."

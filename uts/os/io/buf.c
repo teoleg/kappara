@@ -249,44 +249,42 @@ const struct buf *buf_nth(unsigned i)
 }
 
 /*
- * The record of what bread and bwrite did (ADR-0061).  BSD has one in the same two functions, with the same three
- * steps (TR_BREADHIT, TR_BREADMISS and TR_BWRITE in <sys/trace.h>).  As with the counts above there is no lock.
+ * The record for /proc/bio (ADR-0062).  BSD has one in the same two functions, bread and bwrite (TR_BREADHIT,
+ * TR_BREADMISS and TR_BWRITE in <sys/trace.h>).  As with the counts above there is no lock.
  */
-static struct bio_record bio;
+struct bio_record bio;
 
-/* One more step.  `since`: when the driver was called; 0 when none was.  A driver that sleeps can come back when the
- * record is full, or is another one. */
-static __attribute__((noinline)) void bio_note(enum bio_what what, const struct buf *bp, int64_t since)
+struct bio_call *bio_call_of(const struct kthread *t)
 {
-	const int64_t now = clock_up();
-	if (!since) since = now;
-	if (!bio.on || since < bio.since) return;
-	const struct kthread *t = curthread;
-	struct bio_step *s = &bio.step[bio.n++];
-	s->when  = (uint32_t)((since - bio.since) / 1000);
-	s->took  = (uint32_t)((now - since) / 1000);
-	s->blkno = bp->b_blkno;
-	s->dev   = bp->b_dev;
-	s->tid   = (int)t->tid;
-	s->what  = (uint8_t)what;
-	s->buf   = (uint8_t)(bp - buf_pool);
-	kmemcpy(s->who, t->comm, sizeof(s->who));
-	bio.on = bio.n < BIO_STEPS;
+	for (struct bio_call *c = bio.call; c < bio.call + bio.calls; c++)
+		if (c->open && c->tid == (int)t->tid) return c;
+	return NULL;
 }
 
-const struct bio_record *bio_end(void)
+/* `fn` has done its work.  `since`: when it called the driver; 0 when it did not. */
+static __attribute__((noinline)) void bio_note(enum bio_fn fn, dev_t dev, const struct buf *bp, int64_t since)
 {
-	bio.on = 0;
-	return &bio;
+	const int64_t now = clock_up();
+	struct bio_call *c = bio_call_of(curthread);
+	if (!c) return;				/* no read() or write() asked for it */
+	if (bio.blocks == BIO_BLOCKS) {
+		c->more++;
+		return;
+	}
+	struct bio_block *b = &bio.block[bio.blocks++];
+	b->blkno  = bp ? bp->b_blkno : 0;
+	b->kind   = NULL;
+	b->dev    = dev;
+	b->took   = since ? (uint32_t)((now - since) / 1000) : 0;
+	b->fn     = (uint8_t)fn;
+	b->driver = since != 0;
+	b->buf    = bp ? (uint8_t)(bp - buf_pool) : 0;
+	b->call   = (uint8_t)(c - bio.call);
 }
 
 void bio_begin(void)
 {
-	for (unsigned i = 0; i < BUF_POOL_SIZE; i++) {
-		bio.held[i].dev   = buf_pool[i].b_dev;
-		bio.held[i].blkno = buf_pool[i].b_blkno;
-	}
-	bio.n     = 0;
+	bio.calls = bio.blocks = bio.open = 0;
 	bio.since = clock_up();
 	bio.on    = 1;
 }
@@ -314,7 +312,7 @@ static int strategy_and_wait(struct buf *bp)
 		if (bp->b_flags & B_READ) c->reads++;
 		else                      c->writes++;
 	}
-	if (since) bio_note(bp->b_flags & B_READ ? BIO_READ : BIO_WRITE, bp, since);
+	if (since) bio_note(bp->b_flags & B_READ ? BIO_BREAD : BIO_BWRITE, bp->b_dev, bp, since);
 	return 0;
 }
 
@@ -324,7 +322,7 @@ struct buf *bread(dev_t dev, uint64_t blkno)
 	if (!bp) return 0;
 	lread++;
 	if (bp->b_flags & B_VALID) {		/* cache hit */
-		if (bio.on) bio_note(BIO_FOUND, bp, 0);
+		if (bio.on) bio_note(BIO_BREAD, dev, bp, 0);
 		return bp;
 	}
 
@@ -422,7 +420,11 @@ int bflush(dev_t dev)
 	for (struct buf *bp; (bp = put_off(dev)); )
 		if (bwrite(bp) < 0) return -1;
 	struct bdev_entry *e = bdev_lookup(MAJOR(dev));
-	return e && e->d_flush ? e->d_flush(MINOR(dev)) : 0;
+	const int asks = e && e->d_flush;
+	const int64_t since = bio.on && asks ? clock_up() : 0;
+	if (asks && e->d_flush(MINOR(dev)) < 0) return -1;
+	if (bio.on) bio_note(BIO_BFLUSH, dev, NULL, since);
+	return 0;
 }
 
 void bawrite(struct buf *bp)

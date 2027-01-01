@@ -146,7 +146,7 @@ struct status {
 
 /* What a read of each kind of file goes through (/proc/layers).  The app asks for it only while somebody
  * looks at the screen Files, so it is not a part of `struct status`. */
-enum { LAYERS_KINDS = 7, LAYERS_DEEP = 8 };
+enum { LAYERS_KINDS = 7, LAYERS_DEEP = 8, LAYERS_PLACES = 8 };
 
 struct status_layer {
 	char name[16];			/* VFS, kfs, vioblk0 */
@@ -157,7 +157,7 @@ struct status_layer {
 struct status_kind {			/* files that have the same functions and the same disk */
 	long files;
 	int  places;			/* in how many directories they are, */
-	char place[2][24];		/* and the first two of them */
+	char place[LAYERS_PLACES][24];	/* and the first of them */
 	int  layers;
 	struct status_layer layer[LAYERS_DEEP];	/* the one that programs call comes first */
 };
@@ -168,77 +168,64 @@ struct status_layers {
 						 * they keep their places, whichever file is made */
 };
 
-/* What is in the kernel's buffers (/proc/buf).  This is asked for only while somebody looks at it, too. */
-enum { BUF_KINDS = 12, BUF_BLOCKS = 256 };
+/* What read() and write() did with files, one call after the other, each from top to bottom and back (/proc/bio).  A look
+ * ends the record and begins a new one, so this is asked for only when somebody wants to record.  The kernel has room for
+ * 32 calls and 64 blocks: 32 times two ways down and back, and 64 times two more. */
+enum { CALLS_MOST = 32, CALLS_STEPS = 384, CALLS_DEEP = 4 };
 
-struct status_block {			/* a buffer, and the block of a disk that is in it */
-	char   disk[16], kind[16];
-	char   file[128];		/* the file or directory that has the block; "": none.  A longer name has
-					 * lost its beginning */
-	double block, uses;		/* its number on the disk; so often it was asked for since it is here */
-	int    of;			/* its kind is kind[of], or BUF_KINDS */
+struct status_step {			/* a function of the kernel calls the next one, or that one returns */
+	int  deep, back;		/* so many calls down from the program; it returns */
+	char fn[32], layer[16];
+	char what[48];			/* what it is asked for, or what it gives back */
 };
 
-struct status_buf {
-	double lread, bread, bwrite;	/* since the start: blocks asked for, read from a disk, written to one */
-	int    kinds, buffers;
-	struct { char name[16]; int buffers; } kind[BUF_KINDS];		/* in kappara's order */
-	struct status_block block[BUF_BLOCKS];
+struct status_call {			/* one read() or write() */
+	char   who[32], path[64];	/* the program, and the file; "-": that was removed meanwhile */
+	char   name[16];		/* read */
+	char   title[128];		/* cat reads /home/notes.txt */
+	char   asks[72], gives[48];	/* read(3, buf, 1024); 11 bytes, disk */
+	int    tid, fd, writes;
+	long   from, len, got;		/* from this byte of the file on; so many are asked for; the result */
+	int    first, steps;		/* step[first] is its first step */
+	int    more;			/* so many blocks had no room in the record */
+	int    kind;			/* the kind of file in `layers`, or -1 */
 };
 
-/* Was this buffer used between two answers?  Then its block was asked for again, or it has another one. */
-int status_used(const struct status_buf *before, const struct status_buf *now, int buffer);
-
-/* What the blocks of each disk are for (/proc/extents), counted for a map: the disk in parts of the same size.
- * This is asked for only while somebody looks at it, too. */
-enum { MAP_PARTS = 128 };
-
-struct status_map {			/* a disk that is mounted */
-	char disk[16], driver[24];	/* vioblk0, and the number of its driver with the name: 5 vioblk */
-	long blocks;
-	int  parts;			/* MAP_PARTS, or as many as it has blocks when those are fewer */
-	int  of[MAP_PARTS][BUF_KINDS + 1];	/* so many blocks of a part are of each kind, numbered as in struct
-					 * status_block */
-};
-
-struct status_extents {
-	int    disks;
-	struct status_map map[STATUS_DISKS];		/* in the order of /proc/mounts */
-};
-
-int status_part(const struct status_map *m, long block);	/* in which part is this block? */
-
-/* A record of what programs did with blocks (/proc/bio).  A look ends it and begins a new one, so this is asked for only
- * when somebody wants to record. */
-enum { STATUS_STEPS = 64 };
-
-struct status_step {
-	enum { STEP_FOUND, STEP_READ, STEP_WRITE } does;	/* the block was in memory, came from the disk, went to it */
-	double when, took;		/* microseconds: since the record began, and how long the driver needed */
-	char   who[32];			/* the program, and the number of its thread */
-	int    tid, buffer;
-	struct status_block block;	/* `uses` of these blocks says only whether there is one: 1 or 0 */
-};
-
-struct status_bio {
+struct status_calls {
 	double lasts;			/* milliseconds */
-	int    buffers, steps;
-	struct status_block held[BUF_BLOCKS];	/* what was in the buffers when it began */
-	struct status_step step[STATUS_STEPS];
+	int    buffers, block;		/* how many buffers the kernel has, and the bytes in each */
+	int    full;			/* there was no room for more */
+	int    calls;
+	struct status_call call[CALLS_MOST];
+	struct status_step step[CALLS_STEPS];
+	struct status_layers layers;
 };
 
-/* What was in the buffers after so many steps?  `b` has the kinds already, and gets their numbers too. */
-void status_after(struct status_buf *b, const struct status_bio *r, int steps);
+/* One step of a call as a picture: the program, under it the layers, and the disk.  Between two boxes an arrow goes down
+ * and another one comes back.  When a call needs several blocks, the lower arrows are those of the block at hand. */
+struct status_sight {
+	int  boxes, at;			/* the program is the first one; the one that is at work now */
+	struct {
+		char name[32], fn[32];	/* the function there; for the program the number of its thread */
+		int  dark;		/* this way does not come there */
+		char does[2][64];	/* what it does when it is called, and when the one under it has answered, */
+		int  when[2];		/* and in which steps.  A line ends with '\n' */
+	} box[CALLS_DEEP + 1];
+	struct {
+		int  step;		/* 0: this way is not taken */
+		char says[80];		/* what is handed over */
+	} arrow[CALLS_DEEP][2];		/* between a box and the one under it: down, and back up */
+	char disk[16];			/* "": there is none, or its name is not known */
+	long kb;			/* how big it is; 0: not known */
+	char words[320];		/* what happens in this step */
+};
 
-/* The layer that is so far above a disk: 1 is its driver, 2 the buffers, 3 the file system.  NULL: this disk is not
- * mounted. */
-const struct status_layer *status_above(const struct status_layers *l, const char *disk, int far);
+/* `call` begins with 0, `step` with 1. */
+void status_sight(struct status_sight *v, const struct status_calls *r, int call, int step);
 
 /* Each takes the text of one file, and returns 0 if it is not what it should be. */
 int status_layers(struct status_layers *l, const char *text);
-int status_buf(struct status_buf *b, const char *text);
-int status_extents(struct status_extents *e, const struct status_buf *b, const char *text);	/* `b` has the kinds */
-int status_bio(struct status_bio *r, const struct status_buf *b, const char *text);		/* likewise */
+int status_bio(struct status_calls *r, const struct status_layers *l, const char *text);
 int status_ps(struct status *s, const char *text);
 int status_cpuload(struct status *s, const char *text);
 int status_intr(struct status *s, const char *text);	/* after status_cpuload, which has the interrupts */

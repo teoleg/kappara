@@ -420,9 +420,8 @@ before.
     called; and at the end the boxes have counted all, and there are as many threads as `ps` shows.
   - **Memory** (`MemoryPage.m`).  *Memory*: what is in use, with the last minute.  *Kernel*: the
     kernel's objects (slab).
-  - **Files** (`FilesPage.m`, `LayersView.m`, `BlocksView.m`, `MapView.m`, `PlayView.m`).  Each of its first three
-    drawings is asked for once a second, and only while one looks at it.  No name of a directory, a file system, a
-    disk, a driver or a kind of block is written in the app.
+  - **Files** (`FilesPage.m`, `LayersView.m`, `CallView.m`).  No name of a directory, a file system, a disk, a driver or
+    a function is written in the app.
     *Layers*: a drawing of `/proc/layers`, with the boxes and arrows of Streams: a column for each kind of
     file, from VFS down to the disk, and in each box the kernel's function that reads there.  Columns beside
     each other that go through the same layer have one box for it.  Where nothing can be written, no arrow
@@ -431,29 +430,18 @@ before.
     card for each disk that is mounted: its directory, how full it is, and what is read from it and written
     to it, now and since kappara started (`/proc/mounts`).  Under them are the disk drivers by number
     (`/proc/streams`).
-    *Blocks*: a drawing of `/proc/buf`, a square for each of the kernel's buffers.  Its look says what kind of
-    block is in it, by the order of the kinds in that file: a colour for the first five, then an empty
-    square, and gaps in the edge of any after that.  The rest comes from two answers that are a second apart:
-    a white edge for each buffer that was used between them, how many of the blocks asked for were found in
-    memory, and how many were read from a disk and written to one.  A tap on a square shows its file, its disk,
-    the number of the block there, and how often it was asked for (ADR-0057).
-    Under the buffers is a map of each disk, a drawing of `/proc/extents`: the disk in 128 parts of the same size,
-    or a part for each block when it has fewer.  A part has the colour of what most of its blocks in use are for,
-    the same colour as above, and is empty when none is in use.  It is bright when one of its blocks is in a
-    buffer too.  A tap on a buffer puts a ring around the part with that block.  The parts themselves take no tap:
-    they are too small for a finger (ADR-0059).
-    Between the two stand the keys *Record* and *Play*, which look like those of the Scheduler (`PlayKeys` in
-    `Parts.m`).  Record begins a record of `/proc/bio`.  kappara goes on with it while the dashboard is closed, so one
-    can type a command.  Play fetches it, and shows each block for two seconds, or for less when all of them would
-    take more than a minute.  One more tap holds it.  Meanwhile one picture is in the place of the buffers and the
-    map: the programs, each with the number of its thread; the file system, with a box for each kind of block; the
-    buffers; and the disks.  The yellow line is the way of one block.  It ends at its buffer when the block was in
-    memory, and else goes on to the driver and the disk.  Then the block itself moves, up when it is read and down
-    when it is written.  The yellow words say what each row does with it, with the kernel's functions from
-    `/proc/layers`.  The buffers are as they were when the record began, and change with each step.
-    `make check-status` takes such a record of a running kappara: a block that was found has to be in its buffer
-    already, one that was read must not be there yet, and after the last step the buffers have to be those of
-    `/proc/buf` (ADR-0061).
+    *Calls*: one `read()` or `write()` of a program, a drawing of [`/proc/bio`](PROCFS.md) (ADR-0062).  On top is the
+    program, and under it are the boxes of Layers.  On the left the calls go down, on the right the answers come back,
+    and each arrow has its number.  The yellow box is the one at work, and the sentence under the drawing says what it
+    does.  What the call did not come to is dark; `/proc/layers` has the names of it.  Each tap on an arrow key is one
+    step, forward or back, and nothing moves by the clock.
+    The keys look like those of the Scheduler (`PlayKeys` in `Parts.m`).  Record begins a record.  kappara goes on with
+    it while the dashboard is closed, so one can type a command.  The next tap on the arrow to the right ends the
+    record and shows the first step.  Under the keys is the list of all calls in the record, and a tap chooses one.
+    `status.c` takes the record apart (`status_bio`), and makes the boxes, the arrows and the words of each step
+    (`status_sight`).  `make check-status` goes through all steps of a record of a running kappara: each one is one box
+    further down or up than the one before, with the arrow between these two, and as many bytes are copied as the call
+    gave back.
   - **Streams** (`StreamsPage.m`, `StreamsView.m`).  *Open*: the open streams as a drawing, one for
     each kind however many are open, the stream head on top and the driver at the bottom, and the
     streams that are linked under a multiplexor below it.  All of it is what `/proc/streams` said a
@@ -554,8 +542,9 @@ While `load net send` keeps 25 connections busy, it shows each of the fourteen v
 own: with nothing to do, with a snapshot of `load sched nap` (`@snapshot`), and with a replay of it and of
 `load fs write` (`@play`).  In one more start it takes a snapshot, changes to EEVDF, takes one of that and
 plays it (`@eevdf`; `@ts` goes back), and looks twice at the scheduler that does not run (`@tab`).  One has
-Bold Text, a setting of the iPhone that makes every word wider.  Files, Blocks has one start of its own, which
-records what `load fs read` does with blocks (`@record`) and plays it.  Then it goes to the keys at the end of
+Bold Text, a setting of the iPhone that makes every word wider.  Files, Calls has one start of its own, which
+records what `load fs read` does (`@record`) and goes on to the step in which the driver is at work (four times
+`@play`).  Then it goes to the keys at the end of
 Overview (`@down`), and to the question that Scheduler asks (`@switch`).  A later start has to show that
 kappara kept EEVDF.
 On the dashboard no command waits for a time alone: the next one comes when kappara has answered four

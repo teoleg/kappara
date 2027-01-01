@@ -229,24 +229,42 @@ static UIImage *symbol(NSString *name, CGFloat points)
 	               withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:points]];
 }
 
+static UIButton *round_key(id target, SEL does)
+{
+	UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+	b.backgroundColor    = [UIColor colorWithRed:0.188 green:0.188 blue:0.2 alpha:1];
+	b.tintColor          = text_colour();
+	b.layer.cornerRadius = 17;
+	[b addTarget:target action:does forControlEvents:UIControlEventTouchUpInside];
+	[NSLayoutConstraint activateConstraints:@[
+		[b.widthAnchor constraintEqualToConstant:34], [b.heightAnchor constraintEqualToConstant:34],
+	]];
+	return b;
+}
+
+static void show_key(UIButton *b, NSString *picture, NSString *name, BOOL can)
+{
+	[b setImage:symbol(picture, 14) forState:UIControlStateNormal];
+	b.alpha = can ? 1 : DIM;
+	b.accessibilityLabel  = name;
+	b.accessibilityTraits = UIAccessibilityTraitButton | (can ? 0 : UIAccessibilityTraitNotEnabled);
+}
+
 @implementation PlayKeys {
-	UIButton *_round, *_capsule;
-	UILabel  *_word;
-	UIView   *_bar;
+	UIButton    *_back, *_round, *_capsule;
+	UIStackView *_player;
+	UILabel     *_word;
+	UIView      *_bar;
 }
 
 - (instancetype)initWithName:(NSString *)name
 {
 	self = [super init];
 	if (!self) return nil;
-	_round = [UIButton buttonWithType:UIButtonTypeSystem];
-	_round.backgroundColor    = [UIColor colorWithRed:0.188 green:0.188 blue:0.2 alpha:1];
-	_round.tintColor          = text_colour();
-	_round.layer.cornerRadius = 17;
-	[_round addTarget:self action:@selector(playPressed) forControlEvents:UIControlEventTouchUpInside];
-	_word = label(15, UIFontWeightRegular, text_colour());
-	UIStackView *player = across(@[_round, _word]);
-	player.alignment = UIStackViewAlignmentCenter;
+	_round  = round_key(self, @selector(playPressed));
+	_word   = label(15, UIFontWeightRegular, text_colour());
+	_player = across(@[_round, _word]);
+	_player.alignment = UIStackViewAlignmentCenter;
 
 	UIButtonConfiguration *look = UIButtonConfiguration.filledButtonConfiguration;
 	look.cornerStyle   = UIButtonConfigurationCornerStyleCapsule;
@@ -260,11 +278,8 @@ static UIImage *symbol(NSString *name, CGFloat points)
 	[_capsule setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
 	[_capsule setContentCompressionResistancePriority:UILayoutPriorityRequired
 	                                          forAxis:UILayoutConstraintAxisHorizontal];
-	[NSLayoutConstraint activateConstraints:@[
-		[_round.widthAnchor constraintEqualToConstant:34], [_round.heightAnchor constraintEqualToConstant:34],
-		[_capsule.heightAnchor constraintEqualToConstant:32],
-	]];
-	UIStackView *keys = across(@[player, _capsule]);
+	[_capsule.heightAnchor constraintEqualToConstant:32].active = YES;
+	UIStackView *keys = across(@[_player, _capsule]);
 	keys.alignment = UIStackViewAlignmentCenter;
 	_view = card(@[keys]);
 	_view.clipsToBounds = YES;		/* its corners are round, and the bar's are not */
@@ -274,21 +289,35 @@ static UIImage *symbol(NSString *name, CGFloat points)
 	return self;
 }
 
+- (void)setBacks:(void (^)(void))backs
+{
+	_backs = [backs copy];
+	if (_back) return;
+	_back = round_key(self, @selector(backPressed));
+	[_player insertArrangedSubview:_back atIndex:0];
+}
+
+- (void)backPressed   { if (self.backs) self.backs(); }
 - (void)playPressed   { if (self.plays) self.plays(); }
 - (void)recordPressed { if (self.records) self.records(); }
 
 - (void)cardPressed:(UITapGestureRecognizer *)tap
 {
 	if ([tap locationInView:_capsule].x > -8) [self recordPressed];
+	else if (_back && [tap locationInView:_round].x < -6) [self backPressed];
 	else [self playPressed];
 }
 
 - (void)play:(BOOL)can goes:(BOOL)goes word:(NSString *)word
 {
-	[_round setImage:symbol(goes ? @"pause.fill" : @"play.fill", 14) forState:UIControlStateNormal];
-	_round.alpha = can ? 1 : DIM;
-	_round.accessibilityLabel  = goes ? @"Pause" : @"Play";
-	_round.accessibilityTraits = UIAccessibilityTraitButton | (can ? 0 : UIAccessibilityTraitNotEnabled);
+	show_key(_round, goes ? @"pause.fill" : @"play.fill", goes ? @"Pause" : @"Play", can);
+	_word.text = word;
+}
+
+- (void)back:(BOOL)back on:(BOOL)on word:(NSString *)word
+{
+	show_key(_back, @"chevron.left", @"One step back", back);
+	show_key(_round, @"chevron.right", @"One step on", on);
 	_word.text = word;
 }
 

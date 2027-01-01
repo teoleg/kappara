@@ -1,6 +1,7 @@
 /*
  * ios/app/status.c -- what kappara's files in /proc say, as numbers for the dashboard
  */
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -231,7 +232,7 @@ int status_layers(struct status_layers *l, const char *text)
 			memset(&k, 0, sizeof k);
 			k.files = files;
 			for (p += in; *(p += strspn(p, " ")); p += strcspn(p, " ")) {
-				if (k.places < 2) sscanf(p, "%23s", k.place[k.places]);
+				if (k.places < LAYERS_PLACES) sscanf(p, "%23s", k.place[k.places]);
 				k.places++;
 			}
 		} else if (k.layers < LAYERS_DEEP && sscanf(p, "%15s", is.name) == 1) {
@@ -246,170 +247,416 @@ int status_layers(struct status_layers *l, const char *text)
 	return l->kinds > 0;
 }
 
-/* The number of this kind of block, or BUF_KINDS. */
-static int kind_named(const struct status_buf *b, const char *name)
+/* ---- /proc/bio, for the picture Calls (ADR-0062) ---------------------- */
+
+static int is_step(const char *line)
 {
-	for (int k = 0; k < b->kinds; k++)
-		if (!strcmp(b->kind[k].name, name)) return k;
-	return BUF_KINDS;
+	static const char *const sign[] = { "=> ", "-> ", "<- ", "<= " };
+	line += strspn(line, " ");
+	for (int i = 0; i < 4; i++)
+		if (!strncmp(line, sign[i], 3)) return 1;
+	return 0;
 }
 
-/* The end of a line with a block: behind its kind, from `at` on, stands the file that has it. */
-static void take_file(struct status_block *k, const struct status_buf *b, const struct lines *l, size_t at)
+/* "  -> bread             buffers  block 263": as many blanks as there are functions that have not returned, a sign, the
+ * function, its layer when it is called, and what it is asked for or gives back. */
+static void take_step(struct status_step *s, const char *line)
 {
-	const size_t most = sizeof k->file - 1;
-	if (at > l->length) at = l->length;
-	if (l->length - at > most) at = l->length - most;
-	while ((l->whole[at] & 0xc0) == 0x80) at++;	/* not in the middle of a letter */
-	memcpy(k->file, l->whole + at, l->length - at);
-	k->of = kind_named(b, k->kind);
+	int n = 0;
+	memset(s, 0, sizeof *s);
+	s->deep = (int)strspn(line, " ") + 1;
+	line += s->deep - 1;
+	s->back = *line == '<';
+	if (s->back) sscanf(line, "%*s %31s %n", s->fn, &n);
+	else         sscanf(line, "%*s %31s %15s %n", s->fn, s->layer, &n);
+	snprintf(s->what, sizeof s->what, "%s", line + n);
 }
 
-/* Three parts: what was counted since the start, how many buffers have a block of each kind, and the buffers. */
-int status_buf(struct status_buf *b, const char *text)
+/* "cat 39  /home/notes.txt": a program, the number of its thread, and the file.  Both names can have a blank in them. */
+static int take_call(struct status_call *c, const char *line)
 {
-	struct lines l = { .rest = text };
-	int part = 0;
-	memset(b, 0, sizeof *b);
-	b->lread  = count(text, "LREAD ");
-	b->bread  = count(text, "BREAD ");
-	b->bwrite = count(text, "BWRITE ");
-	while (next_line(&l)) {
-		struct status_block k = { 0 };
-		int n = 0;
-		if (!strncmp(l.line, "KIND ", 5)) part = 1;
-		else if (!strncmp(l.line, "BUF ", 4)) part = 2;
-		else if (part == 1 && b->kinds < BUF_KINDS
-		      && sscanf(l.line, "%15s %d", b->kind[b->kinds].name, &b->kind[b->kinds].buffers) == 2)
-			b->kinds++;
-		else if (part == 2 && b->buffers < BUF_BLOCKS
-		      && sscanf(l.line, "%*d %15s %lf %lf %15s %n", k.disk, &k.block, &k.uses, k.kind, &n) == 4) {
-			take_file(&k, b, &l, (size_t)n);
-			b->block[b->buffers++] = k;
+	memset(c, 0, sizeof *c);
+	for (const char *end = line; (end = strstr(end, "  ")); end++) {
+		const char *at = end;
+		while (at > line && at[-1] != ' ') at--;
+		if (at == line || (c->tid = atoi(at)) <= 0) continue;
+		snprintf(c->who, sizeof c->who, "%.*s", (int)(at - 1 - line), line);
+		snprintf(c->path, sizeof c->path, "%s", end + 2);
+		return 1;
+	}
+	return 0;
+}
+
+/* The kind of files that has this function and this file: that with the longest directory which the file's name begins
+ * with.  -1: none, as for a name that is too long and has lost its beginning. */
+static int kind_of(const struct status_layers *l, const char *fn, const char *path)
+{
+	size_t most = 0;
+	int best = -1;
+	for (int i = 0; i < l->kinds; i++) {
+		const struct status_kind *k = &l->kind[i];
+		if (k->layers < 2 || (strcmp(k->layer[1].reads, fn) && strcmp(k->layer[1].writes, fn))) continue;
+		for (int p = 0; p < k->places && p < LAYERS_PLACES; p++) {
+			const size_t n = strlen(k->place[p]);
+			if (n <= most || strncmp(path, k->place[p], n) || (n > 1 && path[n] != '/')) continue;
+			most = n;
+			best = i;
 		}
 	}
-	return b->kinds > 0 && b->buffers > 0;
+	return best;
 }
 
-int status_used(const struct status_buf *before, const struct status_buf *now, int buffer)
+/* 11 bytes, 1 byte, -1 */
+static void amount(char *to, size_t room, long n)
 {
-	const struct status_block *a = &before->block[buffer], *b = &now->block[buffer];
-	return a->uses != b->uses || a->block != b->block || strcmp(a->disk, b->disk);
+	snprintf(to, room, n < 0 ? "%ld" : n == 1 ? "%ld byte" : "%ld bytes", n);
 }
 
-int status_part(const struct status_map *m, long block) { return (int)(block * m->parts / m->blocks); }
-
-/* Three lists: the disks, what each of their blocks is for, and whose those of files and directories are.  The
- * second one has every block once, in order.  The third one says more about some of them, so that is put over what
- * the second one said: a directory is a file there. */
-int status_extents(struct status_extents *e, const struct status_buf *b, const char *text)
+/* What the steps of a call say about all of it. */
+static int sum_up(const struct status_calls *r, struct status_call *c)
 {
-	unsigned char *kind[STATUS_DISKS] = { NULL };	/* of each block */
-	long next[STATUS_DISKS] = { 0 };
-	struct lines l = { .rest = text };
-	int list = 0, right = 1;
-	memset(e, 0, sizeof *e);
-	while (next_line(&l)) {
-		char disk[16], of[16];
-		long at, many;
-		int i = 0;
-		if (!strncmp(l.line, "DISK ", 5)) {
-			list++;
-		} else if (list == 1 && e->disks < STATUS_DISKS) {
-			struct status_map *m = &e->map[e->disks];
-			if (sscanf(l.line, "%15s %ld %23[^\n]", m->disk, &m->blocks, m->driver) != 3 || m->blocks < 1)
-				continue;
-			if (!(kind[e->disks] = calloc((size_t)m->blocks, 1))) break;
-			m->parts = m->blocks < MAP_PARTS ? (int)m->blocks : MAP_PARTS;
-			e->disks++;
-		} else if (list > 1 && sscanf(l.line, "%15s %ld %ld %15s", disk, &at, &many, of) == 4) {
-			while (i < e->disks && strcmp(e->map[i].disk, disk)) i++;
-			if (i == e->disks) continue;		/* there was no room for this disk */
-			right &= at >= 0 && many > 0 && many <= e->map[i].blocks - at && (list > 2 || at == next[i]);
-			if (!right) break;
-			memset(kind[i] + at, kind_named(b, of), (size_t)many);
-			if (list == 2) next[i] = at + many;
-		}
-	}
-	for (int i = 0; i < e->disks; i++) {
-		struct status_map *m = &e->map[i];
-		right &= next[i] == m->blocks;
-		for (long k = 0; k < m->blocks; k++) m->of[status_part(m, k)][kind[i][k]]++;
-		free(kind[i]);
-	}
-	return right && e->disks > 0;
-}
-
-/* One step: when, what, who, the buffer, the block, and how long it took.  A name can have a blank in it, so it ends
- * where the rest of the line is what comes behind a name. */
-static int take_step(struct status_step *s, const struct status_buf *b, const struct lines *l)
-{
-	static const char *const does[] = { [STEP_FOUND] = "found", [STEP_READ] = "read", [STEP_WRITE] = "write" };
-	struct status_block *k = &s->block;
-	char word[8], took[16];
-	int at = 0, n = 0, what = 0;
-	if (sscanf(l->line, "%lf %7s %n", &s->when, word, &at) != 2) return 0;
-	while (what < 3 && strcmp(word, does[what])) what++;
-	const char *name = l->line + at, *end = name;
-	while ((end = strchr(end, ' ')) && sscanf(end, "%d %d %15s %lf %15s %15s %n", &s->tid, &s->buffer, k->disk,
-	                                          &k->block, took, k->kind, &n) != 6)
-		end++;
-	if (what == 3 || !end) return 0;
-	s->does = what;
-	s->took = atof(took);				/* "-": no driver was called */
-	snprintf(s->who, sizeof s->who, "%.*s", (int)(end - name), name);
-	k->uses = 1;
-	take_file(k, b, l, (size_t)(end - l->line + n));
+	const struct status_step *s = &r->step[c->first];
+	const char *name = s->fn + (strncmp(s->fn, "sys_", 4) ? 0 : 4);
+	int deep = 0;
+	if (c->steps < 4 || sscanf(s[0].what, "%d, %ld", &c->fd, &c->len) != 2
+	    || sscanf(s[1].what, "byte %ld", &c->from) != 1 || sscanf(s[c->steps - 1].what, "%ld", &c->got) != 1)
+		return 0;
+	for (int i = 0; i < c->steps; i++)
+		if (s[i].deep > deep) deep = s[i].deep;
+	for (int i = 0; i < r->layers.kinds; i++) c->writes |= !strcmp(r->layers.kind[i].layer[0].writes, s->fn);
+	c->kind = kind_of(&r->layers, s[1].fn, c->path);
+	snprintf(c->name, sizeof c->name, "%.*s", (int)strcspn(name, "_"), name);
+	snprintf(c->title, sizeof c->title, "%s %ss %s", c->who, c->name,
+	         strcmp(c->path, "-") ? c->path : "a file that was removed");
+	snprintf(c->asks, sizeof c->asks, "%s(%d, buf, %ld)", c->name, c->fd, c->len);
+	amount(c->gives, sizeof c->gives, c->got);
+	if (deep > 3) strcat(c->gives, ", disk");
+	else if (c->got > 0 && !c->more) strcat(c->gives, ", memory");
+	else if (!c->got && c->len && !c->more && !c->writes) strcat(c->gives, ", end");
 	return 1;
 }
 
-/* When it began, what was in the buffers then, and the steps since. */
-int status_bio(struct status_bio *r, const struct status_buf *b, const char *text)
+/* A line that says how long the record is, and then the calls: a line with the program and the file, and a line for each
+ * step.  Each function has to return before the one that called it. */
+int status_bio(struct status_calls *r, const struct status_layers *l, const char *text)
 {
-	struct lines l = { .rest = text };
-	int list = 0, right = 1;
+	struct lines lines = { .rest = text };
+	struct status_call *c = NULL, next;
+	int called[CALLS_DEEP], deep = 0, steps = 0;	/* the functions that have not returned */
 	memset(r, 0, sizeof *r);
-	while (next_line(&l)) {
-		struct status_block k = { 0 };
-		struct status_step s = { 0 };
-		char word[8] = "";
-		int n = 0;
-		sscanf(l.line, "%7s", word);
-		if (!strcmp(word, "record,")) sscanf(l.line, "%*s begun %lf", &r->lasts);
-		else if (!strcmp(word, "BUF")) list = 1;
-		else if (!strcmp(word, "US")) list = 2;
-		else if (list == 1 && r->buffers < BUF_BLOCKS
-		      && sscanf(l.line, "%*d %15s %lf %15s %n", k.disk, &k.block, k.kind, &n) == 3) {
-			k.uses = strcmp(k.disk, "-") != 0;	/* this buffer was still empty */
-			take_file(&k, b, &l, (size_t)n);
-			r->held[r->buffers++] = k;
-		} else if (list == 2 && word[0] && r->steps < STATUS_STEPS) {
-			right &= take_step(&s, b, &l) && s.buffer >= 0 && s.buffer < r->buffers;
-			r->step[r->steps++] = s;
+	r->layers = *l;
+	while (next_line(&lines)) {
+		if (is_step(lines.line)) {
+			struct status_step *s = &r->step[steps];
+			if (!c || steps == CALLS_STEPS) return 0;
+			take_step(s, lines.line);
+			if (s->back) {
+				if (!deep || s->deep != deep || strcmp(s->fn, r->step[called[--deep]].fn)) return 0;
+			} else {
+				if (deep == CALLS_DEEP || s->deep != deep + 1) return 0;
+				called[deep++] = steps;
+			}
+			steps++;
+			c->steps++;
+		} else if (deep) {
+			if (sscanf(lines.line, " ... %d more", &c->more) != 1) return 0;
+		} else if (take_call(&next, lines.line)) {
+			if (r->calls == CALLS_MOST) return 0;
+			c = &r->call[r->calls++];
+			*c = next;
+			c->first = steps;
+		} else if (!strcmp(lines.line, "full")) {
+			r->full = 1;
+		} else {
+			sscanf(lines.line, "record of %lf ms, %d buffers of %d bytes", &r->lasts, &r->buffers, &r->block);
 		}
 	}
-	return right && r->buffers > 0;
+	for (int i = 0; i < r->calls; i++)
+		if (!sum_up(r, &r->call[i])) return 0;
+	return !deep && r->buffers > 0 && r->block > 0;
 }
 
-void status_after(struct status_buf *b, const struct status_bio *r, int steps)
+/* The step in which the function returns that was called in step i.  Here steps begin with 0. */
+static int back_from(const struct status_step *s, int i)
 {
-	b->buffers = r->buffers;
-	memcpy(b->block, r->held, sizeof b->block);
-	for (int i = 0; i < steps; i++) b->block[r->step[i].buffer] = r->step[i].block;
-	for (int k = 0; k < b->kinds; k++) b->kind[k].buffers = 0;
-	for (int i = 0; i < b->buffers; i++)
-		if (b->block[i].of < b->kinds) b->kind[b->block[i].of].buffers++;
+	const int deep = s[i].deep;
+	while (!s[++i].back || s[i].deep != deep) ;
+	return i;
 }
 
-const struct status_layer *status_above(const struct status_layers *l, const char *disk, int far)
+/* The next step, from i on, in which a function is called that is so deep; or -1. */
+static int next_call(const struct status_step *s, int steps, int i, int deep)
 {
-	for (int i = 0; i < l->kinds; i++) {
-		const struct status_kind *k = &l->kind[i];
-		const struct status_layer *last = &k->layer[k->layers - 1];
-		if (last->kb && far < k->layers && !strcmp(last->name, disk)) return last - far;
+	while (i < steps && (s[i].back || s[i].deep != deep)) i++;
+	return i < steps ? i : -1;
+}
+
+enum { AT_VFS = 1, AT_FS, AT_BUFFERS, AT_DRIVER };	/* how deep these are */
+
+/* A way from the file system to the buffers and back. */
+struct trip {
+	int  down, driver, up;		/* its steps; driver -1: that was not called */
+	int  reads, whole;		/* it gives a buffer with the block; it is for no block but for all that was written */
+	int  buffer;
+	long block, took;		/* the number of the block; microseconds in the driver */
+	char kind[20];			/* what the block is for, like " (bitmap)"; "": it is one of the file's own */
+	long from, bytes;		/* so many bytes of the file go through it, from this one on; 0: that is not known */
+};
+
+static struct trip trip_at(const struct status_calls *r, const struct status_call *c, int down)
+{
+	const struct status_step *s = &r->step[c->first];
+	struct trip t = { .down = down, .driver = -1, .up = back_from(s, down) };
+	char kind[16] = "", other[2];
+	t.whole = sscanf(s[down].what, "block %ld %15s", &t.block, kind) < 1;
+	if (kind[0]) snprintf(t.kind, sizeof t.kind, " (%s)", kind);
+	t.reads = sscanf(s[t.up].what, "buffer %d", &t.buffer) == 1;
+	if (!t.reads) sscanf(s[t.up].what, "%*d, buffer %d", &t.buffer);
+	if (t.up > down + 1) {
+		t.driver = down + 1;
+		t.took   = atol(s[back_from(s, t.driver)].what);
 	}
-	return NULL;
+	if (t.whole || t.kind[0]) return t;
+
+	/* The file's own blocks come in order, and the first one has the byte where the program is.  That holds only when
+	 * there are as many of them as the bytes need: a write behind the end of a file begins with blocks of zeros. */
+	const long first = c->from / r->block, end = c->from + c->got;
+	long many = 0, mine = 0, block, before = -1;
+	for (int i = -1; (i = next_call(s, c->steps, i + 1, AT_BUFFERS)) >= 0; ) {
+		if (sscanf(s[i].what, "block %ld %1s", &block, other) != 1) continue;
+		if (block != before) many++;
+		if (i == down) mine = many - 1;
+		before = block;
+	}
+	if (c->got <= 0 || (many != (end - 1) / r->block - first + 1 && !(c->more && !c->writes))) return t;
+	const long start = (first + mine) * r->block;
+	t.from  = start > c->from ? start : c->from;
+	t.bytes = (start + r->block < end ? start + r->block : end) - t.from;
+	return t;
 }
+
+/* One sentence more under the picture. */
+static void say(struct status_sight *v, const char *format, ...) __attribute__((format(printf, 2, 3)));
+static void say(struct status_sight *v, const char *format, ...)
+{
+	size_t at = strlen(v->words);
+	va_list list;
+	if (at && at + 1 < sizeof v->words) v->words[at++] = ' ';
+	va_start(list, format);
+	vsnprintf(v->words + at, sizeof v->words - at, format, list);
+	va_end(list);
+}
+
+static const char *s_of(long n) { return n == 1 ? "" : "s"; }
+
+/* Why the file system goes to the buffers in the step `next`. */
+static void say_why(struct status_sight *v, const struct status_calls *r, const struct status_call *c, int next)
+{
+	const struct trip t = trip_at(r, c, next);
+	const char *fs = v->box[AT_FS].name;
+	const int first = next == AT_FS;		/* nothing was done before it */
+	if (t.whole)
+		say(v, "Now %s waits until the disk has all of that.", fs);
+	else if (t.kind[0])
+		say(v, "%s %s block %ld%s.", fs, t.reads ? "needs" : "writes", t.block, t.kind);
+	else if (!c->writes)
+		say(v, first ? "That byte is in block %ld of the disk." : "The next byte is in block %ld.", t.block);
+	else if (t.reads)
+		say(v, "%s changes only a part of block %ld, so it needs the block first.", fs, t.block);
+	else if (t.bytes)
+		say(v, "%s copies %ld byte%s from buf to buffer %d, for block %ld.", fs, t.bytes, s_of(t.bytes),
+		    t.buffer, t.block);
+	else
+		say(v, "%s writes block %ld of the file.", fs, t.block);
+}
+
+/* What happens in the step `is`.  `t`: the way to the buffers that it belongs to, if it belongs to one. */
+static void say_step(struct status_sight *v, const struct status_calls *r, const struct status_call *c, int is,
+                     const struct trip *t)
+{
+	const struct status_step *s = &r->step[c->first];
+	const char *fs = v->box[AT_FS].name, *driver = v->box[AT_DRIVER].name;
+	const int next = next_call(s, c->steps, is, AT_BUFFERS);	/* to the buffers: this step, or a later one */
+	switch (s[is].back ? -s[is].deep : s[is].deep) {
+	case AT_VFS:
+		if (strcmp(c->path, "-")) say(v, "File %d of %s is %s.", c->fd, c->who, c->path);
+		else say(v, "File %d of %s was removed, but it is still open.", c->fd, c->who);
+		say(v, "It is a file of %s.", fs);
+		break;
+	case AT_FS:
+		if (!c->len) {
+			say(v, "For 0 bytes there is nothing to do.");
+		} else if (next < 0 && !c->more && !c->got && !c->writes) {
+			say(v, "The file ends here. There is nothing more to read.");
+		} else {
+			say(v, "%s is at byte %ld of the file.", c->who, c->from);
+			if (next >= 0) say_why(v, r, c, next);
+			else if (c->more) say(v, "The record has no room for its blocks.");
+			else if (c->got > 0) say(v, "Those bytes are in memory. No disk is needed.");
+			else say(v, "%s cannot do it.", fs);
+		}
+		break;
+	case AT_BUFFERS:
+		if (t->whole && t->driver < 0)
+			say(v, "The driver has no function for that, so there is nothing to wait for.");
+		else if (t->whole)
+			say(v, "All that was written must be on %s now.", s[is].what);
+		else if (!t->reads)
+			say(v, "Block %ld is in buffer %d. It goes to the disk at once.", t->block, t->buffer);
+		else if (t->driver < 0)
+			say(v, "Block %ld is in memory already, in buffer %d. The disk is not needed.", t->block, t->buffer);
+		else
+			say(v, "Block %ld is in none of the %d buffers. It gets buffer %d.", t->block, r->buffers, t->buffer);
+		break;
+	case AT_DRIVER:
+		if (t->whole)
+			say(v, "%s waits until %s has put all of it down.", driver, s[is].what);
+		else if (t->reads)
+			say(v, "%s reads block %ld from %s into buffer %d.", driver, t->block, s[is].what, t->buffer);
+		else
+			say(v, "%s writes block %ld from buffer %d to %s.", driver, t->block, t->buffer, s[is].what);
+		say(v, "That took %ld µs.", t->took);
+		break;
+	case -AT_DRIVER:
+		if (t->whole) say(v, "Now all of it is on the disk.");
+		else if (t->reads) say(v, "Now block %ld is in memory.", t->block);
+		else say(v, "Now %s has block %ld.", s[t->driver].what, t->block);
+		break;
+	case -AT_BUFFERS:
+		if (!c->writes && t->bytes)
+			say(v, "%s copies %ld byte%s from buffer %d to buf, in the memory of %s.", fs, t->bytes,
+			    s_of(t->bytes), t->buffer, c->who);
+		else if (!c->writes)
+			say(v, "%s copies from buffer %d to buf, in the memory of %s.", fs, t->buffer, c->who);
+		if (next >= 0) say_why(v, r, c, next);
+		else if (c->more) say(v, "The record has no room for %d more block%s.", c->more, s_of(c->more));
+		else if (c->writes && c->got < 0) say(v, "%s cannot go on.", fs);
+		else if (c->writes) say(v, "That was the last block. %s has written %ld byte%s.", fs, c->got, s_of(c->got));
+		break;
+	case -AT_FS:
+		say(v, "%s passes the number on.", v->box[AT_VFS].name);
+		break;
+	case -AT_VFS:
+		say(v, "%s() gives %ld to %s.", c->name, c->got, c->who);
+		break;
+	}
+}
+
+/* The short texts inside the boxes, and the step in which each of them happens. */
+static void fill_boxes(struct status_sight *v, const struct status_call *c, const struct trip *t)
+{
+	char (*fs)[64] = v->box[AT_FS].does, *buffers = v->box[AT_BUFFERS].does[0];
+	const size_t room = sizeof fs[0];
+	snprintf(v->box[AT_VFS].does[0], room, "%d is a file\nof %s", c->fd, v->box[AT_FS].name);
+	v->box[AT_VFS].when[0] = 1;
+	v->box[AT_FS].when[0]  = AT_FS;
+	if (!t) {				/* it does not come to the buffers */
+		if (c->more || !c->len) return;
+		if (c->got > 0) snprintf(fs[0], room, "has it in\nmemory");
+		else if (!c->got && !c->writes) snprintf(fs[0], room, "the file\nends here");
+		return;
+	}
+	v->box[AT_FS].when[0]      = t->down;		/* the step before this one, which has the number t->down + 1 */
+	v->box[AT_FS].when[1]      = t->up + 1;
+	v->box[AT_BUFFERS].when[0] = t->down + 1;
+	if (t->whole) {
+		snprintf(fs[0], room, "waits for\nthe disk");
+		return;
+	}
+	if (t->kind[0]) snprintf(fs[0], room, "%s\nblock %ld", t->reads ? "needs" : "writes", t->block);
+	else if (c->writes && t->reads) snprintf(fs[0], room, "needs the old\nblock %ld", t->block);
+	else if (c->writes && t->bytes)
+		snprintf(fs[0], room, "%ld byte%s\nto block %ld", t->bytes, t->bytes == 1 ? " goes" : "s go", t->block);
+	else if (c->writes) snprintf(fs[0], room, "writes\nblock %ld", t->block);
+	else if (t->bytes) snprintf(fs[0], room, "byte %ld is in\nblock %ld", t->from, t->block);
+	else snprintf(fs[0], room, "needs\nblock %ld", t->block);
+	if (!c->writes && t->bytes) snprintf(fs[1], room, "copies %ld\nbyte%s to buf", t->bytes, s_of(t->bytes));
+	if (!t->reads) snprintf(buffers, room, "in buffer %d", t->buffer);
+	else snprintf(buffers, room, "%s", t->driver < 0 ? "in memory\nalready" : "not in\nmemory");
+}
+
+/* The names of the boxes.  Where this way does not come, they stand in /proc/layers; or, when it is not known which kind
+ * of file this is, in another step of the call. */
+static void name_boxes(struct status_sight *v, const struct status_calls *r, const struct status_call *c,
+                       const int *down, int deep)
+{
+	const struct status_step *s = &r->step[c->first];
+	const struct status_kind *k = c->kind < 0 ? NULL : &r->layers.kind[c->kind];
+	const struct status_layer *disk = k && k->layer[k->layers - 1].kb ? &k->layer[k->layers - 1] : NULL;
+	const int layers = k ? k->layers - (disk != NULL) : 0;
+	snprintf(v->box[0].name, sizeof v->box[0].name, "%s", c->who);
+	snprintf(v->box[0].fn, sizeof v->box[0].fn, "thread %d", c->tid);
+	for (v->boxes = 1; v->boxes <= CALLS_DEEP; v->boxes++) {
+		const int d = v->boxes, other = next_call(s, c->steps, 0, d);
+		const char *name = NULL, *fn = NULL;
+		if (d > deep && d <= layers) {
+			name = k->layer[d - 1].name;
+			fn   = c->writes ? k->layer[d - 1].writes : k->layer[d - 1].reads;
+		} else if (other >= 0) {
+			name = s[d <= deep ? down[d] : other].layer;
+			fn   = s[d <= deep ? down[d] : other].fn;
+		} else {
+			break;
+		}
+		v->box[d].dark = d > deep;
+		snprintf(v->box[d].name, sizeof v->box[d].name, "%s", name);
+		snprintf(v->box[d].fn, sizeof v->box[d].fn, "%s", fn);
+		if (d == AT_DRIVER) snprintf(v->disk, sizeof v->disk, "%.15s", d <= deep ? s[down[d]].what
+		                                     : disk ? disk->name : other >= 0 ? s[other].what : "");
+	}
+	for (int i = 0; i < r->layers.kinds; i++) {
+		k = &r->layers.kind[i];
+		if (!strcmp(k->layer[k->layers - 1].name, v->disk)) v->kb = k->layer[k->layers - 1].kb;
+	}
+}
+
+void status_sight(struct status_sight *v, const struct status_calls *r, int call, int step)
+{
+	const struct status_call *c = &r->call[call];
+	const struct status_step *s = &r->step[c->first];
+	const int is = step - 1;
+	int down[CALLS_DEEP + 1] = { 0 }, deep = 0;
+	struct trip t;
+	memset(v, 0, sizeof *v);
+	/* Of the ways down that are so deep, the last one that began; before that the first one. */
+	for (int from = 0, to = c->steps; deep < CALLS_DEEP; deep++) {
+		int at = next_call(s, to, from, deep + 1);
+		if (at < 0) break;
+		for (int i = at; (i = next_call(s, to, i + 1, deep + 1)) >= 0 && i <= is; ) at = i;
+		down[deep + 1] = at;
+		v->arrow[deep][0].step = at + 1;
+		v->arrow[deep][1].step = back_from(s, at) + 1;
+		from = at + 1;
+		to   = back_from(s, at);
+	}
+	v->at = s[is].deep - s[is].back;
+	name_boxes(v, r, c, down, deep);
+
+	snprintf(v->arrow[0][0].says, sizeof v->arrow[0][0].says, "%s", c->asks);
+	if (strcmp(c->path, "-")) snprintf(v->arrow[1][0].says, sizeof v->arrow[1][0].says, "%s", c->path);
+	else snprintf(v->arrow[1][0].says, sizeof v->arrow[1][0].says, "file %d", c->fd);
+	for (int i = 0; i < 2; i++) amount(v->arrow[i][1].says, sizeof v->arrow[i][1].says, c->got);
+	if (deep < AT_BUFFERS) {
+		fill_boxes(v, c, NULL);
+		say_step(v, r, c, is, NULL);
+		return;
+	}
+	t = trip_at(r, c, down[AT_BUFFERS]);
+	fill_boxes(v, c, &t);
+	say_step(v, r, c, is, &t);
+	char *to = v->arrow[AT_BUFFERS - 1][0].says, *back = v->arrow[AT_BUFFERS - 1][1].says;
+	const size_t room = sizeof v->arrow[0][0].says;
+	if (t.whole) snprintf(to, room, "%s", s[t.down].what);
+	else snprintf(to, room, "block %ld%s", t.block, t.kind);
+	snprintf(back, room, "%.*s", (int)strcspn(s[t.up].what, ","), s[t.up].what);
+	if (t.driver < 0) return;
+	to   = v->arrow[AT_DRIVER - 1][0].says;
+	back = v->arrow[AT_DRIVER - 1][1].says;
+	if (t.whole) snprintf(to, room, "%s", s[t.driver].what);
+	else snprintf(to, room, "block %ld %s buffer %d", t.block, t.reads ? "into" : "from", t.buffer);
+	snprintf(back, room, "%ld µs", t.took);
+}
+
 
 static void address(const char *text, const char *name, char out[16])
 {

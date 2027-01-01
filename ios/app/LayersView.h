@@ -14,3 +14,6 @@
 @interface LayersView : UIView
 - (void)show:(const struct status_layers *)l;	/* NULL: nothing */
 @end
+
+/* A disk in a drawing: its name, and how big it is, if that is known. */
+void disk_at(CGRect r, const struct status_layer *l, CGFloat big);

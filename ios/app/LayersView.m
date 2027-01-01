@@ -26,8 +26,7 @@ static BOOL shared(const struct status_kind *a, const struct status_kind *b, int
 	return !strcmp(x->name, y->name) && !strcmp(x->reads, y->reads) && !strcmp(x->writes, y->writes);
 }
 
-/* A disk: its name, and how big it is. */
-static void disk_at(CGRect r, const struct status_layer *l, CGFloat big)
+void disk_at(CGRect r, const struct status_layer *l, CGFloat big)
 {
 	const CGFloat half = MIN(r.size.width, 62 * big) / 2, flat = 6;
 	const CGFloat x = CGRectGetMidX(r), top = r.origin.y + flat + 1, low = top + r.size.height - 10;
@@ -52,8 +51,8 @@ static void disk_at(CGRect r, const struct status_layer *l, CGFloat big)
 	[lid stroke];
 	put(@(l->name), CGRectMake(x - half + 2.5, top + flat, 2 * half - 5, 15 * big),
 	    [UIFont systemFontOfSize:11 * big weight:UIFontWeightMedium], text_colour());
-	put(size(l->kb), CGRectMake(x - half + 2.5, top + flat + 13 * big, 2 * half - 5, 14 * big),
-	    [UIFont monospacedDigitSystemFontOfSize:9.8 * big weight:UIFontWeightRegular], quiet_colour());
+	if (l->kb) put(size(l->kb), CGRectMake(x - half + 2.5, top + flat + 13 * big, 2 * half - 5, 14 * big),
+	               [UIFont monospacedDigitSystemFontOfSize:9.8 * big weight:UIFontWeightRegular], quiet_colour());
 }
 
 @implementation LayersView {

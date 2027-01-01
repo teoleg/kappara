@@ -745,181 +745,262 @@ static void layers(const struct status *s)
 	CHECK(!status_layers(&l, "") && !l.kinds);
 }
 
+/* ---- /proc/buf and /proc/extents.  The app does not read them, so their readers are here. ---- */
+
+enum { KINDS = 12, BUFFERS = 64 };
+static struct { char name[16]; int buffers; } block_kind[KINDS];		/* in kappara's order */
+static struct { char disk[16], kind[16], file[200]; long block, uses; } held[BUFFERS];
+static int block_kinds;
+
+static int kind_named(const char *name)
+{
+	int k = 0;
+	while (k < block_kinds && strcmp(block_kind[k].name, name)) k++;
+	CHECK(k < block_kinds);
+	return k;
+}
+
 /* What is in the buffers.  Each has a block of a kind that the table has, and there are as many of each kind as
- * the table says; a block that is in a file has the name of its disk as /proc/mounts says it.  Then a buffer that
- * was used, and a text with more of everything than there is room for. */
+ * the table says; a block that is in a file has the name of its disk as /proc/mounts says it. */
 static void buffers(const struct status *s)
 {
-	static struct status_buf b, later;
-	static char many[32768];
-	char *text = monitor_ask("buf"), name[200], *p = many;
-	int of[BUF_KINDS + 1] = { 0 }, all = 0;
-	CHECK(text && status_buf(&b, text) && b.buffers == 64 && b.kinds >= 3);
+	char *text = monitor_ask("buf"), *rest = text, *line;
+	long lread = 0, breads = 0, bwrites = 0;
+	int part = 0, n = 0, of[KINDS] = { 0 }, all = 0;
+	block_kinds = 0;
+	memset(held, 0, sizeof held);
+	CHECK(text);
+	while ((line = strsep(&rest, "\n"))) {
+		if (!*line || *line == '#') continue;
+		if (!strncmp(line, "KIND ", 5)) part = 1;
+		else if (!strncmp(line, "BUF ", 4)) part = 2;
+		else if (!part)
+			CHECK(sscanf(line, "LREAD %ld", &lread) + sscanf(line, "BREAD %ld", &breads)
+			      + sscanf(line, "BWRITE %ld", &bwrites) == 1);
+		else if (part == 1) {
+			CHECK(block_kinds < KINDS && sscanf(line, "%15s %d", block_kind[block_kinds].name,
+			                                    &block_kind[block_kinds].buffers) == 2);
+			block_kinds++;
+		} else {
+			CHECK(n < BUFFERS && sscanf(line, "%*d %15s %ld %ld %15s %199[^\n]", held[n].disk, &held[n].block,
+			                            &held[n].uses, held[n].kind, held[n].file) >= 4);
+			n++;
+		}
+	}
 	free(text);
-	CHECK(b.lread >= b.bread && b.bread > 0 && b.bwrite > 0);
-	CHECK(!strcmp(b.kind[0].name, "file") && !strcmp(b.kind[1].name, "directory"));
-	CHECK(!strcmp(b.kind[b.kinds - 1].name, "-"));
-	for (int i = 0; i < b.buffers; i++) {
-		const struct status_block *k = &b.block[i];
-		CHECK(k->of < b.kinds && !strcmp(k->kind, b.kind[k->of].name));
-		of[k->of]++;
-		CHECK(!k->file[0] || (k->of < 2 && k->file[0] == '/' && k->uses > 0));
-		if (!k->file[0]) continue;
+	CHECK(n == BUFFERS && block_kinds >= 3 && lread >= breads && breads > 0 && bwrites > 0);
+	CHECK(!strcmp(block_kind[0].name, "file") && !strcmp(block_kind[1].name, "directory"));
+	CHECK(!strcmp(block_kind[block_kinds - 1].name, "-"));
+	for (int i = 0; i < n; i++) {
+		const int k = kind_named(held[i].kind);
+		of[k]++;
+		if (!held[i].file[0]) continue;
+		CHECK(k < 2 && held[i].file[0] == '/' && held[i].uses > 0);
 		const struct status_disk *d = s->disk;
-		while (d < s->disk + s->disks && strcmp(d->device, k->disk)) d++;
-		CHECK(d < s->disk + s->disks && k->block > 0 && k->block < d->kb / 4);
+		while (d < s->disk + s->disks && strcmp(d->device, held[i].disk)) d++;
+		CHECK(d < s->disk + s->disks && held[i].block > 0 && held[i].block < d->kb / 4);
 	}
-	for (int i = 0; i < b.kinds; i++) {
-		CHECK(of[i] == b.kind[i].buffers);
-		all += b.kind[i].buffers;
+	for (int k = 0; k < block_kinds; k++) {
+		CHECK(of[k] == block_kind[k].buffers);
+		all += of[k];
 	}
-	CHECK(all == b.buffers && of[0] > 0);
-	later = b;
-	later.block[7].uses++;
-	later.block[9].block++;
-	for (int i = 0; i < b.buffers; i++) CHECK(status_used(&b, &later, i) == (i == 7 || i == 9));
-
-	memset(name, 'x', sizeof name - 1);
-	strcpy(name + sizeof name - 5, "/end");
-	p += sprintf(p, "# about\nLREAD 90 a\nBREAD 30 b\nBWRITE 20 c\n\nKIND  BUFFERS\n");
-	for (int i = 0; i <= BUF_KINDS; i++) p += sprintf(p, "k%d  %d\n", i, 100 + i);
-	p += sprintf(p, "\nBUF  DISK  BLOCK  USES  KIND\n");
-	for (int i = 0; i <= BUF_BLOCKS; i++)
-		p += sprintf(p, "%3d  d%d  %d  %d  k%d%s%s\n", i, i, 2 * i, 3 * i, i % (BUF_KINDS + 1), i ? "" : " ",
-		             i ? "" : name);
-	CHECK(status_buf(&b, many) && b.kinds == BUF_KINDS && b.buffers == BUF_BLOCKS);
-	CHECK(b.lread == 90 && b.bread == 30 && b.bwrite == 20 && b.kind[5].buffers == 105);
-	CHECK(strlen(b.block[0].file) == sizeof b.block[0].file - 1 && strstr(b.block[0].file, "xx/end"));
-	CHECK(b.block[BUF_KINDS - 1].of == BUF_KINDS - 1 && b.block[BUF_KINDS].of == BUF_KINDS);
-	CHECK(!strcmp(b.block[9].disk, "d9") && b.block[9].block == 18 && b.block[9].uses == 27 && !b.block[9].file[0]);
-	CHECK(!status_buf(&b, "") && !b.buffers);
+	CHECK(all == n && of[0] > 0);
 }
 
-/* What the blocks of the disks are for.  The reader takes only a list that has every block once.  As many are free
- * as /proc/mounts says, and a block that is in a buffer too is of the same kind there.  Then a disk that cannot be cut
- * into parts of quite the same size, one with few blocks, more disks than there is room for, and a list with a hole. */
+/* What the blocks of the disks are for.  The second list has every block once, in order, and the third one says more about
+ * some of them.  As many are free as /proc/mounts says, and a block that is in a buffer too is of the same kind there. */
 static void extents(const struct status *s)
 {
-	static struct status_buf b;
-	static struct status_extents e;
-	char *text = monitor_ask("buf"), *more = monitor_ask("extents"), many[1024] = "";
-	int there = 0;
-	CHECK(text && status_buf(&b, text) && more && status_extents(&e, &b, more) && e.disks == s->disks);
-	free(text);
-	free(more);
-	for (int i = 0; i < e.disks; i++) {
-		const struct status_map *m = &e.map[i];
-		long of[BUF_KINDS + 1] = { 0 }, all = 0;
-		CHECK(!strcmp(m->disk, s->disk[i].device) && m->blocks == s->disk[i].kb / 4 && m->parts == MAP_PARTS);
-		CHECK(atoi(m->driver) > 0 && strchr(m->driver, ' '));
-		CHECK(!strncmp(m->disk, strchr(m->driver, ' ') + 1, strlen(strchr(m->driver, ' ') + 1)));
-		for (int p = 0; p < m->parts; p++)
-			for (int k = 0; k <= BUF_KINDS; k++) {
-				of[k] += m->of[p][k];
-				all   += m->of[p][k];
-			}
-		CHECK(all == m->blocks && !of[BUF_KINDS] && of[0] > 0 && of[1] > 0);	/* file, directory */
-		for (int k = 0; k < b.kinds; k++) {
-			if (!strcmp(b.kind[k].name, "free")) CHECK(of[k] == s->disk[i].free_kb / 4);
-			if (!strcmp(b.kind[k].name, "superblock")) CHECK(of[k] == 1);
+	char *text = monitor_ask("extents"), *rest = text, *line;
+	signed char *of[STATUS_DISKS] = { NULL };	/* the kind of each block */
+	long blocks[STATUS_DISKS] = { 0 }, next[STATUS_DISKS] = { 0 };
+	int list = 0, disks = 0, there = 0;
+	CHECK(text);
+	while ((line = strsep(&rest, "\n"))) {
+		char disk[16], what[16];
+		long at, many;
+		int i = 0, number;
+		if (!*line || *line == '#') continue;
+		if (!strncmp(line, "DISK ", 5)) {
+			list++;
+		} else if (list == 1) {
+			CHECK(disks < s->disks && sscanf(line, "%15s %ld %d %15s", disk, &blocks[disks], &number, what) == 4);
+			CHECK(!strcmp(disk, s->disk[disks].device) && blocks[disks] == s->disk[disks].kb / 4);
+			CHECK(number > 0 && !strncmp(disk, what, strlen(what)));
+			CHECK((of[disks] = calloc((size_t)blocks[disks], 1)));
+			disks++;
+		} else {
+			CHECK(sscanf(line, "%15s %ld %ld %15s", disk, &at, &many, what) == 4);
+			while (i < disks && strcmp(s->disk[i].device, disk)) i++;
+			CHECK(i < disks && many > 0 && at >= 0 && many <= blocks[i] - at && (list > 2 || at == next[i]));
+			memset(of[i] + at, kind_named(what), (size_t)many);
+			if (list == 2) next[i] = at + many;
 		}
-		CHECK(m->blocks == m->parts);		/* these disks are small, so a part is one block */
-		for (int k = 0; k < b.buffers; k++) {
-			if (strcmp(b.block[k].disk, m->disk)) continue;
-			CHECK(m->of[status_part(m, (long)b.block[k].block)][b.block[k].of] == 1);
+	}
+	free(text);
+	CHECK(disks == s->disks);
+	for (int i = 0; i < disks; i++) {
+		long in[KINDS] = { 0 };
+		CHECK(next[i] == blocks[i]);
+		for (long b = 0; b < blocks[i]; b++) in[of[i][b]]++;
+		CHECK(in[0] > 0 && in[1] > 0);			/* file, directory */
+		CHECK(in[kind_named("free")] == s->disk[i].free_kb / 4 && in[kind_named("superblock")] == 1);
+		for (int k = 0; k < BUFFERS; k++) {
+			if (strcmp(held[k].disk, s->disk[i].device)) continue;
+			CHECK(of[i][held[k].block] == kind_named(held[k].kind));
 			there++;
 		}
+		free(of[i]);
 	}
 	CHECK(there > 0);
-
-	strcpy(many, "# about\nDISK  BLOCKS  DRIVER\nd0  1000  7 seven\nd1  5  8 eight\n"
-	             "d2  1  9 nine\nd3  1  9 nine\nd4  1  9 nine\n\nDISK  BLOCK  COUNT  KIND\n"
-	             "d0  0  500  file\nd0  500  500  free\nd1  0  5  free\nd2  0  1  new\nd3  0  1  -\n"
-	             "d4  0  1  free\n\nDISK  BLOCK  COUNT  KIND\n"
-	             "d0  496  4  directory /a b\nd0  0  3  file /a b/c\nd4  0  1  file /d\n");
-	CHECK(status_extents(&e, &b, many) && e.disks == STATUS_DISKS && !strcmp(e.map[0].driver, "7 seven"));
-	CHECK(e.map[0].parts == MAP_PARTS && e.map[1].parts == 5 && e.map[2].of[0][BUF_KINDS] == 1);
-	CHECK(status_part(&e.map[0], 0) == 0 && status_part(&e.map[0], 999) == 127 && status_part(&e.map[1], 4) == 4);
-	for (int p = 0, now = 0; p < MAP_PARTS; p++) {
-		const int *of = e.map[0].of[p];
-		for (int k = now = 0; k <= BUF_KINDS; k++) now += of[k];
-		CHECK(now == 7 || now == 8);
-		CHECK(p < 63 ? of[0] == now : p == 63 ? of[0] + of[1] == now && of[1] == 4 : !of[0] && !of[1]);
-	}
-	*strstr(many, "500  500") = '6';
-	CHECK(!status_extents(&e, &b, many));
-	CHECK(!status_extents(&e, &b, "") && !e.disks);
 }
 
-/* What programs did with blocks between two looks, as Play shows it.  Somebody makes a file and starts a program.  A
- * block that was found was in its buffer before that step, one that was read was not, and after the last step the
- * buffers have what /proc/buf says.  Then a text with all three steps, a name with a blank, and an empty buffer, and
- * texts that are no record. */
-static void blocks(const struct status *s)
+/* ---- what read() and write() did, as the view Calls shows it --------- */
+
+/* The sentence under the picture of this step. */
+static int says(const struct status_calls *r, int call, int step, const char *words)
 {
-	static struct status_bio r;
-	static struct status_buf b, is;
-	static struct status_layers l;
-	static const char makes[] = "touch /home/new\rcat /home/new\r";
+	struct status_sight v;
+	status_sight(&v, r, call, step);
+	if (strcmp(v.words, words)) printf("check-status: it says \"%s\" and not \"%s\"\n", v.words, words);
+	return !strcmp(v.words, words);
+}
+
+/* Each step goes one box down or one box up.  One arrow belongs to it, the one between these two boxes; and those that are
+ * shown with it were taken before it, or will be after it.  Returns how many bytes the file system copied. */
+static long walk(const struct status_calls *r, int call)
+{
+	const struct status_call *c = &r->call[call];
+	long sum = 0, n;
+	for (int step = 1, at = 0; step <= c->steps; step++) {
+		struct status_sight v;
+		const char *copies;
+		int arrows = 0;
+		status_sight(&v, r, call, step);
+		const int up = v.at < at, low = up ? v.at : at;
+		CHECK(v.at == low + !up && v.at < v.boxes && !v.box[v.at].dark && v.words[0] && !strstr(v.words, "null"));
+		CHECK(v.arrow[low][up].step == step && v.arrow[low][up].says[0]);
+		for (int i = 0; i + 1 < v.boxes; i++)
+			for (int k = 0; k < 2; k++) {
+				arrows += v.arrow[i][k].step == step;
+				CHECK((v.arrow[i][k].step == 0) == v.box[i + 1].dark && v.box[i + 1].name[0] && v.box[i + 1].fn[0]);
+				CHECK(v.box[i + 1].dark || v.arrow[i][0].step < v.arrow[i][1].step);
+			}
+		CHECK(arrows == 1);
+		if ((copies = strstr(v.words, " copies ")) && sscanf(copies, " copies %ld byte", &n) == 1) sum += n;
+		at = v.at;
+	}
+	return sum;
+}
+
+/* What is done with files between two looks: somebody writes into a new file, reads it into a pipe, and copies a program.
+ * The pipe is no file, so it is not in the record.  Then the record of the example in ADR-0062, with the words that it has
+ * there; the same with the block in memory; and texts that are no record. */
+static void file_calls(const struct status *s)
+{
+	static const char does[] = "touch /home/new\recho /home/new hello\rcat /home/new | wc\rcp /usr/bin/ping /home/two\r";
+	static struct status_calls r;
+	struct status_layers l;
 	struct status now = *s;
-	int did[3] = { 0 };
+	int wrote = 0, read = 0, ended = 0, copied = 0, disks = 0;
 	free(monitor_ask("bio"));		/* this look begins a record */
-	serial_input((const uint8_t *)makes, sizeof makes - 1);
-	for (int i = 0; i < 50 && disk(&now, "/home")->written == disk(s, "/home")->written; i++) {
+	serial_input((const uint8_t *)does, sizeof does - 1);
+	for (int i = 0; i < 50 && disk(&now, "/home")->written < disk(s, "/home")->written + 12; i++) {
 		usleep(100000);
 		CHECK(ask(&now, "mounts", status_mounts));
 	}
-	usleep(500000);				/* for cat */
-	char *text = monitor_ask("bio"), *after = monitor_ask("buf"), *way = monitor_ask("layers"), many[1024];
-	CHECK(after && status_buf(&b, after) && way && status_layers(&l, way));
-	CHECK(text && status_bio(&r, &b, text) && r.buffers == b.buffers && r.lasts > 500);
+	usleep(500000);				/* for the end of cp */
+	char *text = monitor_ask("bio"), *way = monitor_ask("layers");
+	CHECK(way && status_layers(&l, way) && text && status_bio(&r, &l, text));
+	CHECK(r.buffers == BUFFERS && r.block == 4096 && r.lasts > 500 && !r.full);
 	free(text);
-	free(after);
 	free(way);
-	is = b;
-	for (int i = 0; i < r.steps; i++) {
-		const struct status_step *d = &r.step[i];
-		const struct status_block *in = &is.block[d->buffer];
-		status_after(&is, &r, i);
-		const int had = in->uses && !strcmp(in->disk, d->block.disk) && in->block == d->block.block;
-		CHECK(d->does == STEP_FOUND ? had && !d->took : d->does == STEP_READ ? !had : 1);
-		CHECK(d->tid > 0 && d->who[0] && d->when >= 0 && d->when <= 1000 * r.lasts + 1000);
-		CHECK(d->block.of < b.kinds && !strcmp(d->block.kind, b.kind[d->block.of].name));
-		did[d->does]++;
+	for (int i = 0; i < r.calls; i++) {
+		const struct status_call *c = &r.call[i];
+		const struct status_kind *k = &r.layers.kind[c->kind];
+		struct status_sight v;
+		CHECK(c->kind >= 0 && c->tid > 0 && c->fd == 3 + !!strstr(c->title, " writes /home/two"));
+		CHECK(walk(&r, i) == c->got);		/* what came from the file, or went into it */
+		status_sight(&v, &r, i, 1);
+		CHECK(v.boxes == 5 && !strcmp(v.disk, k->layer[4].name) && v.kb == k->layer[4].kb);
+		for (int b = 1; b < 5; b++) CHECK(!strcmp(v.box[b].name, k->layer[b - 1].name));
+		wrote  += !strcmp(c->title, "user-init-0 writes /home/new") && !strcmp(c->gives, "6 bytes, disk");
+		read   += !strcmp(c->title, "cat reads /home/new") && !strcmp(c->gives, "6 bytes, memory") && c->steps == 6;
+		ended  += !strcmp(c->title, "cat reads /home/new") && !strcmp(c->gives, "0 bytes, end") && c->steps == 4;
+		copied += !strncmp(c->title, "cp ", 3) && c->got > r.block;
+		disks  += strstr(c->gives, ", disk") != NULL;
 	}
-	printf("check-status: a record of %d blocks: %d found, %d read, %d written\n", r.steps, did[STEP_FOUND],
-	       did[STEP_READ], did[STEP_WRITE]);
-	CHECK(did[STEP_FOUND] > 0 && did[STEP_WRITE] > 0 && r.steps < STATUS_STEPS);
-	status_after(&is, &r, r.steps);
-	for (int i = 0; i < b.buffers; i++)
-		CHECK(!strcmp(is.block[i].disk, b.block[i].disk) && is.block[i].block == b.block[i].block);
-	for (int i = 0; i < b.kinds; i++) CHECK(is.kind[i].buffers == b.kind[i].buffers);
-	for (int i = 0; i < s->disks; i++) {
-		const struct status_layer *driver = status_above(&l, s->disk[i].device, 1);
-		CHECK(driver && !strncmp(s->disk[i].device, driver->name, strlen(driver->name)));
-		CHECK(!strcmp(status_above(&l, s->disk[i].device, 2)->reads, "bread"));
-		CHECK(!strcmp(status_above(&l, s->disk[i].device, 3)->name, s->disk[i].type));
-	}
-	CHECK(!status_above(&l, "d0", 1));
+	printf("check-status: a record of %d calls, %d of them with the disk\n", r.calls, disks);
+	CHECK(wrote == 1 && read == 1 && ended == 1 && copied >= 2);
 
-	strcpy(many, "# about\nrecord, begun 1500 ms ago\n\nBUF  DISK  BLOCK  KIND\n  0  d0  5  file /a b/c\n  1  -  0  -\n\n"
-	             "US  STEP  PROGRAM  TID  BUF  DISK  BLOCK  TOOK  KIND\n"
-	             "10  found  my program 2  7  0  d0  5  -  file /a b/c\n20  read  cat  8  1  d1  9  95  directory /d\n"
-	             "30  write  cat  8  0  d0  6  5  new\n");
-	CHECK(status_bio(&r, &b, many) && r.lasts == 1500 && r.buffers == 2 && r.steps == 3);
-	CHECK(!strcmp(r.step[0].who, "my program 2") && r.step[0].tid == 7 && r.step[0].does == STEP_FOUND);
-	CHECK(!r.step[0].took && !strcmp(r.step[0].block.file, "/a b/c") && !r.step[0].block.of);
-	CHECK(r.step[1].when == 20 && r.step[1].took == 95 && r.step[1].buffer == 1 && r.step[1].does == STEP_READ);
-	CHECK(r.step[2].does == STEP_WRITE && r.step[2].block.block == 6 && r.step[2].block.of == BUF_KINDS);
-	status_after(&b, &r, 1);
-	CHECK(b.buffers == 2 && b.kind[0].buffers == 1 && !b.block[1].uses && b.kind[b.kinds - 1].buffers == 1);
-	status_after(&b, &r, 2);
-	CHECK(b.kind[1].buffers == 1 && b.block[1].block == 9 && !b.kind[b.kinds - 1].buffers);
-	status_after(&b, &r, 3);
-	CHECK(!b.kind[0].buffers && !b.block[0].file[0] && !strcmp(b.block[0].kind, "new"));
-	*strstr(many, "1  d1") = '2';			/* there is no buffer 2 */
-	CHECK(!status_bio(&r, &b, many));
-	CHECK(!status_bio(&r, &b, "# about\nno record yet.  This look has begun one.\n") && !status_bio(&r, &b, ""));
+	static const char kinds_are[] =
+		"3 files in /home /etc\nVFS  sys_read_impl  sys_write_impl\nkfs  regfile_read  regfile_write\n"
+		"buffers  bread  bwrite\nvioblk  vioblk_strategy  vioblk_strategy\nvioblk0  65536 KB\n\n"
+		"90 files in /usr/bin\nVFS  sys_read_impl  sys_write_impl\nkfs  regfile_read  regfile_write\n"
+		"buffers  bread  bwrite\nramdisk  ramdisk_strategy  ramdisk_strategy\nramdisk0  512 KB\n\n"
+		"600 files in /bin /etc /lib /usr\nVFS  sys_read_impl  sys_write_impl\nkernel  blob_read  -\n";
+	static const char record[] =
+		"# about\nrecord of 2003 ms, 64 buffers of 4096 bytes\n\n"
+		"cat 39  /home/notes.txt\n"
+		"=> sys_read_impl       VFS      3, 1024\n"
+		" -> regfile_read       kfs      byte 0\n"
+		"  -> bread             buffers  block 263\n"
+		"   -> vioblk_strategy  vioblk   vioblk0\n"
+		"   <- vioblk_strategy           25 us\n"
+		"  <- bread                      buffer 24\n"
+		" <- regfile_read                11\n"
+		"<= sys_read_impl                11\n\n"
+		"my program 2 7  /home/a b\n"
+		"=> sys_read_impl       VFS      3, 1024\n"
+		" -> regfile_read       kfs      byte 0\n"
+		"  -> bread             buffers  block 263\n"
+		"  <- bread                      buffer 24\n"
+		" <- regfile_read                11\n"
+		"<= sys_read_impl                11\n\n"
+		"cat 39  /home/notes.txt\n"
+		"=> sys_read_impl       VFS      3, 1024\n"
+		" -> regfile_read       kfs      byte 11\n"
+		" <- regfile_read                0\n"
+		"<= sys_read_impl                0\n\n"
+		"cat 40  /etc/motd\n"
+		"=> sys_read_impl       VFS      3, 1024\n"
+		" -> blob_read          kernel   byte 0\n"
+		" <- blob_read                   1\n"
+		"<= sys_read_impl                1\n\nfull\n";
+	static const char *const words[] = {
+		"File 3 of cat is /home/notes.txt. It is a file of kfs.",
+		"cat is at byte 0 of the file. That byte is in block 263 of the disk.",
+		"Block 263 is in none of the 64 buffers. It gets buffer 24.",
+		"vioblk reads block 263 from vioblk0 into buffer 24. That took 25 µs.",
+		"Now block 263 is in memory.",
+		"kfs copies 11 bytes from buffer 24 to buf, in the memory of cat.",
+		"VFS passes the number on.",
+		"read() gives 11 to cat.",
+	};
+	char wrong[sizeof record];
+	struct status_sight v;
+	CHECK(status_layers(&l, kinds_are) && status_bio(&r, &l, record) && r.calls == 4 && r.full && r.lasts == 2003);
+	for (int i = 0; i < 8; i++) CHECK(says(&r, 0, i + 1, words[i]));
+	CHECK(r.call[0].steps == 8 && !strcmp(r.call[0].asks, "read(3, buf, 1024)") && r.call[0].tid == 39);
+	CHECK(!strcmp(r.call[0].gives, "11 bytes, disk") && !strcmp(r.call[1].gives, "11 bytes, memory"));
+	CHECK(!strcmp(r.call[2].gives, "0 bytes, end") && !strcmp(r.call[3].gives, "1 byte, memory"));
+	CHECK(!strcmp(r.call[1].who, "my program 2") && r.call[1].tid == 7 && !strcmp(r.call[1].path, "/home/a b"));
+	CHECK(says(&r, 1, 3, "Block 263 is in memory already, in buffer 24. The disk is not needed."));
+	CHECK(says(&r, 2, 2, "The file ends here. There is nothing more to read."));
+	for (int i = 0; i < r.calls; i++) walk(&r, i);
+	status_sight(&v, &r, 1, 3);		/* the driver and the disk are there, and dark */
+	CHECK(v.boxes == 5 && v.at == 3 && v.box[4].dark && !strcmp(v.box[4].name, "vioblk") && !strcmp(v.disk, "vioblk0"));
+	status_sight(&v, &r, 3, 2);		/* a file inside the kernel has neither */
+	CHECK(v.boxes == 3 && !v.disk[0]);
+	for (const char *cut = record; (cut = strstr(cut, "\n")); cut++) {
+		strcpy(wrong, record);		/* a line is missing */
+		char *line = wrong + (cut + 1 - record), *end = strchr(line, '\n');
+		if (!end || !strchr("=-< ", *line)) continue;
+		memmove(line, end + 1, strlen(end + 1) + 1);
+		CHECK(!status_bio(&r, &l, wrong));
+	}
+	CHECK(!status_bio(&r, &l, "# about\nno record yet.  This look has begun one.\n") && !status_bio(&r, &l, ""));
+	CHECK(status_bio(&r, &l, "record of 5 ms, 64 buffers of 4096 bytes\n\nno read() and no write() of a file\n") && !r.calls);
 }
 
 int main(int argc, char **argv)
@@ -968,7 +1049,7 @@ int main(int argc, char **argv)
 		layers(&s);
 		buffers(&s);
 		extents(&s);
-		blocks(&s);
+		file_calls(&s);
 		CHECK(s.pages_free * 4 == s.ram_free_kb && s.objects > 100 && s.objects_kb > 10);
 		const struct status_net *eth = net(&s, "eth0"), *lo = net(&s, "lo0");
 		CHECK(s.nets == 2);

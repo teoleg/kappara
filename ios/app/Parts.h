@@ -51,16 +51,18 @@ void name_button(UIButton *b, NSString *text);
 
 extern const CGFloat DIM;			/* so much is left of what cannot be used now */
 
-/* The card with the two keys of a picture that plays what kappara has written down.  On the left is Play, a round key
- * and a word beside it; on the right is the key that records.  They are small for a finger, so the card around each
- * belongs to it.  A bar at the bottom says how far it is. */
+/* The card with the keys of a picture of what kappara has written down.  On the left is Play, a round key, or two of them
+ * for one step back and one step on; and a word beside that.  On the right is the key that records.  They are small for a
+ * finger, so the card around each belongs to it.  A bar at the bottom says how far it is. */
 @interface PlayKeys : NSObject
 - (instancetype)initWithName:(NSString *)name;		/* of the key that records */
 @property (nonatomic, readonly) UIView *view;
 @property (nonatomic, copy) void (^plays)(void);	/* called when they are tapped */
 @property (nonatomic, copy) void (^records)(void);
+@property (nonatomic, copy) void (^backs)(void);	/* with this the keys go by steps, and `plays` is one step on */
 /* `can`: there is something to play.  `goes`: it plays now, and the key is to hold it.  `word`: or nil. */
 - (void)play:(BOOL)can goes:(BOOL)goes word:(NSString *)word;
+- (void)back:(BOOL)back on:(BOOL)on word:(NSString *)word;	/* by steps: is there one before, and one after? */
 - (void)record:(BOOL)can now:(BOOL)now;			/* `now`: it records, and the key is red */
 - (void)bar:(double)part;				/* so much of a replay is over */
 - (void)barFor:(NSTimeInterval)seconds;			/* it fills in red meanwhile */

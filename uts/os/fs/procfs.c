@@ -1637,7 +1637,6 @@ static struct held {			/* a block, and what the kernel can say about it */
 	const char    *disk, *kind;
 	struct dentry *file;
 } held[BUF_POOL_SIZE];
-_Static_assert(BIO_STEPS <= BUF_POOL_SIZE, "a record of /proc/bio is asked for here too");
 
 /* What are the first n of these blocks for?  Nothing was noted while kappara worked.  Each mounted file system is
  * asked now, and it answers from memory. */
@@ -1743,69 +1742,136 @@ static int proc_buf_qopen(queue_t *q)
 	return 0;
 }
 
-/* ---- /proc/bio -- the blocks that were read and written (ADR-0061) --- */
+/* ---- /proc/bio -- what read() and write() did with files (ADR-0062) --- */
+
+/* The name of a disk, or of its driver when the disk is not mounted. */
+static const char *disk_name(dev_t dev)
+{
+	const struct bdev_entry *e = bdev_lookup(MAJOR(dev));
+	const char *name = e ? e->name : "-";
+	for (struct vfs *v = rootvfs; v; v = v->vfs_next)
+		if (v->vfs_bdev->bd_dev == dev) name = v->vfs_bdev->bd_name;
+	return name;
+}
+
+static void pb_named(struct procbuf *b, const char *what, unsigned long v)
+{
+	pb_str(b, what);
+	pb_pad_dec(b, v, 0);
+}
+
+/* The beginning of a line: `deep` calls down, into a function of this layer or back from it.  The signs are those of
+ * Solaris's dtrace -F.  After it comes what the function is asked for, or what it gives back. */
+static void pb_way(struct procbuf *b, int deep, int back, uintptr_t fn, const char *layer)
+{
+	for (int i = 0; i < deep; i++) pb_putc(b, ' ');
+	pb_str(b, back ? deep ? "<- " : "<= " : deep ? "-> " : "=> ");
+	pb_function(b, fn, 19 - deep);
+	pb_putc(b, ' ');
+	pb_pad_str(b, layer, 8);
+	pb_putc(b, ' ');
+}
+
+/* Down to the buffers and back, and on to the driver if they called it. */
+static void pb_trip(struct procbuf *b, const struct bio_block *k)
+{
+	const int reads = k->fn == BIO_BREAD, flushes = k->fn == BIO_BFLUSH;
+	const uintptr_t fn = reads ? (uintptr_t)bread : flushes ? (uintptr_t)bflush : (uintptr_t)bwrite;
+	pb_way(b, 2, 0, fn, "buffers");
+	if (flushes) {
+		pb_str(b, disk_name(k->dev));
+	} else {
+		pb_named(b, "block ", k->blkno);
+		if (k->kind) pb_putc(b, ' ');
+		if (k->kind) pb_str(b, k->kind);
+	}
+	pb_putc(b, '\n');
+	if (k->driver) {
+		const struct bdev_entry *e = bdev_lookup(MAJOR(k->dev));
+		const uintptr_t of = flushes ? (uintptr_t)e->d_flush : (uintptr_t)e->d_strategy;
+		pb_way(b, 3, 0, of, e->name);
+		pb_str(b, disk_name(k->dev));
+		pb_putc(b, '\n');
+		pb_way(b, 3, 1, of, "");
+		pb_pad_dec(b, k->took, 0);
+		pb_str(b, " us\n");
+	}
+	pb_way(b, 2, 1, fn, "");
+	pb_str(b, reads ? "" : flushes ? "0" : "0, ");		/* bread gives a buffer, the other two 0 */
+	if (!flushes) pb_named(b, "buffer ", k->buf);
+	pb_putc(b, '\n');
+}
+
+static void pb_result(struct procbuf *b, uintptr_t fn, int deep, long n)
+{
+	pb_way(b, deep, 1, fn, "");
+	pb_named(b, n < 0 ? "-" : "", n < 0 ? -(unsigned long)n : (unsigned long)n);
+	pb_putc(b, '\n');
+}
+
+static void pb_call(struct procbuf *b, const struct bio_call *c, queue_t *q)
+{
+	const uintptr_t vfs = c->writes ? (uintptr_t)sys_write_impl : (uintptr_t)sys_read_impl;
+	const uintptr_t fs  = c->writes ? (uintptr_t)c->ops->write : (uintptr_t)c->ops->read;
+	pb_putc(b, '\n');
+	pb_str(b, c->who);
+	pb_named(b, " ", (unsigned long)c->tid);
+	pb_str(b, "  ");
+	pb_str(b, c->path);
+	pb_putc(b, '\n');
+	pb_way(b, 0, 0, vfs, "VFS");
+	pb_named(b, "", (unsigned long)c->fd);
+	pb_named(b, ", ", c->len);
+	pb_putc(b, '\n');
+	pb_way(b, 1, 0, fs, c->vfsp ? vfssw[c->vfsp->vfs_fstype].vsw_name : c->ops->name);
+	pb_named(b, "byte ", c->pos);
+	pb_putc(b, '\n');
+	for (const struct bio_block *k = bio.block; k < bio.block + bio.blocks; k++) {
+		if (k->call != c - bio.call) continue;
+		pb_trip(b, k);
+		if (b->len > PB_SIZE / 2) pb_send(b, q);
+	}
+	if (c->more) {
+		pb_named(b, "  ... ", c->more);
+		pb_str(b, " more\n");
+	}
+	pb_result(b, fs, 1, c->result);
+	pb_result(b, vfs, 0, c->result);
+	if (b->len > PB_SIZE / 2) pb_send(b, q);
+}
 
 /* As /proc/dispq: a look ends the record, and begins a new one when its text is complete. */
 static int proc_bio_qopen(queue_t *q)
 {
-	static const char *const what[] = { "found", "read", "write" };
 	struct procbuf *b = &mounts_pb;		/* as /proc/vfssw */
-	const struct bio_record *r = bio_end();
-	const unsigned long ms = (unsigned long)(clock_up() - r->since) / 1000000;
+	unsigned shown = 0;
+	bio.on = 0;
 	pb_reset(b);
 	pb_about(b,
-	    "bio -- the blocks that were read and written since the last look.\n"
-	    "Each look ends the record and begins a new one.  So look once, run\n"
-	    "a command, and look again.\n"
-	    "The first list has what was in the buffers when the record began,\n"
-	    "and the second list every step since then.  found: the block was in\n"
-	    "memory.  read: it came from the disk.  write: it went to the disk.\n"
-	    "US: when that was, in microseconds.  BUF: the buffer with the block.\n"
-	    "TOOK: how many microseconds the driver needed.  KIND: what the\n"
-	    "block is for, as in /proc/buf.\n"
-	    "After 64 steps the record is full, and nothing is written down\n"
-	    "until the next look.");
-	if (r->since) {
-		pb_str(b, "record, begun ");
-		pb_pad_dec(b, ms, 0);
-		pb_str(b, " ms ago\n\nBUF  DISK      BLOCK  KIND\n");
-		for (unsigned i = 0; i < BUF_POOL_SIZE; i++) {
-			held[i].dev   = r->held[i].dev;
-			held[i].blkno = r->held[i].blkno;
+	    "bio -- each read() and write() of a file since the last look, from\n"
+	    "top to bottom and back.  A look ends the record and begins a new\n"
+	    "one.  So look once, run a command, and look again.\n"
+	    "First comes the program, its number and the file.  '=>' and '->':\n"
+	    "a function of the kernel is called.  '<-' and '<=': it returns.\n"
+	    "Beside it stands its layer, as in /proc/layers, and what it is\n"
+	    "asked for or gives back.  '3, 1024': the program has the file open\n"
+	    "as number 3, and has room for, or sends, 1024 bytes.  us: how many\n"
+	    "microseconds the driver took.  When a block is in memory already,\n"
+	    "no driver is called.\n"
+	    "After 32 calls or 64 blocks the record is full, and nothing is\n"
+	    "written down until the next look.");
+	if (bio.since) {
+		pb_named(b, "record of ", (unsigned long)(clock_up() - bio.since) / 1000000);
+		pb_named(b, " ms, ", BUF_POOL_SIZE);
+		pb_named(b, " buffers of ", BUF_BLOCK_SIZE);
+		pb_str(b, " bytes\n");
+		for (const struct bio_call *c = bio.call; c < bio.call + bio.calls; c++) {
+			if (c->open) continue;		/* it has not returned yet */
+			pb_call(b, c, q);
+			shown++;
 		}
-		ask_blocks(BUF_POOL_SIZE);
-		for (unsigned i = 0; i < BUF_POOL_SIZE; i++) {
-			pb_pad_dec(b, i, 3);
-			pb_str(b, "  ");
-			pb_pad_str(b, held[i].disk, 8);
-			pb_column(b, held[i].blkno, 7);
-			pb_held(b, &held[i]);
-			if (b->len > PB_SIZE / 2) pb_send(b, q);
-		}
-
-		pb_str(b, "\n       US  STEP   PROGRAM       TID  BUF  DISK      BLOCK  TOOK  KIND\n");
-		for (unsigned i = 0; i < r->n; i++) {
-			held[i].dev   = r->step[i].dev;
-			held[i].blkno = r->step[i].blkno;
-		}
-		ask_blocks(r->n);
-		for (unsigned i = 0; i < r->n; i++) {
-			const struct bio_step *s = &r->step[i];
-			pb_pad_dec(b, s->when, 9);
-			pb_str(b, "  ");
-			pb_pad_str(b, what[s->what], 5);
-			pb_str(b, "  ");
-			pb_pad_str(b, s->who, 11);
-			pb_column(b, (unsigned long)s->tid, 6);
-			pb_column(b, s->buf, 5);
-			pb_str(b, "  ");
-			pb_pad_str(b, held[i].disk, 8);
-			pb_column(b, held[i].blkno, 7);
-			if (s->what == BIO_FOUND) pb_str(b, "     -");
-			else pb_column(b, s->took, 6);
-			pb_held(b, &held[i]);
-			if (b->len > PB_SIZE / 2) pb_send(b, q);
-		}
+		if (!shown) pb_str(b, "\nno read() and no write() of a file\n");
+		if (bio.calls == BIO_CALLS || bio.blocks == BIO_BLOCKS) pb_str(b, "\nfull\n");
 	} else {
 		pb_str(b, "no record yet.  This look has begun one.\n");
 	}
