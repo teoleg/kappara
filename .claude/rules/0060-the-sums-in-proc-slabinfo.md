@@ -1,0 +1,1 @@
+../../docs/adr/0060-the-sums-in-proc-slabinfo.md
