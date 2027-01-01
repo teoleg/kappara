@@ -332,7 +332,7 @@ static int proc_slab_qopen(queue_t *q)
 	    "its objects are, how many are in use vs free, and how much\n"
 	    "total RAM it holds.  This is the plumbing behind 'meminfo'.");
 	pb_str(&slab_pb,
-	       "NAME           OBJSZ   USED   FREE  TOTAL  SLABS    KB\n");
+	       "NAME          OBJSZ   USED   FREE  TOTAL  SLABS    KB\n");
 	unsigned long total_slabs = 0;
 	for (unsigned i = 0; i < kmem_num_caches(); i++) {
 		const struct kmem_cache *c = kmem_get_cache(i);
@@ -351,7 +351,7 @@ static int proc_slab_qopen(queue_t *q)
 		pb_pad_dec(&slab_pb, kib,           6);
 		pb_putc(&slab_pb, '\n');
 	}
-	pb_str(&slab_pb, "                                                ");
+	pb_pad_str(&slab_pb, "", 40);		/* under SLABS and KB */
 	pb_pad_dec(&slab_pb, total_slabs,         7);
 	pb_pad_dec(&slab_pb, total_slabs * 4, 6);
 	pb_str(&slab_pb, "  (totals)\n");

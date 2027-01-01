@@ -224,7 +224,7 @@ slab_bytes_tot:    154720
 
 ```
 kappara:/# cat /proc/slabinfo
-NAME           OBJSZ   USED   FREE  TOTAL  SLABS    KB
+NAME          OBJSZ   USED   FREE  TOTAL  SLABS    KB
 size-16          16    148    105    253      1     4
 size-32          32    759    123    882      7    28
 size-64          64    688      5    693     11    44
@@ -243,7 +243,7 @@ databuf_2048   2048      0      0      0      0     0
 queue           192     41      1     42      2     8
 stream_head     168     15      9     24      1     4
 tcp_tcb         312      3     10     13      1     4
-                                                     39   156  (totals)
+                                             39   156  (totals)
 ```
 
 One row for each cache of the kernel's slab allocator.  What the objects are and who takes them
