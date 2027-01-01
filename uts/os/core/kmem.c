@@ -364,11 +364,11 @@ void kmem_reap_start(void)
 	kthread_create("kmem_reap", kmem_reap_main, NULL);
 }
 
-void kmem_tick(void)
+void kmem_tick(unsigned over)
 {
 	static unsigned ticks;
 
-	if (++ticks < KMEM_REAP_TICKS)
+	if ((ticks += over) < KMEM_REAP_TICKS)
 		return;
 	ticks = 0;
 	kthread_wake_all(&reap_wq);

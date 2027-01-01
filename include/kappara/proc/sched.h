@@ -402,6 +402,8 @@ struct cpu {
 	volatile int     cpu_idling;	/* runs its idle thread */
 	uint64_t         cpu_start;	/* cntpct_el0 when it came into use */
 	volatile uint64_t cpu_since;	/* cntpct_el0 when cpu_thread got its turn */
+	uint64_t         cpu_ticked;	/* cntpct_el0 up to which sched_tick has counted */
+	unsigned         cpu_ticks;	/* and what it counted last: 1, more when the clock was late */
 	int64_t          cpu_took;	/* what the clock of the class EEVDF said then */
 	volatile int     cpu_runrun;	/* switch before going to user mode */
 	volatile int     cpu_online;	/* takes part in scheduling */

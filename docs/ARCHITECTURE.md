@@ -2434,12 +2434,19 @@ of the other two:
 
 * **`SCLASS_TS`** -- the user-space (EL0) threads, and what kappara starts with.  Driven by an
   inlined `ts_dptbl` row: each thread carries a `t_quantum_left`
-  countdown reloaded to `TS_QUANTUM_TICKS = 5` (~50ms at HZ=100).
-  `cl_tick` decrements it; on hit-zero the thread's priority is
+  countdown reloaded to `TS_QUANTUM_TICKS = 5`, ticks of 10 ms.
+  `cl_tick` takes off what the thread has used; on hit-zero the thread's priority is
   demoted by `TS_DEMOTE_STEP = 5` (floor 0).  `cl_wakeup` snaps
   priority back to `KSCHED_PRI_TS_DEFAULT = 30` and reloads the
   quantum -- I/O-bound threads stay at high priority, CPU-bound
   threads drift downward.
+
+  **A late clock interrupt counts for all that are missing
+  ([ADR-0071](adr/0071-a-late-clock-counts-for-what-is-missing.md)).**  `sched_tick` asks
+  `cntpct_el0` how many ticks are over since the last interrupt on this CPU.  That is 1, and
+  more where a busy PC wakes QEMU too late.  The turn, the load average, TCP's timers and the
+  memory cleaner all count that number, not the interrupts.  For its turn a thread pays only
+  for the ticks in which it had the CPU, and for one at least.
 
   **A thread that waits for a CPU gets its priority back (ADR-0025).**
   Once a second `sched_tick` on the master

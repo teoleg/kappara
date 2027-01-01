@@ -84,7 +84,7 @@ If `turn` fails there again, the owner is told the number before anything else i
 - A waiting program gets its turn after about 2 seconds, also on such a machine.
 - On that Mac, `eevdf` may not judge the shares.  Linux still does.
 - The load average, TCP's timers and the memory cleaner count interrupts too.  They stay as they are, and run slow on that
-  Mac.
+  Mac.  (Since [ADR-0071](0071-a-late-clock-counts-for-what-is-missing.md) a late interrupt counts for all that are missing.)
 
 ## Alternatives
 
@@ -96,3 +96,5 @@ If `turn` fails there again, the owner is told the number before anything else i
 - **Test 1**: both files compile, and the kernel's file has the same size.
 - **Test 2**, in QEMU 8.2.2 on a PC: both pass.  `turn` waited 1545 ms at most.  In `eevdf` the clock came 394 times of
   400, so the shares were judged.
+- **Test 3**, "Mac" at GitHub: 38 of 39.  `turn` and `eevdf` passed.  But now `queues` failed: a turn of 50 ms still counted
+  interrupts, and was too long for the second that is right now.  ADR-0071 repairs that.

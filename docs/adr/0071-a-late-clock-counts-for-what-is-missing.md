@@ -67,3 +67,9 @@ For its turn, a program pays only for the time it had the core itself, and at le
 - **Repair only the turn.**  Enough for this test, but the other three stay wrong.  Repairing only one of them is what led
   here.
 - **Take ADR-0069 back.**  Then a program waits up to 8 seconds again.
+
+## When it was built
+
+- **Tests 1 and 2** passed: 39 of 39 in QEMU 8.2.2 on a PC.  `queues` saw a busy program in queue 0 within a second, `turn`
+  waited 1871 ms at most, and in `eevdf` the clock came 394 times of 400.
+- A part of a tick that a program has used is rounded, up from a half.

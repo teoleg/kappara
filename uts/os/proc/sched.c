@@ -183,7 +183,7 @@ spinlock_t t_transition_lock = SPINLOCK_INIT;
  * TS_MAXWAIT, TS_LWAIT).  ts_update, further down, uses the last two
  * and TS_BUSY.
  */
-#define TS_QUANTUM_TICKS	5	/* ~50ms at HZ=100 */
+#define TS_QUANTUM_TICKS	5	/* of 10 ms */
 #define TS_DEMOTE_STEP		5	/* tqexp -- drop 5 priorities per
 					 *          quantum exhaustion */
 #define TS_MAXWAIT		1	/* maxwait -- seconds a thread may
@@ -193,6 +193,9 @@ spinlock_t t_transition_lock = SPINLOCK_INIT;
 #define TS_BUSY			(TS_LWAIT - TS_DEMOTE_STEP)
 					/* what the others below it get each
 					 * second: one queue less */
+
+/* A tick, 10 ms, in steps of cntpct_el0.  So far apart the clock's interrupts should come. */
+static uint64_t tick_len;
 
 static void sys_cl_wakeup(struct kthread *t)
 {
@@ -231,6 +234,17 @@ static void ts_cl_wakeup(struct kthread *t)
 /* How often ts_update has run.  Only the first CPU counts, every CPU reads. */
 static volatile unsigned ts_second;
 
+/* So many ticks of its turn the thread has used since the clock's last interrupt: those in which it had
+ * this CPU, and one at least (ADR-0071). */
+static int ticks_used(const struct kthread *t)
+{
+	const struct cpu *c = curcpu();
+	const uint64_t had = (cntpct() - c->cpu_since + tick_len / 2) / tick_len;
+	int used = (int)(had < c->cpu_ticks ? had : c->cpu_ticks);
+	if (used < 1) used = 1;
+	return used < t->t_quantum_left ? used : t->t_quantum_left;
+}
+
 static int ts_cl_tick(struct kthread *t)
 {
 	/* ts_update lifts the threads that wait.  One that has a CPU is
@@ -245,8 +259,7 @@ static int ts_cl_tick(struct kthread *t)
 			return 0;
 		}
 	}
-	if (t->t_quantum_left > 0)
-		t->t_quantum_left--;
+	t->t_quantum_left -= ticks_used(t);
 	if (t->t_quantum_left == 0) {
 		/* ts_tqexp: demote one row, floor at KSCHED_PRI_TS_MIN. */
 		int newp = t->t_pri - TS_DEMOTE_STEP;
@@ -988,7 +1001,9 @@ void sched_init(void)
 
 	/* Core 0 starts on its idle (== main) thread.  Mark it so. */
 	cpus[0].cpu_idling = 1;
-	cpus[0].cpu_start = cpus[0].cpu_since = cntpct();
+	__asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(tick_len));
+	tick_len /= 100;
+	cpus[0].cpu_start = cpus[0].cpu_since = cpus[0].cpu_ticked = cntpct();
 	cpus[0].cpu_online = 1;
 
 	fpsimd_init_this_cpu();
@@ -1952,10 +1967,15 @@ static int class_tick(struct kthread *t)
 
 void sched_tick(void)
 {
-	if (curcpu() != MASTER) {
+	/* So many ticks are over since the clock's last interrupt on this CPU: 1, and more when this one is
+	 * late.  It counts for all of them (ADR-0071).  What is left over belongs to the next one. */
+	struct cpu *c = curcpu();
+	c->cpu_ticks   = (unsigned)((cntpct() - c->cpu_ticked) / tick_len);
+	c->cpu_ticked += c->cpu_ticks * tick_len;
+	if (c != MASTER) {
 		/* A program: give its place up when its time is used. */
 		if (class_tick(curthread)) {
-			intr_over(curcpu());
+			intr_over(c);
 			kthread_preempt();
 		}
 		return;
@@ -1963,7 +1983,7 @@ void sched_tick(void)
 	/* The load average, before anything below wakes a thread that only
 	 * looks whether there is work. */
 	static unsigned load_ticks;
-	if (++load_ticks >= LOADAV_TICKS) {
+	if ((load_ticks += c->cpu_ticks) >= LOADAV_TICKS) {
 		load_ticks = 0;
 		loadav();
 	}
@@ -1981,11 +2001,11 @@ void sched_tick(void)
 	 * which is what SYS class is for. */
 	streams_run();
 	/* TCP tick: bump a counter the tcp_retransmit_main kthread
-	 * polls for RTO expiry.  Cheap (one increment per tick); the
+	 * polls for RTO expiry.  Cheap (one addition); the
 	 * actual retransmit work runs in thread context. */
-	extern void tcp_tick(void);
-	tcp_tick();
-	kmem_tick();
+	extern void tcp_tick(unsigned over);
+	tcp_tick(c->cpu_ticks);
+	kmem_tick(c->cpu_ticks);
 	/* Wake every polling thread parked on the tick wait queue.
 	 * tcp_rtx + uart_rx use this so they're not yielding hot at
 	 * SYS priority (pri 60) and starving TS-class user threads. */
@@ -2053,7 +2073,7 @@ void sched_cpu_start(unsigned cpu_id)
 	timer_init_this_cpu();
 	timer_tick_enable(0);
 	__asm__ volatile ("dmb ish" ::: "memory");
-	cpus[cpu_id].cpu_start = cpus[cpu_id].cpu_since = cntpct();
+	cpus[cpu_id].cpu_start = cpus[cpu_id].cpu_since = cpus[cpu_id].cpu_ticked = cntpct();
 	cpus[cpu_id].cpu_online = 1;
 }
 

@@ -38,9 +38,9 @@ struct kmem_cache {
 
 void  kmem_init(void);
 /* The thread that gives back slabs which nobody needs: its start, after
- * sched_init, and its clock, which each tick of the first CPU calls. */
+ * sched_init, and its clock, which the first CPU calls when so many ticks are over. */
 void  kmem_reap_start(void);
-void  kmem_tick(void);
+void  kmem_tick(unsigned over);
 
 void  kmem_cache_init(struct kmem_cache *c, const char *name, size_t obj_size);
 void *kmem_cache_alloc(struct kmem_cache *c);

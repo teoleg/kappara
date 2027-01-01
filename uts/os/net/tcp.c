@@ -266,11 +266,12 @@ static inline uint32_t tcp_rfc6928_iw(uint16_t mss)
 
 static volatile uint32_t tcp_tick_counter;
 
-/* Called from sched_tick at 100Hz.  Cheap counter bump; the
- * retransmit kthread polls this and does the actual work. */
-void tcp_tick(void)
+/* Called from sched_tick, which says how many ticks of 10 ms are over.
+ * Cheap counter bump; the retransmit kthread polls this and does the
+ * actual work. */
+void tcp_tick(unsigned over)
 {
-	tcp_tick_counter++;
+	tcp_tick_counter += over;
 }
 
 /* ---- All connections and listeners, in one list (ADR-0022) --------
