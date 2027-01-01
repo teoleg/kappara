@@ -1380,13 +1380,13 @@ at all."
 │ icmp module  (uts/os/net/icmp.c, struct icmp_streamtab)  │
 │   qopen: alloc state, auto-assign icmp_id, putnext       │
 │          M_PROTO{IP_T_BIND_REQ, proto=1} down            │
-│   wput:  M_DATA{icmp_ping_req}: stamp our icmp_id, arm  │
-│          (id, seq) waiter, build ICMP header, putnext    │
+│   wput:  M_DATA{icmp_ping_req}: stamp our icmp_id, build │
+│          ICMP header and the program's 8 bytes, putnext  │
 │          M_PROTO{IP_T_SEND_REQ}+M_DATA(payload) down     │
 │   rput:  M_PROTO{IP_T_BIND_ACK} → bound=1                │
 │          M_PROTO+M_DATA: filter by icmp_id; 8 auto-reply │
-│          via putnext(WR(q), ...); type=0 match waiter,   │
-│          putnext UP formatted icmp_ping_rep              │
+│          via putnext(WR(q), ...); type=0, every answer:  │
+│          putnext UP icmp_ping_rep with the 8 bytes       │
 │   qclose: putnext UNBIND_REQ down, free state            │
 ├─────────────────────────────────────────────────────────┤
 │ IP multiplexor (uts/os/net/ipv4.c, struct ip_streamtab)  │

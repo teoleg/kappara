@@ -13,10 +13,10 @@
  *               every incoming echo reply.
  *   bound:      0/1 -- have we received IP_T_BIND_ACK yet?  Until
  *               so, writes are dropped.
- *   ping_seq:   most recently armed echo seq (single-slot waiter).
- *               Future work: turn into a per-(id,seq) list if we
- *               ever want pipelined pings.
- *   ping_got:   reply with matching (icmp_id, ping_seq) has landed.
+ *
+ * Every echo reply with our id goes up, also a late one.  Which
+ * request it answers, and when that was sent, the program knows by
+ * `seq` and by the 8 bytes of data that came back (ADR-0070).
  *
  * Receive-side filtering: every demuxed proto=1 packet that lands
  * in icmp_rq_putp is filtered by `icmp_id` BEFORE anything else.
@@ -30,7 +30,7 @@
  * reply goes back DOWN through the same stack to IP.  For the
  * loopback selftest this is the case (we send to ourselves, the
  * request comes back via lo0 with our id, we auto-reply, the
- * reply also comes back with our id, the waiter fires).
+ * reply also comes back with our id, and goes up).
  */
 
 #include <stdint.h>
@@ -50,12 +50,6 @@
 struct icmp_state {
 	uint16_t   icmp_id;
 	int        bound;
-	/* Single-slot reply waiter.  Set by wput before sending; cleared
-	 * by rq_putp when a matching reply arrives.  read() polls until
-	 * the response mblk shows up on the stream head's read queue. */
-	uint16_t   ping_seq;
-	int        ping_armed;
-	uint32_t   ping_src_ip;	/* filled by rq_putp on reply */
 };
 
 /* Next id to hand out.  Skips zero -- some old listeners treat
@@ -190,18 +184,10 @@ static int icmp_wq_putp(queue_t *q, mblk_t *mp)
 		return -1;
 	}
 
-	/* Arm waiter before sending; lo0 is synchronous so the reply
-	 * comes back inside this same call chain. */
-	s->ping_seq    = req.seq;
-	s->ping_armed  = 1;
-	s->ping_src_ip = 0;
-
-	mblk_t *body = icmp_alloc_body(ICMP_TYPE_ECHO_REQUEST,
-	                               s->icmp_id, req.seq, NULL, 0);
-	if (!body) {
-		s->ping_armed = 0;
+	mblk_t *body = icmp_alloc_body(ICMP_TYPE_ECHO_REQUEST, s->icmp_id,
+	                               req.seq, &req.data, sizeof(req.data));
+	if (!body)
 		return -1;
-	}
 	return icmp_send_to_ip(q, req.dst_ip, body);
 }
 
@@ -293,22 +279,22 @@ static int icmp_rq_putp(queue_t *q, mblk_t *mp)
 	}
 
 	if (h->type == ICMP_TYPE_ECHO_REPLY) {
-		if (s->ping_armed && s->ping_seq == pkt_seq) {
-			s->ping_armed  = 0;
-			s->ping_src_ip = src_ip;
-
-			/* Deliver the formatted reply UP to the stream
-			 * head so the user's read() sees it. */
-			mblk_t *rmp = allocb(sizeof(struct icmp_ping_rep), 0);
-			if (rmp) {
-				struct icmp_ping_rep *rep =
-				    (struct icmp_ping_rep *)rmp->b_wptr;
-				rep->src_ip = s->ping_src_ip;
-				rep->seq    = pkt_seq;
-				rep->rtt_ms = 0;
-				rmp->b_wptr += sizeof(*rep);
-				putnext(q, rmp);
-			}
+		/* Deliver the formatted reply UP to the stream head so the
+		 * user's read() sees it.  When nobody reads and the stream
+		 * is full, it is thrown away. */
+		mblk_t *rmp = canputnext(q)
+		    ? allocb(sizeof(struct icmp_ping_rep), 0) : NULL;
+		if (rmp) {
+			struct icmp_ping_rep *rep =
+			    (struct icmp_ping_rep *)rmp->b_wptr;
+			rep->src_ip = src_ip;
+			rep->seq    = pkt_seq;
+			rep->_pad   = 0;
+			rep->data   = 0;
+			if (len >= ICMP_HDR_LEN + sizeof(rep->data))
+				kmemcpy(&rep->data, h + 1, sizeof(rep->data));
+			rmp->b_wptr += sizeof(*rep);
+			putnext(q, rmp);
 		}
 		freemsg(body);
 		return 0;
@@ -395,6 +381,7 @@ int icmp_selftest_run(uint32_t dst, uint16_t seq)
 	req->dst_ip = dst;
 	req->seq    = seq;
 	req->_pad   = 0;
+	req->data   = 0;
 	mp->b_wptr += sizeof(*req);
 	putnext(sd->sd_wq, mp);
 

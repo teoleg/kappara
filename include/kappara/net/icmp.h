@@ -12,12 +12,13 @@
  *     module instance filters the incoming flow by its assigned id.
  *     This is how Solaris does raw-ICMP endpoints.
  *
- *   - User write: struct icmp_ping_req{dst_ip, seq}.  The module
- *     stamps its own id into the outgoing packet; user doesn't
- *     specify id.  Module arms a waiter for (id, seq) on its read
- *     side before sending so the reply has somewhere to land.
+ *   - User write: struct icmp_ping_req{dst_ip, seq, data}.  The
+ *     module stamps its own id into the outgoing packet; user
+ *     doesn't specify id.  The 8 bytes `data` are the packet's data.
  *
- *   - User read: struct icmp_ping_rep{src_ip, seq, rtt_ms}.
+ *   - User read: struct icmp_ping_rep{src_ip, seq, data}, one for
+ *     each answer with our id.  Every machine sends the data of a
+ *     request back, so ping finds there when it sent it (ADR-0070).
  *
  *   - Type-8 echo requests aimed at one of our netifs get auto-
  *     replied: build the reply mblk, putnext DOWN through the same
@@ -64,12 +65,14 @@ struct icmp_ping_req {
 	uint32_t dst_ip;	/* host byte order */
 	uint16_t seq;		/* user-chosen; echoed back */
 	uint16_t _pad;
+	uint64_t data;		/* goes into the packet, and comes back */
 };
 
 struct icmp_ping_rep {
 	uint32_t src_ip;	/* host byte order */
 	uint16_t seq;
-	int16_t  rtt_ms;	/* 0 = synchronous loopback, -1 = timeout */
+	uint16_t _pad;
+	uint64_t data;		/* as it was sent; 0 when the answer had none */
 };
 
 /* The icmp module's streamtab.  stream_head's autopush calls into

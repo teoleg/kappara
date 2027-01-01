@@ -92,7 +92,8 @@ unrecognised command.  Source lives in `cmd/`.
 | Program                 | What it does                                            |
 |-------------------------|---------------------------------------------------------|
 | `ps`                    | Read and display `/proc/ps` (thread list with TID/state/name). |
-| `ping [host] [count]`   | Send ICMP echo requests via `/dev/icmp`.  `host` is an IPv4 address or a name.  Default target `127.0.0.1`, count 4. |
+| `ping [host] [count]`   | Send ICMP echo requests via `/dev/icmp`, and say how long each answer took.  `host` is an IPv4 address or a name.  Default target `127.0.0.1`, count 4. |
+| `ping -s [host]`        | One every second until Ctrl-C, then how many came back, and the shortest, the average and the longest time (ADR-0070). |
 | `host <name>`           | Look up a name's IPv4 addresses, using the DNS server the DHCP lease named. |
 | `ifconfig`              | Show interfaces; `ifconfig eth0 <ip> [netmask <m>] [gw <g>]` plumbs one (SIOCSIF* over /dev/udp). |
 | `dhcpagent`             | Userland DHCP client over /dev/eth0 raw datalink; spawned by init at boot, plumbs the lease, starts `ntpd`, exits. |
@@ -251,7 +252,7 @@ HELLO
 kappara:/# close
 kappara:/# ping 10.0.2.2 1
 PING 10.0.2.2
-PONG from 10.0.2.2: seq=1 rtt=0ms
+PONG from 10.0.2.2: seq=1 rtt=0.15ms
 1 transmitted, 1 received
 ```
 

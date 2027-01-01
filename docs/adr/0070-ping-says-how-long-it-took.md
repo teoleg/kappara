@@ -103,3 +103,12 @@ On the phone the owner runs `ping google.com 1` with ftrace on again, where `rtt
 
 - **The kernel measures the time.**  Fewer lines, but in Unix the program does it.
 - **`ping google.com` runs without end, as in BSD.**  Then every plain `ping` needs Ctrl-C.
+
+## When it was built
+
+- **Tests 1 and 2** passed.  With ftrace on, `ping` said `rtt=0.31ms`.  The list has it asleep from 0.609228 to 0.609394 s, and
+  the sending comes before that.
+- The kernel asks `canputnext`, as System V's modules do, before it passes an answer on.  When nobody reads them and the
+  stream is full, they are thrown away.  Without that, a stranger could fill the memory, now that every answer goes up.
+- When the stream breaks, `ping` ends with "ping: read failed".
+- `ping` with too many words says how to use it.
