@@ -1,0 +1,1 @@
+../../docs/adr/0067-ftrace-shows-events.md
