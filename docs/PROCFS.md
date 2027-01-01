@@ -318,7 +318,7 @@ drivers by number:
   17 proc-netif   18 udp          19 tcp
    ...
   29 dl           30 clone        32 proc-tellme
-  34 proc-dispq    35 proc-runq
+  34 proc-dispq    35 proc-runq    36 proc-intr
 
 disk drivers by number:
    1 ram           3 ramdisk
@@ -451,6 +451,36 @@ the dispatch queue at sample time.  All threads wait in that of the first
 core, so the others show 0.  Single-word reads,
 no locks — the sample may be stale by one instruction, which is
 fine for a diagnostic.
+
+### /proc/intr
+
+The interrupts that have a handler, and no others
+([ADR-0048](adr/0048-kappara-shows-its-interrupt-table.md)).  The app's machine with the model:
+
+```
+kappara:/# cat - /proc/intr
+IRQ IPL Trg Type  CPU Share ISR(s)
+  0   - Edg IPI   all     1 ipi_handle
+ 30   - Lvl Fixed all     1 sched_tick
+ 76   - Lvl Fixed   0     1 virtio_net_irq
+ 77   - Lvl Fixed   0     1 virtio_console_irq
+ 78   - Lvl Fixed   0     1 virtio_model_irq
+```
+
+The columns are those of `::interrupts` in `mdb`, the debugger of Solaris, without Vect, Bus and
+APIC/INT#, which describe PC hardware.
+
+| Column | What it says |
+|---|---|
+| `IRQ` | its number at the interrupt controller |
+| `IPL` | its priority level in System V and Solaris.  kappara has no levels: while it handles one interrupt, all others wait |
+| `Trg` | `Edg`: it counts once, when it comes.  `Lvl`: it counts as long as the device holds it.  Read from the controller; on AWS it is not read and shows `-` |
+| `Type` | `IPI`: one core calls another.  `Fixed`: a line of its own |
+| `CPU` | the core that gets it, read from the controller; `all`: each core has its own |
+| `Share` | how many handlers share it |
+| `ISR(s)` | the function that kappara calls |
+
+How often each one came is in `/proc/cpuload`.
 
 ### /proc/runq
 

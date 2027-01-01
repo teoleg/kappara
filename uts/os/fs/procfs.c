@@ -30,12 +30,15 @@
 #include "kappara/arch/fpsimd.h"
 #include "kappara/arch/acpi.h"
 #include "kappara/arch/efi.h"
+#include "kappara/arch/gic.h"
+#include "kappara/arch/intr.h"
 #include "kappara/arch/nvme.h"
 #include "kappara/arch/pcie.h"
 #include "kappara/fs/kfs.h"
 #include "kappara/io/cdevsw.h"
 #include "kappara/io/modeldev.h"
 #include "kappara/core/ftrace.h"
+#include "kappara/core/kallsyms.h"
 #include "kappara/core/kmem.h"
 #include "kappara/net/arp.h"
 #include "kappara/net/ip.h"
@@ -612,6 +615,49 @@ static int proc_cpu_qopen(queue_t *q)
 	}
 	pb_putc(&cpu_pb, '\n');
 	pb_flush_to_q(&cpu_pb, q);
+	return 0;
+}
+
+/* ---- /proc/intr ----------------------------------------------------- */
+
+/*
+ * Every interrupt that has a handler (ADR-0048).  The columns are those of ::interrupts in mdb, the
+ * debugger of Solaris, without the three that describe PC hardware.
+ */
+static int proc_intr_qopen(queue_t *q)
+{
+	struct procbuf *b = &cpu_pb;
+	pb_reset(b);
+	pb_about(b,
+	    "intr -- the interrupts that have a handler, in the columns of\n"
+	    "::interrupts in Solaris.  IRQ: its number at the interrupt\n"
+	    "controller.  IPL: its priority level; kappara has no levels,\n"
+	    "and while it handles one interrupt all others wait.  Trg: Edg,\n"
+	    "it counts once when it comes, or Lvl, it counts as long as the\n"
+	    "device holds it.  Type: IPI, one core calls another, or Fixed,\n"
+	    "a line of its own.  CPU: the core that gets it.  Share: how\n"
+	    "many handlers share it.  ISR(s): the function that is called.\n"
+	    "cat /proc/cpuload says how often each one came.");
+	pb_str(b, "IRQ IPL Trg Type  CPU Share ISR(s)\n");
+	for (unsigned irq = 0; irq < INTR_IRQS; irq++) {
+		const intr_fn isr = intr_handler(irq);
+		uint64_t offset;
+		int edge, core;
+		if (!isr) continue;
+		const int seen = gic_look(irq, &edge, &core) == 0;
+		const char *name = ksym_lookup((uint64_t)(uintptr_t)isr, &offset);
+		pb_pad_dec(b, irq, 3);
+		pb_str(b, "   - ");
+		pb_str(b, !seen ? "-  " : edge ? "Edg" : "Lvl");
+		pb_str(b, irq < 16 ? " IPI   " : " Fixed ");
+		if (irq < 32) pb_str(b, "all");		/* each core has its own */
+		else if (seen) pb_pad_dec(b, (unsigned)core, 3);
+		else pb_str(b, "  -");
+		pb_str(b, "     1 ");
+		pb_str(b, name ? name : "?");
+		pb_putc(b, '\n');
+	}
+	pb_flush_to_q(b, q);
 	return 0;
 }
 
@@ -1434,6 +1480,7 @@ PROC_DRIVER(stream, proc_stream_qopen);
 PROC_DRIVER(cpu,    proc_cpu_qopen);
 PROC_DRIVER(dispq,  proc_dispq_qopen);
 PROC_DRIVER(runq,   proc_runq_qopen);
+PROC_DRIVER(intr,   proc_intr_qopen);
 PROC_DRIVER(netif,  proc_netif_qopen);
 PROC_DRIVER(procslip, proc_slip_qopen);
 PROC_DRIVER(proctcp,  proc_tcp_qopen);
@@ -1601,6 +1648,7 @@ void proc_init(void)
 	cdev_register(CDEV_MAJ_PROC_CPU,    "proc-cpu",    &cpu_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_DISPQ,  "proc-dispq",  &dispq_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_RUNQ,   "proc-runq",   &runq_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_INTR,   "proc-intr",   &intr_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_NETIF,  "proc-netif",  &netif_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_SLIP,   "proc-slip",   &procslip_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_TCP,    "proc-tcp",    &proctcp_streamtab, CDEV_CLONE);
@@ -1621,6 +1669,7 @@ void proc_init(void)
 	vfs_mknod_chrdev(proc, "cpuload",   MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_CPU));
 	vfs_mknod_chrdev(proc, "dispq",     MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_DISPQ));
 	vfs_mknod_chrdev(proc, "runq",      MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_RUNQ));
+	vfs_mknod_chrdev(proc, "intr",      MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_INTR));
 	vfs_mknod_chrdev(proc, "netif",     MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_NETIF));
 	vfs_mknod_chrdev(proc, "slip",      MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_SLIP));
 	vfs_mknod_chrdev(proc, "tcp",       MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_TCP));

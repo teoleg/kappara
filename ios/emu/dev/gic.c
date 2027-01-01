@@ -143,6 +143,7 @@ uint32_t gicr_read(uint64_t at, unsigned size)
 	if (at == 0xc) return id;
 	if (at == 0xffe8) return 0x3b;
 	if (at == 0x10100 || at == 0x10180) return machine.cpus[id]->private_enabled;
+	if (at == 0x10c00) return 0xaaaaaaaa;	/* ICFGR0: a call of another CPU is always an edge */
 	return 0;
 }
 

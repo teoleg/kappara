@@ -143,3 +143,13 @@ void irq_dispatch(void)
 	gic_eoi(iar);
 	kprintf("irq: unhandled intid=%u\n", intid);
 }
+
+/* For /proc/intr (ADR-0048): what irq_dispatch calls for this interrupt, or 0. */
+intr_fn intr_handler(unsigned irq)
+{
+	if (irq == PLAT_IPI_SGI)   return ipi_handle;
+	if (irq == PLAT_TIMER_PPI) return sched_tick;
+	if (irq >= 48 && irq <= 79)
+		return device[irq - 48].handler;
+	return 0;
+}

@@ -131,7 +131,8 @@ A comparison and the branch after it are one record.  `emu.h` and `cpu.c` explai
   (`start_thread()` in `boot.c`): somebody waits for their work.  An app cannot choose cores, and this
   is how it asks iOS for the fast ones.
 - **Devices** at the addresses of QEMU's `virt`: interrupt controller, timer, serial port, disk,
-  network card, and the clock chip, which has the iPhone's time and cannot be set.  iOS has each block
+  network card, and the clock chip, which has the iPhone's time and cannot be set.  The interrupt
+  controller says that 0 to 15, the calls between CPUs, are edges, and all others levels.  iOS has each block
   that kappara writes to the disk at once.  Where kappara's file system asks for it, `disk_flush()` tells
   iOS that the phone must store what came first before what comes later (`F_BARRIERFSYNC`;
   `ARCHITECTURE.md`, "kfs").

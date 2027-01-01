@@ -21,6 +21,11 @@ extern const char *const intr_name[INTR_KINDS];
 /* From now on `handler` is called for this interrupt, on the first CPU. */
 void intr_add(unsigned intid, enum intr_kind kind, void (*handler)(void));
 
+/* The handler of this interrupt, or 0: only the numbers below INTR_IRQS can have one. */
+#define INTR_IRQS	80
+typedef void (*intr_fn)(void);
+intr_fn intr_handler(unsigned irq);
+
 /* Around each handler: they count it and its time and, when somebody records the scheduler's steps,
  * write it down (sched.c). */
 void intr_begin(enum intr_kind kind);
