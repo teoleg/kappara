@@ -516,6 +516,22 @@ static int kfs_dir_rmdir(struct inode *dir, const char *name)
 	return dir_remove(dir, name, KFS_DIR);
 }
 
+/* BSD's VOP_BMAP, of a file and of a directory. */
+static int node_bmap(struct inode *ino, uint64_t lbn, uint64_t *bn, uint64_t *run)
+{
+	const struct kfs_node *n = ino->i_private;
+	for (int e = 0; n && e < KFS_EXTENTS; e++) {
+		const struct kfs_extent *x = &n->d.extent[e];
+		if (lbn < x->count) {
+			if (bn)  *bn  = x->start + lbn;
+			if (run) *run = x->count - lbn - 1;
+			return 0;
+		}
+		lbn -= x->count;
+	}
+	return -1;
+}
+
 /* SVR4 vop_inactive: the last reference is gone. */
 static void node_inactive(struct inode *ino)
 {
@@ -532,6 +548,7 @@ static struct file_ops kfs_dir_fops = {
 	.unlink   = kfs_dir_unlink,
 	.rmdir    = kfs_dir_rmdir,
 	.rename   = kfs_dir_rename,
+	.bmap     = node_bmap,
 	.inactive = node_inactive,
 };
 
@@ -636,6 +653,7 @@ static struct file_ops regfile_fops = {
 	.read     = regfile_read,
 	.write    = regfile_write,
 	.seek     = regfile_seek,
+	.bmap     = node_bmap,
 	.size     = regfile_size,
 	.inactive = node_inactive,
 };
@@ -1161,9 +1179,24 @@ static int kfs_statvfs(struct vfs *vfsp, struct statvfs *sp)
 	return 0;
 }
 
+static const char *const kfs_areas[] = { "inodes", "bitmap", "superblock", "free", NULL };
+
+static const char *kfs_area(struct vfs *vfsp, uint64_t bn)
+{
+	const struct kfs_mnt *m = vfsp->vfs_data;
+	const struct kfs_super *s = &m->sb;
+	if (bn >= s->nblocks) return NULL;	/* the disk is bigger than what kfs uses of it */
+	if (bn >= s->inode_start && bn < s->inode_start + s->inode_blocks) return "inodes";
+	if (bn >= s->bitmap_start && bn < s->bitmap_start + s->bitmap_blocks) return "bitmap";
+	if (!bn) return "superblock";
+	return bit(m->bitmap, (uint32_t)bn) ? "file" : "free";
+}
+
 static struct vfsops kfs_vfsops = {
 	.vfs_mount   = kfs_mount,
 	.vfs_statvfs = kfs_statvfs,
+	.vfs_area    = kfs_area,
+	.vfs_areas   = kfs_areas,
 };
 
 int kfs_init(struct vfssw *vswp, int fstype)

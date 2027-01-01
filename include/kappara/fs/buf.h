@@ -65,6 +65,7 @@ struct buf {
 	uint32_t   b_resid;	/* bytes NOT transferred (error only) */
 	uint32_t   b_flags;
 	int        b_error;	/* errno-ish code when B_ERROR is set */
+	unsigned long b_uses;	/* so often somebody asked for this block since it is here */
 	void      *b_addr;	/* read INTO / write FROM this buffer */
 	void      *b_data;	/* owned cache page (alias of b_addr
 				 * for buffer-cache flow) */
@@ -132,6 +133,13 @@ void buf_stats(void);
 /* How many blocks the disk `dev` has read and written since the start, for
  * /proc/mounts.  A block that the cache still had is not among them. */
 void buf_io_counts(dev_t dev, unsigned long *reads, unsigned long *writes);
+
+/* The same of all disks together, as `sar -b` of System V counts it: lread, the blocks that bread was
+ * asked for; bread, those of them that came from a disk; bwrite, the blocks written to a disk. */
+void buf_counts(unsigned long *asked, unsigned long *reads, unsigned long *writes);
+
+/* Buffer number i, only to look at it, for /proc/buf.  NULL: there is none. */
+const struct buf *buf_nth(unsigned i);
 
 /* In-memory test block device + selftest harness.  bram_init
  * registers BDEV_MAJ_RAM minor 0 backed by a buffer in

@@ -168,8 +168,30 @@ struct status_layers {
 						 * they keep their places, whichever file is made */
 };
 
+/* What is in the kernel's buffers (/proc/buf).  This is asked for only while somebody looks at it, too. */
+enum { BUF_KINDS = 12, BUF_BLOCKS = 256 };
+
+struct status_block {			/* a buffer, and the block of a disk that is in it */
+	char   disk[16], kind[16];
+	char   file[128];		/* the file or directory that has the block; "": none.  A longer name has
+					 * lost its beginning */
+	double block, uses;		/* its number on the disk; so often it was asked for since it is here */
+	int    of;			/* its kind is kind[of], or BUF_KINDS */
+};
+
+struct status_buf {
+	double lread, bread, bwrite;	/* since the start: blocks asked for, read from a disk, written to one */
+	int    kinds, buffers;
+	struct { char name[16]; int buffers; } kind[BUF_KINDS];		/* in kappara's order */
+	struct status_block block[BUF_BLOCKS];
+};
+
+/* Was this buffer used between two answers?  Then its block was asked for again, or it has another one. */
+int status_used(const struct status_buf *before, const struct status_buf *now, int buffer);
+
 /* Each takes the text of one file, and returns 0 if it is not what it should be. */
 int status_layers(struct status_layers *l, const char *text);
+int status_buf(struct status_buf *b, const char *text);
 int status_ps(struct status *s, const char *text);
 int status_cpuload(struct status *s, const char *text);
 int status_intr(struct status *s, const char *text);	/* after status_cpuload, which has the interrupts */

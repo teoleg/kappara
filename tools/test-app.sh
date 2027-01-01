@@ -213,8 +213,8 @@ if has ask; then
 	# nearest pieces of kappara's texts with it, and answers (ADR-0029).  An answer is as long
 	# as the model makes it, and a long one takes many minutes here, so the question asks for
 	# one word.  tellme tells kappara what became of the question (/proc/tellme), and the
-	# dashboard shows it, on the screen of the model (11).
-	start key 1500 '^answers: 1 questions, 1 with texts, 0 learned' "uptime;@tellme;say only the word yes;@dashboard 11"
+	# dashboard shows it, on the screen of the model (12).
+	start key 1500 '^answers: 1 questions, 1 with texts, 0 learned' "uptime;@tellme;say only the word yes;@dashboard 12"
 	grep -a '^answers: ' "$out/key.txt" | tail -1
 	grep -aq 'read for this' "$out/key.txt" || { echo "test-app: the key tellme"; tail -30 "$out/key.txt"; exit 1; }
 	echo "test-app: PASS"
@@ -241,7 +241,7 @@ if runs dashboard; then
 	# The dashboard, after kappara was switched off and on inside the app: all its screens, while
 	# kappara sends data to itself, so that they have something to show.  Two programs do it, with 53
 	# threads and 25 connections, which makes long lists.
-	tour dashboard 430 "@restart;load -q -t 400 -j 15 net send &;load -q -t 400 -j 10 net send &;@tour" 13
+	tour dashboard 430 "@restart;load -q -t 400 -j 15 net send &;load -q -t 400 -j 10 net send &;@tour" 14
 	grep -aq '^dashboard: 4 cores' "$out/dashboard.txt" && [ "$(grep -ac 'pages free' "$out/dashboard.txt")" = 2 ] ||
 	    { echo "test-app: no restart, or no answer of kappara"; tail -30 "$out/dashboard.txt"; exit 1; }
 	shows dashboard
@@ -290,7 +290,7 @@ if runs terminal; then
 	    { echo "test-app: network"; tail -30 "$out/net.txt"; exit 1; }
 	# Others come in: this Mac uses the shell (nc shows its lines itself, so an answer follows the
 	# prompt) and puts a file there.  And the buttons /proc and /dev.
-	start guests 120 '^dashboard: 4 cores' "@open;@proc;@dev;@dashboard 10"
+	start guests 120 '^dashboard: 4 cores' "@open;@proc;@dev;@dashboard 11"
 	phone_ip=$(sed -n 's/^guests: //p' "$out/guests.txt" | tr -d '\r')
 	echo "the app's address for others: $phone_ip"
 	( sleep 1; echo uptime; sleep 1; echo "ps -"; sleep 2 ) | nc -w 5 "$phone_ip" 2323 > "$out/nc.txt" || true
@@ -321,7 +321,7 @@ if runs terminal; then
 	grep -aq '^no soup for you' "$out/vi.txt" || { echo "test-app: /home was lost"; tail -30 "$out/vi.txt"; exit 1; }
 fi
 # The build for the App Store, and an iPad: Apple's reviewers often try iPhone apps on one.  It
-# has no model there, as for everyone who starts the app for the first time.  Screen 11 is the
+# has no model there, as for everyone who starts the app for the first time.  Screen 13 is the
 # one without the switch.
 if runs terminal && has store; then
 	xcrun simctl shutdown "$phone"
@@ -331,7 +331,7 @@ if runs terminal && has store; then
 	install
 	start pad 300 '[ap]m  up [0-9]' "uptime"
 	start pad-overview 120 '^dashboard: 4 cores' "@dashboard 0"
-	start pad-model 120 '^dashboard: 4 cores' "@dashboard 12"
+	start pad-model 120 '^dashboard: 4 cores' "@dashboard 13"
 fi
 [ -z "$wrong" ] || { echo "test-app: wrong texts on the screens, see above:$wrong"; exit 1; }
 echo "test-app: PASS"

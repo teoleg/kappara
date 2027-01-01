@@ -152,6 +152,7 @@ struct buf *getblk(dev_t dev, uint64_t blkno)
 			}
 			lru_unlink(bp);
 			bp->b_flags |= B_BUSY;
+			bp->b_uses++;
 			spin_unlock_irq_restore(&buf_lock, flags);
 			return bp;
 		}
@@ -167,6 +168,7 @@ struct buf *getblk(dev_t dev, uint64_t blkno)
 		bp->b_bcount = BUF_BLOCK_SIZE;
 		bp->b_flags  = B_BUSY;	/* clear VALID/DELWRI/etc */
 		bp->b_error  = 0;
+		bp->b_uses   = 1;
 		bp->b_iodone = NULL;
 		bp->b_private = NULL;
 		hash_insert(bp);
@@ -228,6 +230,23 @@ void buf_io_counts(dev_t dev, unsigned long *reads, unsigned long *writes)
 	*writes = c ? c->writes : 0;
 }
 
+static unsigned long lread;	/* as in sar -b: the blocks that bread was asked for */
+
+void buf_counts(unsigned long *asked, unsigned long *reads, unsigned long *writes)
+{
+	*asked = lread;
+	*reads = *writes = 0;
+	for (const struct bio_count *c = bio_counts; c < bio_counts + BIO_DISKS; c++) {
+		*reads  += c->reads;
+		*writes += c->writes;
+	}
+}
+
+const struct buf *buf_nth(unsigned i)
+{
+	return i < BUF_POOL_SIZE ? &buf_pool[i] : NULL;
+}
+
 static int strategy_and_wait(struct buf *bp)
 {
 	struct bdev_entry *e = bdev_lookup(MAJOR(bp->b_dev));
@@ -257,6 +276,7 @@ struct buf *bread(dev_t dev, uint64_t blkno)
 {
 	struct buf *bp = getblk(dev, blkno);
 	if (!bp) return 0;
+	lread++;
 	if (bp->b_flags & B_VALID) return bp;	/* cache hit */
 
 	bp->b_addr   = bp->b_data;

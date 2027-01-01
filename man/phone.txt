@@ -47,6 +47,10 @@ top it draws what a read goes through, for each kind of file: VFS, the file syst
 buffers, the driver and the disk. Under each name stands the function of the kernel that
 reads there. cat /proc/layers prints the same.
 
+The switch at the top leads to Blocks: one square for each of the 64 blocks that the
+kernel keeps in memory. The colour says what a block is for. A white edge: it was used in
+the last second. Tap on a square to see its file. cat /proc/buf prints the same.
+
 The screen Streams of the dashboard draws the open streams, one drawing for each kind:
 the stream head on top, the modules under it, the driver at the bottom. A module that
 push puts on a stream is in the drawing a second later.

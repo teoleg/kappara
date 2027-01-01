@@ -420,17 +420,24 @@ before.
     called; and at the end the boxes have counted all, and there are as many threads as `ps` shows.
   - **Memory** (`MemoryPage.m`).  *Memory*: what is in use, with the last minute.  *Kernel*: the
     kernel's objects (slab).
-  - **Files** (`FilesPage.m`, `LayersView.m`).  On top is a drawing of `/proc/layers`, with the boxes and
-    arrows of Streams: a column for each kind of file, from VFS down to the disk, and in each box the
-    kernel's function that reads there.  Columns beside each other that go through the same layer have one
-    box for it.  Where nothing can be written, no arrow goes down.  kappara is asked for it once a second,
-    only while this screen is open.  Kinds with more layers stand first, else their names decide, so a new
-    file moves nothing.  Seven have room, and the text under the drawing says how many more there are
-    (ADR-0056).  Then comes a card for each disk that is mounted: its directory, how full it is, and
-    what is read from it and written to it, now and since kappara started (`/proc/mounts`).  Under them are
-    the disk drivers by number (`/proc/streams`).  No name of a directory, a file system, a disk or a driver
-    is written in the app.  Only the words "in memory" are its own: it says them of a disk whose name begins
-    with `ram`, because what is on it is gone when kappara stops (ADR-0054).
+  - **Files** (`FilesPage.m`, `LayersView.m`, `BlocksView.m`).  Each of its two drawings is asked for once a
+    second, and only while one looks at it.  No name of a directory, a file system, a disk, a driver or a kind
+    of block is written in the app.  Only the words "in memory" are its own: it says them of a disk whose name
+    begins with `ram`, because what is on it is gone when kappara stops (ADR-0054).
+    *Layers*: a drawing of `/proc/layers`, with the boxes and arrows of Streams: a column for each kind of
+    file, from VFS down to the disk, and in each box the kernel's function that reads there.  Columns beside
+    each other that go through the same layer have one box for it.  Where nothing can be written, no arrow
+    goes down.  Kinds with more layers stand first, else their names decide, so a new file moves nothing.
+    Seven have room, and the text under the drawing says how many more there are (ADR-0056).  Then comes a
+    card for each disk that is mounted: its directory, how full it is, and what is read from it and written
+    to it, now and since kappara started (`/proc/mounts`).  Under them are the disk drivers by number
+    (`/proc/streams`).
+    *Blocks*: a drawing of `/proc/buf`, a square for each of the kernel's buffers.  Its look says what kind of
+    block is in it, by the order of the kinds in that file: a colour for the first five, then an empty
+    square, and gaps in the edge of any after that.  The rest comes from two answers that are a second apart:
+    a white edge for each buffer that was used between them, how many of the blocks asked for were found in
+    memory, and how many were read from a disk and written to one.  A tap on a square shows its file, its disk,
+    the number of the block there, and how often it was asked for (ADR-0057).
   - **Streams** (`StreamsPage.m`, `StreamsView.m`).  *Open*: the open streams as a drawing, one for
     each kind however many are open, the stream head on top and the driver at the bottom, and the
     streams that are linked under a multiplexor below it.  All of it is what `/proc/streams` said a
@@ -524,7 +531,7 @@ number in `models/gemma4/release` changes (jobs `big` and `phone`;
 simulated iPhone, types commands, and leaves what kappara wrote in `OUT`.  `terminal` and `dashboard` are the
 two halves of the test; without one of them it runs both.  It asks kappara with `stty` how many letters fit
 in a row: 46, fewer after `A+`, the same after a new start of the app, and 46 again after `A-`.
-While `load net send` keeps 25 connections busy, it shows each of the thirteen views of the dashboard
+While `load net send` keeps 25 connections busy, it shows each of the fourteen views of the dashboard
 (`@tour`; `@dashboard 4` opens one view, `Dashboard.h` has the numbers).  The Scheduler has more starts of its
 own: with nothing to do, with a snapshot of `load sched nap` (`@snapshot`), and with a replay of it and of
 `load fs write` (`@play`).  In one more start it takes a snapshot, changes to EEVDF, takes one of that and

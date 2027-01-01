@@ -1628,6 +1628,110 @@ static int proc_layers_qopen(queue_t *q)
 	return 0;
 }
 
+/* ---- /proc/buf -- what is in the buffers (ADR-0057) ------------------ */
+
+static struct held {			/* what the kernel can say about one buffer */
+	const char    *disk, *kind;
+	struct dentry *file;
+} held[BUF_POOL_SIZE];
+
+/* What is in each buffer?  Nothing was noted while kappara worked.  Each mounted file system is asked now, and it
+ * answers from memory. */
+static void ask_buffers(void)
+{
+	for (unsigned i = 0; i < BUF_POOL_SIZE; i++) {
+		const struct buf *bp = buf_nth(i);
+		const struct bdev_entry *e = bdev_lookup(MAJOR(bp->b_dev));
+		held[i].disk = e ? e->name : "-";	/* of a disk that is not mounted, the driver */
+		held[i].kind = "-";
+		held[i].file = NULL;
+		for (struct vfs *v = rootvfs; v; v = v->vfs_next) {
+			if (v->vfs_bdev->bd_dev != bp->b_dev) continue;
+			const char *kind = v->vfs_op->vfs_area(v, bp->b_blkno);
+			held[i].disk = v->vfs_bdev->bd_name;
+			if (kind) held[i].kind = kind;
+		}
+	}
+	for (struct dentry *d = vfs_root(); d; d = vfs_next(d)) {
+		struct inode *ino = d->d_inode;
+		uint64_t bn, run;
+		if (!ino || !ino->i_vfsp || !ino->i_fops->bmap) continue;
+		const dev_t dev = ino->i_vfsp->vfs_bdev->bd_dev;
+		for (uint64_t lbn = 0; ino->i_fops->bmap(ino, lbn, &bn, &run) == 0; lbn += run + 1)
+			for (unsigned i = 0; i < BUF_POOL_SIZE; i++) {
+				const struct buf *bp = buf_nth(i);
+				if (bp->b_dev != dev || bp->b_blkno < bn || bp->b_blkno > bn + run) continue;
+				held[i].kind = ino->i_type == INODE_DIR ? "directory" : "file";
+				held[i].file = d;
+			}
+	}
+}
+
+static void pb_count(struct procbuf *b, const char *name, unsigned long v, const char *what)
+{
+	pb_pad_str(b, name, 6);
+	pb_column(b, v, 10);
+	pb_str(b, what);
+}
+
+static void pb_kind(struct procbuf *b, const char *kind)
+{
+	unsigned n = 0;
+	for (unsigned i = 0; i < BUF_POOL_SIZE; i++) n += !kstrcmp(held[i].kind, kind);
+	pb_pad_str(b, kind, 12);
+	pb_column(b, n, 7);
+	pb_putc(b, '\n');
+}
+
+static int proc_buf_qopen(queue_t *q)
+{
+	struct procbuf *b = &mounts_pb;		/* as /proc/vfssw */
+	unsigned long asked, reads, writes;
+	buf_counts(&asked, &reads, &writes);
+	ask_buffers();
+	pb_reset(b);
+	pb_about(b,
+	    "buf -- what is in the buffers.  A disk is slow, so the kernel keeps\n"
+	    "the blocks that were used last in memory, one in each buffer.  A\n"
+	    "block has 4096 bytes.  The first three lines count since the start.\n"
+	    "BLOCK: its number on the disk.  USES: how often it was asked for\n"
+	    "since it is here.  KIND: what it is for.  'file' and 'directory'\n"
+	    "are followed by the name, the other words are those of the file\n"
+	    "system.  free: the file is gone, its block is still in memory.\n"
+	    "'-': the disk is not mounted, or the buffer is still empty.\n"
+	    "cat /proc/mounts counts for each disk.");
+	pb_count(b, "LREAD",  asked,  "   blocks asked for\n");
+	pb_count(b, "BREAD",  reads,  "   of them came from a disk\n");
+	pb_count(b, "BWRITE", writes, "   blocks written to a disk\n");
+
+	pb_str(b, "\nKIND        BUFFERS\n");
+	pb_kind(b, "file");
+	pb_kind(b, "directory");
+	for (int i = 0; i < nfstype; i++)
+		for (const char *const *w = vfssw[i].vsw_vfsops->vfs_areas; *w; w++) pb_kind(b, *w);
+	pb_kind(b, "-");
+
+	pb_str(b, "\nBUF  DISK      BLOCK  USES  KIND\n");
+	for (unsigned i = 0; i < BUF_POOL_SIZE; i++) {
+		const struct buf *bp = buf_nth(i);
+		pb_pad_dec(b, i, 3);
+		pb_str(b, "  ");
+		pb_pad_str(b, held[i].disk, 8);
+		pb_column(b, bp->b_blkno, 7);
+		pb_column(b, bp->b_uses, 6);
+		pb_str(b, "  ");
+		pb_str(b, held[i].kind);
+		if (held[i].file) {
+			pb_putc(b, ' ');
+			pb_dentry_path(b, held[i].file);
+		}
+		pb_putc(b, '\n');
+		if (b->len > PB_SIZE / 2) pb_send(b, q);
+	}
+	pb_flush_to_q(b, q);
+	return 0;
+}
+
 /* ---- Read-side put: the head queues data; we never see reverse traffic. */
 
 static int proc_rq_putp(queue_t *q, mblk_t *mp)
@@ -1684,6 +1788,7 @@ PROC_DRIVER(procnvme,   proc_nvme_qopen);
 PROC_DRIVER(procmounts, proc_mounts_qopen);
 PROC_DRIVER(procvfssw, proc_vfssw_qopen);
 PROC_DRIVER(proclayers, proc_layers_qopen);
+PROC_DRIVER(procbuf, proc_buf_qopen);
 PROC_DRIVER(procarp,    proc_arp_qopen);
 
 /* ---- /proc/ftrace --------------------------------------------------- */
@@ -1854,6 +1959,7 @@ void proc_init(void)
 	cdev_register(CDEV_MAJ_PROC_MOUNTS, "proc-mounts", &procmounts_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_VFSSW,  "proc-vfssw",  &procvfssw_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_LAYERS, "proc-layers", &proclayers_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_BUF,    "proc-buf",    &procbuf_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_ARP,    "proc-arp",    &procarp_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_TELLME, "proc-tellme", &tellme_streamtab, CDEV_CLONE);
 
@@ -1877,6 +1983,7 @@ void proc_init(void)
 	vfs_mknod_chrdev(proc, "mounts",    MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_MOUNTS));
 	vfs_mknod_chrdev(proc, "vfssw",     MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_VFSSW));
 	vfs_mknod_chrdev(proc, "layers",    MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_LAYERS));
+	vfs_mknod_chrdev(proc, "buf",       MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_BUF));
 	vfs_mknod_chrdev(proc, "arp",       MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_ARP));
 	vfs_mknod_chrdev(proc, "tellme",    MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_TELLME));
 }

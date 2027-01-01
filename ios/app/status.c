@@ -246,6 +246,44 @@ int status_layers(struct status_layers *l, const char *text)
 	return l->kinds > 0;
 }
 
+/* Three parts: what was counted since the start, how many buffers have a block of each kind, and the buffers. */
+int status_buf(struct status_buf *b, const char *text)
+{
+	struct lines l = { .rest = text };
+	int part = 0;
+	memset(b, 0, sizeof *b);
+	b->lread  = count(text, "LREAD ");
+	b->bread  = count(text, "BREAD ");
+	b->bwrite = count(text, "BWRITE ");
+	while (next_line(&l)) {
+		struct status_block k = { 0 };
+		size_t at = 0, most = sizeof k.file - 1;
+		int n = 0;
+		if (!strncmp(l.line, "KIND ", 5)) part = 1;
+		else if (!strncmp(l.line, "BUF ", 4)) part = 2;
+		else if (part == 1 && b->kinds < BUF_KINDS
+		      && sscanf(l.line, "%15s %d", b->kind[b->kinds].name, &b->kind[b->kinds].buffers) == 2)
+			b->kinds++;
+		else if (part == 2 && b->buffers < BUF_BLOCKS
+		      && sscanf(l.line, "%*d %15s %lf %lf %15s %n", k.disk, &k.block, &k.uses, k.kind, &n) == 4) {
+			at = (size_t)n < l.length ? (size_t)n : l.length;
+			if (l.length - at > most) at = l.length - most;
+			while ((l.whole[at] & 0xc0) == 0x80) at++;	/* not in the middle of a letter */
+			memcpy(k.file, l.whole + at, l.length - at);
+			while (k.of < b->kinds && strcmp(b->kind[k.of].name, k.kind)) k.of++;
+			if (k.of == b->kinds) k.of = BUF_KINDS;
+			b->block[b->buffers++] = k;
+		}
+	}
+	return b->kinds > 0 && b->buffers > 0;
+}
+
+int status_used(const struct status_buf *before, const struct status_buf *now, int buffer)
+{
+	const struct status_block *a = &before->block[buffer], *b = &now->block[buffer];
+	return a->uses != b->uses || a->block != b->block || strcmp(a->disk, b->disk);
+}
+
 static void address(const char *text, const char *name, char out[16])
 {
 	const char *p = strstr(text, name);

@@ -745,6 +745,56 @@ static void layers(const struct status *s)
 	CHECK(!status_layers(&l, "") && !l.kinds);
 }
 
+/* What is in the buffers.  Each has a block of a kind that the table has, and there are as many of each kind as
+ * the table says; a block that is in a file has the name of its disk as /proc/mounts says it.  Then a buffer that
+ * was used, and a text with more of everything than there is room for. */
+static void buffers(const struct status *s)
+{
+	static struct status_buf b, later;
+	static char many[32768];
+	char *text = monitor_ask("buf"), name[200], *p = many;
+	int of[BUF_KINDS + 1] = { 0 }, all = 0;
+	CHECK(text && status_buf(&b, text) && b.buffers == 64 && b.kinds >= 3);
+	free(text);
+	CHECK(b.lread >= b.bread && b.bread > 0 && b.bwrite > 0);
+	CHECK(!strcmp(b.kind[0].name, "file") && !strcmp(b.kind[1].name, "directory"));
+	CHECK(!strcmp(b.kind[b.kinds - 1].name, "-"));
+	for (int i = 0; i < b.buffers; i++) {
+		const struct status_block *k = &b.block[i];
+		CHECK(k->of < b.kinds && !strcmp(k->kind, b.kind[k->of].name));
+		of[k->of]++;
+		CHECK(!k->file[0] || (k->of < 2 && k->file[0] == '/' && k->uses > 0));
+		if (!k->file[0]) continue;
+		const struct status_disk *d = s->disk;
+		while (d < s->disk + s->disks && strcmp(d->device, k->disk)) d++;
+		CHECK(d < s->disk + s->disks && k->block > 0 && k->block < d->kb / 4);
+	}
+	for (int i = 0; i < b.kinds; i++) {
+		CHECK(of[i] == b.kind[i].buffers);
+		all += b.kind[i].buffers;
+	}
+	CHECK(all == b.buffers && of[0] > 0);
+	later = b;
+	later.block[7].uses++;
+	later.block[9].block++;
+	for (int i = 0; i < b.buffers; i++) CHECK(status_used(&b, &later, i) == (i == 7 || i == 9));
+
+	memset(name, 'x', sizeof name - 1);
+	strcpy(name + sizeof name - 5, "/end");
+	p += sprintf(p, "# about\nLREAD 90 a\nBREAD 30 b\nBWRITE 20 c\n\nKIND  BUFFERS\n");
+	for (int i = 0; i <= BUF_KINDS; i++) p += sprintf(p, "k%d  %d\n", i, 100 + i);
+	p += sprintf(p, "\nBUF  DISK  BLOCK  USES  KIND\n");
+	for (int i = 0; i <= BUF_BLOCKS; i++)
+		p += sprintf(p, "%3d  d%d  %d  %d  k%d%s%s\n", i, i, 2 * i, 3 * i, i % (BUF_KINDS + 1), i ? "" : " ",
+		             i ? "" : name);
+	CHECK(status_buf(&b, many) && b.kinds == BUF_KINDS && b.buffers == BUF_BLOCKS);
+	CHECK(b.lread == 90 && b.bread == 30 && b.bwrite == 20 && b.kind[5].buffers == 105);
+	CHECK(strlen(b.block[0].file) == sizeof b.block[0].file - 1 && strstr(b.block[0].file, "xx/end"));
+	CHECK(b.block[BUF_KINDS - 1].of == BUF_KINDS - 1 && b.block[BUF_KINDS].of == BUF_KINDS);
+	CHECK(!strcmp(b.block[9].disk, "d9") && b.block[9].block == 18 && b.block[9].uses == 27 && !b.block[9].file[0]);
+	CHECK(!status_buf(&b, "") && !b.buffers);
+}
+
 int main(int argc, char **argv)
 {
 	const struct machine_parts parts = { .cpus = 4, .megabytes = 256, .kernel = argv[1],
@@ -789,6 +839,7 @@ int main(int argc, char **argv)
 		CHECK(home->kb == s.home_kb && home->free_kb == s.home_free_kb && home->written >= 1);
 		CHECK(strcmp(home->device, bin->device) && home->read >= 0);
 		layers(&s);
+		buffers(&s);
 		CHECK(s.pages_free * 4 == s.ram_free_kb && s.objects > 100 && s.objects_kb > 10);
 		const struct status_net *eth = net(&s, "eth0"), *lo = net(&s, "lo0");
 		CHECK(s.nets == 2);

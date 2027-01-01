@@ -293,7 +293,7 @@ static const CGFloat UNDER = 92;
 - (void)keyPressed:(UIControl *)key { [self go:(int)key.tag view:_viewOf[key.tag]]; }
 - (void)viewChosen { [self go:_page view:(int)_views.selectedSegmentIndex]; }
 
-+ (int)screens { return 13; }
++ (int)screens { return 14; }
 
 - (NSString *)goToScreen:(int)n
 {

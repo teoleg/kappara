@@ -17,8 +17,8 @@ void keep_awake(Machine *machine);
 - (instancetype)initWithMachine:(Machine *)machine model:(ModelDownload *)model;
 
 /* For tests.  The screens have numbers, in the order of the keys at the bottom and of the switch
- * above the cards: 0 Overview; 1, 2 CPU; 3 Scheduler; 4, 5 Memory; 6 Files; 7, 8 Streams;
- * 9, 10 Network; 11, 12 Model. */
+ * above the cards: 0 Overview; 1, 2 CPU; 3 Scheduler; 4, 5 Memory; 6, 7 Files; 8, 9 Streams;
+ * 10, 11 Network; 12, 13 Model. */
 + (int)screens;
 - (NSString *)goToScreen:(int)n;		/* its name: "CPU, Threads" */
 - (void)scrollBy:(int)screens;

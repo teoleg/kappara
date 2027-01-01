@@ -22,13 +22,13 @@ import sys
 from collections import Counter
 
 NAMES = {(0, 0): "Overview", (1, 0): "CPU, Load", (1, 1): "CPU, Threads", (2, 0): "Scheduler",
-         (3, 0): "Memory", (3, 1): "Memory, Kernel", (4, 0): "Files", (5, 0): "Streams, Open",
-         (5, 1): "Streams, Modules and drivers", (6, 0): "Network, Traffic",
+         (3, 0): "Memory", (3, 1): "Memory, Kernel", (4, 0): "Files, Layers", (4, 1): "Files, Blocks",
+         (5, 0): "Streams, Open", (5, 1): "Streams, Modules and drivers", (6, 0): "Network, Traffic",
          (6, 1): "Network, Connections", (7, 0): "Model", (7, 1): "Model, This iPhone"}
 MORE_NAMES = {"Scheduler, EEVDF", "Scheduler, not running"}
 KEYS = ["Overview", "CPU", "Scheduler", "Memory", "Files", "Streams", "Network", "Model"]
-VIEWS = ["Load", "Threads", "Memory", "Kernel", "Open", "Modules and drivers", "Traffic",
-         "Connections", "Model", "This iPhone"]
+VIEWS = ["Load", "Threads", "Memory", "Kernel", "Layers", "Blocks", "Open", "Modules and drivers",
+         "Traffic", "Connections", "Model", "This iPhone"]
 
 
 # ---- the log ----------------------------------------------------------------
@@ -52,7 +52,7 @@ def looks(log):
     when there was no look before, and the one before it when this look cannot be compared."""
     log = log.replace(b"\r", b"")
     answers, before, at, drawn, record, taken = {}, None, 0, None, None, {}
-    layers = None			# the screen Files draws them, until the next answer comes
+    layers, buf = None, []	# the screen Files draws them, until the next answer comes: of buf the last two
     newest = has = None			# what kappara said last of its run queues, and before this look
     head = re.compile(rb"\n(?:answer: (\w+) (\d+)|shown: (\d+) (\d+) ([\d.]+) ([\d.]+) (\d+)"
                       rb"|scheduler: \d+ steps in \S+ s with (.+))\n")
@@ -75,6 +75,8 @@ def looks(log):
                 if "runq" in answers and "ps" in answers:
                     drawn = answers["ps"], answers["runq"]
                 layers = answers.get("layers", layers)	# likewise
+                if "buf" in answers:
+                    buf = buf[-1:] + [answers["buf"]]
                 answers, has = {}, newest
             answers[m[1].decode()] = body
             if m[1] == b"dispq":
@@ -90,9 +92,9 @@ def looks(log):
             menu = texts.pop()[0] - 31		# the first key, which goes last: the menu is 62 high
         took, now = float(m[5]), told(answers)
         if not took:			# kappara began again, or the dashboard was just opened
-            layers = None
+            layers, buf = None, []
         if now:
-            now.layers = layers
+            now.layers, now.buf = layers, buf
             now.drawn, now.taken = drawn, dict(taken)
             now.turned = bool(drawn) and is_eevdf(has) != is_eevdf(drawn[1])
             # When its drawing is at rest, the Scheduler asks for runq at every look.  Another thread
@@ -865,6 +867,39 @@ def files(s, now, sec):
         s.text("%d  %s" % (number, name))
 
 
+def buffers(text):
+    """/proc/buf: what was counted since the start, how many buffers have a block of each kind, and for each
+    buffer the disk, the number of the block, how often it was used, its kind, and the name of the file."""
+    text = re.sub(r"^#.*\n", "", text, flags=re.M)
+    first, kinds, rows = re.split(r"^(?:KIND|BUF) .*\n", text, flags=re.M)
+    return ({name: int(n) for name, n in re.findall(r"^(\w+) +(\d+) ", first, re.M)},
+            [(name, int(n)) for name, n in re.findall(r"^(\S+) +(\d+)$", kinds, re.M)],
+            re.findall(r"^ *\d+  (\S+) +(\d+) +(\d+)  (\S+)(?: (.+))?$", rows, re.M))
+
+
+def files_blocks(s, now, sec):
+    """What is in the kernel's buffers, and what was done with them between its last two answers."""
+    s.text(disks(now))
+    drawing = [i for i, (_, _, t) in enumerate(s.texts) if re.match(r"\d+ buffers: ", t)]
+    many = s.beside("Buffers") if drawing or now.buf else []
+    says = s.take(drawing[0]) if drawing else ""
+    if not now.buf:			# nothing is drawn yet, or it is from before the answers that count here
+        return
+    counted, kinds, rows = buffers(now.buf[-1])
+    s.same("blocks in memory", (many or [None])[0], "%d blocks in memory" % sum(row[2] != "0" for row in rows))
+    want = "%d buffers: %s.  " % (len(rows), ", ".join("%s %d" % kind for i, kind in enumerate(kinds)
+                                                       if kind[1] or i < len(kinds) - 1))
+    compared = says.find("Used in the last second: ")
+    if compared < 0:			# its answer before this one came too long ago
+        s.same("the buffers", says, want)
+    elif len(now.buf) > 1:
+        was, _, old = buffers(now.buf[0])
+        asked, came, went = (counted[name] - was[name] for name in ("LREAD", "BREAD", "BWRITE"))
+        found = "%d%% found here" % (100 * (asked - came) // asked) if asked else "nothing asked for"
+        s.same("the buffers", says, want + "Used in the last second: %d.  %s, %d read from a disk, %d written to "
+               "a disk.  " % (sum(a[:3] != b[:3] for a, b in zip(old, rows)), found, came, went))
+
+
 def kinds_of(now):
     """The open streams, those together that have the same pieces and the same remarks."""
     kinds = {}
@@ -1018,8 +1053,8 @@ def model(s, now, sec):
 
 
 CHECKS = {(0, 0): overview, (1, 0): cpu_load, (1, 1): cpu_threads, (2, 0): scheduler, (3, 0): memory,
-          (3, 1): memory_kernel, (4, 0): files, (5, 0): streams_open, (5, 1): streams_modules,
-          (6, 0): network_traffic, (6, 1): network_connections, (7, 0): model,
+          (3, 1): memory_kernel, (4, 0): files, (4, 1): files_blocks, (5, 0): streams_open,
+          (5, 1): streams_modules, (6, 0): network_traffic, (6, 1): network_connections, (7, 0): model,
           (7, 1): lambda s, now, sec: None}
 
 # What stands there whatever kappara says, and what the app knows without asking it.
@@ -1033,6 +1068,7 @@ FIXED = re.compile("|".join([
     r"The cores, and the threads in the run queues|Ready|[\d,]+× slower|● Program|● System call|● Kernel|○ Idle|Play|Snapshot",
     r"Stream head|Module|Driver|These are the names that push takes\..*|The number is what mknod takes.*",
     r"A program calls the layer at the top\.  Under each name stands the kernel's function that reads there\..*",
+    r"Each square is one block of a disk that the kernel keeps in memory\.  Tap on it to see what it is\.",
     r"TCP and IP, since kappara started|Let other computers in|Off\.  When it is on, anyone.*",
     r"stty raw -echo; nc .*",
 ]) + "")

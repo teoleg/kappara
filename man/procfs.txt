@@ -1,8 +1,8 @@
 procfs - the files in /proc
 
 The files in /proc show the state of the system as text: ps, meminfo, slabinfo, cpuload,
-intr, runq, dispq, tcp, netif, arp, mounts, vfssw, layers, streams, tellme and others. ll
-/proc lists them, and cat shows one.
+intr, runq, dispq, tcp, netif, arp, mounts, vfssw, layers, buf, streams, tellme and
+others. ll /proc lists them, and cat shows one.
 
 How it works
 

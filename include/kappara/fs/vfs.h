@@ -104,6 +104,10 @@ struct file_ops {
 	 * Only /dev has it (ADR-0018). */
 	int   (*mknod) (struct inode *dir, const char *name, unsigned mode,
 			uint32_t rdev);
+	/* BSD's VOP_BMAP: where on its disk is block `lbn` of this file or directory, and how many more of its
+	 * blocks follow there in one piece?  0, or -1: it has no such block.  `bn` and `run` may be NULL.  Nothing
+	 * is read from the disk for it. */
+	int   (*bmap)  (struct inode *ino, uint64_t lbn, uint64_t *bn, uint64_t *run);
 	/* Optional: return the file's current size in bytes for ls -l.
 	 * Operates on the inode (not an open file) so callers don't have
 	 * to open just to stat. */
@@ -257,6 +261,11 @@ struct vfsops {					/* what a type can do */
 	/* Show the files of `bd` under the directory `dir`, and set vfs_data.  0, or -1. */
 	int (*vfs_mount)  (struct vfs *vfsp, struct dentry *dir, struct block_device *bd);
 	int (*vfs_statvfs)(struct vfs *vfsp, struct statvfs *sp);
+	/* What is a block that is in no file with a name?  One of the words in vfs_areas; "file", when a file has
+	 * it that lost its name and is still open; or NULL, when the block is not one of this file system.
+	 * /proc/buf asks (ADR-0057), and no Unix is known that had this. */
+	const char *(*vfs_area)(struct vfs *vfsp, uint64_t bn);
+	const char *const *vfs_areas;		/* always in the same order, and NULL at the end */
 };
 
 struct vfssw {					/* a type of file system */

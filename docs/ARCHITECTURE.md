@@ -1247,6 +1247,23 @@ The buffer cache is a fixed `BUF_POOL_SIZE`-slot LRU keyed by
 `brelse` puts it back on the LRU.  `bdwrite` marks a dirty buf
 for delayed write-back (no bdflush yet -- next refactor).
 
+### What is in the buffers
+
+While kappara works it only counts: `getblk` in each buffer how often its block was asked for (`b_uses`), and
+`bread` all blocks that it was asked for.  What is in a block is noted nowhere.  When somebody reads `/proc/buf`,
+the kernel asks the file systems, and they answer from memory
+([ADR-0057](adr/0057-proc-buf-says-what-is-in-the-buffers.md)):
+
+| Function | In | The question |
+|---|---|---|
+| `bmap` | `struct file_ops` | where on its disk is block `lbn` of this file or directory, and how many more of its blocks follow there in one piece?  BSD has it as `VOP_BMAP` |
+| `vfs_area` | `struct vfsops` | what is a block that is in no file?  The answer is one of the file system's own words, `vfs_areas` |
+
+So `/proc/buf` walks over the tree of names with `vfs_next`, as `/proc/layers` does, and looks for each piece of
+each file whether a buffer has a block of it.
+
+### Disks and their drivers
+
 `struct block_device` (in `kappara/fs/blkdev.h`) is the
 high-level handle filesystems carry: name + nblocks + dev_t.
 It has no function pointers.  All I/O goes through the buffer

@@ -122,6 +122,16 @@ Sources, so far only from web searches: [sar -b](https://docs.oracle.com/cd/E196
 [its columns](https://infania.net/misc/rs6000-tl1/manuals/adoclib/aixprggd/kernextc/crashcmd.html),
 [bmap](https://manpages.ubuntu.com/manpages/jammy/man9/VOP_BMAP.9freebsd.html).
 
+*When it was built:*
+
+- *FreeBSD's manual page `VOP_BMAP(9)` was read.  `bn` and `run` are its `bnp` and `runp`.*
+- *Counting takes 8 more machine instructions for each block, not 7.  Reading files is as fast as before, in the
+  app's machine on a PC: `load fs read` 104 MB/s before and 114 after, with `-j 1 -s 512` 61 and 61.*
+- *Of a disk that is not mounted, `/proc/buf` shows the name of its driver.*
+- *Three files more than in the list have the numbers of the app's screens, and there is one screen more now:
+  `ios/app/Dashboard.m`, `ios/app/Dashboard.h` and `tools/test-app.sh`.*
+- *The version is 2.0.52, because Layers went out as 2.0.51 (ADR-0056).*
+
 ## Files
 
 | What | Files |

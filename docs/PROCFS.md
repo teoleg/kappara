@@ -927,6 +927,47 @@ whatever their drivers are, so what they have in common ends at the buffers.  A 
 part here.  Where the names come from stands in [`ARCHITECTURE.md`](ARCHITECTURE.md), "Which file system a
 file is in".
 
+### /proc/buf
+
+What is in the kernel's buffers: the 64 blocks of its disks that were used last
+([ADR-0057](adr/0057-proc-buf-says-what-is-in-the-buffers.md)).  Major 39.  Here with five of the 64 lines:
+
+```
+kappara:/# cat - /proc/buf
+
+LREAD     812273   blocks asked for
+BREAD     179061   of them came from a disk
+BWRITE      2972   blocks written to a disk
+
+KIND        BUFFERS
+file              2
+directory         1
+inodes            1
+bitmap            1
+superblock        0
+free             59
+-                 0
+
+BUF  DISK      BLOCK  USES  KIND
+ 14  vioblk0       2     9  inodes
+ 15  vioblk0       1     9  bitmap
+ 16  vioblk0     263     4  free
+ 19  vioblk0     258     1  directory /home
+ 20  ramdisk0     20     4  file /usr/bin/cat
+```
+
+| Where | What it says |
+|---|---|
+| the first three lines | counted since kappara started, all disks together: the blocks that `bread` was asked for, those of them that were in no buffer, and the blocks written.  The names are those of System V's `sar -b`.  `/proc/mounts` has the last two for each disk |
+| `BUFFERS` | how many buffers have a block of this kind |
+| `DISK`, `BLOCK` | the disk, and the number of the block on it.  Of a disk that is not mounted, the name of its driver |
+| `USES` | how often the block was asked for since it is in this buffer |
+| `KIND` | what the block is for: `file` or `directory`, and the name of that; else a word of the file system |
+
+The words of kfs are `inodes`, `bitmap`, `superblock` and `free`: the file is gone, and its block is still in
+memory.  `-`: the disk is not mounted, or the buffer is still empty.  How the kernel finds all this out stands
+in [`ARCHITECTURE.md`](ARCHITECTURE.md), "What is in the buffers".
+
 ### /proc/tellme
 
 What became of the questions that `tellme` was asked since kappara started.  Major 32.
