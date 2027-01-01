@@ -153,3 +153,11 @@ intr_fn intr_handler(unsigned irq)
 		return device[irq - 48].handler;
 	return 0;
 }
+
+/* Which kind it is (ADR-0049). */
+enum intr_kind intr_kind_of(unsigned irq)
+{
+	if (irq == PLAT_IPI_SGI)   return INTR_CORES;
+	if (irq == PLAT_TIMER_PPI) return INTR_CLOCK;
+	return device[irq - 48].kind;
+}

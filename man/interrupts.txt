@@ -19,6 +19,10 @@ Solaris: the number at the controller (IRQ), how it is triggered (Trg), the kind
 the core that gets it (CPU) and the function that is called (ISR). The disk and the keys
 are not in it, because they have no interrupt.
 
+Below the table stands whom each interrupt woke, the newest first, with the numbers of ps.
+A program that waits for the network sleeps until interrupt 76 wakes it. If no answer
+comes in time, the clock wakes it, interrupt 30.
+
 The time that the kernel works on an interrupt is not counted for the program that was
 stopped.
 

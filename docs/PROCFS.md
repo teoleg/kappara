@@ -482,6 +482,24 @@ APIC/INT#, which describe PC hardware.
 
 How often each one came is in `/proc/cpuload`.
 
+Below the table stands whom each interrupt woke
+([ADR-0049](adr/0049-kappara-says-which-process-each-irq-woke.md)), here after `ping 192.0.2.1 1`, an
+address that nobody has:
+
+```
+IRQ   TID WOKE
+ 30     9 uart_rx
+ 30     1 tcp_rtx
+ 30    26 ping
+ 76    25 ntpd
+ 76    22 dhcpagent
+```
+
+Each interrupt has the last six threads that its handler woke from their sleep, the newest first.  `TID`
+is the number in `ps`.  A program stays in the list after it has ended.  `ping` waited for an answer of
+the network, and when its time was over, the clock woke it.  Interrupt 0 wakes nobody: it tells a core to
+look at the run queue.
+
 ### /proc/runq
 
 Who runs and who waits for a core at this moment.  The screen Scheduler of the app's dashboard

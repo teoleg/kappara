@@ -1587,6 +1587,36 @@ void kthread_sleep_on_locked(struct wait_queue *wq, unsigned long flags)
 	irq_restore(flags);
 }
 
+/* ---- Whom the interrupts wake (ADR-0049) ---------------------------------
+ *
+ * For each kind of interrupt the last threads that its handler woke, the newest first, for /proc/intr.
+ * Only the first CPU wakes threads, and with interrupts masked, so this needs no lock. */
+static struct intr_woke intr_woke[INTR_KINDS][INTR_WOKE];
+_Static_assert(sizeof(((struct intr_woke *)0)->name) == sizeof(((struct kthread *)0)->comm), "the same name");
+
+/* t has slept and is ready now. */
+static void woken(const struct kthread *t)
+{
+	const struct cpu *c = curcpu();
+	struct intr_woke *w = intr_woke[c->cpu_intr_kind];
+	unsigned i = 0;
+
+	if (!c->cpu_intr_since) return;		/* no interrupt did it */
+	while (i < INTR_WOKE - 1 && w[i].tid != t->tid)
+		i++;
+	for (; i; i--)				/* the newest first */
+		w[i] = w[i - 1];
+	w[0].tid = t->tid;
+	kmemcpy(w[0].name, t->comm, sizeof w[0].name);
+}
+
+void intr_get_woke(enum intr_kind kind, struct intr_woke to[INTR_WOKE])
+{
+	unsigned long flags = irq_save_and_disable();
+	kmemcpy(to, intr_woke[kind], sizeof intr_woke[kind]);
+	irq_restore(flags);
+}
+
 void kthread_wake_all(struct wait_queue *wq)
 {
 	unsigned long flags = spin_lock_irq_save(&wq->sq_lock);
@@ -1602,6 +1632,7 @@ void kthread_wake_all(struct wait_queue *wq)
 		p->waiting_on = NULL;
 		p->state      = KT_READY;
 		sclass[p->t_cid]->cl_wakeup(p);
+		woken(p);
 	}
 	spin_unlock_irq_restore(&wq->sq_lock, flags);
 	while (t) {
@@ -1622,6 +1653,7 @@ void kthread_wake_one(struct wait_queue *wq)
 		t->waiting_on = NULL;
 		t->state      = KT_READY;
 		sclass[t->t_cid]->cl_wakeup(t);
+		woken(t);
 	}
 	spin_unlock_irq_restore(&wq->sq_lock, flags);
 	if (t)
@@ -1640,6 +1672,7 @@ static void unsleep(struct kthread *t)
 	t->waiting_on = NULL;
 	t->state      = KT_READY;
 	sclass[t->t_cid]->cl_wakeup(t);
+	woken(t);
 }
 
 /* The same, wherever t sleeps, with interrupts masked.  0: it does not sleep. */

@@ -25,6 +25,15 @@ void intr_add(unsigned intid, enum intr_kind kind, void (*handler)(void));
 #define INTR_IRQS	80
 typedef void (*intr_fn)(void);
 intr_fn intr_handler(unsigned irq);
+enum intr_kind intr_kind_of(unsigned irq);	/* only for one that has a handler */
+
+/* The last threads that an interrupt of this kind woke, the newest first.  Where tid is 0 there are no more. */
+#define INTR_WOKE	6
+struct intr_woke {
+	unsigned tid;
+	char     name[32];
+};
+void intr_get_woke(enum intr_kind kind, struct intr_woke to[INTR_WOKE]);
 
 /* Around each handler: they count it and its time and, when somebody records the scheduler's steps,
  * write it down (sched.c). */

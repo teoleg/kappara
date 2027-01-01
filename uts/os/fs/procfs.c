@@ -637,7 +637,9 @@ static int proc_intr_qopen(queue_t *q)
 	    "device holds it.  Type: IPI, one core calls another, or Fixed,\n"
 	    "a line of its own.  CPU: the core that gets it.  Share: how\n"
 	    "many handlers share it.  ISR(s): the function that is called.\n"
-	    "cat /proc/cpuload says how often each one came.");
+	    "cat /proc/cpuload says how often each one came.\n"
+	    "The second list has the threads that each interrupt woke, the\n"
+	    "last six, the newest first.  TID is the number in ps.");
 	pb_str(b, "IRQ IPL Trg Type  CPU Share ISR(s)\n");
 	for (unsigned irq = 0; irq < INTR_IRQS; irq++) {
 		const intr_fn isr = intr_handler(irq);
@@ -656,6 +658,19 @@ static int proc_intr_qopen(queue_t *q)
 		pb_str(b, "     1 ");
 		pb_str(b, name ? name : "?");
 		pb_putc(b, '\n');
+	}
+	pb_str(b, "\nIRQ   TID WOKE\n");
+	for (unsigned irq = 0; irq < INTR_IRQS; irq++) {
+		struct intr_woke woke[INTR_WOKE];
+		if (!intr_handler(irq)) continue;
+		intr_get_woke(intr_kind_of(irq), woke);
+		for (unsigned i = 0; i < INTR_WOKE && woke[i].tid; i++) {
+			pb_pad_dec(b, irq, 3);
+			pb_pad_dec(b, woke[i].tid, 6);
+			pb_putc(b, ' ');
+			pb_str(b, woke[i].name);
+			pb_putc(b, '\n');
+		}
 	}
 	pb_flush_to_q(b, q);
 	return 0;

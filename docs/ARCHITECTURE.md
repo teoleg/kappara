@@ -2590,6 +2590,9 @@ the CPU to another thread does not come back to `intr_end` at once, so `sched_pr
 end its time before they do that (`intr_over`).  An idle CPU looks into the queue only after `intr_end`:
 what it takes there is still written down as the work of this interrupt.
 
+Where the sleep of a thread ends, `woken` looks whether a handler is at work.  If so, it notes the thread
+for `/proc/intr` (ADR-0049).
+
 ### Per-CPU timer (GIC PPI 30)
 
 The ARMv8 generic timer is per-core: `CNTP_CTL_EL0` / `CNTP_TVAL_EL0`
