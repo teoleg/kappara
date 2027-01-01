@@ -22,11 +22,11 @@ import sys
 from collections import Counter
 
 NAMES = {(0, 0): "Overview", (1, 0): "CPU, Load", (1, 1): "CPU, Threads", (2, 0): "Scheduler",
-         (3, 0): "Memory", (3, 1): "Memory, Kernel", (4, 0): "Streams, Open",
-         (4, 1): "Streams, Modules and drivers", (5, 0): "Network, Traffic",
-         (5, 1): "Network, Connections", (6, 0): "Model", (6, 1): "Model, This iPhone"}
+         (3, 0): "Memory", (3, 1): "Memory, Kernel", (4, 0): "Files", (5, 0): "Streams, Open",
+         (5, 1): "Streams, Modules and drivers", (6, 0): "Network, Traffic",
+         (6, 1): "Network, Connections", (7, 0): "Model", (7, 1): "Model, This iPhone"}
 MORE_NAMES = {"Scheduler, EEVDF", "Scheduler, not running"}
-KEYS = ["Overview", "CPU", "Scheduler", "Memory", "Streams", "Network", "Model"]
+KEYS = ["Overview", "CPU", "Scheduler", "Memory", "Files", "Streams", "Network", "Model"]
 VIEWS = ["Load", "Threads", "Memory", "Kernel", "Open", "Modules and drivers", "Traffic",
          "Connections", "Model", "This iPhone"]
 
@@ -345,6 +345,21 @@ def kernel_and_idle(now):
     return sum(t["own"] for t in now.threads) - idle, idle
 
 
+def disks(now):
+    return "%d disk%s" % (len(now.disks), "" if len(now.disks) == 1 else "s")
+
+
+def in_memory(d):
+    return ", in memory" if d["dev"].startswith("ram") else ""
+
+
+def space(s, d, more=""):
+    """How full a disk is, beside its directory."""
+    used = d["kb"] - d["free"]
+    s.of(d["where"], (s.beside(d["where"]) or [None])[0], 1024 * used, 1024 * d["kb"],
+         more + (", almost full" if used > 0.9 * d["kb"] else ""))
+
+
 # ---- each screen ------------------------------------------------------------
 #
 # now: what kappara said; sec: what happened since the look before, None when there was none.
@@ -365,14 +380,9 @@ def overview(s, now, sec):
         s.share("processor", load[0] if load else None, sec.busy)
         s.share("curve", s.curve("Load of the processor").replace(" percent", "%"), sec.busy)
     s.of("memory", (s.beside("Memory") or [None])[0], 1024 * (now.ram - now.free), 1024 * now.ram)
-    home = next((d for d in now.disks if d["where"] == "/home"), None)
-    shown = (s.beside("Your files, /home") or [None])[0]
-    if home:
-        s.of("/home", shown, 1024 * (home["kb"] - home["free"]), 1024 * home["kb"],
-             (", in memory" if home["dev"].startswith("ram") else "") +
-             (", almost full" if home["kb"] - home["free"] > 0.9 * home["kb"] else ""))
-    else:
-        s.same("/home", shown, "not there")
+    s.same("disks", (s.beside("Files") or [None])[0], disks(now))
+    for d in now.disks:
+        space(s, d, in_memory(d))
     s.same("network", (s.beside("Network") or [None])[0], "Up, " + now.card["ip"] if now.card else "No address yet")
     came, went = s.under("● In now, a second"), s.under("● Out now, a second")
     if sec:
@@ -792,21 +802,6 @@ def memory(s, now, sec):
         s.value("model", shown, 1024 * now.model)
     else:
         s.same("model", shown, "not there")
-    for d in now.disks:
-        name = {"/home": "Your files, /home", "/usr/bin": "Programs, /usr/bin"}.get(d["where"], d["where"])
-        used = d["kb"] - d["free"]
-        s.of(d["where"], (s.beside(name) or [None])[0], 1024 * used, 1024 * d["kb"],
-             ", almost full" if used > 0.9 * d["kb"] else "")
-        s.text("%s, %s%s" % (d["dev"], d["type"], ", in memory" if d["dev"].startswith("ram") else ""))
-    home = next((d for d in now.disks if d["where"] == "/home"), None)
-    if home:
-        for what, key in (("Read", "read"), ("Written", "written")):
-            shown = s.under(what + " now, a second")
-            if sec:
-                s.value(what + " now", shown, 4096 * sec.rate(sec.disk[key], home[key]), 0.001)
-            m = re.fullmatch(r"(\S+ \w+), (\d+) blocks", (s.beside(what + ", total") or [""])[0])
-            s.value(what + ", total", m and m[1], 4096 * home[key])
-            s.same(what + ", blocks", m and m[2], "%.0f" % home[key])
 
 
 def memory_kernel(s, now, sec):
@@ -819,6 +814,24 @@ def memory_kernel(s, now, sec):
         s.same(b["name"] + ", each", r[1], "%d B" % b["each"])
         s.same(b["name"] + ", in use", r[2], "%d of %d" % (b["used"], b["all"]))
         s.value(b["name"] + ", memory", r[3], 1024 * b["kb"])
+
+
+def files(s, now, sec):
+    """A card for each disk, in the order of /proc/mounts, and the disk drivers."""
+    s.text(disks(now))
+    for i, d in enumerate(now.disks):
+        space(s, d)
+        s.text("%s, %s%s" % (d["dev"], d["type"], in_memory(d)))
+        for what, key in (("Read", "read"), ("Written", "written")):
+            shown = s.under(what + " now, a second", i)
+            if sec:
+                s.value("%s, %s now" % (d["where"], what), shown, 4096 * sec.rate(sec.disks[i][key], d[key]), 0.001)
+            m = re.fullmatch(r"(\S+ \w+), (\d+) blocks", (s.beside(what + ", total", i) or [""])[0])
+            s.value("%s, %s, total" % (d["where"], what), m and m[1], 4096 * d[key])
+            s.same("%s, %s, blocks" % (d["where"], what), m and m[2], "%.0f" % d[key])
+    s.same("disk drivers", (s.beside("Disk drivers, by number") or [None])[0], str(len(now.disk_drivers)))
+    for number, name in now.disk_drivers:
+        s.text("%d  %s" % (number, name))
 
 
 def kinds_of(now):
@@ -877,7 +890,6 @@ def streams_modules(s, now, sec):
     streams_line(s, now)
     s.same("modules", (s.beside("Modules and drivers, by name") or [None])[0], str(len(now.modules)))
     s.same("drivers", (s.beside("Drivers, by number") or [None])[0], str(len(now.drivers)))
-    s.same("disk drivers", (s.beside("Disk drivers, by number") or [None])[0], str(len(now.disk_drivers)))
     chips = [i for i, (_, _, t) in enumerate(s.texts) if all(m in re.split(r"\W+", t) for m in now.modules)]
     if chips:
         s.checks += 1
@@ -885,7 +897,7 @@ def streams_modules(s, now, sec):
     else:
         for m in now.modules:
             s.text(m)
-    for number, name in now.drivers + now.disk_drivers:
+    for number, name in now.drivers:
         s.text("%d  %s" % (number, name))
 
 
@@ -975,8 +987,9 @@ def model(s, now, sec):
 
 
 CHECKS = {(0, 0): overview, (1, 0): cpu_load, (1, 1): cpu_threads, (2, 0): scheduler, (3, 0): memory,
-          (3, 1): memory_kernel, (4, 0): streams_open, (4, 1): streams_modules, (5, 0): network_traffic,
-          (5, 1): network_connections, (6, 0): model, (6, 1): lambda s, now, sec: None}
+          (3, 1): memory_kernel, (4, 0): files, (5, 0): streams_open, (5, 1): streams_modules,
+          (6, 0): network_traffic, (6, 1): network_connections, (7, 0): model,
+          (7, 1): lambda s, now, sec: None}
 
 # What stands there whatever kappara says, and what the app knows without asking it.
 FIXED = re.compile("|".join([
@@ -985,7 +998,7 @@ FIXED = re.compile("|".join([
     r"Not there|Off|Ready|Reads|Writes|Without it tellme cannot answer\..*|›|Restart|Switch off",
     r"Your privacy|kappara collects nothing about you\..*|Open the privacy page",
     r"The last minute|All cores|Who uses the cores now|Now|In use, the last minute|60 s ago|now|0%|50%|100%",
-    r"The kernel, in the last second|Thread|Priority|Time|Kind|Each|In use|Disk of /home",
+    r"The kernel, in the last second|Thread|Priority|Time|Kind|Each|In use",
     r"The cores, and the threads in the run queues|Ready|[\d,]+× slower|● Program|● System call|● Kernel|○ Idle|Play|Snapshot",
     r"Stream head|Module|Driver|These are the names that push takes\..*|The number is what mknod takes.*",
     r"TCP and IP, since kappara started|Let other computers in|Off\.  When it is on, anyone.*",
@@ -1008,13 +1021,14 @@ def main():
             sec.was = was
             old = {n["name"]: n for n in was.nets}
             sec.nets = [(old.get(n["name"], n), n) for n in now.nets]
-            sec.disk = next((d for d in was.disks if d["where"] == "/home"), None)
+            old = {d["dev"]: d for d in was.disks}
+            sec.disks = [old.get(d["dev"], d) for d in now.disks]
         CHECKS[page, view](s, now, sec)
         if s.moving:
             moving += 1
             continue
         for i, (_, _, t) in enumerate(texts):
-            if sec and i not in s.seen and t not in VIEWS and not FIXED.fullmatch(t) and page != 6:
+            if sec and i not in s.seen and t not in VIEWS and not FIXED.fullmatch(t) and page != 7:
                 s.fault('nobody has checked "%s"' % t)
         d = done.setdefault(s.name, [0, 0, [], 0])
         d[0] += 1

@@ -34,8 +34,8 @@ real chip.
   terminal green, as in the PDP-11's time, and back; the app keeps the choice.  Then the terminal.
   Under it two rows of keys: `/proc`, `/dev`, `tellme`, the size of the letters, a wheel for the
   dashboard and Enter, and Esc, Ctrl, Tab, arrows, `|`, `/`.
-- **Dashboard.**  Six screens beside the terminal, with keys at the bottom to choose one: Overview,
-  CPU, Memory, Streams, Network and Model.  kappara's numbers come from `/proc`.
+- **Dashboard.**  Eight screens beside the terminal, with keys at the bottom to choose one: Overview,
+  CPU, Scheduler, Memory, Files, Streams, Network and Model.  kappara's numbers come from `/proc`.
 - **`/home`.**  A disk file in the app's folder.  It stays when the app is updated, and the Files
   app shows it.
 - **Network.**  Connections out through the app's sockets, and in when a switch is on.
@@ -334,17 +334,17 @@ before.
   what came of a download that stopped is used when it goes on.  The model of the versions before
   0.15, 0.9 GB, is deleted.
 - **`Dashboard.m`** is the frame of the screens behind the key with the wheel, and behind the line on
-  top: a head that stays, seven keys at the bottom that choose a screen, and in all screens but
-  Overview a switch between two views.  It asks kappara once a second for `cpuload`,
+  top: a head that stays, eight keys at the bottom that choose a screen, and in most screens a
+  switch between two views.  It asks kappara once a second for `cpuload`,
   `ps`, `meminfo`, `mounts`, `netif`, `tcp`, `slabinfo`, `streams`, `arp` and `tellme`, and not at
   all while nobody looks.  `status.c` reads the answers, and says what happened between two of them
   (`status_changed`); `make check-status` tests it on a PC with a real kappara.  Every screen hears
   each answer, for its pictures of the last minute; the one on the display shows it.  A screen is a
   file of its own (`Pages.h`), built from the parts in `Parts.m`; `Charts.m` draws.
   - **Overview** (`OverviewPage.m`) has a little of everything: the model, the load with a bar for
-    each core, memory and `/home` ("in memory" when it has no disk: then it is gone when kappara
-    stops), the traffic of all interfaces together, the threads and the services.  A tap on a card
-    leads to its screen.  At the bottom is the link to [`PRIVACY.md`](PRIVACY.md), which Apple wants
+    each core, memory, how full each disk is, the traffic of all interfaces together, the threads and
+    the services.  A tap on a card leads to its screen.  At the bottom is the link to
+    [`PRIVACY.md`](PRIVACY.md), which Apple wants
     in the app, and under it are the keys Scheduler, Restart and Switch off.  Each asks before it does
     something.  The key Scheduler has the name of the scheduler that the programs use, from their class
     in `ps`, and changes it (ADR-0034).  For that the app asks for `ts` or `eevdf`: the thread `monitor`
@@ -418,9 +418,13 @@ before.
     in a system call; yellow is only an interrupt of which the kernel wrote down that it did something, and
     as long as it is seen only its threads move; pink is only the core of which the kernel wrote down that it
     called; and at the end the boxes have counted all, and there are as many threads as `ps` shows.
-  - **Memory** (`MemoryPage.m`).  *Memory*: what is in use, with the last minute; every file system
-    that is mounted; what the disk of `/home` reads and writes.  *Kernel*: the kernel's objects
-    (slab).
+  - **Memory** (`MemoryPage.m`).  *Memory*: what is in use, with the last minute.  *Kernel*: the
+    kernel's objects (slab).
+  - **Files** (`FilesPage.m`).  A card for each disk that is mounted: its directory, how full it is, and
+    what is read from it and written to it, now and since kappara started (`/proc/mounts`).  Under them are
+    the disk drivers by number (`/proc/streams`).  No name of a directory, a file system, a disk or a driver
+    is written in the app.  Only the words "in memory" are its own: it says them of a disk whose name begins
+    with `ram`, because what is on it is gone when kappara stops (ADR-0054).
   - **Streams** (`StreamsPage.m`, `StreamsView.m`).  *Open*: the open streams as a drawing, one for
     each kind however many are open, the stream head on top and the driver at the bottom, and the
     streams that are linked under a multiplexor below it.  All of it is what `/proc/streams` said a
@@ -514,7 +518,7 @@ number in `models/gemma4/release` changes (jobs `big` and `phone`;
 simulated iPhone, types commands, and leaves what kappara wrote in `OUT`.  `terminal` and `dashboard` are the
 two halves of the test; without one of them it runs both.  It asks kappara with `stty` how many letters fit
 in a row: 46, fewer after `A+`, the same after a new start of the app, and 46 again after `A-`.
-While `load net send` keeps 25 connections busy, it shows each of the twelve views of the dashboard
+While `load net send` keeps 25 connections busy, it shows each of the thirteen views of the dashboard
 (`@tour`; `@dashboard 4` opens one view, `Dashboard.h` has the numbers).  The Scheduler has more starts of its
 own: with nothing to do, with a snapshot of `load sched nap` (`@snapshot`), and with a replay of it and of
 `load fs write` (`@play`).  In one more start it takes a snapshot, changes to EEVDF, takes one of that and

@@ -4,6 +4,7 @@ title: files and disks get a tab of their own
 status: accepted
 date: 2027-01-01
 paths:
+  - "ios/app/FilesPage.m"
   - "ios/app/MemoryPage.m"
   - "ios/app/StreamsPage.m"
   - "ios/app/OverviewPage.m"
@@ -88,6 +89,9 @@ get about a tenth smaller.
 | texts | `docs/APP.md`, `man/phone.txt`, `docs/ADR.md`, this ADR and its link |
 
 The kernel is not touched.
+
+*Found when it was built: a comment in `ios/app/Dashboard.h` has the number of each screen, so that comment
+changes too.*
 
 ## Tests
 

@@ -23,10 +23,10 @@ Under the terminal are two rows of keys. The keys A- and A+ make the letters sma
 bigger, and the app keeps that size. Two fingers on the screen do the same. kappara
 learns how many letters fit, and the command stty prints it.
 
-The key with the wheel opens the dashboard. The dashboard has seven screens, with keys at
-the bottom to choose one: Overview, CPU, Scheduler, Memory, Streams, Network and Model.
-The Overview can restart kappara, switch it off, and change its scheduler. A tap on the line
-above the terminal opens the dashboard too.
+The key with the wheel opens the dashboard. The dashboard has eight screens, with keys at
+the bottom to choose one: Overview, CPU, Scheduler, Memory, Files, Streams, Network and
+Model. The Overview can restart kappara, switch it off, and change its scheduler. A tap on
+the line above the terminal opens the dashboard too.
 
 The screen Scheduler of the dashboard shows where the threads are now, with a new look
 each second: on a core, in the run queue of their priority, or asleep. To see something,
@@ -40,6 +40,9 @@ one that does not run is grey. To change the scheduler, tap the key Scheduler at
 the Overview. It asks first, and then all programs go over at once, while they run (man
 scheduler). With EEVDF the rows show how many milliseconds away the deadline of each thread
 is. The app keeps one snapshot of each, so you can compare.
+
+The screen Files of the dashboard shows every disk that is mounted: how full it is, and
+what is read from it and written to it. The command mount prints the same numbers.
 
 The screen Streams of the dashboard draws the open streams, one drawing for each kind:
 the stream head on top, the modules under it, the driver at the bottom. A module that

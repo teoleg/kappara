@@ -35,7 +35,8 @@
 @end
 
 /* In the order of the keys at the bottom. */
-enum { PAGE_OVERVIEW, PAGE_PROCESSOR, PAGE_SCHEDULER, PAGE_MEMORY, PAGE_STREAMS, PAGE_NETWORK, PAGE_MODEL, PAGES };
+enum { PAGE_OVERVIEW, PAGE_PROCESSOR, PAGE_SCHEDULER, PAGE_MEMORY, PAGE_FILES,
+       PAGE_STREAMS, PAGE_NETWORK, PAGE_MODEL, PAGES };
 
 @interface OverviewPage : DashboardPage
 @property (nonatomic, copy) void (^go)(int page, int view);	/* a tap on a card leads there */
@@ -55,6 +56,9 @@ enum { PAGE_OVERVIEW, PAGE_PROCESSOR, PAGE_SCHEDULER, PAGE_MEMORY, PAGE_STREAMS,
 @interface MemoryPage : DashboardPage
 @end
 
+@interface FilesPage : DashboardPage
+@end
+
 @interface StreamsPage : DashboardPage
 @end
 
@@ -65,3 +69,20 @@ enum { PAGE_OVERVIEW, PAGE_PROCESSOR, PAGE_SCHEDULER, PAGE_MEMORY, PAGE_STREAMS,
 - (instancetype)initWithMachine:(Machine *)machine model:(ModelDownload *)model;	/* nil: it is here */
 - (void)roomPressed;					/* the key of the memory test */
 @end
+
+/* ---- what two of them show -------------------------------------------- */
+
+/* How full a disk is: its directory, "15.7 MB of 64 MB", and a bar under both. */
+@interface DiskLine : NSObject
+- (instancetype)initWithName:(UILabel *)where;		/* the directory comes into this label */
+@property (nonatomic, readonly) UIView *view;
+- (void)show:(const struct status_disk *)d more:(NSString *)more;	/* `more` stands behind the numbers */
+@end
+
+NSString *disks_there(const struct status *s);		/* 2 disks */
+/* What is on it is gone after a restart.  kappara does not say that yet, but the name of such a disk begins
+ * with "ram". */
+BOOL disk_in_memory(const struct status_disk *d);
+
+/* Drivers with their numbers, three in a row. */
+void fill_numbers(UIStackView *rows, const struct status_driver *d, int n);

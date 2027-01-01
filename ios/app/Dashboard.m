@@ -59,6 +59,7 @@ static const CGFloat UNDER = 92;
 	           [[ProcessorPage alloc] initWithMachine:machine],
 	           [[SchedulerPage alloc] initWithMachine:machine],
 	           [[MemoryPage alloc] initWithMachine:machine],
+	           [[FilesPage alloc] initWithMachine:machine],
 	           [[StreamsPage alloc] initWithMachine:machine],
 	           [[NetworkPage alloc] initWithMachine:machine],
 	           [[ModelPage alloc] initWithMachine:machine model:model]];
@@ -137,19 +138,19 @@ static const CGFloat UNDER = 92;
 			[UIImageSymbolConfiguration configurationWithPointSize:19 weight:UIImageSymbolWeightMedium];
 		picture.contentMode = UIViewContentModeCenter;
 		[picture.heightAnchor constraintEqualToConstant:26].active = YES;
-		/* These letters do not grow with the terminal's: seven names must fit in a row. */
+		/* These letters do not grow with the terminal's: eight names must fit in a row. */
 		UILabel *name = [UILabel new];
 		name.text = _pages[i].name;
 		name.font = [UIFont systemFontOfSize:10 weight:UIFontWeightSemibold];
 		name.textAlignment = NSTextAlignmentCenter;
 		name.adjustsFontSizeToFitWidth = YES;
-		name.minimumScaleFactor = 0.7;
+		name.minimumScaleFactor = 0.6;
 		UIStackView *both = down(2, @[picture, name]);
 		both.userInteractionEnabled = NO;
 		both.translatesAutoresizingMaskIntoConstraints = NO;
 		UIControl *key = [UIControl new];
 		key.tag = (NSInteger)i;
-		key.layer.cornerRadius = 27;
+		key.layer.cornerRadius = 20;	/* a key is 40 points wide on the smallest iPhone */
 		key.isAccessibilityElement = YES;
 		key.accessibilityLabel = _pages[i].name;
 		[key addSubview:both];
@@ -292,7 +293,7 @@ static const CGFloat UNDER = 92;
 - (void)keyPressed:(UIControl *)key { [self go:(int)key.tag view:_viewOf[key.tag]]; }
 - (void)viewChosen { [self go:_page view:(int)_views.selectedSegmentIndex]; }
 
-+ (int)screens { return 12; }
++ (int)screens { return 13; }
 
 - (NSString *)goToScreen:(int)n
 {

@@ -1,6 +1,6 @@
 /*
  * ios/app/Dashboard.h -- how kappara is, a screen for each subject: overview, processor, scheduler,
- * memory, streams, network, model
+ * memory, files, streams, network, model
  *
  * It asks kappara once a second, and only while it is on the display.  The screens are in
  * Pages.h.
@@ -17,8 +17,8 @@ void keep_awake(Machine *machine);
 - (instancetype)initWithMachine:(Machine *)machine model:(ModelDownload *)model;
 
 /* For tests.  The screens have numbers, in the order of the keys at the bottom and of the switch
- * above the cards: 0 Overview; 1, 2 CPU; 3 Scheduler; 4, 5 Memory; 6, 7 Streams; 8, 9 Network;
- * 10, 11 Model. */
+ * above the cards: 0 Overview; 1, 2 CPU; 3 Scheduler; 4, 5 Memory; 6 Files; 7, 8 Streams;
+ * 9, 10 Network; 11, 12 Model. */
 + (int)screens;
 - (NSString *)goToScreen:(int)n;		/* its name: "CPU, Threads" */
 - (void)scrollBy:(int)screens;

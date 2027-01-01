@@ -1,5 +1,5 @@
 /*
- * ios/app/MemoryPage.m -- the screen Memory of the dashboard: memory, files and disk; the kernel's objects
+ * ios/app/MemoryPage.m -- the screen Memory of the dashboard: what is in use; the kernel's objects
  */
 #import "Pages.h"
 #import "Charts.h"
@@ -9,24 +9,11 @@
  * the memory that all of them have. */
 #define SLAB_COLUMNS @[@50, @90, @56]
 
-/* What the card Files shows of one file system. */
-@interface DiskPart : NSObject
-@property (nonatomic) UIView      *view;
-@property (nonatomic) UILabel     *called, *space, *on;
-@property (nonatomic) MeterView   *meter;
-@end
-
-@implementation DiskPart
-@end
-
 @implementation MemoryPage {
 	UILabel     *_ram;
 	MeterView   *_ramMeter;
 	LoadView    *_chart;
-	UIStackView *_memory, *_disks, *_totals;
-	NSMutableArray<DiskPart *> *_parts;	/* one for each file system that was seen */
-	UIView      *_homeDisk;
-	UILabel     *_read, *_written;
+	UIStackView *_memory;
 
 	UILabel     *_slabSum;
 	UIStackView *_slabs;
@@ -55,31 +42,8 @@
 	UIView *memory = card(@[down(8, @[line(title(@"Memory"), _ram), _ramMeter]), down(8, @[past, _chart]),
 	                        _memory]);
 
-	_parts = [NSMutableArray array];
-	_disks = down(16, @[]);
-	UIView *files = card(@[title(@"Files"), _disks]);
-
-	_read    = label(22, UIFontWeightSemibold, text_colour());
-	_written = label(22, UIFontWeightSemibold, text_colour());
-	_totals  = down(8, @[]);
-	_homeDisk = card(@[title(@"Disk of /home"),
-	                   tiles(@[tile(@"Read now, a second", _read), tile(@"Written now, a second", _written)]),
-	                   _totals]);
 	[self showNothing];
-	return @[memory, files, _homeDisk];
-}
-
-- (void)addDiskPart
-{
-	if (!_parts) _parts = [NSMutableArray array];
-	DiskPart *p = [DiskPart new];
-	p.called = label(15, UIFontWeightSemibold, text_colour());
-	p.space  = label(15, UIFontWeightRegular, quiet_colour());
-	p.on     = label(13, UIFontWeightRegular, quiet_colour());
-	p.meter  = [[MeterView alloc] initWithFrame:CGRectZero];
-	p.view   = hideable(down(8, @[line(p.called, p.space), p.meter, p.on]));
-	[_parts addObject:p];
-	[_disks addArrangedSubview:p.view];
+	return @[memory];
 }
 
 - (void)keep:(const struct status *)s changed:(const struct status_change *)c
@@ -102,43 +66,6 @@
 		@[@"Language model, extra", s->model_kb ? size(s->model_kb) : @"not there"],
 	]);
 
-	/* Every file system that is mounted.  The two that every kappara has get a word of what
-	 * they are for; one that lives in memory is gone after a restart. */
-	const struct status_disk *home = NULL;
-	int at = -1;
-	while (_parts.count < (NSUInteger)s->disks) [self addDiskPart];
-	for (NSUInteger i = 0; i < _parts.count; i++) {
-		DiskPart *p = _parts[i];
-		p.view.hidden = i >= (NSUInteger)s->disks;
-		if (p.view.hidden) continue;
-		const struct status_disk *d = &s->disk[i];
-		const long full = d->kb - d->free_kb;
-		if (!strcmp(d->where, "/home")) {
-			home = d;
-			at = (int)i;
-		}
-		p.called.text = !strcmp(d->where, "/home") ? @"Your files, /home"
-		              : !strcmp(d->where, "/usr/bin") ? @"Programs, /usr/bin" : @(d->where);
-		p.space.text  = [NSString stringWithFormat:@"%@ of %@%@", size(full), size(d->kb),
-		                 d->kb && full > d->kb * 0.9 ? @", almost full" : @""];
-		p.meter.share = d->kb ? (double)full / d->kb : 0;
-		p.on.text     = [NSString stringWithFormat:@"%s, %s%s", d->device, d->type,
-		                 strncmp(d->device, "ram", 3) ? "" : ", in memory"];
-	}
-
-	/* kappara counts blocks of 4096 bytes. */
-	_homeDisk.hidden = !home;
-	if (home) {
-		_read.text    = c ? bytes(4096 * c->read[at]) : @"–";
-		_written.text = c ? bytes(4096 * c->written[at]) : @"–";
-		fill(_totals, @[
-			@[@"Read, total", [NSString stringWithFormat:@"%@, %.0f blocks", bytes(4096 * home->read),
-			                                             home->read]],
-			@[@"Written, total", [NSString stringWithFormat:@"%@, %.0f blocks", bytes(4096 * home->written),
-			                                                home->written]],
-		]);
-	}
-
 	NSMutableArray<NSArray<NSString *> *> *rows = [NSMutableArray array];
 	long kb = 0;
 	for (int i = 0; i < s->slabs; i++) {
@@ -154,13 +81,11 @@
 - (void)showNothing
 {
 	self.sub = @"kappara is off";
-	_ram.text = _read.text = _written.text = _slabSum.text = @"–";
+	_ram.text = _slabSum.text = @"–";
 	_ramMeter.share = 0;
 	[_chart clear];
 	fill(_memory, @[]);
-	fill(_totals, @[]);
 	fill_table(_slabs, SLAB_COLUMNS, @[]);
-	for (DiskPart *p in _parts) p.view.hidden = YES;
 }
 
 @end

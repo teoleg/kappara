@@ -14,8 +14,9 @@
 	LoadView  *_chart;
 	NSArray<MeterView *> *_cores;
 	NSArray<UILabel *>   *_coreLoads;
-	UILabel   *_ram, *_home;
-	MeterView *_ramMeter, *_homeMeter;
+	UILabel   *_ram, *_diskCount;
+	MeterView *_ramMeter;
+	NSArray<DiskLine *>  *_disks;		/* for each that there may be; what is not there is hidden */
 	UILabel   *_netState, *_received, *_sent;
 	UILabel   *_threads, *_threadText, *_services, *_serviceText;
 }
@@ -69,14 +70,21 @@
 	UIView *processor = [self leads:card(@[line_to(title(@"Processor"), _load), _chart, tiles(bars)])
 	                             to:PAGE_PROCESSOR view:0];
 
-	_ram       = label(15, UIFontWeightRegular, quiet_colour());
-	_home      = label(15, UIFontWeightRegular, quiet_colour());
-	_ramMeter  = [[MeterView alloc] initWithFrame:CGRectZero];
-	_homeMeter = [[MeterView alloc] initWithFrame:CGRectZero];
-	UIStackView *space = down(8, @[line_to(title(@"Memory"), _ram), _ramMeter,
-	                               line(title(@"Your files, /home"), _home), _homeMeter]);
-	[space setCustomSpacing:18 afterView:_ramMeter];
-	UIView *memory = [self leads:card(@[space]) to:PAGE_MEMORY view:0];
+	_ram      = label(15, UIFontWeightRegular, quiet_colour());
+	_ramMeter = [[MeterView alloc] initWithFrame:CGRectZero];
+	UIView *memory = [self leads:card(@[down(8, @[line_to(title(@"Memory"), _ram), _ramMeter])])
+	                          to:PAGE_MEMORY view:0];
+
+	_diskCount = label(15, UIFontWeightRegular, quiet_colour());
+	NSMutableArray<DiskLine *> *disks = [NSMutableArray array];
+	NSMutableArray<UIView *> *lines = [NSMutableArray arrayWithObject:line_to(title(@"Files"), _diskCount)];
+	for (int i = 0; i < STATUS_DISKS; i++) {
+		DiskLine *d = [[DiskLine alloc] initWithName:label(15, UIFontWeightRegular, text_colour())];
+		[disks addObject:d];
+		[lines addObject:d.view];
+	}
+	_disks = disks;
+	UIView *files = [self leads:card(lines) to:PAGE_FILES view:0];
 
 	_netState = label(15, UIFontWeightRegular, quiet_colour());
 	_received = label(22, UIFontWeightSemibold, text_colour());
@@ -102,7 +110,7 @@
 	                               "yourself."),
 	                         button(@"Open the privacy page", self, @selector(privacyPressed))]);
 	[self showNothing];
-	return @[model, processor, memory, network, tiles(@[threads, services]), privacy];
+	return @[model, processor, memory, files, network, tiles(@[threads, services]), privacy];
 }
 
 /* Apple wants the link in the app too, not only in the App Store. */
@@ -130,13 +138,15 @@
 		_chart.accessibilityLabel = [NSString stringWithFormat:@"Load of the processor in the last minute, "
 		                             "now %.0f percent", 100 * c->busy];
 
-	const long ram = s->ram_kb - s->ram_free_kb, home = s->home_kb - s->home_free_kb;
-	_ram.text  = [NSString stringWithFormat:@"%@ of %@", size(ram), size(s->ram_kb)];
-	_home.text = !s->home_kb ? @"not there"
-	           : [NSString stringWithFormat:@"%@ of %@%@%@", size(home), size(s->home_kb),
-	              s->home_in_ram ? @", in memory" : @"", home > s->home_kb * 0.9 ? @", almost full" : @""];
-	_ramMeter.share  = s->ram_kb ? (double)ram / s->ram_kb : 0;
-	_homeMeter.share = s->home_kb ? (double)home / s->home_kb : 0;
+	const long ram = s->ram_kb - s->ram_free_kb;
+	_ram.text = [NSString stringWithFormat:@"%@ of %@", size(ram), size(s->ram_kb)];
+	_ramMeter.share = s->ram_kb ? (double)ram / s->ram_kb : 0;
+	_diskCount.text = disks_there(s);
+	for (int i = 0; i < STATUS_DISKS; i++) {
+		DiskLine *d = _disks[i];
+		d.view.hidden = i >= s->disks;
+		if (!d.view.hidden) [d show:&s->disk[i] more:disk_in_memory(&s->disk[i]) ? @", in memory" : @""];
+	}
 
 	/* All interfaces together.  What kappara sends to itself is among it, so that a test
 	 * like `load net` is seen here; the Network screen has each interface by itself. */
@@ -168,10 +178,11 @@
 
 - (void)showNothing
 {
-	_load.text = _ram.text = _home.text = _netState.text = _received.text = _sent.text = @"–";
+	_load.text = _ram.text = _diskCount.text = _netState.text = _received.text = _sent.text = @"–";
 	_threads.text = _services.text = @"–";
 	_threadText.text = _serviceText.text = @" ";
-	_ramMeter.share = _homeMeter.share = 0;
+	_ramMeter.share = 0;
+	for (DiskLine *d in _disks) d.view.hidden = YES;
 	for (int i = 0; i < STATUS_CORES; i++) {
 		_cores[i].share = 0;
 		_coreLoads[i].text = [NSString stringWithFormat:@"Core %d", i];
