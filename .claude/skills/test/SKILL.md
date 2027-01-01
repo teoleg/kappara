@@ -70,6 +70,6 @@ Args are zero or more shell commands to feed `init` after boot.
 - Useful diagnostic targets:
   - `cat /proc/ps` -- thread list
   - `cat /proc/meminfo` -- slab + pmm health
-  - `cat /proc/ftrace` -- captured trace (needs TRACE=1 build)
+  - `cat /proc/ftrace` -- which functions ran, after an `ftrace` command (docs/FTRACE.md)
 - The shell prompt is `kappara:/# `.
 - For a full pre-commit health check: `make test`.

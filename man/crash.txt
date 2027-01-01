@@ -14,9 +14,9 @@ A panic is a mistake in the kernel. After a wrong memory access it prints the re
 the kind of mistake and the function where it happened. Then the system stops, because
 going on could damage files.
 
-To find a mistake in a program, look at the messages with cat /dev/klog. After a panic
-there is no prompt any more: read the last lines on the screen. A kernel built with make
-TRACE=1 has ftrace, which shows the last functions that ran.
+To find a mistake in a program, look at the messages with cat /dev/klog. ftrace shows the
+last functions that ran. After a panic there is no prompt any more: read the last lines on
+the screen.
 
 Why it is made this way
 

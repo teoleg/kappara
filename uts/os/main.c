@@ -262,15 +262,15 @@ static void smp_start_cpus(void)
 
 void kmain(void)
 {
+#ifdef FTRACE_START
+	/* make TRACE=1: ftrace writes calls into the kernel's text.  UEFI comes here with its MMU on and
+	 * may have protected that, so then it has to wait for our own map. */
+	uint64_t sctlr;
+	__asm__ volatile ("mrs %0, sctlr_el1" : "=r"(sctlr));
+	if (!(sctlr & 1)) ftrace_start();
+#endif
 	uart_init();
 	trap_init();
-
-	/* Arm the function tracer as early as possible.  ftrace_init
-	 * only touches BSS (zeroed by boot.S) and is safe pre-mmu/
-	 * pre-pmm.  When the kernel is built without TRACE=1 the
-	 * cyg-profile hooks are never emitted, so this is a no-op
-	 * apart from zeroing four small ring buffers. */
-	ftrace_init();
 
 	kprintf("\nkappara " KAPPARA_VERSION ": hello from aarch64\n");
 	kprintf("        no soup for you, only streams\n");
@@ -278,6 +278,9 @@ void kmain(void)
 		current_el(), PLAT_NAME);
 
 	mmu_init();
+#ifdef FTRACE_START
+	ftrace_start();
+#endif
 
 	/* AWS.md stage C+D: walk the ACPI static tables and the PCIe
 	 * ECAM bus (only meaningful under UEFI -- skipped silently on

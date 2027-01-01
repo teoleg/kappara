@@ -27,7 +27,7 @@
 
 ```
 make                 # build/kernel.img (QEMU virt; the AWS Graviton on-ramp)
-make TRACE=1         # build with gcc -finstrument-functions for ftrace
+make TRACE=1         # ftrace is on from the first line of the kernel
 make clean
 ```
 
@@ -84,19 +84,10 @@ Left out is what belongs to Claude or to git (the owner, 2026-12-28): `.claude`,
 pictures, what the converter of the model in `models/` reads and writes, and `attic/`, but for the
 letters that the app's green terminal uses.
 
-### `TRACE=1` — function tracing
+### `TRACE=1` — ftrace from the start
 
-Passing `TRACE=1` turns on gcc's `-finstrument-functions` for the
-whole kernel except a handful of TUs that sit on the tracer's own
-path (`uts/aarch64/uart.c` and `ftrace.c`, `printk.c`, `string.c` and
-`kallsyms.c` in `uts/os/core/`).  Each instrumented function
-entry and exit becomes an event in a per-CPU ring buffer; `cat
-/proc/ftrace` formats the buffer with symbol names + offsets.
-
-This is a debug build — instrumentation forces de-inlining of
-`static inline` helpers, slows the kernel materially, and is not
-intended for the default build.  Run `make clean` when switching it on or
-off: `make` does not notice the changed flag.  See `docs/FTRACE.md`.
+Every kernel has ftrace ([`FTRACE.md`](FTRACE.md)).  With `TRACE=1` it is on from the first line of `kmain`.  `make` does
+not notice the changed flag, so `touch uts/os/main.c` when you switch it on or off.
 
 The AArch64 build does a **two-pass link** to populate the symbol
 table for backtraces — first link produces a temp ELF, `tools/gen_kallsyms.sh`

@@ -1405,30 +1405,36 @@ static void cmd_exec(int argc, char *argv[])
 	exec_path(argv, 0);
 }
 
-/* ftrace <on|off|reset|dump>  -- control the per-CPU function tracer.
- *
- *   on / off   flip the global recording switch
- *   reset      drop all events
- *   dump       cat /proc/ftrace (default if no arg)
- *
- * Writes the verb to /proc/ftrace; the kernel side parses it.  When
- * the kernel was built without TRACE=1 the ring is permanently empty
- * but the verbs still work (they just flip a no-op flag).
- */
+/* ftrace, ftrace dump: what it has written down.  Every other word goes into /proc/ftrace as it is
+ * (man ftrace), and when it was wrong, the first line of that file says so. */
 static void cmd_ftrace(int argc, char *argv[])
 {
-	const char *verb = (argc >= 2) ? argv[1] : "dump";
-	if (!ustrcmp(verb, "dump")) {
+	static const char file[] = "/proc/ftrace", no[] = "# ftrace: ";
+	char buf[128];
+	size_t n = 0;
+
+	if (argc < 2 || !ustrcmp(argv[1], "dump")) {
 		char *catargv[2] = { "cat", "/proc/ftrace" };
 		cmd_cat(2, catargv);
 		return;
 	}
-	long fd = sys_open("/proc/ftrace", 0);
+	for (int i = 1; i < argc; i++) {
+		for (const char *s = argv[i]; *s && n + 1 < sizeof buf; s++) buf[n++] = *s;
+		if (n + 1 < sizeof buf) buf[n++] = ' ';
+	}
+	long fd = sys_open(file, 0);
 	if (fd < 0) { cwrite("ftrace: cannot open /proc/ftrace\r\n"); return; }
-	long w = sys_write((int)fd, verb, ustrlen(verb));
+	sys_write((int)fd, buf, n);
 	sys_close((int)fd);
-	cwrite("ftrace: "); cwrite(verb); cwrite(" -> ");
-	cprint_long(w); cwrite("\r\n");
+
+	fd = sys_open(file, 0);
+	long got = fd < 0 ? 0 : sys_read((int)fd, buf, sizeof buf);
+	if (fd >= 0) sys_close((int)fd);
+	for (long i = 0; i < got && buf[i] != '\n'; i++) {
+		if (i < (long)sizeof no - 1 && buf[i] != no[i]) return;
+		if (i >= 2) cputc(buf[i]);
+	}
+	cwrite("\r\n");
 }
 
 /* exit -- end the telnet connection of this terminal.  The shell stays, for the next caller.

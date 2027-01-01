@@ -132,7 +132,11 @@
   "Where the ideas come from" in `docs/ARCHITECTURE.md`,
   `man/kappara.txt`, `man/compare.txt`.  When a text says where an
   idea comes from, name the Unix system that had it first.  Linux is
-  one of the systems to compare with, never the source.
+  one of the systems to compare with, never the source.  One part
+  follows Linux: ftrace, which shows the functions of the kernel while
+  they run.  Solaris had that first, in DTrace.  It is the one
+  exception, by the owner's word (2027-01-01: "i like linux ftrace that
+  what i put orginally", ADR-0065).
 
 - **Say each thing once in the docs** (the owner, 2026-12-27: "dont
   repeat same info in docs i see it all the time").  Each fact stands

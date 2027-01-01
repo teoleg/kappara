@@ -385,22 +385,8 @@ built) show up.
 
 ### /proc/ftrace
 
-Per-CPU function tracer; see `docs/FTRACE.md` for the full story.
-Unlike the rest of `/proc` this entry also accepts **writes** — an
-ASCII verb (`on`, `off`, `reset`) flips the tracer's runtime switch:
-
-```
-kappara:/# ftrace off
-ftrace: off -> 3
-kappara:/# ftrace dump          # alias for `cat /proc/ftrace`
-ftrace: disabled  ring_per_cpu=256
-[cpu 0] events=538004 (dropped=537748) shown=256
-[250535828] e stream_write  <- sys_write_impl+0x7c
-...
-```
-
-When the kernel is built without `TRACE=1`, the ring is permanently
-empty and the verbs are no-ops; the entry still exists.
+Which functions of the kernel ran.  It also takes **writes**: the commands of the shell's `ftrace`, for example
+`echo /proc/ftrace off`.  [`FTRACE.md`](FTRACE.md) has all of them, and what stands in the file.
 
 ### /proc/cpuload
 

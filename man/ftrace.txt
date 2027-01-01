@@ -1,4 +1,52 @@
-ftrace - trace the kernel
+ftrace - show which functions of the kernel run
 
-ftrace shows which kernel functions ran, for debugging. It needs a kernel
-built with make TRACE=1.
+SYNOPSIS
+     ftrace function_graph [name [program]]
+     ftrace function [name [program]]
+     ftrace on
+     ftrace off
+     ftrace reset
+     ftrace [dump]
+
+DESCRIPTION
+     ftrace shows which functions of the kernel run. function_graph shows a function and all that it calls, and how long each took. function prints a line for each call, and who called. Without a name, every function is shown. A second name is a program: then only its calls are shown. off stops it. dump prints the last 2048 steps.
+
+EXAMPLES
+     Example 1 What does the kernel do when cat reads a file?
+
+          ftrace function_graph sys_read_impl cat
+          cat /etc/TIMEZONE
+          ftrace dump
+
+     The last one prints:
+
+   # tracer: function_graph
+   # CPU DURATION  FUNCTION CALLS
+   0)           | sys_read_impl() {
+   0)    0.1 us |   user_ptr_ok();
+   0)           |   regfile_read() {
+   0)           |     bread() {
+   0)    0.3 us |       getblk();
+   0)           |       strategy_and_wait() {
+   0)    0.1 us |         bdev_lookup();
+   0)           |         vioblk_strategy() {
+   0) + 22.6 us |           request();
+   0)           |           biodone() {
+   0)    0.1 us |             kthread_wake_all();
+   0)    0.3 us |           }
+   0) + 23.5 us |         }
+   0)    0.1 us |         biowait();
+   0) + 24.1 us |       }
+   0) + 24.9 us |     }
+   0)    0.3 us |     copy_to_caller();
+   0)           |     brelse() {
+   0)    0.1 us |       kthread_wake_all();
+   0)    0.3 us |     }
+   0) + 25.8 us |   }
+   0) + 26.2 us | }
+
+     sys_read_impl is VFS, regfile_read kfs, bread the buffers, vioblk_strategy the driver. The times are an example. A plus stands before more than 10 microseconds.
+
+FILES
+     /proc/ftrace
+     It takes the same words and prints the same.

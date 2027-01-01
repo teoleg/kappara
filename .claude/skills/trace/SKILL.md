@@ -5,34 +5,19 @@ description: Capture an ftrace recording from a kappara boot or a specific scena
 
 # Capture an ftrace recording
 
-The kernel has a per-CPU ring buffer in BSS (256 events × 4 CPUs), works before MMU/pmm are up. Controlled via `/proc/ftrace` (STREAMS cdev) and the `ftrace on|off|reset|dump` shell command.
-
-## Inputs
-
-Args: optional scenario command(s) to run between `ftrace on` and `ftrace dump`.
-- No args → assume the user wants the boot trace (ftrace is auto-enabled at the start of `kmain` via `ftrace_init`, so `ftrace dump` immediately captures it).
-- With args → enable, run scenario, dump.
+Every kernel has ftrace.  `docs/FTRACE.md` has all commands, what the lines mean, how it works and what it does not see.
+Read it first.
 
 ## Procedure
 
-1. **Verify TRACE build.** ftrace needs `-finstrument-functions`. Check the latest build log or just rebuild:
-   ```sh
-   make TRACE=1 -j$(nproc)
-   ```
-   If the existing `build/kernel.img` was built without TRACE=1, the rings will stay empty — rebuild.
-
-2. **Compose the input script.** For a boot-trace (no args):
+1. **Choose where to begin.**  The function where the scenario enters the kernel, and the program:
+   - one system call: `sys_read_impl cat`
+   - everything that the kernel does for a program: `trap_dispatch cat`
+   - who calls a function: the tracer `function` with its name
+2. **Compose the input script:**
    ```sh
    sleep 3
-   echo "ftrace dump"
-   sleep 2
-   ```
-   For a scenario trace:
-   ```sh
-   sleep 3
-   echo "ftrace reset"
-   sleep 1
-   echo "ftrace on"
+   echo "ftrace function_graph <function> <program>"
    sleep 1
    echo "<scenario>"
    sleep 1
@@ -41,28 +26,7 @@ Args: optional scenario command(s) to run between `ftrace on` and `ftrace dump`.
    echo "ftrace dump"
    sleep 2
    ```
-
-3. **Run via the `test` skill rig.** Capture stdout, then post-process: extract the `ftrace dump` section (between the dump start marker and shell prompt).
-
-4. **Report:**
-   - Total events captured (per CPU)
-   - First 10 events (with symbol names from kallsyms)
-   - Last 10 events
-   - Any suspicious patterns (tight `__cyg_profile_func_enter` loops, deep nesting without exit pairs)
-   - If counts are 0 on all CPUs: tell the user TRACE=1 was probably missing.
-
-## How it works (background — only if user asks)
-
-- Ring storage: `static struct ftrace_event rings[4][256]` in BSS — zeroed by boot.S, no allocator dependency
-- Event: `{ ts (cntpct_el0), fn, caller, cpu_kind }`
-- CPU id: `mrs mpidr_el1` & 0xff — no scheduler / TPIDR_EL1 needed
-- Re-entry guard: `in_dump[cpu]` flips while formatting the dump (otherwise the formatter itself would record events into the ring it's reading)
-- Opt-out: files in `NOINST_OBJS` in the Makefile (ftrace.c, printk.c, string.c, kallsyms.c, uart.c) get `-fno-instrument-functions` to avoid recursion/noise
-- Rings wrap silently — only the last 256 events per CPU survive
-
-## Limits / pitfalls to surface
-
-- 256 events/CPU is small. If the scenario is long, only the **tail** survives.
-- Timestamps are raw cycles. Convert with the timer frequency if asked.
-- IRQ handlers are NOT excluded — long traces may be dominated by timer-tick instrumentation.
-- The shell `ftrace dump` reads `/proc/ftrace` once; for fresh data, the user must `reset` first.
+   For the start of the kernel: `docs/FTRACE.md`, "From the first line of kmain".
+3. **Run it via the `test` skill rig** and take what stands between `ftrace dump` and the next prompt.
+4. **Report** the calls in their order, where the time goes, and what is not as expected.  If the line
+   `entries-in-buffer/entries-written` is there, say that the beginning is missing.

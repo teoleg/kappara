@@ -31,6 +31,14 @@ SECTIONS
 		*(.rodata*)
 	}
 
+	/* The compiler's list for ftrace: where the three empty instructions of each
+	 * function begin (uts/os/core/ftrace.c). */
+	.ftrace : ALIGN(8) {
+		ftrace_places = .;
+		KEEP(*(__patchable_function_entries))
+		ftrace_places_end = .;
+	}
+
 	/* From a page of its own: the PE header in boot.S gives what is
 	 * written, from here to the end, a section of its own. */
 	.data : ALIGN(4096) {

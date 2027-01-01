@@ -113,6 +113,7 @@
 #include "kappara/arch/ipi.h"
 #include "kappara/arch/timer.h"
 #include "kappara/core/clock.h"
+#include "kappara/core/ftrace.h"
 #include "kappara/core/kmem.h"
 #include "kappara/arch/mmu.h"
 #include "kappara/core/pmm.h"
@@ -1031,6 +1032,7 @@ static struct kthread *kthread_create_internal(const char *name,
 		return NULL;
 	}
 	t->stack_base = stack;
+	t->t_ret      = ftrace_ret_new();
 	t->state      = KT_READY;
 	/* Default class is SYS; sys_execve flips child threads to TS
 	 * (via kthread_setclass) right after this returns.  cl_fork
@@ -1083,6 +1085,15 @@ struct kthread *kthread_create_no_dispatch(const char *name,
                                            void (*fn)(void *), void *arg)
 {
 	return kthread_create_internal(name, fn, arg);
+}
+
+/* One that gets no list, because there is no memory, is not shown. */
+void kthread_traced(void)
+{
+	for (unsigned i = 0; i < KSCHED_NTHREAD; i++) {
+		struct kthread *t = tid_table[i];
+		if (t && !t->t_ret) t->t_ret = ftrace_ret_new();
+	}
 }
 
 struct kthread *kthread_create(const char *name, void (*fn)(void *), void *arg)
@@ -1358,6 +1369,7 @@ static void switch_to_next(int requeue_current, spinlock_t *extra_release)
 			kstack_free(t->stack_base);
 			if (t->sig_actions) kfree(t->sig_actions);
 			if (t->t_fp) kfree(t->t_fp);
+			if (t->t_ret) kfree(t->t_ret);
 			sve_free(t->t_sve);
 			/* R5: drop the process ref this thread held.  Last
 			 * ref triggers vm_map_put, which releases the exec

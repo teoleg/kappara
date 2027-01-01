@@ -5,6 +5,7 @@ status: accepted
 date: 2027-01-01
 paths:
   - "uts/os/core/ftrace.c"
+  - "uts/aarch64/ftrace.S"
   - "include/kappara/core/ftrace.h"
 ---
 
@@ -207,3 +208,27 @@ The owner checks on the phone, in the terminal:
 
 - **DTrace, as in Solaris.**  It has a language of its own, and is far more code.
 - **Only events, no functions.**  Less work.  But then Flow keeps a recorder of its own.
+
+## When it was built
+
+- 826 functions have the three instructions.  The kernel's file has the same size as before: the 21 KB more fit into a
+  gap that it had already.  The names of the programs in the buffer take 9 KB of memory more.
+- **Test 1**: everything compiles.  `make TRACE=1` compiles too, but no test of this ADR starts such a kernel, so it is not
+  tried.
+- **Test 2**: the example prints what stands above, with real times.  While `function_graph` followed every function,
+  `test all` passed all 39 tests in 75 seconds, and ftrace wrote down 146 million steps.
+- **Test 3**, against 2.0.59, because that version came before this one: `load fs read` 56.2 and 56.2 MB/s, `load streams
+  pipe` 29.6 and 29.2, so 0.7 percent less.  Each number is the middle one of 20 runs of a second, with both kernels at the
+  same moment on two cores.  A first measurement, four runs of 3 seconds in turn, said 0.7 and 1.6 percent less, and its
+  runs differed from each other by more than that.
+- `ftrace off` takes away only the `b` at the start of a function.  The two instructions in front stay, because another CPU
+  may be on its way through them.
+- At most 42 functions of a thread are followed, one inside the other.  Deeper ones are counted, and `/proc/ftrace` says how
+  many.  In test 2 there were 59.
+- What stands in the text and not in this ADR: how many steps are gone when the buffer was full, in Linux's words; a line
+  when the CPU goes on with another program, and the name behind a `}` whose beginning is gone.  The layout of these two is
+  kappara's own.
+- Five files cannot be shown, because ftrace or `kprintf` needs them.  Their functions count as not there: `no function with
+  the name kprintf`.
+- The page `man ftrace` has the form of the newer pages, with the commands at the top.
+- `include/kappara/core/kallsyms.h` needed no change.

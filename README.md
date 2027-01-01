@@ -194,8 +194,9 @@ its author judges the best:
 | System V Release 4 | STREAMS for the network and the terminals, clone devices, scheduling classes, ELF with a dynamic linker |
 | Solaris | the slab allocator, and a network that a program sets up |
 
-Where they differ, SVR4's way comes first.  The whole list, with the years and with what Linux
-and the others do instead, is in
+Where they differ, SVR4's way comes first.  One part follows Linux: ftrace, which shows the
+functions of the kernel while they run.  Solaris had that first, in DTrace.  The whole list, with
+the years and with what Linux and the others do instead, is in
 [Where the ideas come from](docs/ARCHITECTURE.md#where-the-ideas-come-from).
 
 ### A language model inside the system
@@ -425,7 +426,7 @@ A map of the source.  The files of `/proc` and `/dev` are in [`docs/PROCFS.md`](
 | `uts/os/net/ipv4.c`            | IP multiplexor (`/dev/ip`), per-proto fan-out                     |
 | `uts/os/net/{icmp,udp,tcp}.c`  | Pushable TPI modules above IP                                     |
 | `uts/os/net/lo.c`              | Loopback driver underneath IP                                     |
-| `uts/os/core/ftrace.c`         | Per-CPU function tracer (`make TRACE=1`)                          |
+| `uts/os/core/ftrace.c`         | ftrace: which functions of the kernel run                         |
 | `uts/os/proc/syscall.c`        | Syscall table + dispatcher                                        |
 | `uts/os/core/kallsyms.c`       | Symbol-name lookup, frame-pointer backtrace                       |
 | `uts/os/user/user.c`           | EL0 setup, `sys_execve`, per-thread user stacks                   |
@@ -483,7 +484,7 @@ A map of the source.  The files of `/proc` and `/dev` are in [`docs/PROCFS.md`](
 | `docs/DEVELOP.md`        | Writing a program for kappara: the SDK, the C library, copying it in, running it |
 | `docs/FTPD.md`           | The FTP server: getting files onto a running kappara      |
 | `docs/DLPI.md`           | ARP, `/dev/eth0` and DHCP in user space                   |
-| `docs/FTRACE.md`         | Per-CPU function tracer (`make TRACE=1`)                  |
+| `docs/FTRACE.md`         | ftrace: which functions of the kernel run                 |
 | `docs/AWS.md`            | Staged path from QEMU virt to AWS EC2 Graviton via UEFI   |
 | `docs/DYNAMIC.md`        | Dynamic linking roadmap (libc PIC → ld-kappara → dlopen)  |
 | `docs/INDIE.md`          | Running a simple program made for Linux: what works, and the old roadmap |

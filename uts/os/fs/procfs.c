@@ -2043,53 +2043,20 @@ PROC_DRIVER(procarp,    proc_arp_qopen);
 /* ---- /proc/ftrace --------------------------------------------------- */
 
 /*
- * Unlike the other /proc entries we don't go through procbuf -- a full
- * trace dump is many KB, and ftrace_dump_to_q already streams its own
- * 1 KB mblks + an M_HANGUP at the end.  Just hand the read queue
- * straight to the tracer.
+ * What ftrace has written down, and the commands for it: uts/os/core/ftrace.c.  The text is not
+ * made with procbuf, as in the other files here: ftrace sends its own pieces up the stream.
  */
 static int proc_ftrace_qopen(queue_t *q)
 {
-	ftrace_dump_to_q(q, 0);
+	ftrace_dump_to_q(q);
 	return 0;
-}
-
-/*
- * Write side: ASCII control messages.  Recognised verbs:
- *
- *   off    disable recording (ring is preserved -- next cat shows it)
- *   on     re-enable recording
- *   reset  drop all events, head/total counters back to zero
- *
- * Match is on the first few non-whitespace characters so a trailing
- * newline from `echo "off"` is fine.  Anything else is silently
- * dropped (no error -- this is a debug tool, keep the noise floor
- * low).
- */
-static int ftrace_match(const char *buf, size_t n, const char *verb)
-{
-	size_t i = 0;
-	while (i < n && (buf[i] == ' ' || buf[i] == '\t')) i++;
-	size_t j = 0;
-	while (verb[j] && i + j < n && buf[i + j] == verb[j]) j++;
-	if (verb[j] != '\0') return 0;
-	/* Verb matched; next byte (if any) must be a separator. */
-	size_t k = i + j;
-	if (k >= n) return 1;
-	char c = buf[k];
-	return c == '\0' || c == '\n' || c == '\r' || c == ' ' || c == '\t';
 }
 
 static int proc_ftrace_wq_putp(queue_t *q, mblk_t *mp)
 {
 	(void)q;
-	if (mp && mp->b_datap && mp->b_datap->db_type == M_DATA) {
-		const char *buf = (const char *)mp->b_rptr;
-		size_t      n   = (size_t)(mp->b_wptr - mp->b_rptr);
-		if      (ftrace_match(buf, n, "off"))   ftrace_disable();
-		else if (ftrace_match(buf, n, "on"))    ftrace_enable();
-		else if (ftrace_match(buf, n, "reset")) ftrace_reset();
-	}
+	if (mp && mp->b_datap && mp->b_datap->db_type == M_DATA)
+		ftrace_command((const char *)mp->b_rptr, (size_t)(mp->b_wptr - mp->b_rptr));
 	freemsg(mp);
 	return 0;
 }
@@ -2156,7 +2123,17 @@ static int proc_tellme_qopen(queue_t *q)
 	return 0;
 }
 
-/* One word for one question.  Anything else is dropped without an error, as in /proc/ftrace. */
+/* Does buf begin with this word?  Blanks before it and whatever comes after the next one do not count. */
+static int is_word(const char *buf, size_t n, const char *word)
+{
+	size_t i = 0, j = 0;
+	while (i < n && (buf[i] == ' ' || buf[i] == '\t')) i++;
+	while (word[j] && i + j < n && buf[i + j] == word[j]) j++;
+	if (word[j]) return 0;
+	return i + j >= n || (unsigned char)buf[i + j] <= ' ';
+}
+
+/* One word for one question.  Anything else is dropped without an error. */
 static int proc_tellme_wq_putp(queue_t *q, mblk_t *mp)
 {
 	(void)q;
@@ -2164,7 +2141,7 @@ static int proc_tellme_wq_putp(queue_t *q, mblk_t *mp)
 		const char *buf = (const char *)mp->b_rptr;
 		size_t      n   = (size_t)(mp->b_wptr - mp->b_rptr);
 		for (int i = 0; i < TOLD_KINDS; i++)
-			if (ftrace_match(buf, n, told_word[i])) {
+			if (is_word(buf, n, told_word[i])) {
 				told[i]++;
 				break;
 			}

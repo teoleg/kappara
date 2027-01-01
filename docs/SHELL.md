@@ -78,7 +78,7 @@ shared, so use it in one shell at a time.
 | `exit`, or Ctrl-D in an empty line | End the telnet connection of this terminal; its shell waits for the next one.  When jobs are stopped, it says so, and only the next `exit` ends them and the connection.  The terminals of the screen have no connection. |
 | `halt`                     | Switch the machine off.  Everything in `/home` is already on the disk, if there is one. |
 | `stty [rows N] [columns N]` | Print how many rows and columns the window of this terminal has, or set them.  The iPhone app tells kappara by itself.  Over telnet and `nc` kappara asks the terminal at the other end, once, at the first key.  On a serial line nobody knows the size until you set it. |
-| `ftrace [on\|off\|reset\|dump]` | Per-CPU function tracer.  No arg = `dump` (alias for `cat /proc/ftrace`).  Only meaningful when the kernel was built with `make TRACE=1`.  See `docs/FTRACE.md`. |
+| `ftrace [command]`         | Which functions of the kernel run, what each calls, and how long it took.  The commands are in [FTRACE.md](FTRACE.md). |
 | *(unknown)*                | If a command is not a builtin, the shell runs `/bin/<name>` if `/bin` lists it and `/usr/bin/<name>` otherwise, with the original `argv` (so the program's `argv[0]` is the bare command name, not the full path).  Type any `/usr/bin/` binary name without the `exec` prefix. |
 
 ## /usr/bin — standalone ELF programs

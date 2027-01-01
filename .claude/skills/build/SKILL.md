@@ -13,7 +13,7 @@ the AWS.md staged transition.  Output is `build/kernel.img`.
 
 Args (any combination):
 - `clean` → `make clean` first
-- `trace` → `make TRACE=1` (enables ftrace -finstrument-functions)
+- `trace` → `touch uts/os/main.c`, then `make TRACE=1` (ftrace is on from the first line of the kernel; every kernel has ftrace)
 - `v` → don't suppress make output
 
 ## Procedure

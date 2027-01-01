@@ -8,7 +8,8 @@ and the way the network is set up, from BSD the signals, and from SunOS the vnod
 kappara is not Linux, and Linux was not its inspiration. The author looked at how Unix
 grew over twenty years at Bell Labs, Berkeley, AT&T and Sun, and took from each system
 the part that it did best, in the author's opinion. Linux is one of the systems to
-compare with.
+compare with. One part follows Linux: ftrace, which shows the functions of the kernel
+while they run. Solaris had that first, in DTrace.
 
 kappara is different from Linux in its design: it follows SVR4 and Solaris. The network
 and the terminals are STREAMS modules that pass messages, where Linux has direct

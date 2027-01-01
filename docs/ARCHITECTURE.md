@@ -83,7 +83,9 @@ SVR4's is more complicated and brings too little.
 Linux is in the table below as one of the others to compare with.  kappara understands 13 of
 Linux's system calls, so that a simple program made for Linux can be tried
 ([`INDIE.md`](INDIE.md)); FreeBSD and Solaris run Linux programs in the same way.  Running Linux
-programs is a courtesy to programs that exist.  kappara's ideas do not come from Linux.
+programs is a courtesy to programs that exist.  kappara's ideas do not come from Linux.  One part
+follows Linux: ftrace, which shows the functions of the kernel while they run.  Solaris had that
+first, in DTrace.
 
 `man compare` tells where kappara's ideas come from in more words, for `tellme`.
 
@@ -131,7 +133,6 @@ switched off until `kmain` asks for them; see [SMP](#smp).
 `kmain` (in `uts/os/main.c`) runs a fixed init sequence:
 
 1. `uart_init`, `trap_init` — PL011 ready for prints, `msr vbar_el1`.
-   `ftrace_init` arms the tracer.
 2. `mmu_init` — build the identity-map tables, set TTBR0/TCR/MAIR, enable
    M+C+I in SCTLR.
 3. `acpi_init`, `pcie_init` — read the ACPI tables and list PCIe devices.
@@ -2358,28 +2359,9 @@ unhandled faults so the panic dump tells you the function + offset.
 
 ## ftrace
 
-`uts/os/core/ftrace.c` implements GCC `-finstrument-functions` hooks
-(`__cyg_profile_func_{enter,exit}`) backed by a per-CPU 256-event
-ring in BSS.  When the kernel is built with `make TRACE=1` every
-non-excluded C function entry/exit becomes one event:
-
-```
-{ ts = CNTPCT_EL0,  fn,  caller,  cpu_id|kind }
-```
-
-`ftrace_init()` runs in `kmain` right after `uart_init` and `trap_init` so events
-are captured from before `mmu_init` / `pmm_init`.  The hooks only
-touch BSS (zeroed by `boot.S`) plus `CNTPCT_EL0` / `MPIDR_EL1`
-system registers — no MMU, no pmm, no locks.  Each CPU writes only
-its own ring (`cpu = MPIDR_EL1.Aff0`); no cross-CPU synchronisation.
-
-A handful of TUs are compiled with `-fno-instrument-functions` to
-prevent recursion or runaway noise: `ftrace.c`, `printk.c`,
-`uart.c`, `string.c`, `kallsyms.c`.
-
-`/proc/ftrace` is a STREAMS chrdev: read formats the ring with
-`kallsyms`-resolved names, write parses `on` / `off` / `reset` ASCII
-verbs.  See `docs/FTRACE.md`.
+Each C function has room for a call at its start, and `uts/os/core/ftrace.c` writes it there and takes it away while
+kappara runs.  So every kernel can show which of its functions run, and while nobody asks, that costs one empty
+instruction for each call.  [`FTRACE.md`](FTRACE.md) has the commands and how it works.
 
 ## SMP
 

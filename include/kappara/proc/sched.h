@@ -280,6 +280,7 @@ struct kthread {
 	 * values are in the CPU.  Freed by the reaper. */
 	struct fpsimd_state *t_fp;
 	struct sve_state *t_sve;	/* the same for SVE */
+	struct ftrace_ret *t_ret;	/* where its functions return to, while function_graph is on */
 	/* The wait queue this thread is parked on, or NULL.  Lets
 	 * sys_kill surgically extract a sleeping thread from its
 	 * queue so it wakes and observes the signal. */
@@ -581,6 +582,8 @@ struct kthread *kthread_create(const char *name, void (*fn)(void *), void *arg);
 struct kthread *kthread_create_no_dispatch(const char *name,
                                            void (*fn)(void *), void *arg);
 void            kthread_dispatch         (struct kthread *t);
+/* function_graph begins (uts/os/core/ftrace.c): every thread gets its list for it, t_ret. */
+void            kthread_traced(void);
 void            kthread_yield(void);
 void            kthread_exit(int status) __attribute__((noreturn));
 

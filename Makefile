@@ -28,6 +28,7 @@ ARCH_OBJS   := \
     $(BUILD)/uts/aarch64/trap.o \
     $(BUILD)/uts/aarch64/mmu.o \
     $(BUILD)/uts/aarch64/switch.o \
+    $(BUILD)/uts/aarch64/ftrace.o \
     $(BUILD)/uts/aarch64/thread.o \
     $(BUILD)/uts/aarch64/fpsimd.o \
     $(BUILD)/uts/aarch64/fpsimd_asm.o \
@@ -127,35 +128,23 @@ CFLAGS  := -Wall -Wextra -Werror -std=gnu11 \
            -MMD -MP \
            -O2 -g
 
-# Function tracing: `make TRACE=1` turns on gcc's -finstrument-functions
-# so every C function entry/exit calls into uts/os/core/ftrace.c.  A handful
-# of TUs MUST opt out -- otherwise the hook recurses through them while
-# recording or while dumping the trace itself.  The opt-out list is the
-# trace plumbing + everything it uses transitively:
-#   ftrace.c    the tracer itself (would recurse on its own hooks)
-#   printk.c    used by kprintf-based dump path
-#   uart.c      used by printk
-#   string.c    kmemset/kmemcpy are called from every code path; tracing
-#               them would multiply event volume for zero diagnostic value
-#   kallsyms.c  used by the dump's symbol-name formatter
+# ftrace (docs/FTRACE.md): the compiler leaves room for a call at each C function, an empty
+# instruction at its start and two in front of it, and makes a list of the places.
+# -fno-ipa-ra: without it a caller may count on registers that the function does not touch, and
+# ftrace does.
+CFLAGS += -fpatchable-function-entry=3,2 -fno-ipa-ra
+
+# What ftrace itself calls while it writes down a step or prints them, and what kprintf calls.
+$(addprefix $(BUILD)/uts/,os/core/ftrace.o os/core/string.o os/core/kallsyms.o os/core/printk.o \
+                          aarch64/uart.o): CFLAGS += -fpatchable-function-entry=0
+
+# `make TRACE=1`: ftrace is on from the first line of kmain.
 TRACE ?= 0
 ifeq ($(TRACE),1)
-    CFLAGS += -finstrument-functions
+    CFLAGS += -DFTRACE_START
 endif
 
-# Files that must NEVER be instrumented (whether TRACE is on or off):
-NOINST_OBJS := \
-    $(BUILD)/uts/os/core/ftrace.o \
-    $(BUILD)/uts/os/core/printk.o \
-    $(BUILD)/uts/os/core/string.o \
-    $(BUILD)/uts/os/core/kallsyms.o
-NOINST_OBJS += $(BUILD)/uts/aarch64/uart.o
-
-$(NOINST_OBJS): CFLAGS += -fno-instrument-functions
-
-# Strip -finstrument-functions from .S compilation: it is a C-only
-# pass that GCC complains about when asked to handle an assembly file.
-ASFLAGS := $(filter-out -finstrument-functions, $(CFLAGS))
+ASFLAGS := $(CFLAGS)
 LDFLAGS := -nostdlib -static
 
 LIBGCC  := $(shell $(CC) -print-libgcc-file-name 2>/dev/null)
@@ -1208,12 +1197,10 @@ $(CMD_BUILD)/libm/%.o: $(LIBM_DIR)/%.c | $(CMD_BUILD)/libm
 $(CMD_BUILD)/libc/resolv.o: LIBC_CFLAGS += -Iinclude
 
 $(LIBC_CRT0): $(LIBC_DIR)/aarch64/crt0.S | $(CMD_BUILD)/libc
-	$(USER_CC) $(filter-out -finstrument-functions,$(LIBC_CFLAGS)) \
-	           -c $< -o $@
+	$(USER_CC) $(LIBC_CFLAGS) -c $< -o $@
 
 $(LIBC_SETJMP): $(LIBC_DIR)/aarch64/setjmp.S | $(CMD_BUILD)/libc
-	$(USER_CC) $(filter-out -finstrument-functions,$(LIBC_CFLAGS)) \
-	           -c $< -o $@
+	$(USER_CC) $(LIBC_CFLAGS) -c $< -o $@
 
 $(LIBC_A): $(LIBC_OBJS) $(LIBM_OBJS) $(LIBC_SETJMP)
 	$(CROSS)ar rcs $@ $^
