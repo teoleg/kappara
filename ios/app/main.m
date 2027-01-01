@@ -11,8 +11,9 @@
  *                    @restart and @dashboard are not typed but do what the buttons do;
  *                    @dashboard 4 opens it at its screen 4 (Dashboard.h has the numbers), and
  *                    what comes next there waits until that has been seen (`ready`);
- *                    @snapshot and @play are the keys of its screen Scheduler, and a second
- *                    @play holds the replay 8 seconds after it began, or later on a slow Mac;
+ *                    @snapshot and @play are the keys of its screen Scheduler, and @record
+ *                    and @play those of Files, Blocks; a second @play holds the replay 8
+ *                    seconds after it began, or later on a slow Mac;
  *                    @tab goes to its other tab;
  *                    @down goes to the last card of a screen; @switch is the key of the
  *                    scheduler on Overview, which asks, and @eevdf and @ts are the yes to that;
@@ -365,9 +366,9 @@ static NSString *const green_look = @"greenTerminal";
 		[[self openDashboard] goToScreen:[next substringFromIndex:10].intValue];
 		return [self typeNextIn:3];
 	}
-	if ([next isEqualToString:@"@snapshot"]) {
-		[[self openDashboard] snapshotPressed];
-		return [self typeNextIn:4];		/* it takes a second, and two looks at kappara */
+	if ([next isEqualToString:@"@snapshot"] || [next isEqualToString:@"@record"]) {
+		[[self openDashboard] recordPressed];
+		return [self typeNextIn:4];		/* a snapshot takes a second, and two looks at kappara */
 	}
 	if ([next isEqualToString:@"@play"]) {
 		[[self openDashboard] playPressed];

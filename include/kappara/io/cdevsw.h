@@ -96,6 +96,7 @@ typedef uint32_t dev_t;
 #define CDEV_MAJ_PROC_LAYERS	38	/* /proc/layers -- what a read goes through   */
 #define CDEV_MAJ_PROC_BUF	39	/* /proc/buf -- what is in the buffers        */
 #define CDEV_MAJ_PROC_EXTENTS	40	/* /proc/extents -- whose the blocks of a disk are */
+#define CDEV_MAJ_PROC_BIO	41	/* /proc/bio -- the blocks that were read and written */
 
 #define CDEV_MAX		48
 

@@ -14,6 +14,10 @@
 enum { KINDS_WITH_COLOUR = 5 };
 void square_at(CGRect r, int kind, CGFloat strong, BOOL used);
 
+/* How big everything is in a drawing that is so wide: 1 with the letters that iOS starts with.  On a narrow phone all
+ * of it is a little smaller. */
+CGFloat big_for(CGFloat room);
+
 /* A text for a drawing, and where it stands: in one line around this height.  One that is too long for it loses its
  * beginning. */
 NSMutableAttributedString *text_in(NSString *text, CGFloat size, UIFontWeight weight, UIColor *colour);
@@ -26,4 +30,11 @@ void line_at(NSMutableAttributedString *text, CGFloat from, CGFloat to, CGFloat 
 @property (nonatomic, copy) void (^tapped)(void);	/* called when another square was chosen */
 - (void)show:(const struct status_buf *)b;	/* about once a second.  NULL: nothing */
 - (const struct status_block *)chosenBlock;	/* what is in the chosen one.  NULL: none was chosen, or it is empty */
+
+/* For PlayView, which draws over this one: only the boxes and the squares, without a word between them.  Every kind that
+ * show: brings has a box then, also one without a block. */
+@property (nonatomic) BOOL bare;
+- (CGRect)box:(int)kind;
+- (CGRect)square:(int)buffer;
+- (CGFloat)beside:(int)buffer;	/* here a line can go down to this square: between two columns */
 @end

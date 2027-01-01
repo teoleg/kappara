@@ -323,10 +323,10 @@ static const CGFloat UNDER = 92;
 }
 
 - (void)roomPressed     { [(ModelPage *)_pages[PAGE_MODEL] roomPressed]; }
-- (void)snapshotPressed { [(SchedulerPage *)_pages[PAGE_SCHEDULER] snapshotPressed]; }
-- (void)playPressed     { [(SchedulerPage *)_pages[PAGE_SCHEDULER] playPressed]; }
+- (void)recordPressed   { [_pages[(NSUInteger)_page] recordPressed]; }
+- (void)playPressed     { [_pages[(NSUInteger)_page] playPressed]; }
 - (void)otherTab        { _looks = 0; [(SchedulerPage *)_pages[PAGE_SCHEDULER] otherTab]; }
-- (BOOL)ready           { return _looks >= 4 && !((SchedulerPage *)_pages[PAGE_SCHEDULER]).begins; }
+- (BOOL)ready           { return _looks >= 4 && !_pages[(NSUInteger)_page].begins; }
 
 /* ---- once a second -------------------------------------------------- */
 

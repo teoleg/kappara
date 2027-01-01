@@ -86,10 +86,7 @@
 	SchedulerView *_drawing;
 	UIView        *_colours;		/* what they mean, under it */
 	SharesView    *_shares;
-	UIView        *_card, *_bar;		/* the bar at its bottom: how far a recording or a replay is */
-	UIStackView   *_player;			/* the round key and a word: together they are Play */
-	UIButton      *_round, *_snapshot;
-	UILabel       *_what;
+	PlayKeys      *_keys;
 
 	struct runq_thread _thread[RUNQ_THREADS];	/* of the last look, without the idle threads, */
 	int            _threads;
@@ -145,15 +142,6 @@ static UILabel *means(UIColor *colour, BOOL hollow, NSString *name)
 	return l;
 }
 
-static UIColor *blue(void) { return [UIColor colorWithRed:0.29 green:0.608 blue:0.961 alpha:1]; }
-static UIColor *red(void)  { return [UIColor colorWithRed:1 green:0.416 blue:0.369 alpha:1]; }
-
-static UIImage *symbol(NSString *name, CGFloat points)
-{
-	return [UIImage systemImageNamed:name
-	               withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:points]];
-}
-
 - (NSArray<UIView *> *)cards:(NSUInteger)view
 {
 	__weak SchedulerPage *me = self;
@@ -172,47 +160,14 @@ static UIImage *symbol(NSString *name, CGFloat points)
 	UIStackView *all = down(14, @[_drawing, colours, _shares]);
 	[all setCustomSpacing:8 afterView:colours];
 
-	_round = [UIButton buttonWithType:UIButtonTypeSystem];
-	_round.backgroundColor    = [UIColor colorWithRed:0.188 green:0.188 blue:0.2 alpha:1];
-	_round.tintColor          = text_colour();
-	_round.layer.cornerRadius = 17;
-	[_round addTarget:self action:@selector(playPressed) forControlEvents:UIControlEventTouchUpInside];
-	_what   = label(15, UIFontWeightRegular, text_colour());
-	_player = across(@[_round, _what]);
-	_player.alignment = UIStackViewAlignmentCenter;
-
-	UIButtonConfiguration *look = UIButtonConfiguration.filledButtonConfiguration;
-	look.cornerStyle   = UIButtonConfigurationCornerStyleCapsule;
-	look.contentInsets = NSDirectionalEdgeInsetsMake(0, 14, 0, 14);
-	look.imagePadding  = 6;
-	look.image         = symbol(@"record.circle", 14);
-	look.attributedTitle = [[NSAttributedString alloc] initWithString:@"Snapshot" attributes:@{
-		NSFontAttributeName: [UIFont systemFontOfSize:14.5 * text_scale() weight:UIFontWeightSemibold] }];
-	_snapshot = [UIButton buttonWithConfiguration:look primaryAction:nil];
-	[_snapshot addTarget:self action:@selector(snapshotPressed) forControlEvents:UIControlEventTouchUpInside];
-	[_snapshot setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
-	[_snapshot setContentCompressionResistancePriority:UILayoutPriorityRequired
-	                                           forAxis:UILayoutConstraintAxisHorizontal];
-	[NSLayoutConstraint activateConstraints:@[
-		[_round.widthAnchor constraintEqualToConstant:34], [_round.heightAnchor constraintEqualToConstant:34],
-		[_snapshot.heightAnchor constraintEqualToConstant:32],
-	]];
-	UIStackView *keys = across(@[_player, _snapshot]);
-	keys.alignment = UIStackViewAlignmentCenter;
-	_card = card(@[keys]);
-	_card.clipsToBounds = YES;		/* its corners are round, and the bar's are not */
-	_bar  = [UIView new];
-	[_card addSubview:_bar];
-	/* The keys are small for a finger, so the card around each belongs to it. */
-	[_card addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self
-	                                                                    action:@selector(cardPressed:)]];
+	_keys = [[PlayKeys alloc] initWithName:@"Snapshot"];
+	_keys.plays   = ^{ [me playPressed]; };
+	_keys.records = ^{ [me recordPressed]; };
 	[self has:_eevdf];
-	return @[card(@[all]), _card];
+	return @[card(@[all]), _keys.view];
 }
 
 /* ---- which scheduler ------------------------------------------------- */
-
-static const CGFloat DIM = 0.35;		/* so much is left of what cannot be used now */
 
 /* kappara says so, and the screen goes to it. */
 - (void)has:(int)eevdf
@@ -273,51 +228,26 @@ static NSString *about(double times)
 - (void)showKeys
 {
 	const SchedulerSnapshot *s = _snapshots[_eevdf];
-	const BOOL off = self.off, can = _plays || (s && !_records && !off);
+	const BOOL off = self.off;
 	_which.enabled = self.machine.isOn && !_records;	/* a snapshot is of one scheduler */
-	[_round setImage:symbol(_plays && !_drawing.stands ? @"pause.fill" : @"play.fill", 14)
-	        forState:UIControlStateNormal];
-	_round.alpha = can ? 1 : DIM;
-	_round.accessibilityLabel  = _plays && !_drawing.stands ? @"Pause" : @"Play";
-	_round.accessibilityTraits = UIAccessibilityTraitButton | (can ? 0 : UIAccessibilityTraitNotEnabled);
 	/* How long the snapshot is, and that kappara's record was full before the second was over.
 	 * While it plays: how much slower than kappara was. */
-	_what.text = _records || !s || off ? nil
-	           : _plays ? [about(_drawing.shown->times) stringByAppendingString:@"× slower"]
-	           : [seconds(s->_record.lasts) stringByAppendingString:s->_record.full ? @", full" : @""];
-	UIButtonConfiguration *look = _snapshot.configuration;
-	look.baseForegroundColor = _records ? red() : off ? quiet_colour() : blue();
-	look.baseBackgroundColor = _records ? [UIColor colorWithRed:0.227 green:0.125 blue:0.125 alpha:1]
-	                                    : [UIColor colorWithRed:0.173 green:0.173 blue:0.188 alpha:1];
-	_snapshot.configuration = look;
-	_snapshot.alpha = off ? DIM : 1;
-	_snapshot.accessibilityTraits = UIAccessibilityTraitButton | (off ? UIAccessibilityTraitNotEnabled : 0);
-}
-
-- (void)showBar:(double)part colour:(UIColor *)colour
-{
-	const CGSize room = _card.bounds.size;
-	_bar.backgroundColor = colour;
-	_bar.frame = CGRectMake(0, room.height - 4, room.width * part, 4);
-}
-
-- (void)cardPressed:(UITapGestureRecognizer *)tap
-{
-	if ([tap locationInView:_snapshot].x > -8) [self snapshotPressed];
-	else [self playPressed];
+	NSString *word = _records || !s || off ? nil
+	               : _plays ? [about(_drawing.shown->times) stringByAppendingString:@"× slower"]
+	               : [seconds(s->_record.lasts) stringByAppendingString:s->_record.full ? @", full" : @""];
+	[_keys play:_plays || (s && !_records && !off) goes:_plays && !_drawing.stands word:word];
+	[_keys record:!off now:_records];
 }
 
 /* The first look throws away what was written down before it.  A second later the next one has all
  * that happened since. */
-- (void)snapshotPressed
+- (void)recordPressed
 {
 	if (_records || self.off || !self.onDisplay || !self.machine.isOn) return;
 	if (_plays) [self backToNow];
 	_records = YES;
 	[self showKeys];
-	[self showBar:0 colour:red()];
-	[UIView animateWithDuration:1 delay:0 options:UIViewAnimationOptionCurveLinear
-	                 animations:^{ [self showBar:1 colour:red()]; } completion:nil];
+	[_keys barFor:1];
 	__weak SchedulerPage *me = self;
 	[self.machine steps:^(NSString *before) {
 		(void)before;
@@ -353,8 +283,7 @@ static NSString *about(double times)
 		fprintf(stderr, "\nscheduler: %d steps in %.3f s with %s\n", r->steps, r->lasts / 1000, with);
 		write_text("\nscheduler: %d steps in %.3f s with %s\n", r->steps, r->lasts / 1000, with);
 	}
-	[_bar.layer removeAllAnimations];
-	[self showBar:0 colour:red()];
+	[_keys bar:0];
 	[self has:_eevdf];
 }
 
@@ -376,7 +305,7 @@ static NSString *about(double times)
 	_plays = NO;
 	_drawing.stands = NO;
 	_drawing.called = _called;
-	[self showBar:0 colour:red()];
+	[_keys bar:0];
 	[self showKeys];
 	[self look];
 }
@@ -396,7 +325,7 @@ static NSString *about(double times)
 	_plays = _seen = NO;
 	_drawing.stands = NO;
 	[_drawing clear];
-	if (!_records) [self showBar:0 colour:red()];
+	if (!_records) [_keys bar:0];
 	[self has:_eevdf];
 }
 
@@ -471,7 +400,7 @@ static NSString *about(double times)
 {
 	if (!_plays) return;
 	const struct runq *r = _drawing.shown;
-	[self showBar:runq_done(r) colour:accent_colour()];
+	[_keys bar:runq_done(r)];
 	if (runq_left(r) <= 0) [self backToNow];
 }
 

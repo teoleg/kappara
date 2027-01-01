@@ -218,6 +218,113 @@ void name_button(UIButton *b, NSString *text)
 	b.configuration = look;
 }
 
+const CGFloat DIM = 0.35;
+
+static UIColor *blue(void) { return [UIColor colorWithRed:0.29 green:0.608 blue:0.961 alpha:1]; }
+static UIColor *red(void)  { return [UIColor colorWithRed:1 green:0.416 blue:0.369 alpha:1]; }
+
+static UIImage *symbol(NSString *name, CGFloat points)
+{
+	return [UIImage systemImageNamed:name
+	               withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:points]];
+}
+
+@implementation PlayKeys {
+	UIButton *_round, *_capsule;
+	UILabel  *_word;
+	UIView   *_bar;
+}
+
+- (instancetype)initWithName:(NSString *)name
+{
+	self = [super init];
+	if (!self) return nil;
+	_round = [UIButton buttonWithType:UIButtonTypeSystem];
+	_round.backgroundColor    = [UIColor colorWithRed:0.188 green:0.188 blue:0.2 alpha:1];
+	_round.tintColor          = text_colour();
+	_round.layer.cornerRadius = 17;
+	[_round addTarget:self action:@selector(playPressed) forControlEvents:UIControlEventTouchUpInside];
+	_word = label(15, UIFontWeightRegular, text_colour());
+	UIStackView *player = across(@[_round, _word]);
+	player.alignment = UIStackViewAlignmentCenter;
+
+	UIButtonConfiguration *look = UIButtonConfiguration.filledButtonConfiguration;
+	look.cornerStyle   = UIButtonConfigurationCornerStyleCapsule;
+	look.contentInsets = NSDirectionalEdgeInsetsMake(0, 14, 0, 14);
+	look.imagePadding  = 6;
+	look.image         = symbol(@"record.circle", 14);
+	look.attributedTitle = [[NSAttributedString alloc] initWithString:name attributes:@{
+		NSFontAttributeName: [UIFont systemFontOfSize:14.5 * text_scale() weight:UIFontWeightSemibold] }];
+	_capsule = [UIButton buttonWithConfiguration:look primaryAction:nil];
+	[_capsule addTarget:self action:@selector(recordPressed) forControlEvents:UIControlEventTouchUpInside];
+	[_capsule setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+	[_capsule setContentCompressionResistancePriority:UILayoutPriorityRequired
+	                                          forAxis:UILayoutConstraintAxisHorizontal];
+	[NSLayoutConstraint activateConstraints:@[
+		[_round.widthAnchor constraintEqualToConstant:34], [_round.heightAnchor constraintEqualToConstant:34],
+		[_capsule.heightAnchor constraintEqualToConstant:32],
+	]];
+	UIStackView *keys = across(@[player, _capsule]);
+	keys.alignment = UIStackViewAlignmentCenter;
+	_view = card(@[keys]);
+	_view.clipsToBounds = YES;		/* its corners are round, and the bar's are not */
+	_bar  = [UIView new];
+	[_view addSubview:_bar];
+	[_view addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(cardPressed:)]];
+	return self;
+}
+
+- (void)playPressed   { if (self.plays) self.plays(); }
+- (void)recordPressed { if (self.records) self.records(); }
+
+- (void)cardPressed:(UITapGestureRecognizer *)tap
+{
+	if ([tap locationInView:_capsule].x > -8) [self recordPressed];
+	else [self playPressed];
+}
+
+- (void)play:(BOOL)can goes:(BOOL)goes word:(NSString *)word
+{
+	[_round setImage:symbol(goes ? @"pause.fill" : @"play.fill", 14) forState:UIControlStateNormal];
+	_round.alpha = can ? 1 : DIM;
+	_round.accessibilityLabel  = goes ? @"Pause" : @"Play";
+	_round.accessibilityTraits = UIAccessibilityTraitButton | (can ? 0 : UIAccessibilityTraitNotEnabled);
+	_word.text = word;
+}
+
+- (void)record:(BOOL)can now:(BOOL)now
+{
+	UIButtonConfiguration *look = _capsule.configuration;
+	look.baseForegroundColor = now ? red() : can ? blue() : quiet_colour();
+	look.baseBackgroundColor = now ? [UIColor colorWithRed:0.227 green:0.125 blue:0.125 alpha:1]
+	                               : [UIColor colorWithRed:0.173 green:0.173 blue:0.188 alpha:1];
+	_capsule.configuration = look;
+	_capsule.alpha = can ? 1 : DIM;
+	_capsule.accessibilityTraits = UIAccessibilityTraitButton | (can ? 0 : UIAccessibilityTraitNotEnabled);
+}
+
+- (void)bar:(double)part colour:(UIColor *)colour
+{
+	const CGSize room = _view.bounds.size;
+	_bar.backgroundColor = colour;
+	_bar.frame = CGRectMake(0, room.height - 4, room.width * part, 4);
+}
+
+- (void)bar:(double)part
+{
+	[_bar.layer removeAllAnimations];
+	[self bar:part colour:accent_colour()];
+}
+
+- (void)barFor:(NSTimeInterval)seconds
+{
+	[self bar:0 colour:red()];
+	[UIView animateWithDuration:seconds delay:0 options:UIViewAnimationOptionCurveLinear
+	                 animations:^{ [self bar:1 colour:red()]; } completion:nil];
+}
+
+@end
+
 NSString *size(long kb)
 {
 	if (kb < 1024) return [NSString stringWithFormat:@"%ld KB", kb];

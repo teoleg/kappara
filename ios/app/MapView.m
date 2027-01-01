@@ -129,13 +129,23 @@ static NSString *how_full(long kb, long all)
 
 /* ---- the drawing ----------------------------------------------------- */
 
-/* Lays the drawing out for the width that this view has and returns its height; draws it too when asked. */
-- (CGFloat)walk:(BOOL)draw
+- (NSMutableAttributedString *)called:(int)disk big:(CGFloat)big
+{
+	return text_in(@(_is.map[disk].disk), 12.5 * big, UIFontWeightSemibold, text_colour());
+}
+
+- (NSMutableAttributedString *)full:(int)disk big:(CGFloat)big
+{
+	return text_in(how_full([self used:disk], 4 * _is.map[disk].blocks), 12 * big, UIFontWeightRegular, quiet_colour());
+}
+
+/* Lays the drawing out for the width that this view has and returns its height; draws it too when asked.  Or says where
+ * the way to a block goes. */
+- (CGFloat)walk:(BOOL)draw way:(struct map_way *)w to:(const struct status_block *)block
 {
 	const CGFloat room = self.bounds.size.width;
 	if (!_is.disks || room < 60) return 0;
-	/* 1 with the letters that iOS starts with.  On a narrow phone all of it is a little smaller. */
-	const CGFloat big = MIN(MIN(text_scale(), 1.25) / 1.13, room / 320), each = (room - BESIDE) / 2;
+	const CGFloat big = big_for(room), each = (room - BESIDE) / 2;
 	const CGFloat side = (each - (ACROSS - 1) * BETWEEN) / ACROSS, step = side + BETWEEN;
 	CGFloat top = 0, low = 0;
 	for (int i = 0; i < _is.disks; i++) {
@@ -143,14 +153,21 @@ static NSString *how_full(long kb, long all)
 		const CGFloat x = i % 2 * (each + BESIDE);
 		if (i && i % 2 == 0) top = low + 18 * big;	/* the next two */
 		const CGFloat map = top + 55 * big, middle = top + 42 * big;
+		const CGRect driver = CGRectMake(x, top, each, 26 * big);
 		low = MAX(low, map + (m->parts + ACROSS - 1) / ACROSS * step - BETWEEN);
+		if (w && !strcmp(block->disk, m->disk) && block->block < m->blocks) {
+			const int p = status_part(m, (long)block->block), column = p % ACROSS;
+			const CGFloat left = x + column * step, name = ceil([self called:i big:big].size.width);
+			w->driver = driver;
+			w->part   = CGRectMake(left, map + p / ACROSS * step, side, side);
+			w->down   = CGPointMake(x + (name + each - ceil([self full:i big:big].size.width)) / 2, map - 2.5 * big);
+			w->beside = column < ACROSS - 1 ? left + side + BETWEEN / 2 : left - BETWEEN / 2;
+		}
 		if (!draw) continue;
 
-		box_at(CGRectMake(x, top, each, 26 * big), m->driver, NULL, PIECE_DRIVER, 12.5 * big);
-		NSMutableAttributedString *full = text_in(how_full([self used:i], 4 * m->blocks), 12 * big,
-		                                          UIFontWeightRegular, quiet_colour());
-		line_at(text_in(@(m->disk), 12.5 * big, UIFontWeightSemibold, text_colour()), x,
-		        x + each - ceil(full.size.width) - 4, middle, NSTextAlignmentLeft);
+		box_at(driver, m->driver, NULL, PIECE_DRIVER, 12.5 * big);
+		NSMutableAttributedString *full = [self full:i big:big];
+		line_at([self called:i big:big], x, x + each - ceil(full.size.width) - 4, middle, NSTextAlignmentLeft);
 		line_at(full, x, x + each, middle, NSTextAlignmentRight);
 		for (int p = 0; p < m->parts; p++)
 			square_at(CGRectMake(x + p % ACROSS * step, map + p / ACROSS * step, side, side),
@@ -168,16 +185,23 @@ static NSString *how_full(long kb, long all)
 	return low + 3.1;			/* a ring has room under the last row too */
 }
 
+- (BOOL)way:(struct map_way *)w to:(const struct status_block *)block
+{
+	memset(w, 0, sizeof *w);
+	[self walk:NO way:w to:block];
+	return w->driver.size.width > 0;
+}
+
 - (void)layoutSubviews
 {
 	[super layoutSubviews];
-	const CGFloat tall = [self walk:NO];
+	const CGFloat tall = [self walk:NO way:NULL to:NULL];
 	if (fabs(_tall.constant - tall) > 0.5) _tall.constant = tall;
 }
 
 - (void)drawRect:(CGRect)dirty
 {
-	[self walk:YES];
+	[self walk:YES way:NULL to:NULL];
 }
 
 @end

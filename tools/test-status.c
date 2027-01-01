@@ -851,6 +851,77 @@ static void extents(const struct status *s)
 	CHECK(!status_extents(&e, &b, "") && !e.disks);
 }
 
+/* What programs did with blocks between two looks, as Play shows it.  Somebody makes a file and starts a program.  A
+ * block that was found was in its buffer before that step, one that was read was not, and after the last step the
+ * buffers have what /proc/buf says.  Then a text with all three steps, a name with a blank, and an empty buffer, and
+ * texts that are no record. */
+static void blocks(const struct status *s)
+{
+	static struct status_bio r;
+	static struct status_buf b, is;
+	static struct status_layers l;
+	static const char makes[] = "touch /home/new\rcat /home/new\r";
+	struct status now = *s;
+	int did[3] = { 0 };
+	free(monitor_ask("bio"));		/* this look begins a record */
+	serial_input((const uint8_t *)makes, sizeof makes - 1);
+	for (int i = 0; i < 50 && disk(&now, "/home")->written == disk(s, "/home")->written; i++) {
+		usleep(100000);
+		CHECK(ask(&now, "mounts", status_mounts));
+	}
+	usleep(500000);				/* for cat */
+	char *text = monitor_ask("bio"), *after = monitor_ask("buf"), *way = monitor_ask("layers"), many[1024];
+	CHECK(after && status_buf(&b, after) && way && status_layers(&l, way));
+	CHECK(text && status_bio(&r, &b, text) && r.buffers == b.buffers && r.lasts > 500);
+	free(text);
+	free(after);
+	free(way);
+	is = b;
+	for (int i = 0; i < r.steps; i++) {
+		const struct status_step *d = &r.step[i];
+		const struct status_block *in = &is.block[d->buffer];
+		status_after(&is, &r, i);
+		const int had = in->uses && !strcmp(in->disk, d->block.disk) && in->block == d->block.block;
+		CHECK(d->does == STEP_FOUND ? had && !d->took : d->does == STEP_READ ? !had : 1);
+		CHECK(d->tid > 0 && d->who[0] && d->when >= 0 && d->when <= 1000 * r.lasts + 1000);
+		CHECK(d->block.of < b.kinds && !strcmp(d->block.kind, b.kind[d->block.of].name));
+		did[d->does]++;
+	}
+	printf("check-status: a record of %d blocks: %d found, %d read, %d written\n", r.steps, did[STEP_FOUND],
+	       did[STEP_READ], did[STEP_WRITE]);
+	CHECK(did[STEP_FOUND] > 0 && did[STEP_WRITE] > 0 && r.steps < STATUS_STEPS);
+	status_after(&is, &r, r.steps);
+	for (int i = 0; i < b.buffers; i++)
+		CHECK(!strcmp(is.block[i].disk, b.block[i].disk) && is.block[i].block == b.block[i].block);
+	for (int i = 0; i < b.kinds; i++) CHECK(is.kind[i].buffers == b.kind[i].buffers);
+	for (int i = 0; i < s->disks; i++) {
+		const struct status_layer *driver = status_above(&l, s->disk[i].device, 1);
+		CHECK(driver && !strncmp(s->disk[i].device, driver->name, strlen(driver->name)));
+		CHECK(!strcmp(status_above(&l, s->disk[i].device, 2)->reads, "bread"));
+		CHECK(!strcmp(status_above(&l, s->disk[i].device, 3)->name, s->disk[i].type));
+	}
+	CHECK(!status_above(&l, "d0", 1));
+
+	strcpy(many, "# about\nrecord, begun 1500 ms ago\n\nBUF  DISK  BLOCK  KIND\n  0  d0  5  file /a b/c\n  1  -  0  -\n\n"
+	             "US  STEP  PROGRAM  TID  BUF  DISK  BLOCK  TOOK  KIND\n"
+	             "10  found  my program 2  7  0  d0  5  -  file /a b/c\n20  read  cat  8  1  d1  9  95  directory /d\n"
+	             "30  write  cat  8  0  d0  6  5  new\n");
+	CHECK(status_bio(&r, &b, many) && r.lasts == 1500 && r.buffers == 2 && r.steps == 3);
+	CHECK(!strcmp(r.step[0].who, "my program 2") && r.step[0].tid == 7 && r.step[0].does == STEP_FOUND);
+	CHECK(!r.step[0].took && !strcmp(r.step[0].block.file, "/a b/c") && !r.step[0].block.of);
+	CHECK(r.step[1].when == 20 && r.step[1].took == 95 && r.step[1].buffer == 1 && r.step[1].does == STEP_READ);
+	CHECK(r.step[2].does == STEP_WRITE && r.step[2].block.block == 6 && r.step[2].block.of == BUF_KINDS);
+	status_after(&b, &r, 1);
+	CHECK(b.buffers == 2 && b.kind[0].buffers == 1 && !b.block[1].uses && b.kind[b.kinds - 1].buffers == 1);
+	status_after(&b, &r, 2);
+	CHECK(b.kind[1].buffers == 1 && b.block[1].block == 9 && !b.kind[b.kinds - 1].buffers);
+	status_after(&b, &r, 3);
+	CHECK(!b.kind[0].buffers && !b.block[0].file[0] && !strcmp(b.block[0].kind, "new"));
+	*strstr(many, "1  d1") = '2';			/* there is no buffer 2 */
+	CHECK(!status_bio(&r, &b, many));
+	CHECK(!status_bio(&r, &b, "# about\nno record yet.  This look has begun one.\n") && !status_bio(&r, &b, ""));
+}
+
 int main(int argc, char **argv)
 {
 	const struct machine_parts parts = { .cpus = 4, .megabytes = 256, .kernel = argv[1],
@@ -897,6 +968,7 @@ int main(int argc, char **argv)
 		layers(&s);
 		buffers(&s);
 		extents(&s);
+		blocks(&s);
 		CHECK(s.pages_free * 4 == s.ram_free_kb && s.objects > 100 && s.objects_kb > 10);
 		const struct status_net *eth = net(&s, "eth0"), *lo = net(&s, "lo0");
 		CHECK(s.nets == 2);

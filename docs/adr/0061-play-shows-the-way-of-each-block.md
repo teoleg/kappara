@@ -111,6 +111,18 @@ While it plays, one picture takes the place of the two cards.
 Sources, so far only from web searches: [BSD's trace.h](https://retro11.de/ouxr/43bsd/usr/src/sys/h/trace.h.html),
 [sadp](https://www.typewritten.org/Manual/SGI/4D1/2.0/man1m/sadp.html).  Both pages cannot be opened from here.
 
+*When it was built:*
+
+- *The shell reads a program before it starts it.  So the blocks of `cat` itself stand under the name of the shell,
+  `user-init-0`, and only those of the file under `cat`.  The column PROGRAM is 11 letters wide because of that name.*
+- *KIND says what a block is for when somebody looks, not when the step was.*
+- *While nobody records, a block that is found in memory costs 3 more machine instructions.  In the app's machine on a
+  PC `load fs read` reads as fast as before: 121.3 and 121.4 MB/s before, 122.0 and 122.8 after.*
+- *The keys stand between the two cards, and under the picture while it plays.  A record goes on when the dashboard is
+  closed.  A replay can be seen again until then.*
+- *One file more than in the list has changed, `ios/app/Pages.m`: what all screens have in common stands there, and now
+  these are the two keys as well.*
+
 ## Files
 
 | What | Files |

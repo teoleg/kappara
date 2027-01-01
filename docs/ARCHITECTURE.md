@@ -1264,6 +1264,14 @@ each file whether a buffer has a block of it.  `/proc/extents` asks the same two
 hears: `vfs_area` from the first block of each disk to its last, and `bmap` for every file and directory
 ([ADR-0059](adr/0059-proc-extents-says-which-blocks-are-whose.md)).
 
+What programs do with blocks is written down only when somebody wants to see it
+([ADR-0061](adr/0061-play-shows-the-way-of-each-block.md)).  A look at `/proc/bio` begins a record (`bio_begin`).
+From then on `bread` and `strategy_and_wait` call `bio_note` at each step: the block was in a buffer, or the driver
+has read or written it.  A step has the time, the thread, the block and its buffer, and how long the driver needed.
+After 64 steps the record is full, and `bio.on` is 0 again.  BSD has such a record in the same two functions, with the
+same three steps, and a system call, `vtrace`, switches it on.  The blocks are asked about as for `/proc/buf`, at the
+look that ends the record.
+
 ### Disks and their drivers
 
 `struct block_device` (in `kappara/fs/blkdev.h`) is the

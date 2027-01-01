@@ -23,12 +23,12 @@ void keep_awake(Machine *machine);
 - (NSString *)goToScreen:(int)n;		/* its name: "CPU, Threads" */
 - (void)scrollBy:(int)screens;
 - (void)roomPressed;
-- (void)snapshotPressed;
-- (void)playPressed;
+- (void)recordPressed;				/* the two keys of the screen on the display: Snapshot or Record, */
+- (void)playPressed;				/* and Play */
 - (void)otherTab;				/* of the screen Scheduler */
 - (void)schedulerPressed;			/* the key on Overview, which asks first */
 - (void)choose:(BOOL)eevdf;			/* the scheduler, as when one says yes there */
-/* What the last of these began has been seen: kappara was asked some times since, a snapshot is there, and a
- * replay has got to its second moment.  How long that takes depends on how busy the Mac is. */
+/* What the last of these began has been seen: kappara was asked some times since, a record is there, and its
+ * replay is over its first moment.  How long that takes depends on how busy the Mac is. */
 @property (nonatomic, readonly) BOOL ready;
 @end

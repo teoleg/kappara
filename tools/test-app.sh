@@ -57,7 +57,7 @@ runs() { has "$1" || ! { has terminal || has dashboard; }; }
 # minute.  So these are all that it takes.  Whoever changes a screen writes the names of its pictures here,
 # in the place of the ones that are here now.  With `ask` and `store` it takes every picture.  Only pictures
 # are left out: every start of the app runs, and every screen is opened and compared, in each run.
-pictures="dashboard-0 dashboard-6"
+pictures="dashboard-7 play"
 if has ask || has store; then pictures=all; fi
 id=org.kappara.app
 mkdir -p "$out"
@@ -271,6 +271,11 @@ if runs dashboard; then
 	bold false
 	start files 120 '^scheduler: plays' "dispadmin -d TS;load fs write -j 4 -t 60;@dashboard 3;@snapshot;@play;@play"
 	grep -ah '^scheduler: ' "$out"/{calm,scheduler,replay,eevdf,files}.txt | tr -d '\r'
+	# What programs did with blocks.  A program reads files that are too big for the buffers, so its blocks come
+	# from the disk.  One tap records, the next one plays it, and one more holds it, for its picture.
+	start play 120 '^files: stands' "load fs read -t 120;@dashboard 7;@record;@play;@play" -texts YES
+	grep -a '^files: ' "$out/play.txt" | tr -d '\r'
+	shows play "Files, Blocks"
 fi
 if runs terminal; then
 	# The keys at the end of Overview.  Scheduler has the name of the one that runs, and asks first.

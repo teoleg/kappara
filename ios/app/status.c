@@ -254,6 +254,17 @@ static int kind_named(const struct status_buf *b, const char *name)
 	return BUF_KINDS;
 }
 
+/* The end of a line with a block: behind its kind, from `at` on, stands the file that has it. */
+static void take_file(struct status_block *k, const struct status_buf *b, const struct lines *l, size_t at)
+{
+	const size_t most = sizeof k->file - 1;
+	if (at > l->length) at = l->length;
+	if (l->length - at > most) at = l->length - most;
+	while ((l->whole[at] & 0xc0) == 0x80) at++;	/* not in the middle of a letter */
+	memcpy(k->file, l->whole + at, l->length - at);
+	k->of = kind_named(b, k->kind);
+}
+
 /* Three parts: what was counted since the start, how many buffers have a block of each kind, and the buffers. */
 int status_buf(struct status_buf *b, const char *text)
 {
@@ -265,7 +276,6 @@ int status_buf(struct status_buf *b, const char *text)
 	b->bwrite = count(text, "BWRITE ");
 	while (next_line(&l)) {
 		struct status_block k = { 0 };
-		size_t at = 0, most = sizeof k.file - 1;
 		int n = 0;
 		if (!strncmp(l.line, "KIND ", 5)) part = 1;
 		else if (!strncmp(l.line, "BUF ", 4)) part = 2;
@@ -274,11 +284,7 @@ int status_buf(struct status_buf *b, const char *text)
 			b->kinds++;
 		else if (part == 2 && b->buffers < BUF_BLOCKS
 		      && sscanf(l.line, "%*d %15s %lf %lf %15s %n", k.disk, &k.block, &k.uses, k.kind, &n) == 4) {
-			at = (size_t)n < l.length ? (size_t)n : l.length;
-			if (l.length - at > most) at = l.length - most;
-			while ((l.whole[at] & 0xc0) == 0x80) at++;	/* not in the middle of a letter */
-			memcpy(k.file, l.whole + at, l.length - at);
-			k.of = kind_named(b, k.kind);
+			take_file(&k, b, &l, (size_t)n);
 			b->block[b->buffers++] = k;
 		}
 	}
@@ -332,6 +338,77 @@ int status_extents(struct status_extents *e, const struct status_buf *b, const c
 		free(kind[i]);
 	}
 	return right && e->disks > 0;
+}
+
+/* One step: when, what, who, the buffer, the block, and how long it took.  A name can have a blank in it, so it ends
+ * where the rest of the line is what comes behind a name. */
+static int take_step(struct status_step *s, const struct status_buf *b, const struct lines *l)
+{
+	static const char *const does[] = { [STEP_FOUND] = "found", [STEP_READ] = "read", [STEP_WRITE] = "write" };
+	struct status_block *k = &s->block;
+	char word[8], took[16];
+	int at = 0, n = 0, what = 0;
+	if (sscanf(l->line, "%lf %7s %n", &s->when, word, &at) != 2) return 0;
+	while (what < 3 && strcmp(word, does[what])) what++;
+	const char *name = l->line + at, *end = name;
+	while ((end = strchr(end, ' ')) && sscanf(end, "%d %d %15s %lf %15s %15s %n", &s->tid, &s->buffer, k->disk,
+	                                          &k->block, took, k->kind, &n) != 6)
+		end++;
+	if (what == 3 || !end) return 0;
+	s->does = what;
+	s->took = atof(took);				/* "-": no driver was called */
+	snprintf(s->who, sizeof s->who, "%.*s", (int)(end - name), name);
+	k->uses = 1;
+	take_file(k, b, l, (size_t)(end - l->line + n));
+	return 1;
+}
+
+/* When it began, what was in the buffers then, and the steps since. */
+int status_bio(struct status_bio *r, const struct status_buf *b, const char *text)
+{
+	struct lines l = { .rest = text };
+	int list = 0, right = 1;
+	memset(r, 0, sizeof *r);
+	while (next_line(&l)) {
+		struct status_block k = { 0 };
+		struct status_step s = { 0 };
+		char word[8] = "";
+		int n = 0;
+		sscanf(l.line, "%7s", word);
+		if (!strcmp(word, "record,")) sscanf(l.line, "%*s begun %lf", &r->lasts);
+		else if (!strcmp(word, "BUF")) list = 1;
+		else if (!strcmp(word, "US")) list = 2;
+		else if (list == 1 && r->buffers < BUF_BLOCKS
+		      && sscanf(l.line, "%*d %15s %lf %15s %n", k.disk, &k.block, k.kind, &n) == 3) {
+			k.uses = strcmp(k.disk, "-") != 0;	/* this buffer was still empty */
+			take_file(&k, b, &l, (size_t)n);
+			r->held[r->buffers++] = k;
+		} else if (list == 2 && word[0] && r->steps < STATUS_STEPS) {
+			right &= take_step(&s, b, &l) && s.buffer >= 0 && s.buffer < r->buffers;
+			r->step[r->steps++] = s;
+		}
+	}
+	return right && r->buffers > 0;
+}
+
+void status_after(struct status_buf *b, const struct status_bio *r, int steps)
+{
+	b->buffers = r->buffers;
+	memcpy(b->block, r->held, sizeof b->block);
+	for (int i = 0; i < steps; i++) b->block[r->step[i].buffer] = r->step[i].block;
+	for (int k = 0; k < b->kinds; k++) b->kind[k].buffers = 0;
+	for (int i = 0; i < b->buffers; i++)
+		if (b->block[i].of < b->kinds) b->kind[b->block[i].of].buffers++;
+}
+
+const struct status_layer *status_above(const struct status_layers *l, const char *disk, int far)
+{
+	for (int i = 0; i < l->kinds; i++) {
+		const struct status_kind *k = &l->kind[i];
+		const struct status_layer *last = &k->layer[k->layers - 1];
+		if (last->kb && far < k->layers && !strcmp(last->name, disk)) return last - far;
+	}
+	return NULL;
 }
 
 static void address(const char *text, const char *name, char out[16])

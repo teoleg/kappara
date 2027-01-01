@@ -1011,6 +1011,49 @@ A file that was removed while a program has it open has no name any more.  Its b
 in the third.  Which functions of a file system answer all this stands in [`ARCHITECTURE.md`](ARCHITECTURE.md), "What
 is in the buffers".
 
+### /proc/bio
+
+Each block that was read or written since the last look
+([ADR-0061](adr/0061-play-shows-the-way-of-each-block.md)).  Major 41.  A look ends the record and begins a new one, as
+with `/proc/dispq`.  So look once, run a command, and look again.  Here with three of the 64 lines of the first list:
+
+```
+kappara:/# cat /home/notes.txt
+some words
+kappara:/# cat - /proc/bio
+
+record, begun 2003 ms ago
+
+BUF  DISK      BLOCK  KIND
+ 15  vioblk0       2  inodes
+ 21  ramdisk0     20  file /usr/bin/cat
+ 23  ramdisk0     21  file /usr/bin/cat
+
+       US  STEP   PROGRAM       TID  BUF  DISK      BLOCK  TOOK  KIND
+   994184  found  user-init-0    10   21  ramdisk0     20     -  file /usr/bin/cat
+   994196  found  user-init-0    10   23  ramdisk0     21     -  file /usr/bin/cat
+   997394  read   cat            39   24  vioblk0     263    25  file /home/notes.txt
+  2000450  found  user-init-0    10   21  ramdisk0     20     -  file /usr/bin/cat
+  2000458  found  user-init-0    10   23  ramdisk0     21     -  file /usr/bin/cat
+```
+
+The last two are those of the second `cat`, which printed this.
+
+| Where | What it says |
+|---|---|
+| the first line | how long ago the record began.  Before the first look there is none, and the file says so |
+| the first list | what was in the buffers then.  One with `-` for a disk was still empty |
+| the second list | each step since then.  `found`: the block was in memory.  `read`: it came from the disk.  `write`: it went to the disk |
+| `US` | when that was, in microseconds since the record began |
+| `PROGRAM`, `TID` | the thread that asked for the block.  The shell, `user-init-0`, reads a program before it starts it, so the first blocks of a command are asked for by the shell |
+| `BUF` | the buffer that has the block, by its number in the first list |
+| `TOOK` | how many microseconds the driver needed |
+| `KIND` | as in `/proc/buf`: what the block is for when one looks, and not when the step was |
+
+After 64 steps the record is full, and nothing is written down until the next look.  What goes through no buffer is
+not in it: `/bin` and the other files inside the kernel, `/proc`, and the model.  The app's Play takes the record
+too, so a look there and one with `cat` end each other's record.
+
 ### /proc/tellme
 
 What became of the questions that `tellme` was asked since kappara started.  Major 32.

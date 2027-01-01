@@ -32,6 +32,11 @@
 - (void)tick;
 /* It is the one on the display now, or no more. */
 @property (nonatomic) BOOL onDisplay;
+/* The two keys of a picture that plays what kappara has written down, if this screen has one (Parts.h). */
+- (void)recordPressed;
+- (void)playPressed;
+@property (nonatomic, readonly) BOOL begins;		/* the record is not there yet, or its replay is in its
+							 * first moment */
 @end
 
 /* In the order of the keys at the bottom. */
@@ -46,11 +51,7 @@ enum { PAGE_OVERVIEW, PAGE_PROCESSOR, PAGE_SCHEDULER, PAGE_MEMORY, PAGE_FILES,
 @end
 
 @interface SchedulerPage : DashboardPage
-- (void)snapshotPressed;				/* its two keys */
-- (void)playPressed;
-- (void)otherTab;					/* and its tabs */
-@property (nonatomic, readonly) BOOL begins;		/* a snapshot is not there yet, or a replay is in its
-							 * first moment */
+- (void)otherTab;					/* its tabs */
 @end
 
 @interface MemoryPage : DashboardPage

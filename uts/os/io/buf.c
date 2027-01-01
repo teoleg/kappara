@@ -30,6 +30,7 @@
 
 #include "kappara/fs/bdevsw.h"
 #include "kappara/fs/buf.h"
+#include "kappara/core/clock.h"
 #include "kappara/core/kmem.h"
 #include "kappara/core/pmm.h"
 #include "kappara/core/printk.h"
@@ -247,6 +248,49 @@ const struct buf *buf_nth(unsigned i)
 	return i < BUF_POOL_SIZE ? &buf_pool[i] : NULL;
 }
 
+/*
+ * The record of what bread and bwrite did (ADR-0061).  BSD has one in the same two functions, with the same three
+ * steps (TR_BREADHIT, TR_BREADMISS and TR_BWRITE in <sys/trace.h>).  As with the counts above there is no lock.
+ */
+static struct bio_record bio;
+
+/* One more step.  `since`: when the driver was called; 0 when none was.  A driver that sleeps can come back when the
+ * record is full, or is another one. */
+static __attribute__((noinline)) void bio_note(enum bio_what what, const struct buf *bp, int64_t since)
+{
+	const int64_t now = clock_up();
+	if (!since) since = now;
+	if (!bio.on || since < bio.since) return;
+	const struct kthread *t = curthread;
+	struct bio_step *s = &bio.step[bio.n++];
+	s->when  = (uint32_t)((since - bio.since) / 1000);
+	s->took  = (uint32_t)((now - since) / 1000);
+	s->blkno = bp->b_blkno;
+	s->dev   = bp->b_dev;
+	s->tid   = (int)t->tid;
+	s->what  = (uint8_t)what;
+	s->buf   = (uint8_t)(bp - buf_pool);
+	kmemcpy(s->who, t->comm, sizeof(s->who));
+	bio.on = bio.n < BIO_STEPS;
+}
+
+const struct bio_record *bio_end(void)
+{
+	bio.on = 0;
+	return &bio;
+}
+
+void bio_begin(void)
+{
+	for (unsigned i = 0; i < BUF_POOL_SIZE; i++) {
+		bio.held[i].dev   = buf_pool[i].b_dev;
+		bio.held[i].blkno = buf_pool[i].b_blkno;
+	}
+	bio.n     = 0;
+	bio.since = clock_up();
+	bio.on    = 1;
+}
+
 static int strategy_and_wait(struct buf *bp)
 {
 	struct bdev_entry *e = bdev_lookup(MAJOR(bp->b_dev));
@@ -260,6 +304,7 @@ static int strategy_and_wait(struct buf *bp)
 	 * the driver via biodone. */
 	bp->b_flags &= ~(B_DONE | B_ERROR);
 	bp->b_resid  = 0;
+	const int64_t since = bio.on ? clock_up() : 0;
 	e->d_strategy(MINOR(bp->b_dev), bp);
 	(void)biowait(bp);
 	if (bp->b_flags & B_ERROR)
@@ -269,6 +314,7 @@ static int strategy_and_wait(struct buf *bp)
 		if (bp->b_flags & B_READ) c->reads++;
 		else                      c->writes++;
 	}
+	if (since) bio_note(bp->b_flags & B_READ ? BIO_READ : BIO_WRITE, bp, since);
 	return 0;
 }
 
@@ -277,7 +323,10 @@ struct buf *bread(dev_t dev, uint64_t blkno)
 	struct buf *bp = getblk(dev, blkno);
 	if (!bp) return 0;
 	lread++;
-	if (bp->b_flags & B_VALID) return bp;	/* cache hit */
+	if (bp->b_flags & B_VALID) {		/* cache hit */
+		if (bio.on) bio_note(BIO_FOUND, bp, 0);
+		return bp;
+	}
 
 	bp->b_addr   = bp->b_data;
 	bp->b_bcount = BUF_BLOCK_SIZE;

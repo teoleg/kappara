@@ -37,6 +37,7 @@
 #include "kappara/fs/kfs.h"
 #include "kappara/io/cdevsw.h"
 #include "kappara/io/modeldev.h"
+#include "kappara/core/clock.h"
 #include "kappara/core/ftrace.h"
 #include "kappara/core/kallsyms.h"
 #include "kappara/core/kmem.h"
@@ -1630,26 +1631,28 @@ static int proc_layers_qopen(queue_t *q)
 
 /* ---- /proc/buf -- what is in the buffers (ADR-0057) ------------------ */
 
-static struct held {			/* what the kernel can say about one buffer */
+static struct held {			/* a block, and what the kernel can say about it */
+	dev_t          dev;
+	uint64_t       blkno;
 	const char    *disk, *kind;
 	struct dentry *file;
 } held[BUF_POOL_SIZE];
+_Static_assert(BIO_STEPS <= BUF_POOL_SIZE, "a record of /proc/bio is asked for here too");
 
-/* What is in each buffer?  Nothing was noted while kappara worked.  Each mounted file system is asked now, and it
- * answers from memory. */
-static void ask_buffers(void)
+/* What are the first n of these blocks for?  Nothing was noted while kappara worked.  Each mounted file system is
+ * asked now, and it answers from memory. */
+static void ask_blocks(unsigned n)
 {
-	for (unsigned i = 0; i < BUF_POOL_SIZE; i++) {
-		const struct buf *bp = buf_nth(i);
-		const struct bdev_entry *e = bdev_lookup(MAJOR(bp->b_dev));
-		held[i].disk = e ? e->name : "-";	/* of a disk that is not mounted, the driver */
-		held[i].kind = "-";
-		held[i].file = NULL;
+	for (struct held *h = held; h < held + n; h++) {
+		const struct bdev_entry *e = bdev_lookup(MAJOR(h->dev));
+		h->disk = e ? e->name : "-";	/* of a disk that is not mounted, the driver */
+		h->kind = "-";
+		h->file = NULL;
 		for (struct vfs *v = rootvfs; v; v = v->vfs_next) {
-			if (v->vfs_bdev->bd_dev != bp->b_dev) continue;
-			const char *kind = v->vfs_op->vfs_area(v, bp->b_blkno, NULL);
-			held[i].disk = v->vfs_bdev->bd_name;
-			if (kind) held[i].kind = kind;
+			if (v->vfs_bdev->bd_dev != h->dev) continue;
+			const char *kind = v->vfs_op->vfs_area(v, h->blkno, NULL);
+			h->disk = v->vfs_bdev->bd_name;
+			if (kind) h->kind = kind;
 		}
 	}
 	for (struct dentry *d = vfs_root(); d; d = vfs_next(d)) {
@@ -1658,13 +1661,24 @@ static void ask_buffers(void)
 		if (!ino || !ino->i_vfsp || !ino->i_fops->bmap) continue;
 		const dev_t dev = ino->i_vfsp->vfs_bdev->bd_dev;
 		for (uint64_t lbn = 0; ino->i_fops->bmap(ino, lbn, &bn, &run) == 0; lbn += run + 1)
-			for (unsigned i = 0; i < BUF_POOL_SIZE; i++) {
-				const struct buf *bp = buf_nth(i);
-				if (bp->b_dev != dev || bp->b_blkno < bn || bp->b_blkno > bn + run) continue;
-				held[i].kind = ino->i_type == INODE_DIR ? "directory" : "file";
-				held[i].file = d;
+			for (struct held *h = held; h < held + n; h++) {
+				if (h->dev != dev || h->blkno < bn || h->blkno > bn + run) continue;
+				h->kind = ino->i_type == INODE_DIR ? "directory" : "file";
+				h->file = d;
 			}
 	}
+}
+
+/* The end of a line: what the block is for. */
+static void pb_held(struct procbuf *b, const struct held *h)
+{
+	pb_str(b, "  ");
+	pb_str(b, h->kind);
+	if (h->file) {
+		pb_putc(b, ' ');
+		pb_dentry_path(b, h->file);
+	}
+	pb_putc(b, '\n');
 }
 
 static void pb_count(struct procbuf *b, const char *name, unsigned long v, const char *what)
@@ -1688,7 +1702,11 @@ static int proc_buf_qopen(queue_t *q)
 	struct procbuf *b = &mounts_pb;		/* as /proc/vfssw */
 	unsigned long asked, reads, writes;
 	buf_counts(&asked, &reads, &writes);
-	ask_buffers();
+	for (unsigned i = 0; i < BUF_POOL_SIZE; i++) {
+		held[i].dev   = buf_nth(i)->b_dev;
+		held[i].blkno = buf_nth(i)->b_blkno;
+	}
+	ask_blocks(BUF_POOL_SIZE);
 	pb_reset(b);
 	pb_about(b,
 	    "buf -- what is in the buffers.  A disk is slow, so the kernel keeps\n"
@@ -1713,22 +1731,86 @@ static int proc_buf_qopen(queue_t *q)
 
 	pb_str(b, "\nBUF  DISK      BLOCK  USES  KIND\n");
 	for (unsigned i = 0; i < BUF_POOL_SIZE; i++) {
-		const struct buf *bp = buf_nth(i);
 		pb_pad_dec(b, i, 3);
 		pb_str(b, "  ");
 		pb_pad_str(b, held[i].disk, 8);
-		pb_column(b, bp->b_blkno, 7);
-		pb_column(b, bp->b_uses, 6);
-		pb_str(b, "  ");
-		pb_str(b, held[i].kind);
-		if (held[i].file) {
-			pb_putc(b, ' ');
-			pb_dentry_path(b, held[i].file);
-		}
-		pb_putc(b, '\n');
+		pb_column(b, held[i].blkno, 7);
+		pb_column(b, buf_nth(i)->b_uses, 6);
+		pb_held(b, &held[i]);
 		if (b->len > PB_SIZE / 2) pb_send(b, q);
 	}
 	pb_flush_to_q(b, q);
+	return 0;
+}
+
+/* ---- /proc/bio -- the blocks that were read and written (ADR-0061) --- */
+
+/* As /proc/dispq: a look ends the record, and begins a new one when its text is complete. */
+static int proc_bio_qopen(queue_t *q)
+{
+	static const char *const what[] = { "found", "read", "write" };
+	struct procbuf *b = &mounts_pb;		/* as /proc/vfssw */
+	const struct bio_record *r = bio_end();
+	const unsigned long ms = (unsigned long)(clock_up() - r->since) / 1000000;
+	pb_reset(b);
+	pb_about(b,
+	    "bio -- the blocks that were read and written since the last look.\n"
+	    "Each look ends the record and begins a new one.  So look once, run\n"
+	    "a command, and look again.\n"
+	    "The first list has what was in the buffers when the record began,\n"
+	    "and the second list every step since then.  found: the block was in\n"
+	    "memory.  read: it came from the disk.  write: it went to the disk.\n"
+	    "US: when that was, in microseconds.  BUF: the buffer with the block.\n"
+	    "TOOK: how many microseconds the driver needed.  KIND: what the\n"
+	    "block is for, as in /proc/buf.\n"
+	    "After 64 steps the record is full, and nothing is written down\n"
+	    "until the next look.");
+	if (r->since) {
+		pb_str(b, "record, begun ");
+		pb_pad_dec(b, ms, 0);
+		pb_str(b, " ms ago\n\nBUF  DISK      BLOCK  KIND\n");
+		for (unsigned i = 0; i < BUF_POOL_SIZE; i++) {
+			held[i].dev   = r->held[i].dev;
+			held[i].blkno = r->held[i].blkno;
+		}
+		ask_blocks(BUF_POOL_SIZE);
+		for (unsigned i = 0; i < BUF_POOL_SIZE; i++) {
+			pb_pad_dec(b, i, 3);
+			pb_str(b, "  ");
+			pb_pad_str(b, held[i].disk, 8);
+			pb_column(b, held[i].blkno, 7);
+			pb_held(b, &held[i]);
+			if (b->len > PB_SIZE / 2) pb_send(b, q);
+		}
+
+		pb_str(b, "\n       US  STEP   PROGRAM       TID  BUF  DISK      BLOCK  TOOK  KIND\n");
+		for (unsigned i = 0; i < r->n; i++) {
+			held[i].dev   = r->step[i].dev;
+			held[i].blkno = r->step[i].blkno;
+		}
+		ask_blocks(r->n);
+		for (unsigned i = 0; i < r->n; i++) {
+			const struct bio_step *s = &r->step[i];
+			pb_pad_dec(b, s->when, 9);
+			pb_str(b, "  ");
+			pb_pad_str(b, what[s->what], 5);
+			pb_str(b, "  ");
+			pb_pad_str(b, s->who, 11);
+			pb_column(b, (unsigned long)s->tid, 6);
+			pb_column(b, s->buf, 5);
+			pb_str(b, "  ");
+			pb_pad_str(b, held[i].disk, 8);
+			pb_column(b, held[i].blkno, 7);
+			if (s->what == BIO_FOUND) pb_str(b, "     -");
+			else pb_column(b, s->took, 6);
+			pb_held(b, &held[i]);
+			if (b->len > PB_SIZE / 2) pb_send(b, q);
+		}
+	} else {
+		pb_str(b, "no record yet.  This look has begun one.\n");
+	}
+	pb_flush_to_q(b, q);
+	bio_begin();
 	return 0;
 }
 
@@ -1856,6 +1938,7 @@ PROC_DRIVER(procvfssw, proc_vfssw_qopen);
 PROC_DRIVER(proclayers, proc_layers_qopen);
 PROC_DRIVER(procbuf, proc_buf_qopen);
 PROC_DRIVER(procextents, proc_extents_qopen);
+PROC_DRIVER(procbio, proc_bio_qopen);
 PROC_DRIVER(procarp,    proc_arp_qopen);
 
 /* ---- /proc/ftrace --------------------------------------------------- */
@@ -2028,6 +2111,7 @@ void proc_init(void)
 	cdev_register(CDEV_MAJ_PROC_LAYERS, "proc-layers", &proclayers_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_BUF,    "proc-buf",    &procbuf_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_EXTENTS, "proc-extents", &procextents_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_BIO,    "proc-bio",    &procbio_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_ARP,    "proc-arp",    &procarp_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_TELLME, "proc-tellme", &tellme_streamtab, CDEV_CLONE);
 
@@ -2053,6 +2137,7 @@ void proc_init(void)
 	vfs_mknod_chrdev(proc, "layers",    MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_LAYERS));
 	vfs_mknod_chrdev(proc, "buf",       MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_BUF));
 	vfs_mknod_chrdev(proc, "extents",   MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_EXTENTS));
+	vfs_mknod_chrdev(proc, "bio",       MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_BIO));
 	vfs_mknod_chrdev(proc, "arp",       MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_ARP));
 	vfs_mknod_chrdev(proc, "tellme",    MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_TELLME));
 }

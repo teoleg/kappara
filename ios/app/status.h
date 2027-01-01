@@ -208,10 +208,37 @@ struct status_extents {
 
 int status_part(const struct status_map *m, long block);	/* in which part is this block? */
 
+/* A record of what programs did with blocks (/proc/bio).  A look ends it and begins a new one, so this is asked for only
+ * when somebody wants to record. */
+enum { STATUS_STEPS = 64 };
+
+struct status_step {
+	enum { STEP_FOUND, STEP_READ, STEP_WRITE } does;	/* the block was in memory, came from the disk, went to it */
+	double when, took;		/* microseconds: since the record began, and how long the driver needed */
+	char   who[32];			/* the program, and the number of its thread */
+	int    tid, buffer;
+	struct status_block block;	/* `uses` of these blocks says only whether there is one: 1 or 0 */
+};
+
+struct status_bio {
+	double lasts;			/* milliseconds */
+	int    buffers, steps;
+	struct status_block held[BUF_BLOCKS];	/* what was in the buffers when it began */
+	struct status_step step[STATUS_STEPS];
+};
+
+/* What was in the buffers after so many steps?  `b` has the kinds already, and gets their numbers too. */
+void status_after(struct status_buf *b, const struct status_bio *r, int steps);
+
+/* The layer that is so far above a disk: 1 is its driver, 2 the buffers, 3 the file system.  NULL: this disk is not
+ * mounted. */
+const struct status_layer *status_above(const struct status_layers *l, const char *disk, int far);
+
 /* Each takes the text of one file, and returns 0 if it is not what it should be. */
 int status_layers(struct status_layers *l, const char *text);
 int status_buf(struct status_buf *b, const char *text);
 int status_extents(struct status_extents *e, const struct status_buf *b, const char *text);	/* `b` has the kinds */
+int status_bio(struct status_bio *r, const struct status_buf *b, const char *text);		/* likewise */
 int status_ps(struct status *s, const char *text);
 int status_cpuload(struct status *s, const char *text);
 int status_intr(struct status *s, const char *text);	/* after status_cpuload, which has the interrupts */

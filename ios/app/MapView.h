@@ -16,4 +16,12 @@
 /* About once a second: the disks, and what was in the buffers then.  NULL: nothing. */
 - (void)show:(const struct status_extents *)e with:(const struct status_buf *)b;
 - (void)ring:(const struct status_block *)block;	/* around the part with this block.  NULL: around none */
+
+/* For PlayView, which draws over this one: where a line can go from the driver of a disk to a block on it. */
+struct map_way {
+	CGRect  driver, part;		/* the box of the one, and the part that has the other */
+	CGPoint down;			/* between the disk's name and how full it is, down to just over the map, */
+	CGFloat beside;			/* and here on down between two columns */
+};
+- (BOOL)way:(struct map_way *)w to:(const struct status_block *)block;	/* NO: this disk has no map */
 @end

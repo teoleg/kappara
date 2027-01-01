@@ -71,6 +71,9 @@ struct model_work {
  * /proc/extents, likewise. */
 - (void)buffers:(void (^)(NSString *text))then;
 - (void)extents:(void (^)(NSString *text))then;
+/* Which blocks programs read and wrote since the last look, the text of /proc/bio, and this look begins a new record of
+ * them (ADR-0061). */
+- (void)blocks:(void (^)(NSString *text))then;
 /* All programs go over to the scheduler EEVDF, or to that of System V, while they run (ADR-0034).  The
  * answer is who has a core and who waits then, as from now:. */
 - (void)use:(BOOL)eevdf then:(void (^)(NSString *text))then;

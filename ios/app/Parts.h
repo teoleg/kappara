@@ -49,6 +49,23 @@ UISegmentedControl *switch_of(NSArray<NSString *> *names, id target, SEL does);
 UIButton *button(NSString *text, id target, SEL does);
 void name_button(UIButton *b, NSString *text);
 
+extern const CGFloat DIM;			/* so much is left of what cannot be used now */
+
+/* The card with the two keys of a picture that plays what kappara has written down.  On the left is Play, a round key
+ * and a word beside it; on the right is the key that records.  They are small for a finger, so the card around each
+ * belongs to it.  A bar at the bottom says how far it is. */
+@interface PlayKeys : NSObject
+- (instancetype)initWithName:(NSString *)name;		/* of the key that records */
+@property (nonatomic, readonly) UIView *view;
+@property (nonatomic, copy) void (^plays)(void);	/* called when they are tapped */
+@property (nonatomic, copy) void (^records)(void);
+/* `can`: there is something to play.  `goes`: it plays now, and the key is to hold it.  `word`: or nil. */
+- (void)play:(BOOL)can goes:(BOOL)goes word:(NSString *)word;
+- (void)record:(BOOL)can now:(BOOL)now;			/* `now`: it records, and the key is red */
+- (void)bar:(double)part;				/* so much of a replay is over */
+- (void)barFor:(NSTimeInterval)seconds;			/* it fills in red meanwhile */
+@end
+
 NSString *size(long kb);			/* 512 KB, 2.5 MB, 12 MB, 2.8 GB */
 NSString *bytes(double n);			/* the same from bytes: 380 B */
 NSString *count(double n);			/* a whole number: 21406 */

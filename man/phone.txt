@@ -55,6 +55,11 @@ Under the buffers is a map of each disk, in 128 parts. The colour says what most
 blocks in use there are for. Bright: one of them is also in memory. cat /proc/extents
 prints where each file is.
 
+Record writes down the next 64 blocks that programs read or write. Close the dashboard,
+type a command, come back and tap Play: it shows them one after the other, slowly. The
+yellow line is the way of a block, from the program to the buffer, and to the disk when it
+was not in memory. cat /proc/bio prints the same.
+
 The screen Streams of the dashboard draws the open streams, one drawing for each kind:
 the stream head on top, the modules under it, the driver at the bottom. A module that
 push puts on a stream is in the drawing a second later.

@@ -35,7 +35,8 @@ table. SunOS and System V have this table too.
 The kernel keeps the last 64 blocks in memory, so reading them again needs no disk (the
 buffer cache). cat /proc/buf shows which blocks these are. To see them work: load fs read
 reads files that are too big for the 64 blocks, so everything comes from the disk.
-load -j 1 -s 512 fs read reads a file that fits.
+load -j 1 -s 512 fs read reads a file that fits. cat /proc/bio, then a command, then
+cat /proc/bio again: it shows each block that the command read or wrote.
 
 A change goes to the disk at once. A file that was written to its end survives when the
 machine stops suddenly. What was written in the last moment can be lost. In QEMU without a

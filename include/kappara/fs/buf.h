@@ -141,6 +141,34 @@ void buf_counts(unsigned long *asked, unsigned long *reads, unsigned long *write
 /* Buffer number i, only to look at it, for /proc/buf.  NULL: there is none. */
 const struct buf *buf_nth(unsigned i);
 
+/* The record of what bread and bwrite did, for /proc/bio (ADR-0061).  A look ends it and begins a new one.  When it
+ * is full, and before the first look, `on` is 0 and nothing is written down. */
+enum bio_what {
+	BIO_FOUND,		/* bread: the block was in a buffer */
+	BIO_READ,		/* bread: it came from the disk */
+	BIO_WRITE,		/* bwrite: it went to the disk */
+};
+struct bio_step {
+	uint32_t when, took;	/* in microseconds: since the record began, and how long the driver needed */
+	uint64_t blkno;
+	dev_t    dev;
+	int      tid;
+	char     who[32];	/* the thread's name: its program can be over before somebody looks */
+	uint8_t  what, buf;	/* enum bio_what, and the number of the buffer */
+};
+#define BIO_STEPS	64
+
+struct bio_record {
+	int      on;
+	unsigned n;
+	int64_t  since;		/* when it began (clock_up), or 0: there was no look yet */
+	struct { uint64_t blkno; dev_t dev; } held[BUF_POOL_SIZE];	/* what was in the buffers then */
+	struct bio_step step[BIO_STEPS];
+};
+
+const struct bio_record *bio_end(void);
+void bio_begin(void);
+
 /* In-memory test block device + selftest harness.  bram_init
  * registers BDEV_MAJ_RAM minor 0 backed by a buffer in
  * memory; buf_selftest exercises the cache through it. */

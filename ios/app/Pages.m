@@ -30,6 +30,10 @@
 - (void)showNothing {}
 - (void)tick {}
 
+- (void)recordPressed {}
+- (void)playPressed   {}
+- (BOOL)begins        { return NO; }
+
 @end
 
 @implementation DiskLine {
