@@ -1,0 +1,1 @@
+../../docs/adr/0066-vfs-stands-over-the-streams.md

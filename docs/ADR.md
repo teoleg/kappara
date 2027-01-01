@@ -76,6 +76,8 @@ memory of the last one.  A decision that is only in a chat is lost.
 | [0062](adr/0062-calls-shows-one-read-from-top-to-bottom-and-back.md) | Calls shows one `read()` from top to bottom and back | accepted |
 | [0063](adr/0063-snapshot-shows-one-file-and-its-blocks.md) | Snapshot shows one file and its blocks | accepted |
 | [0064](adr/0064-the-kernel-is-built-once.md) | The kernel is built once, and every platform takes that file | accepted |
+| [0065](adr/0065-ftrace-as-in-linux-in-every-kernel.md) | ftrace as in Linux, in every kernel | accepted |
+| [0066](adr/0066-vfs-stands-over-the-streams.md) | VFS stands over the streams | accepted |
 
 `tools/check-pages.py` ends the build when a file is missing in this table or has another status, so the
 table cannot get old.

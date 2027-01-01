@@ -1,0 +1,1 @@
+../../docs/adr/0065-ftrace-as-in-linux-in-every-kernel.md
