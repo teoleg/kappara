@@ -456,8 +456,10 @@ before.
     TCP and IP counted, the neighbours that ARP knows, and the switch that lets other computers
     in.  The list has room for 64 connections, and under it stands how many more there are.
   - **Model** (`ModelPage.m`).  *Model*: its state and speed, the button that fetches it, what
-    each of the last answers cost, and the answers of `tellme`.  *This iPhone*: the chip, the
-    battery, the heat and the room, the switch "In the background", and the memory test.
+    each of the last answers cost, and the answers of `tellme`.  A text that the model only
+    reads, as for `test model`, is no answer: one comes into the list with its first word.
+    *This iPhone*: the chip, the battery, the heat and the room, the switch "In the background",
+    and the memory test.
   - **The network** is shown for each interface by itself: a picture of the last minute like the
     processor's, with one line for the bytes a second that came in and one for those that went out,
     on a scale that follows the traffic; under it both numbers of now, and the totals with the

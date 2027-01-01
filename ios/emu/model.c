@@ -42,7 +42,8 @@ static struct model_speed speed;
 static struct { double read_s, write_s; int read, wrote; } spent;	/* on the text `now` */
 static struct model_history work;		/* the dashboard asks from another thread: work_lock */
 static pthread_mutex_t work_lock = PTHREAD_MUTEX_INITIALIZER;
-static uint32_t     piece_of;		/* the text that work.last[0] is about; 0: none goes on */
+static uint32_t     piece_of;		/* the text that `piece` is about; 0: none goes on */
+static struct model_piece piece;	/* what it cost so far */
 static int          after_next;		/* the program has just asked what comes next */
 static int          busy;		/* computing right now */
 static double       ended;		/* when it was last */
@@ -174,27 +175,31 @@ static double seconds(void)
 
 static const double rest = 0.5;	/* after so many seconds without a request it is idle */
 
-/* For the dashboard: this request, in all and in the piece of work that it belongs to. */
+/* For the dashboard: this request, in all and for the text that it belongs to.  The text comes
+ * into the list of answers with the first token that is written for it: one that the model only
+ * reads, as for `test model`, is no answer. */
 static void count_work(uint32_t text, int writes, int tokens, double took)
 {
 	pthread_mutex_lock(&work_lock);
-	if (piece_of != text) {				/* another text: a new piece */
-		memmove(work.last + 1, work.last, (MODEL_PIECES - 1) * sizeof work.last[0]);
-		memset(&work.last[0], 0, sizeof work.last[0]);
-		work.pieces++;
+	if (piece_of != text) {				/* another text */
+		memset(&piece, 0, sizeof piece);
 		piece_of = text;
 	}
-	struct model_piece *p = &work.last[0];
+	if (writes && tokens && !piece.wrote) {		/* an answer begins */
+		memmove(work.last + 1, work.last, (MODEL_PIECES - 1) * sizeof work.last[0]);
+		work.pieces++;
+	}
 	work.seconds += took;
 	if (writes) {
-		work.wrote += tokens;
-		p->wrote   += tokens;
-		p->write_s += took;
+		work.wrote    += tokens;
+		piece.wrote   += tokens;
+		piece.write_s += took;
 	} else {
-		work.read  += tokens;
-		p->read    += tokens;
-		p->read_s  += took;
+		work.read    += tokens;
+		piece.read   += tokens;
+		piece.read_s += took;
 	}
+	if (piece.wrote) work.last[0] = piece;
 	pthread_mutex_unlock(&work_lock);
 }
 

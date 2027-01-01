@@ -2332,7 +2332,6 @@ static const struct devtry {
 	 * this open then shares, as on Unix.  So nothing is written to it. */
 	{ "tcp0",    'c', 19,  0, 1, JUST_CLOSE },
 	{ "clone0",  'c', 30,  0, 0, 0 },		/* no driver 0 */
-	{ "clone39", 'c', 30, 39, 0, 0 },		/* no driver 39 */
 	{ "clone99", 'c', 30, 99, 0, 0 },		/* no driver 99 */
 	{ "clonec",  'c', 30, 30, 0, 0 },		/* a clone file of clone */
 	{ "fbconc",  'c', 30,  7, 0, 0 },		/* no clone opens, or no such driver */

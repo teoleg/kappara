@@ -131,6 +131,9 @@ Sources, so far only from web searches: [sar -b](https://docs.oracle.com/cd/E196
 - *Three files more than in the list have the numbers of the app's screens, and there is one screen more now:
   `ios/app/Dashboard.m`, `ios/app/Dashboard.h` and `tools/test-app.sh`.*
 - *The version is 2.0.52, because Layers went out as 2.0.51 (ADR-0056).*
+- *`test all` failed in 2.0.52: the self-test `mknod` took 39 as its example of a number that no driver has, and
+  `/proc/buf` has that number.  The owner said yes to taking that line out of `cmd/test.c`, in 2.0.53.  The line
+  before it checks the same with the number 0.*
 
 ## Files
 

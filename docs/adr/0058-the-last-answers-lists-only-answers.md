@@ -42,6 +42,8 @@ After that it is counted as today.  The numbers above the list stay as they are.
 ## Tests
 
 No new one.  `make MODEL=none`, 15 seconds, shows that it compiles.
+*When it was built: plain `make` compiles only the kernel, so `make MODEL=none build/emu` was run too.  That
+compiles the app's machine.*
 
 The owner checks: ask `tellme` something, then run `test model`.  The list must stay as it was.
 

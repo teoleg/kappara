@@ -220,8 +220,9 @@ struct model_speed {
 };
 struct model_speed model_speed(void);
 /* What the model did since it was opened: its tokens, the seconds it computed, and the same for
- * each of the last pieces of work, the newest first.  A piece is what one program asked about
- * one text: tellme opens one for each question.  The piece that is going on is among them. */
+ * each of the last answers, the newest first.  A piece is what one program asked about one text:
+ * tellme opens one for each question.  It is here from the first token on that the model wrote
+ * for it (ADR-0058).  What the model only read counts in the totals alone. */
 enum { MODEL_PIECES = 4 };
 struct model_piece {
 	int    read, wrote;		/* tokens */
@@ -229,7 +230,7 @@ struct model_piece {
 };
 struct model_history {
 	double read, wrote, seconds;
-	int    pieces;			/* how many there were so far */
+	int    pieces;			/* how many answers there were so far */
 	struct model_piece last[MODEL_PIECES];
 };
 struct model_history model_history(void);
