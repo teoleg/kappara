@@ -1,0 +1,1 @@
+../../docs/adr/0068-an-event-is-an-empty-instruction.md
