@@ -66,6 +66,7 @@ memory of the last one.  A decision that is only in a chat is lost.
 | [0052](adr/0052-the-replay-shows-one-irq-at-a-time.md) | the replay shows one IRQ at a time | accepted |
 | [0053](adr/0053-the-replay-shows-which-core-called.md) | the replay shows which core called | accepted |
 | [0054](adr/0054-files-and-disks-get-a-tab-of-their-own.md) | files and disks get a tab of their own | accepted |
+| [0055](adr/0055-vfs-has-system-vs-table-of-file-systems.md) | VFS has System V's table of file systems | accepted |
 
 `tools/check-pages.py` ends the build when a file is missing in this table or has another status, so the
 table cannot get old.
