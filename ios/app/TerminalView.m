@@ -9,8 +9,8 @@
 #include "dots.h"
 #include "history.h"
 
-/* That many letters fit across a phone held upright, when nobody chose another size. */
-static const int start_cols = 46;
+/* That many letters fit across a phone or an iPad held upright, when nobody chose another size. */
+static int start_cols(void) { return on_ipad() ? 80 : 46; }
 static const CGFloat margin = 4, smallest = 5, biggest = 24;
 
 /* The 16 colours of a terminal, and what is used when a program asks for none. */
@@ -258,7 +258,7 @@ static bool after(struct place a, struct place b)
 	struct vt    *_vt;			/* the screen in it */
 	TerminalPage *_page;
 	CGFloat       _size, _sizeBefore;	/* of the letters; 0: not known yet */
-	CGFloat       _base;			/* the size with which start_cols fit */
+	CGFloat       _base;			/* the size with which start_cols() fit */
 	int           _cols, _rows;		/* what `resized` was told last */
 	struct place  _pressed;			/* where a long press began */
 	UIEditMenuInteraction *_menu;
@@ -279,7 +279,7 @@ static void answer(struct vt *v, const char *s)
 	if (!(self = [super initWithFrame:frame])) return nil;
 	the_view = self;
 	_follow = YES;
-	_history = history_new(start_cols, 24);
+	_history = history_new(start_cols(), 24);
 	_vt = &_history->vt;
 	_vt->answer = answer;
 	_page = [TerminalPage new];
@@ -332,7 +332,7 @@ static void answer(struct vt *v, const char *s)
 		CGSize whole = self.window ? self.window.bounds.size : room;
 		[self useSize:10];
 		_base = 10 * (MIN(whole.width, whole.height) - 2 * margin)
-		      / (start_cols * _page.cell.width) * 0.999;
+		      / (start_cols() * _page.cell.width) * 0.999;
 		[self useSize:MIN(MAX(_base * text_size(), smallest), biggest)];
 	}
 	if (self.tracking || self.dragging || self.decelerating) _follow = self.showsEnd;
@@ -433,8 +433,8 @@ static void answer(struct vt *v, const char *s)
 - (void)bigger:(BOOL)bigger
 {
 	if (_base <= 0 || _size <= 0) return;
-	const int cols = (int)round(start_cols * _base / _size), step = MAX(cols / 12, 2);
-	const CGFloat size = _base * start_cols / MAX(bigger ? cols - step : cols + step, 8);
+	const int cols = (int)round(start_cols() * _base / _size), step = MAX(cols / 12, 2);
+	const CGFloat size = _base * start_cols() / MAX(bigger ? cols - step : cols + step, 8);
 	[self useSize:MIN(MAX(size, smallest), biggest)];
 	set_text_size(_size / _base);
 	_follow = YES;

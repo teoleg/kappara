@@ -537,7 +537,7 @@ static struct seen snapshot(void)
 	const int n = threads_of(all);
 	runq_play(&f, &r, all, n);
 	const double lasts = runq_left(&f);
-	CHECK(f.moments > 1 && lasts > 0.5 && lasts < 27);
+	CHECK(f.moments > 1 && lasts > 0.5 && lasts < 40);
 	for (; runq_left(&f) > 0; pictures++) {
 		picture();
 		flashes(&see.flashes);

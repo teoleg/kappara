@@ -171,8 +171,8 @@ UIView *swatch(UIColor *fill, NSString *name)
 	square.layer.cornerRadius = 4;
 	square.layer.borderWidth  = 1;
 	square.layer.borderColor  = [UIColor colorWithWhite:1 alpha:0.16].CGColor;
-	[square.widthAnchor constraintEqualToConstant:12].active = YES;
-	[square.heightAnchor constraintEqualToConstant:12].active = YES;
+	[square.widthAnchor constraintEqualToConstant:12 * screen_scale()].active = YES;
+	[square.heightAnchor constraintEqualToConstant:12 * screen_scale()].active = YES;
 	UILabel *l = label(13, UIFontWeightRegular, quiet_colour());
 	l.text = name;
 	UIStackView *s = stack(UILayoutConstraintAxisHorizontal, 6, @[square, l]);
@@ -185,14 +185,14 @@ UISegmentedControl *switch_of(NSArray<NSString *> *names, id target, SEL does)
 	UISegmentedControl *s = [[UISegmentedControl alloc] initWithItems:names];
 	s.selectedSegmentTintColor = [UIColor colorWithWhite:0.29 alpha:1];
 	s.backgroundColor = [UIColor colorWithWhite:0.137 alpha:1];
-	UIFont *letters = [UIFont systemFontOfSize:13 * MIN(text_scale(), 1.2) weight:UIFontWeightSemibold];
+	UIFont *letters = [UIFont systemFontOfSize:13 * MIN(text_scale(), 1.2 * screen_scale()) weight:UIFontWeightSemibold];
 	[s setTitleTextAttributes:@{ NSFontAttributeName: letters, NSForegroundColorAttributeName: quiet_colour() }
 	                 forState:UIControlStateNormal];
 	[s setTitleTextAttributes:@{ NSFontAttributeName: letters, NSForegroundColorAttributeName: text_colour() }
 	                 forState:UIControlStateSelected];
 	[s addTarget:target action:does forControlEvents:UIControlEventValueChanged];
 	/* A screen without it hides it, so its height gives way (Parts.h, hideable). */
-	NSLayoutConstraint *high = [s.heightAnchor constraintEqualToConstant:34];
+	NSLayoutConstraint *high = [s.heightAnchor constraintEqualToConstant:34 * screen_scale()];
 	high.priority = UILayoutPriorityRequired - 1;
 	high.active = YES;
 	return s;
@@ -200,11 +200,19 @@ UISegmentedControl *switch_of(NSArray<NSString *> *names, id target, SEL does)
 
 UIButton *button(NSString *text, id target, SEL does)
 {
+	const CGFloat big = screen_scale();
 	UIButtonConfiguration *look = UIButtonConfiguration.grayButtonConfiguration;
 	look.title = text;
+	if (big > 1)		/* else they stay as iOS has them for a button */
+		look.titleTextAttributesTransformer = ^(NSDictionary<NSAttributedStringKey, id> *is) {
+			UIFont *font = is[NSFontAttributeName] ?: [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+			NSMutableDictionary<NSAttributedStringKey, id> *to = [is mutableCopy];
+			to[NSFontAttributeName] = [font fontWithSize:font.pointSize * big];
+			return (NSDictionary<NSAttributedStringKey, id> *)to;
+		};
 	look.baseForegroundColor = text_colour();
 	look.baseBackgroundColor = line_colour();
-	look.contentInsets = NSDirectionalEdgeInsetsMake(13, 12, 13, 12);
+	look.contentInsets = NSDirectionalEdgeInsetsMake(13 * big, 12 * big, 13 * big, 12 * big);
 	UIButton *b = [UIButton buttonWithConfiguration:look primaryAction:nil];
 	[b addTarget:target action:does forControlEvents:UIControlEventTouchUpInside];
 	return b;
@@ -226,18 +234,19 @@ static UIColor *red(void)  { return [UIColor colorWithRed:1 green:0.416 blue:0.3
 static UIImage *symbol(NSString *name, CGFloat points)
 {
 	return [UIImage systemImageNamed:name
-	               withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:points]];
+	               withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:points * screen_scale()]];
 }
 
 static UIButton *round_key(id target, SEL does)
 {
+	const CGFloat wide = 34 * screen_scale();
 	UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
 	b.backgroundColor    = [UIColor colorWithRed:0.188 green:0.188 blue:0.2 alpha:1];
 	b.tintColor          = text_colour();
-	b.layer.cornerRadius = 17;
+	b.layer.cornerRadius = wide / 2;
 	[b addTarget:target action:does forControlEvents:UIControlEventTouchUpInside];
 	[NSLayoutConstraint activateConstraints:@[
-		[b.widthAnchor constraintEqualToConstant:34], [b.heightAnchor constraintEqualToConstant:34],
+		[b.widthAnchor constraintEqualToConstant:wide], [b.heightAnchor constraintEqualToConstant:wide],
 	]];
 	return b;
 }
@@ -259,6 +268,7 @@ static void show_key(UIButton *b, NSString *picture, NSString *name, BOOL can)
 
 - (instancetype)initWithName:(NSString *)name
 {
+	const CGFloat big = screen_scale();
 	self = [super init];
 	if (!self) return nil;
 	_round  = round_key(self, @selector(playPressed));
@@ -268,8 +278,8 @@ static void show_key(UIButton *b, NSString *picture, NSString *name, BOOL can)
 
 	UIButtonConfiguration *look = UIButtonConfiguration.filledButtonConfiguration;
 	look.cornerStyle   = UIButtonConfigurationCornerStyleCapsule;
-	look.contentInsets = NSDirectionalEdgeInsetsMake(0, 14, 0, 14);
-	look.imagePadding  = 6;
+	look.contentInsets = NSDirectionalEdgeInsetsMake(0, 14 * big, 0, 14 * big);
+	look.imagePadding  = 6 * big;
 	look.image         = symbol(@"record.circle", 14);
 	look.attributedTitle = [[NSAttributedString alloc] initWithString:name attributes:@{
 		NSFontAttributeName: [UIFont systemFontOfSize:14.5 * text_scale() weight:UIFontWeightSemibold] }];
@@ -278,7 +288,7 @@ static void show_key(UIButton *b, NSString *picture, NSString *name, BOOL can)
 	[_capsule setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
 	[_capsule setContentCompressionResistancePriority:UILayoutPriorityRequired
 	                                          forAxis:UILayoutConstraintAxisHorizontal];
-	[_capsule.heightAnchor constraintEqualToConstant:32].active = YES;
+	[_capsule.heightAnchor constraintEqualToConstant:32 * big].active = YES;
 	UIStackView *keys = across(@[_player, _capsule]);
 	keys.alignment = UIStackViewAlignmentCenter;
 	_view = card(@[keys]);
@@ -341,8 +351,9 @@ static void show_key(UIButton *b, NSString *picture, NSString *name, BOOL can)
 - (void)bar:(double)part colour:(UIColor *)colour
 {
 	const CGSize room = _view.bounds.size;
+	const CGFloat high = 4 * screen_scale();
 	_bar.backgroundColor = colour;
-	_bar.frame = CGRectMake(0, room.height - 4, room.width * part, 4);
+	_bar.frame = CGRectMake(0, room.height - high, room.width * part, high);
 }
 
 - (void)bar:(double)part

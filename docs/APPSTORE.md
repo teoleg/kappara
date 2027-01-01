@@ -23,8 +23,9 @@ Three things differ from a test version:
   ways and looks whether the one for the store can ask for the location.
 - **It may leave the team.**  A test version is marked for the owner's own testers.
 
-Before it is sent, the test on the Mac also starts this build on a simulated iPad.  Apple's reviewers
-often try iPhone apps on one.
+Before it is sent, the test on the Mac also starts this build on a simulated iPad.  The app is for both
+(ADR-0073).  Once a version for the iPad has been in the App Store, the iPad cannot be taken out again, as
+[developers report](https://developer.apple.com/forums/thread/36520).
 
 When the app begins to send, keep or ask for anything new, [`PRIVACY.md`](PRIVACY.md) and the answers
 under *App Privacy* change first.
@@ -56,6 +57,9 @@ under *App Privacy* change first.
    a phone with Dynamic Island: the test on the Mac makes pictures of 1206 × 2622.  They are at the
    bottom of the run of [iPhone app](https://github.com/teoleg/kappara/actions/workflows/iphone.yml)
    that sent this version, and of each that was started by hand, as `pictures`, for 14 days.
+   Because the app is for the iPad too, Apple also wants
+   [at least one picture of a 13-inch iPad](https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications/).
+   No test makes one yet.
 3. Copy the texts below into their fields.
 4. *Build*: the plus sign, and the build with this number.
 5. *App Review Information*: name, phone number and e-mail address of the owner, "Sign-in required"

@@ -2,7 +2,7 @@
  * ios/app/SchedulerView.m -- the run queues of kappara as a drawing in which its threads move
  *
  * All places are in the points of runq.h, a drawing of 364 by 544.  On a narrower phone the whole of it
- * gets smaller.
+ * gets smaller, and on an iPad bigger.
  */
 #import <QuartzCore/QuartzCore.h>
 
@@ -121,6 +121,7 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 	struct runq  *_is;
 	CADisplayLink *_link;
 	CFTimeInterval _last;
+	CGFloat        _pixels;			/* of a letter, for each point of the drawing; 0: as iOS has them */
 	double        _worked;			/* ms, for so many pictures */
 	int           _pictures, _moment;
 }
@@ -134,14 +135,16 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 	_balls  = [NSMutableArray array];
 	for (int i = 0; i < RUNQ_SOURCES; i++) _numbers[i] = -1;
 	self.isAccessibilityElement = YES;
-	/* As high as it is wide on a phone, but no bigger than it was drawn.  On a short display it gives
-	 * way to what is under it (the 740 in Dashboard.m), until its letters would be too small. */
+	/* As high as it is wide on a phone, but no bigger than it was drawn, or than screen_scale() makes it.  On
+	 * a short display it gives way to what is under it (the 740 in Dashboard.m), until its letters would be
+	 * too small. */
+	const CGFloat drawn = RUNQ_HIGH * screen_scale();
 	NSLayoutConstraint *high = [self.heightAnchor constraintEqualToAnchor:self.widthAnchor
 	                                                           multiplier:RUNQ_HIGH / RUNQ_WIDE];
 	high.priority = 730;
 	[NSLayoutConstraint activateConstraints:@[
-		high, [self.heightAnchor constraintLessThanOrEqualToConstant:RUNQ_HIGH],
-		[self.heightAnchor constraintGreaterThanOrEqualToConstant:RUNQ_HIGH * 0.74],
+		high, [self.heightAnchor constraintLessThanOrEqualToConstant:drawn],
+		[self.heightAnchor constraintGreaterThanOrEqualToConstant:drawn * 0.74],
 	]];
 	[self build];
 	[self say];
@@ -150,12 +153,24 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 
 - (void)dealloc { free(_is); }
 
+/* A text is a picture of its letters.  Where the drawing is made bigger, that picture needs more pixels, or the
+ * letters are not sharp. */
+static void sharpen(UIView *v, CGFloat pixels)
+{
+	if ([v isKindOfClass:UILabel.class]) v.contentScaleFactor = pixels;
+	for (UIView *in in v.subviews) sharpen(in, pixels);
+}
+
 - (void)layoutSubviews
 {
 	[super layoutSubviews];
 	const CGSize room = self.bounds.size;
 	const CGFloat scale = MIN(room.width / RUNQ_WIDE, room.height / RUNQ_HIGH);
 	_scene.transform = CGAffineTransformMakeScale(scale, scale);
+	if (scale > 1) {
+		_pixels = scale * self.traitCollection.displayScale;
+		sharpen(self, _pixels);
+	}
 	_scene.center    = CGPointMake(room.width / 2, room.height / 2);
 	/* In the middle of the lanes. */
 	_notRunning.transform = _scene.transform;
@@ -394,6 +409,7 @@ static CAShapeLayer *new_ring(void)
 		[_trails addSublayer:b->_trail];
 		[_scene addSubview:b];
 		[_balls addObject:b];
+		if (_pixels > 0) sharpen(b, _pixels);
 	}
 	return _balls[i];
 }

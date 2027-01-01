@@ -16,7 +16,9 @@ void keep_awake(Machine *machine)
 	UIApplication.sharedApplication.idleTimerDisabled = machine.guests || MemoryTest.shared.works;
 }
 
-/* The cards may be this wide, on a phone held sideways too. */
+/* These and the other lengths here are for an iPhone.  On an iPad all of them are bigger: screen_scale().
+ *
+ * The cards may be this wide, on a phone held sideways too. */
 static const CGFloat WIDEST = 560;
 /* Under the last card: the keys at the bottom lie over the cards, and it must come out above them. */
 static const CGFloat UNDER = 92;
@@ -113,9 +115,9 @@ static const CGFloat UNDER = 92;
 		[scroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
 		[inside.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor],
 		[all.topAnchor constraintEqualToAnchor:inside.topAnchor],
-		[all.bottomAnchor constraintEqualToAnchor:inside.bottomAnchor constant:-UNDER],
+		[all.bottomAnchor constraintEqualToAnchor:inside.bottomAnchor constant:-UNDER * screen_scale()],
 		[all.centerXAnchor constraintEqualToAnchor:inside.centerXAnchor],
-		[all.widthAnchor constraintLessThanOrEqualToConstant:WIDEST],
+		[all.widthAnchor constraintLessThanOrEqualToConstant:WIDEST * screen_scale()],
 		wide,
 	]];
 	/* All of it above the keys, if something in it gives way.  A text does not: it asks with 750. */
@@ -129,19 +131,20 @@ static const CGFloat UNDER = 92;
 /* The keys at the bottom, one for each screen.  They lie over the cards, like the bar of iOS. */
 - (UIView *)keys
 {
+	const CGFloat big = screen_scale();
 	NSMutableArray<UIControl *> *keys = [NSMutableArray array];
 	NSMutableArray<UIImageView *> *pictures = [NSMutableArray array];
 	NSMutableArray<UILabel *> *names = [NSMutableArray array];
 	for (NSUInteger i = 0; i < _pages.count; i++) {
 		UIImageView *picture = [[UIImageView alloc] initWithImage:_pages[i].picture];
 		picture.preferredSymbolConfiguration =
-			[UIImageSymbolConfiguration configurationWithPointSize:19 weight:UIImageSymbolWeightMedium];
+			[UIImageSymbolConfiguration configurationWithPointSize:19 * big weight:UIImageSymbolWeightMedium];
 		picture.contentMode = UIViewContentModeCenter;
-		[picture.heightAnchor constraintEqualToConstant:26].active = YES;
+		[picture.heightAnchor constraintEqualToConstant:26 * big].active = YES;
 		/* These letters do not grow with the terminal's: eight names must fit in a row. */
 		UILabel *name = [UILabel new];
 		name.text = _pages[i].name;
-		name.font = [UIFont systemFontOfSize:10 weight:UIFontWeightSemibold];
+		name.font = [UIFont systemFontOfSize:10 * big weight:UIFontWeightSemibold];
 		name.textAlignment = NSTextAlignmentCenter;
 		name.adjustsFontSizeToFitWidth = YES;
 		name.minimumScaleFactor = 0.6;
@@ -150,7 +153,7 @@ static const CGFloat UNDER = 92;
 		both.translatesAutoresizingMaskIntoConstraints = NO;
 		UIControl *key = [UIControl new];
 		key.tag = (NSInteger)i;
-		key.layer.cornerRadius = 20;	/* a key is 40 points wide on the smallest iPhone */
+		key.layer.cornerRadius = 20 * big;	/* a key is 40 points wide on the smallest iPhone */
 		key.isAccessibilityElement = YES;
 		key.accessibilityLabel = _pages[i].name;
 		[key addSubview:both];
@@ -170,9 +173,9 @@ static const CGFloat UNDER = 92;
 	UIStackView *bar = tiles(keys);
 	bar.spacing = 0;
 	bar.layoutMarginsRelativeArrangement = YES;
-	bar.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(4, 4, 4, 4);
+	bar.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(4 * big, 4 * big, 4 * big, 4 * big);
 	bar.backgroundColor    = [UIColor colorWithRed:0.173 green:0.173 blue:0.18 alpha:0.97];
-	bar.layer.cornerRadius = 31;
+	bar.layer.cornerRadius = 31 * big;
 	bar.layer.borderWidth  = 0.5;
 	bar.layer.borderColor  = [UIColor colorWithWhite:1 alpha:0.1].CGColor;
 	bar.layer.shadowColor   = UIColor.blackColor.CGColor;
@@ -223,11 +226,11 @@ static const CGFloat UNDER = 92;
 	[NSLayoutConstraint activateConstraints:@[
 		[top.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
 		[top.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
-		[top.widthAnchor constraintLessThanOrEqualToConstant:WIDEST],
+		[top.widthAnchor constraintLessThanOrEqualToConstant:WIDEST * screen_scale()],
 		wide,
-		[bar.heightAnchor constraintEqualToConstant:62],
+		[bar.heightAnchor constraintEqualToConstant:62 * screen_scale()],
 		[bar.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
-		[bar.widthAnchor constraintLessThanOrEqualToConstant:520],
+		[bar.widthAnchor constraintLessThanOrEqualToConstant:520 * screen_scale()],
 		long_bar,
 		low,
 		[bar.bottomAnchor constraintLessThanOrEqualToAnchor:self.view.bottomAnchor constant:-10],
@@ -319,7 +322,7 @@ static const CGFloat UNDER = 92;
 	const UIEdgeInsets edge = scroll.adjustedContentInset;
 	const CGFloat room = scroll.bounds.size.height - edge.top - edge.bottom;
 	const CGFloat last = MAX(scroll.contentSize.height - room, 0);
-	scroll.contentOffset = CGPointMake(0, MIN(screens * (room - UNDER - 40), last) - edge.top);
+	scroll.contentOffset = CGPointMake(0, MIN(screens * (room - UNDER * screen_scale() - 40), last) - edge.top);
 }
 
 - (void)roomPressed     { [(ModelPage *)_pages[PAGE_MODEL] roomPressed]; }

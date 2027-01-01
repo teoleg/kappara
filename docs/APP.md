@@ -290,11 +290,11 @@ an answer that read 36 tokens and wrote 13.  The app needed 1.7.
 
 ## Not in this plan
 
-A graphics screen, several windows, the iPad and Apple's neural chip.
+A graphics screen, several windows and Apple's neural chip.
 
 ## The app
 
-`ios/kappara.xcodeproj`, Objective-C, for iOS 26.  All files in `ios/app/` and `ios/emu/` belong to
+`ios/kappara.xcodeproj`, Objective-C, for iOS 26, on an iPhone or an iPad.  All files in `ios/app/` and `ios/emu/` belong to
 it, except the emulator's PC program and its tests.  It packs `build/kernel.img`, so run `make`
 before.
 
@@ -302,7 +302,8 @@ before.
   last 1000 lines that went off the top, other widths, and the text to copy.  It is plain C, and `make
   check-vt` tests both on a PC.
 - **`TerminalView.m`** draws that screen and takes the keys.  46 letters fit across a phone held upright,
-  each about 14 points high; until version 0.13 it was 60 letters of 11 points.  Somebody who set
+  each about 14 points high; until version 0.13 it was 60 letters of 11 points.  Across an iPad fit 80, which
+  are about as big.  Somebody who set
   bigger text for all apps in iOS gets up to 1.3 times that.  The keys `A-` and `A+` and two fingers
   change the size, between 5 and 24 points, and the app keeps it for the next start (`text_size()` in
   `Charts.m`).  The texts of the dashboard and of the line on top follow, but less far (`text_scale()`).
@@ -341,6 +342,10 @@ before.
   (`status_changed`); `make check-status` tests it on a PC with a real kappara.  Every screen hears
   each answer, for its pictures of the last minute; the one on the display shows it.  A screen is a
   file of its own (`Pages.h`), built from the parts in `Parts.m`; `Charts.m` draws.
+  All sizes are for an iPhone.  On an iPad one number makes them bigger, letters, drawings, charts and keys
+  (`screen_scale()` in `Charts.m`, ADR-0073): so often the screen of an iPhone, 402 by 874 points, fits into the
+  one of the iPad, 1.3 times on an iPad mini.  A smaller window on the iPad does not change it: there one
+  scrolls, and so one does when the iPad is held sideways.
   - **Overview** (`OverviewPage.m`) has a little of everything: the model, the load with a bar for
     each core, memory, how full each disk is, the traffic of all interfaces together, the threads and
     the services.  A tap on a card leads to its screen.  At the bottom is the link to
@@ -405,8 +410,9 @@ before.
     1,500 in a second, but work with files or TCP can fill it in 0.02 s, so the card under the drawing
     says how long the snapshot is, and "full" when the record ended before the second was over.
     Its two keys must not be under the menu.  So on a short display the drawing gets smaller, down to
-    three quarters of its size.  Only on an iPhone SE that is not enough, and one scrolls.
-    `runq.c` works out the replay, which takes 26 seconds at most: a whole second is shown about 26
+    three quarters of its size.  Only on an iPhone SE, and on an iPad held sideways, that is not enough, and
+    one scrolls.
+    `runq.c` works out the replay, which takes 39 seconds at most: a whole second is shown about 39
     times slower.  That is not enough for every step.  The moments that last longest come first, and
     of those that last about the same, some from every part of the snapshot.  Every thread that ran
     and every queue in which somebody waited is seen at least once.  With very many threads there is no
@@ -578,6 +584,8 @@ numbers of the model and of the phone are not compared, because kappara does not
 Two starts show the green look (`@green`), a full page and then `kc`.  `stty` has to say the same rows and
 columns in both looks, and the second start has to be green by itself.  The app writes how long it took to
 draw the terminal in each.
+Three starts at the end of `dashboard` are on a simulated iPad mini: the terminal, which has to have 80 columns,
+the replay of Scheduler, and Files, Snapshot.
 It looks with `strsetup -c` whether kappara got the model from the app, and asks the model nothing.
 With `ask` it does only that: it presses the key `tellme`, types a question, and waits until the
 dashboard has counted it ([`BUILDING.md`](BUILDING.md), "What a push starts at GitHub").

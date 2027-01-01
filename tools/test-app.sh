@@ -57,7 +57,7 @@ runs() { has "$1" || ! { has terminal || has dashboard; }; }
 # minute.  So these are all that it takes.  Whoever changes a screen writes the names of its pictures here,
 # in the place of the ones that are here now.  With `ask` and `store` it takes every picture.  Only pictures
 # are left out: every start of the app runs, and every screen is opened and compared, in each run.
-pictures="dashboard-8 calls"
+pictures="mini mini-scheduler mini-files"
 if has ask || has store; then pictures=all; fi
 id=org.kappara.app
 mkdir -p "$out"
@@ -252,7 +252,7 @@ if runs dashboard; then
 	# both schedulers, also where the screen shows the one that does not run.  That one is grey, and has a
 	# picture of its own.  Then four threads that write files, which is mostly system
 	# calls.  The replay is held (the second @play) for its picture: with four busy cores GitHub's Mac needed
-	# more than a minute for one, and a replay is over after 26 seconds.
+	# more than a minute for one, and a replay is over after 39 seconds.
 	start calm 120 '^scheduler: now' "uptime;@dashboard 3"
 	start scheduler 120 '^scheduler: [0-9]* steps' "load sched nap -t 120;@dashboard 3;@snapshot"
 	start replay 120 '^scheduler: plays' "load sched nap -t 120;@dashboard 3;@snapshot;@play;@play"
@@ -324,6 +324,17 @@ if runs terminal; then
 	grep -aq '^DEFAULT_SCHEDULER=EEVDF' "$out/vi.txt" || { echo "test-app: the scheduler was not kept"; tail -30 "$out/vi.txt"; exit 1; }
 	grep -aq '^from this Mac' "$out/vi.txt" || { echo "test-app: no /home/guest"; exit 1; }
 	grep -aq '^no soup for you' "$out/vi.txt" || { echo "test-app: /home was lost"; tail -30 "$out/vi.txt"; exit 1; }
+fi
+# The same build on an iPad.  There the app fills the display, and everything on the dashboard is bigger (ADR-0073).
+# The terminal has to have 80 columns; the rest are pictures to look at: a replay that is held, and a file with its
+# blocks.  The model stays in the iPhone.
+if runs dashboard; then
+	xcrun simctl shutdown "$phone"
+	on "iPad mini"
+	install
+	start mini 300 '^rows [0-9]*; columns 80' "cat /proc/ps;stty"
+	start mini-scheduler 120 '^scheduler: plays' "load sched nap -t 120;@dashboard 3;@snapshot;@play;@play"
+	start mini-files 120 '[ap]m  up [0-9]' "cat /etc/TIMEZONE;@dashboard 8;uptime"
 fi
 # The build for the App Store, and an iPad: Apple's reviewers often try iPhone apps on one.  It
 # has no model there, as for everyone who starts the app for the first time.  Screen 13 is the

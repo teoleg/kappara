@@ -213,7 +213,7 @@ static void lead_at(CGFloat from, CGFloat to, CGFloat y, UIColor *colour)
 /* ---- where things are ------------------------------------------------- */
 
 /* 1 with the letters that iOS starts with.  On a narrow phone all of it is a little smaller. */
-- (CGFloat)big { return MIN(MIN(text_scale(), 1.25) / 1.13, self.bounds.size.width / 320); }
+- (CGFloat)big { return MIN(MIN(text_scale(), 1.25 * screen_scale()) / 1.13, self.bounds.size.width / 320); }
 
 /* The squares have the room beside the numbers, less a little at the right end.  From one to the next, and where the first
  * one of a row begins. */

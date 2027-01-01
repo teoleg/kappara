@@ -36,7 +36,24 @@ void set_text_size(CGFloat size)
 	[NSUserDefaults.standardUserDefaults setDouble:between(0.5, size, 2.5) forKey:@"textSize"];
 }
 
-CGFloat text_scale(void) { return 1.13 * between(0.9, text_size(), 1.3); }
+CGFloat text_scale(void) { return 1.13 * between(0.9, text_size(), 1.3) * screen_scale(); }
+
+BOOL on_ipad(void) { return UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad; }
+
+/* So often the screen of an iPhone, 402 by 874 points, fits into the one of the iPad.  The app's window does not
+ * count: in a smaller one the letters stay as big.  Before iOS has connected the window this is 1. */
+CGFloat screen_scale(void)
+{
+	static CGFloat scale;
+	if (scale > 0) return scale;
+	if (!on_ipad()) return scale = 1;
+	for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+		if (![s isKindOfClass:UIWindowScene.class]) continue;
+		const CGSize is = ((UIWindowScene *)s).screen.bounds.size;
+		scale = MAX(1, MIN(MIN(is.width, is.height) / 402, MAX(is.width, is.height) / 874));
+	}
+	return MAX(scale, 1);
+}
 
 enum { SECONDS = 60 };
 
@@ -164,12 +181,13 @@ enum { SHARE, TRAFFIC, AMOUNT };	/* what a graph shows: 0 to 1; bytes a second i
 - (CGRect)plot
 {
 	const CGRect b = self.bounds;
+	const CGFloat big = screen_scale();
 	if (_plain) return CGRectMake(2, 5, b.size.width - 8, b.size.height - 9);
-	CGFloat words = 36;				/* 100% */
+	CGFloat words = 36 * big;			/* 100% */
 	if (_kind != SHARE)
 		for (NSString *mark in self.marks)
 			words = MAX(words, [mark sizeWithAttributes:small_words()].width + 1);
-	return CGRectMake(1, 7, b.size.width - 10 - words, b.size.height - 28);
+	return CGRectMake(1, 7, b.size.width - 10 - words, b.size.height - 7 - 21 * big);
 }
 
 static CGPoint place(CGRect r, double ago, double share)
@@ -193,7 +211,8 @@ static CGPoint place(CGRect r, double ago, double share)
 		for (int i = 0; i <= 2; i++) {
 			const CGFloat y = CGRectGetMaxY(r) - i / 2.0 * r.size.height;
 			UIRectFill(CGRectMake(r.origin.x, y - 0.25, r.size.width, 0.5));
-			[marks[i] drawAtPoint:CGPointMake(CGRectGetMaxX(r) + 10, y - 7) withAttributes:words];
+			[marks[i] drawAtPoint:CGPointMake(CGRectGetMaxX(r) + 10, y - 7 * screen_scale())
+			    withAttributes:words];
 		}
 		const CGFloat under = CGRectGetMaxY(r) + 6;
 		[@"1 minute ago" drawAtPoint:CGPointMake(r.origin.x, under) withAttributes:words];
@@ -255,7 +274,7 @@ static CGPoint place(CGRect r, double ago, double share)
 	const CGSize size = [says sizeWithAttributes:strong];
 	const CGFloat x = MIN(MAX(p.x - size.width / 2, r.origin.x + 8),
 	                      CGRectGetMaxX(r) - size.width - 8);
-	const CGFloat y = p.y > r.origin.y + 40 ? r.origin.y : CGRectGetMaxY(r) - size.height - 12;
+	const CGFloat y = p.y > r.origin.y + 40 * screen_scale() ? r.origin.y : CGRectGetMaxY(r) - size.height - 12;
 	[page_colour() setFill];
 	[[UIBezierPath bezierPathWithRoundedRect:CGRectMake(x - 8, y, size.width + 16, size.height + 8)
 	                            cornerRadius:6] fill];
@@ -272,7 +291,7 @@ static CGPoint place(CGRect r, double ago, double share)
 	if (!self) return nil;
 	self.backgroundColor = UIColor.clearColor;
 	self.contentMode = UIViewContentModeRedraw;
-	[self.heightAnchor constraintEqualToConstant:8].active = YES;
+	[self.heightAnchor constraintEqualToConstant:8 * screen_scale()].active = YES;
 	return self;
 }
 
@@ -285,13 +304,14 @@ static CGPoint place(CGRect r, double ago, double share)
 - (void)drawRect:(CGRect)dirty
 {
 	CGRect r = self.bounds;
+	const CGFloat high = r.size.height;
 	UIColor *colour = _share > 0.9 ? warning_colour() : accent_colour();
 	[[colour colorWithAlphaComponent:0.22] setFill];
-	[[UIBezierPath bezierPathWithRoundedRect:r cornerRadius:4] fill];
+	[[UIBezierPath bezierPathWithRoundedRect:r cornerRadius:high / 2] fill];
 	if (_share <= 0) return;
-	r.size.width = MAX(r.size.width * _share, 8);
+	r.size.width = MAX(r.size.width * _share, high);
 	[colour setFill];
-	[[UIBezierPath bezierPathWithRoundedRect:r cornerRadius:4] fill];
+	[[UIBezierPath bezierPathWithRoundedRect:r cornerRadius:high / 2] fill];
 }
 
 @end

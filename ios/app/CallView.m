@@ -183,7 +183,7 @@ static NSDictionary *words_look(CGFloat big)
 }
 
 /* 1 with the letters that iOS starts with.  On a narrow phone all of it is a little smaller. */
-- (CGFloat)big { return MIN(MIN(text_scale(), 1.25) / 1.13, self.bounds.size.width / 320); }
+- (CGFloat)big { return MIN(MIN(text_scale(), 1.25 * screen_scale()) / 1.13, self.bounds.size.width / 320); }
 
 - (void)layoutSubviews
 {

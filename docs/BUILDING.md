@@ -196,7 +196,7 @@ their other jobs start by that:
 | Mac | `qemu` | Runs `make smoke-boot` on a Mac | | not for documents |
 | iPhone app | `testflight` | Builds the app around the kernel and sends it to Apple; waits for no test | 3 | when the number in `ios/release` is new ([`APP.md`](APP.md), "Sending it to the phone") |
 | iPhone app | `emulator-on-arm` | `make smoke-emu` and the model's numbers on an ARM server | 7 | not for documents |
-| iPhone app | `app-on-mac` | The app in the simulated iPhone, on two Macs at the same time, each with one half of the test.  For the App Store also that build on a simulated iPad, and pictures of all screens, some 20 minutes more | 14 and 19 | only when the app changed |
+| iPhone app | `app-on-mac` | The app in the simulated iPhone, on two Macs at the same time, each with one half of the test, and at the end of one on a simulated iPad mini.  For the App Store also that build on a simulated iPad, and pictures of all screens, some 20 minutes more | 14 and 19 | only when the app changed |
 | iPhone app | `kernel-tests` | Waits for Linux QEMU of the same commit | | when there is something for the App Store |
 | iPhone app | `app-store` | Sends the App Store's build to Apple; after the three before | 3 | when the number in `ios/store` is new (`docs/APPSTORE.md`) |
 

@@ -329,10 +329,10 @@ static BOOL before(const struct status_stream *a, const struct status_stream *b)
 	if (!blocks || room < 60) return 0;
 	int in_row = 4;
 	for (int i = 0; i < blocks; i++) in_row = MAX(in_row, block[i].units);
-	const CGFloat big = MIN(text_scale(), 1.25);
+	const CGFloat big = MIN(text_scale(), 1.25 * screen_scale());
 	struct measures m = { .box = 30 * big, .link = 18, .top = 40 * big, .letters = 13 * big };
 	m.head = (_entries ? 38 : 30) * big;
-	m.wide = MIN(84, (room - (in_row - 1) * 6) / in_row);
+	m.wide = MIN(84 * screen_scale(), (room - (in_row - 1) * 6) / in_row);
 	m.gap  = (room - in_row * m.wide) / (in_row - 1);
 
 	const CGFloat over = m.top + (_entries ? m.head + m.link : 0);	/* from the top of a row to its stream heads */

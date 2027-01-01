@@ -10,6 +10,7 @@
 
 /* The speed of the balls.  All times below are divided by it. */
 #define PACE		1.4
+#define REPLAY		(PACE / 1.5)	/* the same in a replay, which somebody wants to follow */
 /* A moment of a replay lasts so many times as long as in kappara, but until its balls have arrived and
  * have stayed on their cores for a while, and never longer than MOST ms.  While threads wait for a
  * core there is more to see, and all of it is quicker.  What an interrupt does has more time. */
@@ -19,7 +20,7 @@ static const struct pace { double slower, stays, moves; } pace_calm = { 95, 800,
 #define A_HIT		700.0		/* ms: first the interrupt is seen, then the balls go, */
 #define GOES_OUT	250.0		/* and its light goes out so long after the last one has arrived */
 #define MOST		2500.0
-#define LONGEST		26.0		/* seconds that a replay may take */
+#define LONGEST		39.0		/* seconds that a replay may take */
 #define A_LOOK		850.0		/* ms: the balls have arrived before the next look at kappara */
 
 /* ---- what kappara says ----------------------------------------------- */
@@ -1167,7 +1168,7 @@ static double rehearse(struct runq *f, struct runq *g, int many, double room)
 void runq_play(struct runq *f, const struct runq_record *r, const struct runq_thread *all, int n)
 {
 	static const struct { int hits, adds; } with[] = { { 2, 1 }, { 1, 1 }, { 1, 0 }, { 0, 0 } };
-	const double room = LONGEST * 1000 * PACE;
+	const double room = LONGEST * 1000 * REPLAY;
 	struct runq *g = malloc(sizeof *g);
 	int many = 0;
 	begin(f, r);
@@ -1189,14 +1190,16 @@ void runq_play(struct runq *f, const struct runq_record *r, const struct runq_th
 	}
 	const double lasts = rehearse(f, g, many, 1e9);
 	f->ends  = f->now + lasts;
-	f->times = r->lasts > 0 ? lasts / PACE / r->lasts : 0;
+	f->times = r->lasts > 0 ? lasts / REPLAY / r->lasts : 0;
 	free(g);
 }
+
+static double pace(const struct runq *f) { return f->moments ? REPLAY : PACE; }
 
 void runq_go(struct runq *f, double ms)
 {
 	if (f->moments) ms = fmin(ms, 50);	/* after a pause a replay goes on where it was */
-	ms *= PACE;
+	ms *= pace(f);
 	f->now += ms;
 	while (f->now >= f->until && f->moment < f->moments) {
 		const double lasts = next(f);
@@ -1208,7 +1211,7 @@ void runq_go(struct runq *f, double ms)
 
 double runq_left(const struct runq *f)
 {
-	return f->ends > f->now ? (f->ends - f->now) / 1000 / PACE : 0;
+	return f->ends > f->now ? (f->ends - f->now) / 1000 / pace(f) : 0;
 }
 
 double runq_done(const struct runq *f)

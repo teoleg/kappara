@@ -9,11 +9,15 @@ UIColor *line_colour(void), *accent_colour(void), *second_colour(void), *third_c
 UIColor *fifth_colour(void);
 UIColor *good_colour(void), *warning_colour(void);
 
-/* 1: 46 letters go across a phone held upright.  What the user chose last, which the app keeps; before
- * that what the user set for all apps in iOS. */
+/* 1: 46 letters go across a phone held upright, and 80 across an iPad.  What the user chose last, which the
+ * app keeps; before that what the user set for all apps in iOS. */
 CGFloat text_size(void);
 void set_text_size(CGFloat size);
 CGFloat text_scale(void);		/* for text that is not in the terminal: it follows, but not as far */
+
+BOOL on_ipad(void);
+/* On an iPad everything on the dashboard is so many times as big (ADR-0073).  On an iPhone this is 1. */
+CGFloat screen_scale(void);
 
 /* The last minute as a line: a share from 0 to 1, or bytes a second in and out as two lines on one
  * scale that fits them, or an amount of bytes on such a scale.  A finger that stays on it reads a

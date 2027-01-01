@@ -59,7 +59,7 @@
 	return self;
 }
 
-- (CGSize)intrinsicContentSize { return CGSizeMake(UIViewNoIntrinsicMetric, 40); }
+- (CGSize)intrinsicContentSize { return CGSizeMake(UIViewNoIntrinsicMetric, 40 * screen_scale()); }
 
 - (void)layoutSubviews
 {
@@ -112,7 +112,7 @@
 /* Two arrows go round a thread.  They are drawn on 24 by 24 points. */
 - (UIImage *)picture
 {
-	const CGFloat wide = 23;
+	const CGFloat wide = 23 * screen_scale();
 	UIGraphicsImageRenderer *paper = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(wide, wide)];
 	UIImage *drawn = [paper imageWithActions:^(UIGraphicsImageRendererContext *on) {
 		CGContextRef c = on.CGContext;

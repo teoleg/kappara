@@ -61,7 +61,7 @@ static UIView *indented(UIView *part)
 {
 	_load  = label(26, UIFontWeightSemibold, text_colour());
 	_chart = [[LoadView alloc] initWithFrame:CGRectZero];
-	[_chart.heightAnchor constraintEqualToConstant:140].active = YES;
+	[_chart.heightAnchor constraintEqualToConstant:140 * screen_scale()].active = YES;
 	_chart.isAccessibilityElement = YES;
 	/* The cores' time in five parts: programs, the kernel at work for them, the kernel's own
 	 * threads, interrupts, and nothing. */
@@ -69,7 +69,7 @@ static UIView *indented(UIView *part)
 	asks.text = @"Who uses the cores now";
 	_who = [[PartsView alloc] initWithFrame:CGRectZero];
 	_who.showsLast = YES;		/* the interrupts: a thousandth of the time */
-	[_who.heightAnchor constraintEqualToConstant:10].active = YES;
+	[_who.heightAnchor constraintEqualToConstant:10 * screen_scale()].active = YES;
 	_programs = label(13, UIFontWeightRegular, quiet_colour());
 	_inCalls  = label(13, UIFontWeightRegular, quiet_colour());
 	_kernel   = label(13, UIFontWeightRegular, quiet_colour());
@@ -89,7 +89,7 @@ static UIView *indented(UIView *part)
 		UILabel *n = label(13, UIFontWeightRegular, text_colour());
 		LoadView *v = [[LoadView alloc] initWithFrame:CGRectZero];
 		v.plain = YES;
-		[v.heightAnchor constraintEqualToConstant:44].active = YES;
+		[v.heightAnchor constraintEqualToConstant:44 * screen_scale()].active = YES;
 		[loads addObject:l];
 		[runs addObject:r];
 		[intrs addObject:n];

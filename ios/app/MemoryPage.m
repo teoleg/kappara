@@ -36,7 +36,7 @@
 	UILabel *past = label(13, UIFontWeightRegular, text_colour());
 	past.text = @"In use, the last minute";
 	_chart = [[LoadView alloc] initWithFrame:CGRectZero];
-	[_chart.heightAnchor constraintEqualToConstant:104].active = YES;
+	[_chart.heightAnchor constraintEqualToConstant:104 * screen_scale()].active = YES;
 	_chart.isAccessibilityElement = YES;
 	_memory = down(8, @[]);
 	UIView *memory = card(@[down(8, @[line(title(@"Memory"), _ram), _ramMeter]), down(8, @[past, _chart]),

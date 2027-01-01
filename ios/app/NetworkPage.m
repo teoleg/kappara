@@ -91,7 +91,7 @@
 	p.received = label(22, UIFontWeightSemibold, text_colour());
 	p.sent     = label(22, UIFontWeightSemibold, text_colour());
 	p.chart    = [[LoadView alloc] initWithFrame:CGRectZero];
-	[p.chart.heightAnchor constraintEqualToConstant:104].active = YES;
+	[p.chart.heightAnchor constraintEqualToConstant:104 * screen_scale()].active = YES;
 	p.chart.isAccessibilityElement = YES;
 	p.rows = down(8, @[]);
 	p.view = card(@[line(p.called, p.address), p.chart,
@@ -222,7 +222,8 @@
 {
 	NSString *address = self.machine.guests;
 	_guests.on = address != nil;
-	_guestText.text = failed ? @"That did not work.  Is this iPhone in a Wi-Fi?"
+	_guestText.text = failed
+		? [NSString stringWithFormat:@"That did not work.  Is this %@ in a Wi-Fi?", UIDevice.currentDevice.model]
 		: !address ? @"Off.  When it is on, anyone in the same Wi-Fi can use the shell and "
 		              "the files in /home, without a password, while this app is open."
 		: @"On, for anyone in the same Wi-Fi, without a password, while this app is open.  "

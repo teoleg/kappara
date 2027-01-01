@@ -53,7 +53,7 @@
 	_load  = label(26, UIFontWeightSemibold, text_colour());
 	_chart = [[LoadView alloc] initWithFrame:CGRectZero];
 	_chart.plain = YES;
-	[_chart.heightAnchor constraintEqualToConstant:46].active = YES;
+	[_chart.heightAnchor constraintEqualToConstant:46 * screen_scale()].active = YES;
 	_chart.isAccessibilityElement = YES;
 	NSMutableArray<MeterView *> *cores = [NSMutableArray array];
 	NSMutableArray<UILabel *> *loads = [NSMutableArray array];
@@ -105,9 +105,10 @@
 	UIView *services = [self leads:small_card(@[line_to(title(@"Services"), _services), _serviceText])
 	                            to:PAGE_NETWORK view:1];
 	UIView *privacy = card(@[title(@"Your privacy"),
-	                         note(@"kappara collects nothing about you.  What you type, your files and the "
-	                               "answers of the model stay on this iPhone, unless you send them away "
-	                               "yourself."),
+	                         note([NSString stringWithFormat:
+	                               @"kappara collects nothing about you.  What you type, your files and the "
+	                                "answers of the model stay on this %@, unless you send them away "
+	                                "yourself.", UIDevice.currentDevice.model]),
 	                         button(@"Open the privacy page", self, @selector(privacyPressed))]);
 	[self showNothing];
 	return @[model, processor, memory, files, network, tiles(@[threads, services]), privacy];

@@ -100,7 +100,7 @@ void disk_at(CGRect r, const struct status_layer *l, CGFloat big)
 	const int n = _is.kinds;
 	const CGFloat room = self.bounds.size.width;
 	if (!n || room < 60) return 0;
-	const CGFloat big = MIN(text_scale(), 1.25) / 1.13;	/* 1 with the letters that iOS starts with */
+	const CGFloat big = MIN(text_scale(), 1.25 * screen_scale()) / 1.13;	/* 1 with the letters that iOS starts with */
 	const CGFloat gap = 6, box = 38 * big, link = 18, top = 50 * big, letters = 13 * big;
 	UIFont *bold  = [UIFont systemFontOfSize:12.3 * big weight:UIFontWeightSemibold];
 	UIFont *name  = [UIFont systemFontOfSize:letters weight:UIFontWeightMedium];

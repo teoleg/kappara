@@ -119,7 +119,8 @@ The owner checks on the phone:
 
 - Between two IRQs, many steps still move at once, without yellow.
 - If another core did something in the same few microseconds, that IRQ is only counted.
-- With very many threads, 26 seconds are not enough.  Then each IRQ is shown once, or in the worst case
+- With very many threads, 26 seconds are not enough.  (Since [ADR-0073](0073-the-app-fills-the-ipad.md) it is 39
+  seconds, and every moment takes half as long again.)  Then each IRQ is shown once, or in the worst case
   none.  *Found when it was built: with the System V scheduler, nine busy threads were enough for that in
   one of six snapshots.*
 - Once a second the clock also lifts waiting threads into a higher queue.  They get the ring too.

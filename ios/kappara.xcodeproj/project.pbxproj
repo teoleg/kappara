@@ -120,7 +120,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = org.kappara.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				TARGETED_DEVICE_FAMILY = 1;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
 		};
