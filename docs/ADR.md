@@ -74,6 +74,7 @@ memory of the last one.  A decision that is only in a chat is lost.
 | [0060](adr/0060-the-sums-in-proc-slabinfo.md) | the sums in `/proc/slabinfo` stand under their columns | accepted |
 | [0061](adr/0061-play-shows-the-way-of-each-block.md) | Play shows the way of each block, from `/proc/bio` | superseded |
 | [0062](adr/0062-calls-shows-one-read-from-top-to-bottom-and-back.md) | Calls shows one `read()` from top to bottom and back | accepted |
+| [0063](adr/0063-snapshot-shows-one-file-and-its-blocks.md) | Snapshot shows one file and its blocks | accepted |
 
 `tools/check-pages.py` ends the build when a file is missing in this table or has another status, so the
 table cannot get old.
