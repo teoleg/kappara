@@ -95,3 +95,10 @@ On the phone the owner runs block 1 of 2.0.61 again, and it has to show the same
 ## Alternatives
 
 - **Put the number next to data that the kernel reads anyway.**  Less work, but the check stays.
+
+## When it was built
+
+- **Test 1**: everything compiles, and the kernel's file has the same size.  There are 18 places.  At each one stands one
+  `nop`, and each jump leads to the call of `ftrace_event`, or of `traced()` for the system calls.
+- **Test 2**: `ping google.com 1` shows the same lines as in 2.0.61.  `test all` passed 39 of 39 while every event was on,
+  9 million of them, and after `ftrace off` kappara went on.

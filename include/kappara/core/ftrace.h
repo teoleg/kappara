@@ -51,10 +51,25 @@ enum ftrace_what {
 	IRQ_RETURNS = FTRACE_EVENTS	/* no event and no line: the CPU goes on where it was interrupted */
 };
 
-/* While nobody asks for events, one look. */
-extern volatile uint32_t ftrace_events;
+/* Does somebody want events?  While nobody does, this is 0 and one empty instruction, and nothing is looked up
+ * (ADR-0068).  When somebody does, ftrace writes a jump to `yes` in its place.  .ftrace_events is the list of these
+ * places for it: where each one is, and where its jump goes. */
+static inline __attribute__((always_inline)) int events_asked(void)
+{
+	__asm__ goto (
+		"1:	nop\n"
+		"	.pushsection .ftrace_events, \"a\"\n"
+		"	.balign	8\n"
+		"	.quad	1b, %l[yes]\n"
+		"	.popsection"
+		:::: yes);
+	return 0;
+yes:
+	return 1;
+}
+
 void ftrace_event(enum ftrace_what what, ...) __attribute__((cold));
-#define trace(...)	do { if (ftrace_events) ftrace_event(__VA_ARGS__); } while (0)
+#define trace(...)	do { if (events_asked()) ftrace_event(__VA_ARGS__); } while (0)
 
 /* `function` for the start of the kernel, in one that was built with TRACE=1. */
 void ftrace_start(void);

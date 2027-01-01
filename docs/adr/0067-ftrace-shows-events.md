@@ -74,6 +74,8 @@ While nobody asks, an event costs one look:
 	do { if (ftrace_events) ftrace_event(event, __VA_ARGS__); } while (0)
 ```
 
+*Changed by ADR-0068: in place of the look stands one empty instruction.*
+
 Each place where such a thing happens gets one line, for example:
 
 ```c

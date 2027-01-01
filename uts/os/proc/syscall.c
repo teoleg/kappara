@@ -854,7 +854,7 @@ static const syscall_fn linux_syscall_table[LINUX_NR_MAX] = {
 	[226] = linux_sys_mprotect,
 };
 
-/* A system call while ftrace shows events (ADR-0067).  It stands by itself, so that all others need only a look. */
+/* A system call while ftrace shows events (ADR-0067).  It stands by itself, so that all others have only the empty instruction. */
 static __attribute__((cold, noinline)) long traced(syscall_fn call, long a0, long a1, long a2, long a3, long a4, long a5)
 {
 	trace(SYS_ENTER, (uintptr_t)call, a0, a1, a2);
@@ -873,6 +873,6 @@ long syscall_dispatch(long num, long a0, long a1, long a2,
 		kprintf("syscall: bad number %ld\n", num);
 		return -1;
 	}
-	if (ftrace_events) return traced(call, a0, a1, a2, a3, a4, a5);
+	if (events_asked()) return traced(call, a0, a1, a2, a3, a4, a5);
 	return call(a0, a1, a2, a3, a4, a5);
 }

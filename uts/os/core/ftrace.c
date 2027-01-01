@@ -251,8 +251,7 @@ static const struct { const char *group, *name; } event_is[FTRACE_EVENTS] = {
 	[BLOCK_RQ_COMPLETE] = { "block",    "block_rq_complete" },
 };
 
-volatile uint32_t ftrace_events;	/* bit n: enum ftrace_what n is written down.  While ftrace is off, 0 */
-static uint32_t chosen;			/* the same, also while it is off */
+static uint32_t chosen;			/* bit n: enum ftrace_what n is written down */
 static char     events_of[32];		/* only those of this program; "": of every one */
 
 /* The interrupt that a CPU is at work with.  When only one program is asked for, its lines wait here until it does
@@ -301,6 +300,7 @@ void ftrace_event(enum ftrace_what what, ...)
 	va_list ap;
 	int in_irq;
 
+	if (!on) return;
 	__asm__ volatile ("mrs %0, daif; msr daifset, #2" : "=r"(daif) :: "memory");
 	say.ts = cntpct();
 	t = who(&cpu);
@@ -385,10 +385,12 @@ extern uint64_t ftrace_places[], ftrace_places_end[];
 #define I_NOP	0xd503201fu		/* nop */
 #define I_MOV	0xaa1e03e9u		/* mov x9, x30 */
 #define I_BACK	0x17fffffeu		/* b .-8 */
+#define I_B	0x14000000u		/* b, and bl, both with the way from here to there */
+#define I_BL	0x94000000u
 
-static uint32_t i_bl(const uint32_t *at, void (*to)(void))
+static uint32_t i_to(uint32_t i, const uint32_t *at, uintptr_t to)
 {
-	return 0x94000000u | (uint32_t)(((uintptr_t)to - (uintptr_t)at) >> 2 & 0x3ffffff);
+	return i | (uint32_t)((to - (uintptr_t)at) >> 2 & 0x3ffffff);
 }
 
 static void write_insn(uint32_t *at, uint32_t i)
@@ -430,11 +432,25 @@ static void hook(int want)
 				write_insn(at + 2, in ? I_BACK : I_NOP);
 			else if (in) {
 				write_insn(at, I_MOV);
-				write_insn(at + 1, i_bl(at + 1, is ? ftrace_begin : ftrace_caller));
+				write_insn(at + 1, i_to(I_BL, at + 1, (uintptr_t)(is ? ftrace_begin : ftrace_caller)));
 			}
 		}
 		now_valid();
 	}
+}
+
+/* The places of the events, two numbers for each: where its empty instruction is, and where the jump goes (ftrace.h,
+ * linker.ld). */
+extern uint64_t event_places[], event_places_end[];
+
+/* From now on each of them goes to ftrace_event, or goes on.  Another CPU may be there: see hook. */
+static void hook_events(int want)
+{
+	for (uint64_t *p = event_places; p < event_places_end; p += 2) {
+		uint32_t *at = (uint32_t *)(uintptr_t)p[0];
+		write_insn(at, want ? i_to(I_B, at, (uintptr_t)p[1]) : I_NOP);
+	}
+	now_valid();
 }
 
 /* ---- commands ------------------------------------------------------- */
@@ -444,7 +460,6 @@ static void go(int yes)
 {
 	barrier();
 	on = yes;
-	ftrace_events = yes ? chosen : 0;
 	barrier();
 }
 
@@ -466,6 +481,7 @@ static void begin(void)
 	lists = tracer == GRAPH;
 	if (lists) kthread_traced();
 	if (tracer) hook(1);
+	hook_events(chosen != 0);
 	go(1);
 }
 
@@ -551,6 +567,7 @@ void ftrace_command(const char *s, size_t n)
 		go(0);
 		lists = 0;
 		hook(0);
+		hook_events(0);
 	} else if (!kstrcmp(verb, "reset")) {
 		forget();
 	} else if (!kstrcmp(verb, "on")) {
@@ -566,8 +583,10 @@ void ftrace_command(const char *s, size_t n)
 			kmemcpy(events_of, prog, sizeof events_of);
 			forget();
 			begin();
-		} else
+		} else {
+			hook_events(0);
 			go(tracer != NOTHING && on);	/* what was written down stays */
+		}
 	} else if ((graph = !kstrcmp(verb, "function_graph")) || !kstrcmp(verb, "function")) {
 		int there = !fn[0];
 		for (uint64_t *p = ftrace_places; p < ftrace_places_end && !there; p++)

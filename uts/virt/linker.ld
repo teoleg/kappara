@@ -31,12 +31,16 @@ SECTIONS
 		*(.rodata*)
 	}
 
-	/* The compiler's list for ftrace: where the three empty instructions of each
-	 * function begin (uts/os/core/ftrace.c). */
+	/* Two lists for ftrace (uts/os/core/ftrace.c).  The compiler's: where the three
+	 * empty instructions of each function begin.  And that of ftrace.h: where the one of
+	 * each event is, and where its jump goes. */
 	.ftrace : ALIGN(8) {
 		ftrace_places = .;
 		KEEP(*(__patchable_function_entries))
 		ftrace_places_end = .;
+		event_places = .;
+		KEEP(*(.ftrace_events))
+		event_places_end = .;
 	}
 
 	/* From a page of its own: the PE header in boot.S gives what is

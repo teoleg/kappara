@@ -1,9 +1,9 @@
 # ftrace: which functions of the kernel run, and what happens there
 
-Every kernel has it, as in Linux.  While it is off, each function has one empty instruction more, each place of an event
-one look, and that is all.  What is different from Linux stands in
+Every kernel has it, as in Linux.  While it is off, each function and each place of an event has one empty instruction
+more, and that is all.  What is different from Linux stands in
 [ADR-0065](adr/0065-ftrace-as-in-linux-in-every-kernel.md), and for the events in
-[ADR-0067](adr/0067-ftrace-shows-events.md).
+[ADR-0067](adr/0067-ftrace-shows-events.md) and [ADR-0068](adr/0068-an-event-is-an-empty-instruction.md).
 
 ## Commands
 
@@ -154,8 +154,10 @@ A backtrace knows the list too (`ftrace_real`), so a panic names the right funct
 	trace(SCHED_WAKEUP, t);
 ```
 
-`trace()` looks at one number, `ftrace_events`, which is 0 while nobody asks.  Only then `ftrace_event` is called.  The
-lines are in `sched.c` and `syscall.c` in `uts/os/proc/`, and in `uts/os/io/buf.c`.
+While nobody asks, that is one empty instruction (`events_asked()` in `ftrace.h`), and nothing is looked up.  A list has
+all these places, each with the address of the call of `ftrace_event` that belongs to it.  `ftrace set_event` writes a
+jump to there (`b`) into all of them, and `ftrace off` puts the empty instruction back.  `ftrace_event` keeps only what
+was asked for.  The lines are in `sched.c` and `syscall.c` in `uts/os/proc/`, and in `uts/os/io/buf.c`.
 
 **The buffer.**  One for all CPUs, with room for 2048 steps of 48 bytes, functions and events together.  Each step takes
 the next place in a way that no other CPU can disturb (`ldxr`, `stxr`), so there is no lock, and an interrupt may come at
