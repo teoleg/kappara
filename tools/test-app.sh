@@ -57,7 +57,7 @@ runs() { has "$1" || ! { has terminal || has dashboard; }; }
 # minute.  So these are all that it takes.  Whoever changes a screen writes the names of its pictures here,
 # in the place of the ones that are here now.  With `ask` and `store` it takes every picture.  Only pictures
 # are left out: every start of the app runs, and every screen is opened and compared, in each run.
-pictures="dashboard-7 calls"
+pictures="dashboard-8 calls"
 if has ask || has store; then pictures=all; fi
 id=org.kappara.app
 mkdir -p "$out"
@@ -213,8 +213,8 @@ if has ask; then
 	# nearest pieces of kappara's texts with it, and answers (ADR-0029).  An answer is as long
 	# as the model makes it, and a long one takes many minutes here, so the question asks for
 	# one word.  tellme tells kappara what became of the question (/proc/tellme), and the
-	# dashboard shows it, on the screen of the model (12).
-	start key 1500 '^answers: 1 questions, 1 with texts, 0 learned' "uptime;@tellme;say only the word yes;@dashboard 12"
+	# dashboard shows it, on the screen of the model (13).
+	start key 1500 '^answers: 1 questions, 1 with texts, 0 learned' "uptime;@tellme;say only the word yes;@dashboard 13"
 	grep -a '^answers: ' "$out/key.txt" | tail -1
 	grep -aq 'read for this' "$out/key.txt" || { echo "test-app: the key tellme"; tail -30 "$out/key.txt"; exit 1; }
 	echo "test-app: PASS"
@@ -241,7 +241,7 @@ if runs dashboard; then
 	# The dashboard, after kappara was switched off and on inside the app: all its screens, while
 	# kappara sends data to itself, so that they have something to show.  Two programs do it, with 53
 	# threads and 25 connections, which makes long lists.
-	tour dashboard 430 "@restart;load -q -t 400 -j 15 net send &;load -q -t 400 -j 10 net send &;@tour" 14
+	tour dashboard 430 "@restart;load -q -t 400 -j 15 net send &;load -q -t 400 -j 10 net send &;@tour" 15
 	grep -aq '^dashboard: 4 cores' "$out/dashboard.txt" && [ "$(grep -ac 'pages free' "$out/dashboard.txt")" = 2 ] ||
 	    { echo "test-app: no restart, or no answer of kappara"; tail -30 "$out/dashboard.txt"; exit 1; }
 	shows dashboard
@@ -275,7 +275,7 @@ if runs dashboard; then
 	# comes from the disk.  One tap records, the next one ends the record, and with three more the driver is at work.
 	start calls 120 '^files: step 4' "load fs read -t 120;@dashboard 7;@record;@play;@play;@play;@play" -texts YES
 	grep -a '^files: ' "$out/calls.txt" | tr -d '\r'
-	shows calls "Files, Calls"
+	shows calls "Files, Flow"
 fi
 if runs terminal; then
 	# The keys at the end of Overview.  Scheduler has the name of the one that runs, and asks first.
@@ -295,7 +295,7 @@ if runs terminal; then
 	    { echo "test-app: network"; tail -30 "$out/net.txt"; exit 1; }
 	# Others come in: this Mac uses the shell (nc shows its lines itself, so an answer follows the
 	# prompt) and puts a file there.  And the buttons /proc and /dev.
-	start guests 120 '^dashboard: 4 cores' "@open;@proc;@dev;@dashboard 11"
+	start guests 120 '^dashboard: 4 cores' "@open;@proc;@dev;@dashboard 12"
 	phone_ip=$(sed -n 's/^guests: //p' "$out/guests.txt" | tr -d '\r')
 	echo "the app's address for others: $phone_ip"
 	( sleep 1; echo uptime; sleep 1; echo "ps -"; sleep 2 ) | nc -w 5 "$phone_ip" 2323 > "$out/nc.txt" || true
@@ -336,7 +336,7 @@ if runs terminal && has store; then
 	install
 	start pad 300 '[ap]m  up [0-9]' "uptime"
 	start pad-overview 120 '^dashboard: 4 cores' "@dashboard 0"
-	start pad-model 120 '^dashboard: 4 cores' "@dashboard 13"
+	start pad-model 120 '^dashboard: 4 cores' "@dashboard 14"
 fi
 [ -z "$wrong" ] || { echo "test-app: wrong texts on the screens, see above:$wrong"; exit 1; }
 echo "test-app: PASS"

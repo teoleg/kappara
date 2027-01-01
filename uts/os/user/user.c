@@ -1096,11 +1096,13 @@ static long blob_seek(struct file *f, long off, int whence)
 	return np;
 }
 
-static long blob_size(struct inode *ino)
+static int blob_getattr(struct inode *ino, struct vattr *vap)
 {
 	struct blob_priv *bp = ino->i_private;
 	if (bp->fill) bp->fill(bp);
-	return (long)bp->size;
+	vap->va_nodeid = 0;
+	vap->va_size   = bp->size;
+	return 0;
 }
 
 /* /etc/strsetup.conf: the device files that the kernel made in /dev
@@ -1115,12 +1117,12 @@ static void strsetup_fill(struct blob_priv *bp)
 }
 
 static struct file_ops blob_fops = {
-	.name  = "kernel",
-	.open  = blob_open,
-	.close = blob_close,
-	.read  = blob_read,
-	.seek  = blob_seek,
-	.size  = blob_size,
+	.name    = "kernel",
+	.open    = blob_open,
+	.close   = blob_close,
+	.read    = blob_read,
+	.seek    = blob_seek,
+	.getattr = blob_getattr,
 };
 
 /* ---- /bin and /usr/bin population ---- */

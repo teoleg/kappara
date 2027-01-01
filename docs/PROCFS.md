@@ -971,7 +971,7 @@ in [`ARCHITECTURE.md`](ARCHITECTURE.md), "What is in the buffers".
 ### /proc/extents
 
 Which blocks of a disk are whose ([ADR-0059](adr/0059-proc-extents-says-which-blocks-are-whose.md)).  An extent is
-a run of blocks side by side.  Major 40.  Here with five of the lines of the last list:
+a run of blocks side by side.  Major 40.  Here with five of the lines of each of the last two lists:
 
 ```
 kappara:/# cat - /proc/extents
@@ -998,6 +998,13 @@ vioblk0       263      1  file /home/notes.txt
 ramdisk0        6      1  directory /usr/bin
 ramdisk0       20      2  file /usr/bin/cat
 vioblk0       259      1  directory /etc
+
+DISK     INODE  BLOCK    BYTES  FILE
+vioblk0      1      2     4096  /home
+vioblk0      6      2       11  /home/notes.txt
+ramdisk0     1      2     4096  /usr/bin
+ramdisk0     9      2     5304  /usr/bin/cat
+vioblk0      2      2     4096  /etc
 ```
 
 | Where | What it says |
@@ -1006,9 +1013,10 @@ vioblk0       259      1  directory /etc
 | the second list | every block of each disk, in order, and what it is for.  `file`: a file or a directory has it.  The other words are those of the file system, as in `/proc/buf`.  `-`: the file system does not use it, because the disk is bigger than that |
 | the third list | the file or directory that has the blocks, in the order of the kernel's tree of names.  One that lies in several pieces has a line for each |
 | `BLOCK`, `COUNT` | the number of the first block on the disk, and how many there are side by side |
+| the fourth list | the inode of each file and directory: its number on that disk, the block that has the inode, and how many bytes the file has.  An empty file has an inode, and no line in the third list.  V7's command `ncheck` prints such a list of numbers and names ([ADR-0063](adr/0063-snapshot-shows-one-file-and-its-blocks.md)) |
 
 A file that was removed while a program has it open has no name any more.  Its blocks are in the second list and not
-in the third.  Which functions of a file system answer all this stands in [`ARCHITECTURE.md`](ARCHITECTURE.md), "What
+in the others.  Which functions of a file system answer all this stands in [`ARCHITECTURE.md`](ARCHITECTURE.md), "What
 is in the buffers".
 
 ### /proc/bio
@@ -1061,7 +1069,7 @@ A `write()` can have `bflush` in it: kfs waits there until the disk has put down
 After 32 calls or 64 blocks the record is full.  Then its last line is `full`, and nothing is written down until the
 next look.  What is not in it: streams, which are the terminal, pipes, network connections and `/proc`; a call that has
 not returned yet; a block that the driver could not read or write; and what the kernel reads for itself, as when it
-starts a program.  The app's Calls takes the record too, so a look there and one with `cat` end each other's record.
+starts a program.  The app's Flow takes the record too, so a look there and one with `cat` end each other's record.
 
 ### /proc/tellme
 

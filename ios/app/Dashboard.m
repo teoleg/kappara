@@ -2,7 +2,7 @@
  * ios/app/Dashboard.m -- how kappara is, a screen for each subject
  *
  * This is the frame: the head, the keys at the bottom that choose a screen, the switch between
- * the two views of a screen, and the question to kappara once a second.  What a screen shows is
+ * the views of a screen, and the question to kappara once a second.  What a screen shows is
  * in its own file (Pages.h).
  */
 #import "Dashboard.h"
@@ -293,7 +293,7 @@ static const CGFloat UNDER = 92;
 - (void)keyPressed:(UIControl *)key { [self go:(int)key.tag view:_viewOf[key.tag]]; }
 - (void)viewChosen { [self go:_page view:(int)_views.selectedSegmentIndex]; }
 
-+ (int)screens { return 14; }
++ (int)screens { return 15; }
 
 - (NSString *)goToScreen:(int)n
 {

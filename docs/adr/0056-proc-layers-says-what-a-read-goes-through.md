@@ -15,6 +15,9 @@ paths:
 
 # ADR-0056: /proc/layers says what a read goes through
 
+*Changed on 2027-01-01 by [ADR-0063](0063-snapshot-shows-one-file-and-its-blocks.md): the view with this
+picture is called Stack.*
+
 ## Context
 
 The owner: "whwre is vfs to kfs link and driver ?", "i like 2 views steeams like view", "has to be generic".

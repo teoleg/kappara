@@ -303,7 +303,7 @@ static void show_key(UIButton *b, NSString *picture, NSString *name, BOOL can)
 
 - (void)cardPressed:(UITapGestureRecognizer *)tap
 {
-	if ([tap locationInView:_capsule].x > -8) [self recordPressed];
+	if (!_round.superview || [tap locationInView:_capsule].x > -8) [self recordPressed];
 	else if (_back && [tap locationInView:_round].x < -6) [self backPressed];
 	else [self playPressed];
 }
@@ -318,6 +318,12 @@ static void show_key(UIButton *b, NSString *picture, NSString *name, BOOL can)
 {
 	show_key(_back, @"chevron.left", @"One step back", back);
 	show_key(_round, @"chevron.right", @"One step on", on);
+	_word.text = word;
+}
+
+- (void)only:(NSString *)word
+{
+	[_round removeFromSuperview];
 	_word.text = word;
 }
 

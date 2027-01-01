@@ -9,7 +9,7 @@
 
 /* How high a box is, the way between two of them, the one from the last of them to the disk, and the disk.  These and the
  * other lengths here go with the letters that iOS starts with; `big` makes them fit others. */
-enum { BOX = 40, WAY = 34, TO_DISK = 17, DISK = 37 };
+enum { BOX = 40, WAY = 34, TO_DISK = 17, DISK = 43 };
 
 static const CGFloat SHINE = 4;			/* around a box there is so much room, for its yellow edge */
 
@@ -45,14 +45,12 @@ static UIColor *inside_colour(int state)
 
 /* ---- the pieces ------------------------------------------------------- */
 
-static CGFloat width_of(NSString *text, UIFont *font)
+CGFloat width_of(NSString *text, UIFont *font)
 {
 	return [text sizeWithAttributes:@{ NSFontAttributeName: font }].width;
 }
 
-/* One line around the height `middle`, that begins at x, or `ends` there.  Is there less `room` than it needs, its letters
- * get smaller, and then it loses its middle: of a file's name one wants to see both ends.  Returns how wide it is. */
-static CGFloat text_at(NSString *text, CGFloat x, CGFloat middle, CGFloat room, BOOL ends, UIFont *font, UIColor *colour)
+CGFloat text_at(NSString *text, CGFloat x, CGFloat middle, CGFloat room, BOOL ends, UIFont *font, UIColor *colour)
 {
 	NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
 	style.alignment     = ends ? NSTextAlignmentRight : NSTextAlignmentLeft;
@@ -67,8 +65,7 @@ static CGFloat text_at(NSString *text, CGFloat x, CGFloat middle, CGFloat room, 
 	return wide;
 }
 
-/* `half`: half as wide is its head. */
-static void arrow_at(CGFloat x, CGFloat from, CGFloat to, CGFloat half, CGFloat wide, UIColor *colour)
+void arrow_at(CGFloat x, CGFloat from, CGFloat to, CGFloat half, CGFloat wide, UIColor *colour)
 {
 	const CGFloat back = to > from ? -1 : 1;
 	UIBezierPath *shaft = [UIBezierPath bezierPath], *head = [UIBezierPath bezierPath];

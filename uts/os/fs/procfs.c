@@ -1909,6 +1909,8 @@ static int proc_extents_qopen(queue_t *q)
 	    "file system.  '-': it does not use them.\n"
 	    "The third list says which file or directory has them.  One that\n"
 	    "has two lines lies in two pieces.\n"
+	    "The fourth list has the inode of each file and directory: its\n"
+	    "number, the block that has it, and how many bytes the file has.\n"
 	    "cat /proc/buf shows which blocks are in memory too.");
 	pb_str(b, "DISK       BLOCKS  DRIVER\n");
 	for (const struct vfs *v = rootvfs; v; v = v->vfs_next) {
@@ -1941,6 +1943,23 @@ static int proc_extents_qopen(queue_t *q)
 			pb_putc(b, '\n');
 			if (b->len > PB_SIZE / 2) pb_send(b, q);
 		}
+	}
+
+	pb_str(b, "\nDISK     INODE  BLOCK    BYTES  FILE\n");
+	for (struct dentry *d = vfs_root(); d; d = vfs_next(d)) {
+		struct inode *ino = d->d_inode;
+		struct vattr va;
+		if (!ino || !ino->i_vfsp || !ino->i_fops->bmap) continue;	/* as above: it is on a disk */
+		if (ino->i_fops->getattr(ino, &va) < 0) continue;
+		struct vfs *v = ino->i_vfsp;
+		pb_pad_str(b, v->vfs_bdev->bd_name, 8);
+		pb_column(b, va.va_nodeid, 6);
+		pb_column(b, v->vfs_op->vfs_itod(v, va.va_nodeid), 7);
+		pb_column(b, va.va_size, 9);
+		pb_str(b, "  ");
+		pb_dentry_path(b, d);
+		pb_putc(b, '\n');
+		if (b->len > PB_SIZE / 2) pb_send(b, q);
 	}
 	pb_flush_to_q(b, q);
 	return 0;

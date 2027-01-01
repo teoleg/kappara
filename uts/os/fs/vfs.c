@@ -723,11 +723,10 @@ long vfs_listdir_long(struct dentry *dir, char *out, size_t cap)
 			list_char(&l, ',');
 			list_dec(&l, MINOR(ino->i_rdev), 3);
 		} else {
-			long sz = 0;
-			if (ino && ino->i_fops && ino->i_fops->size)
-				sz = ino->i_fops->size(ino);
-			if (sz < 0) sz = 0;
-			list_dec(&l, (unsigned long)sz, 8);
+			struct vattr va = { 0 };
+			if (ino && ino->i_type == INODE_REG && ino->i_fops && ino->i_fops->getattr)
+				(void)ino->i_fops->getattr(ino, &va);	/* an error leaves the 0 */
+			list_dec(&l, va.va_size, 8);
 		}
 		list_char(&l, ' ');
 		list_str(&l, c->d_name);

@@ -63,6 +63,7 @@ extern const CGFloat DIM;			/* so much is left of what cannot be used now */
 /* `can`: there is something to play.  `goes`: it plays now, and the key is to hold it.  `word`: or nil. */
 - (void)play:(BOOL)can goes:(BOOL)goes word:(NSString *)word;
 - (void)back:(BOOL)back on:(BOOL)on word:(NSString *)word;	/* by steps: is there one before, and one after? */
+- (void)only:(NSString *)word;				/* there is nothing to play: only this, and the key that records */
 - (void)record:(BOOL)can now:(BOOL)now;			/* `now`: it records, and the key is red */
 - (void)bar:(double)part;				/* so much of a replay is over */
 - (void)barFor:(NSTimeInterval)seconds;			/* it fills in red meanwhile */

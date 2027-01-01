@@ -1258,11 +1258,14 @@ the kernel asks the file systems, and they answer from memory
 |---|---|---|
 | `bmap` | `struct file_ops` | where on its disk is block `lbn` of this file or directory, and how many more of its blocks follow there in one piece?  BSD has it as `VOP_BMAP` |
 | `vfs_area` | `struct vfsops` | what is this block for, and how many more of the same kind follow it?  The answer is `file`, or one of the file system's own words, `vfs_areas` |
+| `getattr` | `struct file_ops` | which number has the inode of this file, and how many bytes does the file have?  `ll` asks this too.  System V has it as `VOP_GETATTR`, which answers 15 questions |
+| `vfs_itod` | `struct vfsops` | which block has the inode with this number?  V7 has a macro of this name, `itod`, inside its file system |
 
 So `/proc/buf` walks over the tree of names with `vfs_next`, as `/proc/layers` does, and looks for each piece of
-each file whether a buffer has a block of it.  `/proc/extents` asks the same two questions and prints all that it
-hears: `vfs_area` from the first block of each disk to its last, and `bmap` for every file and directory
-([ADR-0059](adr/0059-proc-extents-says-which-blocks-are-whose.md)).
+each file whether a buffer has a block of it.  `/proc/extents` asks all four questions and prints what it hears:
+`vfs_area` from the first block of each disk to its last, and for every file and directory first `bmap`, and then
+`getattr` and `vfs_itod` ([ADR-0059](adr/0059-proc-extents-says-which-blocks-are-whose.md),
+[ADR-0063](adr/0063-snapshot-shows-one-file-and-its-blocks.md)).
 
 What programs do with files is written down only when somebody wants to see it
 ([ADR-0062](adr/0062-calls-shows-one-read-from-top-to-bottom-and-back.md)).  A look at `/proc/bio` begins a record

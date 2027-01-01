@@ -18,7 +18,7 @@
 @property (nonatomic, readonly) NSString *heading;	/* at the top, in big letters */
 @property (nonatomic, readonly) UIView   *beside;	/* a switch of its own beside that, or nil */
 @property (nonatomic, copy)     NSString *sub;		/* under it: how things are, in a few words, or nil */
-@property (nonatomic, readonly) NSArray<NSString *> *views;	/* two: there is a switch between them */
+@property (nonatomic, readonly) NSArray<NSString *> *views;	/* more than one: a switch is between them */
 - (NSArray<UIView *> *)cards:(NSUInteger)view;		/* asked once for each view */
 @property (nonatomic, readonly) BOOL fits;		/* all its cards shall be seen at once: one can give way */
 

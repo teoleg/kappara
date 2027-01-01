@@ -47,12 +47,17 @@ top it draws what a read goes through, for each kind of file: VFS, the file syst
 buffers, the driver and the disk. Under each name stands the function of the kernel that
 reads there. cat /proc/layers prints the same.
 
-The switch at the top leads to Calls: one read or write of a program, from top to bottom
+The switch at the top leads to Flow: one read or write of a program, from top to bottom
 and back. Tap Record, close the dashboard, type a command that reads a file, for example
 cat /etc/TIMEZONE, and come back. Then each tap on the arrow to the right is one step. On
 the left the calls go down, on the right the answers come back, and the yellow box is the
 one at work. When the block is in memory already, the way turns back at the buffers.
 cat /proc/bio prints the same.
+
+Snapshot, the third view, shows one file and its blocks. 1 is the directory that has its
+name, 2 its inode, 3 its data. The same number marks the block in the buffers and on the
+disk. Bright: it is in memory too. Tap on a name in the list or on a square to see another
+file, and on Snapshot to look again. cat /proc/buf and cat /proc/extents print the same.
 
 The screen Streams of the dashboard draws the open streams, one drawing for each kind:
 the stream head on top, the modules under it, the driver at the bottom. A module that

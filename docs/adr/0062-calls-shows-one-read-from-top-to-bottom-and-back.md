@@ -16,6 +16,9 @@ paths:
 
 # ADR-0062: Calls shows one read() from top to bottom and back
 
+*Changed on 2027-01-01 by [ADR-0063](0063-snapshot-shows-one-file-and-its-blocks.md): the view is called Flow,
+and Layers is called Stack.*
+
 ## Context
 
 The owner about Play in 2.0.55: "sorry i cant understand what i see i know vfs very well".  Then: "lets rework it

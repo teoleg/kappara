@@ -12,7 +12,8 @@ paths:
 # ADR-0059: /proc/extents says which blocks of a disk are whose
 
 *Changed on 2027-01-01 by [ADR-0062](0062-calls-shows-one-read-from-top-to-bottom-and-back.md): the app does not draw
-the maps of the disks any more.  `/proc/extents` stays.*
+the maps of the disks any more.  `/proc/extents` stays.  [ADR-0063](0063-snapshot-shows-one-file-and-its-blocks.md)
+gives it a fourth list, with the inode of each file, and draws the blocks around one file.*
 
 ## Context
 

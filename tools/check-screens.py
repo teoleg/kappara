@@ -10,7 +10,7 @@ room ends with "…" in that file, as on the screen, so it is not the text that 
 Left out is what does not come from kappara: the version, the numbers of the model and of the
 phone.  The Scheduler is compared as it stands between two looks, with every thread at its place.
 The replay of a snapshot is not in this file: `make check-status` looks at each of its pictures.  Of a
-call (Files, Calls) all words are compared, and not where they stand.
+call (Files, Flow) and of a file (Files, Snapshot) all words are compared, and not where they stand.
 
 It prints one line for each screen, and each fault with what was expected.  Every screen has to be in
 the file, or only those that are named.  With the other scheduler the screen Scheduler is a screen of
@@ -23,12 +23,12 @@ import sys
 from collections import Counter
 
 NAMES = {(0, 0): "Overview", (1, 0): "CPU, Load", (1, 1): "CPU, Threads", (2, 0): "Scheduler",
-         (3, 0): "Memory", (3, 1): "Memory, Kernel", (4, 0): "Files, Layers", (4, 1): "Files, Calls",
-         (5, 0): "Streams, Open", (5, 1): "Streams, Modules and drivers", (6, 0): "Network, Traffic",
+         (3, 0): "Memory", (3, 1): "Memory, Kernel", (4, 0): "Files, Stack", (4, 1): "Files, Flow",
+         (4, 2): "Files, Snapshot", (5, 0): "Streams, Open", (5, 1): "Streams, Modules and drivers", (6, 0): "Network, Traffic",
          (6, 1): "Network, Connections", (7, 0): "Model", (7, 1): "Model, This iPhone"}
 MORE_NAMES = {"Scheduler, EEVDF", "Scheduler, not running"}
 KEYS = ["Overview", "CPU", "Scheduler", "Memory", "Files", "Streams", "Network", "Model"]
-VIEWS = ["Load", "Threads", "Memory", "Kernel", "Layers", "Calls", "Open", "Modules and drivers",
+VIEWS = ["Load", "Threads", "Memory", "Kernel", "Stack", "Flow", "Snapshot", "Open", "Modules and drivers",
          "Traffic", "Connections", "Model", "This iPhone"]
 
 
@@ -54,7 +54,8 @@ def looks(log):
     log = log.replace(b"\r", b"")
     answers, before, at, drawn, record, taken = {}, None, 0, None, None, {}
     layers = None			# the screen Files draws these until the next answer comes
-    record_of, name = None, None	# a record of calls has two answers of its own, one right after the other
+    record_of, snap_of, name = None, None, None	# a record of calls has two answers of its own, one right
+						# after the other, and a snapshot of the files has three
     newest = has = None			# what kappara said last of its run queues, and before this look
     head = re.compile(rb"\n(?:answer: (\w+) (\d+)|shown: (\d+) (\d+) ([\d.]+) ([\d.]+) (\d+)"
                       rb"|scheduler: \d+ steps in \S+ s with (.+))\n")
@@ -81,6 +82,8 @@ def looks(log):
             before_it, name = name, m[1].decode()
             if (before_it, name) == ("bio", "layers"):
                 record_of = answers.pop("bio"), body	# the picture of all layers does not get this one
+            elif (before_it, name) == ("extents", "layers"):
+                snap_of = answers.pop("buf", ""), answers.pop("extents"), body
             else:
                 answers[name] = body
             if m[1] == b"dispq":
@@ -98,7 +101,7 @@ def looks(log):
         if not took:			# kappara began again, or the dashboard was just opened
             layers = None
         if now:
-            now.layers, now.record_of = layers, record_of
+            now.layers, now.record_of, now.snap_of = layers, record_of, snap_of
             now.drawn, now.taken = drawn, dict(taken)
             now.turned = bool(drawn) and is_eevdf(has) != is_eevdf(drawn[1])
             # When its drawing is at rest, the Scheduler asks for runq at every look.  Another thread
@@ -841,7 +844,7 @@ def layers_of(text):
             for name, one, other in rows))
 
 
-def files(s, now, sec):
+def files_stack(s, now, sec):
     """What a read goes through, a card for each disk, in the order of /proc/mounts, and the disk drivers."""
     drawing = [i for i, (_, _, t) in enumerate(s.texts) if re.match(r"\d+ files? in .*: VFS ", t)]
     if now.layers:
@@ -931,7 +934,7 @@ def call_drawn(record_of, call, at):
     return all_ + "  %s, %s." % (disk, size(int(kb)))
 
 
-def files_calls(s, now, sec):
+def files_flow(s, now, sec):
     """One read() from top to bottom and back, in the step that one sees, and the list of all calls."""
     s.text(disks(now))
     at = [re.fullmatch(r"(step|call) (\d+) of (\d+)", t) for _, _, t in s.texts]
@@ -956,6 +959,124 @@ def files_calls(s, now, sec):
         s.same(row, s.beside(row, rows[row]), ["%s, %s" % (
             bytes_(got), "disk" if len(way) > 6 else "end" if got == "0" else "memory")])
         rows[row] += 1
+
+
+def runs(numbers):
+    """15, 16, 17 and 20 are "15 to 17, 20"."""
+    parts = []
+    for n in sorted(numbers):
+        if parts and n == parts[-1][1] + 1:
+            parts[-1][1] = n
+        else:
+            parts.append([n, n])
+    return ", ".join("%d" % a if a == b else "%d to %d" % (a, b) for a, b in parts)
+
+
+def squares(many, marks):
+    """A box with so many squares: which rows of 16 it has, and where 1, 2 and 3 are.  Of more than 128 squares only the
+    rows with one of these are drawn, 8 at most."""
+    rows = [r for r in range(0, many, 16) if many <= 128 or any(r <= at < r + 16 for at in marks)][:8]
+    words, after = [], 0
+    for r in rows:
+        words += ["…", str(r)] if r != after else [str(r)]
+        after = r + 16
+    text = ": rows " + ", ".join(words + ["…"] if after < many else words)
+    for mark in 1, 2, 3:
+        at = [n for n, of in marks.items() if of == mark and n // 16 * 16 in rows]
+        text += "; %d in %s" % (mark, runs(at)) if at else ""
+    return text
+
+
+class Disks:
+    """What /proc/buf and /proc/extents say of the blocks: whose they are, and which are in memory."""
+
+    def __init__(self, buf, extents):
+        sizes, _, whose, inodes = (part.splitlines()[1:] for part in
+                                   re.sub(r"^#.*\n", "", extents, flags=re.M).strip("\n").split("\n\n"))
+        self.sizes = {name: int(blocks) for name, blocks, *_ in map(str.split, sizes)}
+        buffers = [(name, int(block)) for name, block in
+                   re.findall(r"^ *\d+  (\S+) +(\d+) +\d+  \S", buf.split("\nBUF ", 1)[1], re.M)]
+        self.buffers, self.held = len(buffers), {at: n for n, at in enumerate(buffers) if at[0] in self.sizes}
+        self.files = {path: dict(disk=disk, inode=inode, home=int(home), bytes=size, at=[]) for disk, inode, home, size, path in
+                      (row.split(None, 4) for row in inodes)}
+        for disk, first, many, _, path in (row.split(None, 4) for row in whose):
+            self.files[path]["at"] += range(int(first), int(first) + int(many))
+
+    def in_memory(self, path):
+        f = self.files[path]
+        return sum((f["disk"], at) in self.held for at in f["at"])
+
+
+def file_drawn(snap_of, path):
+    """What the picture of this file has to say, from top to bottom."""
+    buf, extents, layers = snap_of
+    all_ = Disks(buf, extents)
+    f = all_.files[path]
+    disk, at, held, got = f["disk"], f["at"], all_.in_memory(path), bytes_(f["bytes"])
+    above, _, name = path.rpartition("/")
+    above = all_.files.get(above)
+    above = above if above and above["disk"] == disk else None
+    vfs, system, buffers, driver, *kb = re.search(
+        r"^(\S+) .*\n(\S+) .*\n(\S+) .*\n(\S+) .*\n%s +(\d+) KB$" % disk, layers, re.M).groups()
+
+    def where(blocks):
+        pieces = runs(blocks).split(", ")
+        return "no block" if not blocks else "block %d" % blocks[0] if len(blocks) == 1 else (
+            "%d blocks" % len(blocks) if len(pieces) > 1 else
+            "blocks %d and %d" % tuple(blocks) if len(blocks) == 2 else "blocks " + pieces[0])
+
+    def memory(there):
+        return "in memory" if there else "not in memory"
+    first = ", %d" % at[0] if at else ""
+    home = (disk, f["home"])
+    parts = ["1 directory, " + ("%s, %s, %s, %s" % (name, f["inode"], where(above["at"]),
+                                                    memory(any((disk, n) in all_.held for n in above["at"])))
+                                if above else "none, no block"),
+             "2 inode %s, %s%s, block %d, %s" % (f["inode"], got, first, f["home"], memory(home in all_.held)),
+             "3 data, %s, %s" % (got, where(at)) + (", " + memory(held) if at else "")]
+    marks = {n: 3 for n in at}
+    marks.update({n: 1 for n in above["at"]} if above else {})
+    marks[f["home"]] = 2
+    says = ["Directory %s has the name. It says: inode %s." % (path.rpartition("/")[0], f["inode"]) if above else
+            "%s shows this directory of %s here." % (vfs, disk)]
+    one, them = f["bytes"] == "1", "it" if f["bytes"] == "1" else "them"
+    says += ["Inode %s says: %s, %s." % (f["inode"], got, (
+        "so it has no block" if not at else
+        "and %s in block %d" % ("it is" if one else "they are", at[0]) if len(at) == 1 else
+        "from block %d on" % at[0] if ", " not in runs(at) else
+        "in %d pieces. The first one begins at block %d" % (runs(at).count(", ") + 1, at[0])))]
+    if len(at) == 1:
+        says += ["Block %d has %s. %s" % (at[0], them, "A copy is in buffer %d." % all_.held[disk, at[0]] if held else
+                                          "It is not in memory.")]
+    elif at:
+        place = where(at)
+        says += ["%s have %s. %s in memory." % (place[0].upper() + place[1:], them, (
+            "All of them are" if held == len(at) else "None of them is" if not held else
+            "%d of them %s" % (held, "is" if held == 1 else "are")))]
+    return "%s, %s.  %s: %s.  %s, %d%s.  %s.  %s, %s%s.  %s" % (
+        vfs, path, system, "; ".join(parts), buffers, all_.buffers,
+        squares(all_.buffers, {n: marks[b] for (d, b), n in all_.held.items() if d == disk and b in marks}), driver,
+        disk, size(int(kb[0])), squares(all_.sizes[disk], marks), "  ".join(says))
+
+
+def files_snapshot(s, now, sec):
+    """One file and its blocks, when that was, and the list of all files on disks."""
+    s.text(disks(now))
+    drawn = [m for m in (re.fullmatch(r"\S+, (/.*?)\.  \S+: 1 .*", t) for _, _, t in s.texts) if m]
+    if not drawn:			# the answers are not here yet
+        return
+    chosen, all_ = drawn[0][1], Disks(*now.snap_of[:2])
+    s.text(file_drawn(now.snap_of, chosen))
+    s.same("the file", s.beside(chosen), [bytes_(all_.files[chosen]["bytes"])])
+    clock = [s.take(i) for i, (_, _, t) in enumerate(s.texts) if re.fullmatch(r"\d+:\d\d:\d\d(\s[AP]M)?", t)]
+    s.same("the times", len(clock), 1)	# it is the phone's, and kappara knows nothing of it
+    s.same("the list", s.beside("Files on disks"), [str(len(all_.files))])
+    for path in list(all_.files)[:128]:
+        many = len(all_.files[path]["at"])
+        s.same(path, s.beside(path, int(path == chosen)),
+               ["%d of %d in memory" % (all_.in_memory(path), many) if many else "no block"])
+    if len(all_.files) > 128:
+        s.text("Files that have no room here: %d." % (len(all_.files) - 128))
 
 
 def kinds_of(now):
@@ -1111,8 +1232,8 @@ def model(s, now, sec):
 
 
 CHECKS = {(0, 0): overview, (1, 0): cpu_load, (1, 1): cpu_threads, (2, 0): scheduler, (3, 0): memory,
-          (3, 1): memory_kernel, (4, 0): files, (4, 1): files_calls, (5, 0): streams_open,
-          (5, 1): streams_modules, (6, 0): network_traffic, (6, 1): network_connections, (7, 0): model,
+          (3, 1): memory_kernel, (4, 0): files_stack, (4, 1): files_flow, (4, 2): files_snapshot,
+          (5, 0): streams_open, (5, 1): streams_modules, (6, 0): network_traffic, (6, 1): network_connections, (7, 0): model,
           (7, 1): lambda s, now, sec: None}
 
 # What stands there whatever kappara says, and what the app knows without asking it.

@@ -346,6 +346,13 @@ static int count(struct dentry *d)
 	return n;
 }
 
+/* As ls -l asks for it. */
+static long size_of(struct inode *ino)
+{
+	struct vattr va;
+	return ino->i_fops->getattr(ino, &va) ? -1 : (long)va.va_size;
+}
+
 static int is_right(int i)
 {
 	static uint8_t got[4 << 20];
@@ -353,7 +360,7 @@ static int is_right(int i)
 	struct dentry *d = place(i);
 	if (!d || d->d_inode->i_type != (w->type == KFS_DIR ? INODE_DIR : INODE_REG)) return 0;
 	if (w->type == KFS_DIR) return 1;
-	if ((size_t)regfile_size(d->d_inode) != w->size) return 0;
+	if ((size_t)size_of(d->d_inode) != w->size) return 0;
 	struct file *f = opened(d, 0);
 	size_t n = 0;
 	for (long k; (k = f->f_ops->read(f, got + n, 1 + rnd(20000))) > 0; ) n += (size_t)k;
@@ -633,7 +640,7 @@ static void full(void)
 		if ((j = b->f_ops->write(b, data, 3000)) > 0) nb += j;
 	}
 	CHECK(k < 0 && j < 0);
-	CHECK(na + nb > (long)unused * BLK_SIZE * 9 / 10 && na == regfile_size(a->f_inode));
+	CHECK(na + nb > (long)unused * BLK_SIZE * 9 / 10 && na == size_of(a->f_inode));
 	closed(a);
 	closed(b);
 	no_space_lost();
@@ -647,12 +654,12 @@ static void full(void)
 	a = opened(child(top, "c"), 0);
 	CHECK(a->f_ops->seek(a, 1L << 40, 0) == 1L << 40 && a->f_ops->write(a, data, 5) < 0);
 	CHECK(a->f_ops->seek(a, 1L << 20, 0) == 1L << 20 && a->f_ops->write(a, data, 5) < 0);
-	CHECK(a->f_ops->seek(a, -5, 0) < 0 && regfile_size(a->f_inode) == 0);
+	CHECK(a->f_ops->seek(a, -5, 0) < 0 && size_of(a->f_inode) == 0);
 	/* removed while it is open: its space is free after the last close */
 	CHECK(a->f_ops->seek(a, 0, 0) == 0 && a->f_ops->write(a, data, 50000) == 50000);
 	struct dentry *c = child(top, "c");
 	CHECK(p->i_fops->unlink(p, "c") == 0);
-	CHECK(a->f_ops->write(a, data, 50000) == 50000 && regfile_size(a->f_inode) == 100000);
+	CHECK(a->f_ops->write(a, data, 50000) == 50000 && size_of(a->f_inode) == 100000);
 	closed(a);
 	c->d_inode->i_fops->inactive(c->d_inode);
 	top->d_child = c->d_sibling;

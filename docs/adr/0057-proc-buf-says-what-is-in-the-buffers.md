@@ -14,7 +14,8 @@ paths:
 # ADR-0057: /proc/buf says what is in the 64 buffers
 
 *Changed on 2027-01-01 by [ADR-0062](0062-calls-shows-one-read-from-top-to-bottom-and-back.md): the app does not draw
-the 64 squares any more.  `/proc/buf` stays.*
+the 64 squares any more.  `/proc/buf` stays.  [ADR-0063](0063-snapshot-shows-one-file-and-its-blocks.md) brings
+them back in the view Snapshot, without the counts.*
 
 ## Context
 

@@ -745,12 +745,16 @@ static void layers(const struct status *s)
 	CHECK(!status_layers(&l, "") && !l.kinds);
 }
 
-/* ---- /proc/buf and /proc/extents.  The app does not read them, so their readers are here. ---- */
+/* ---- /proc/buf and /proc/extents, and the view Snapshot, which draws them (ADR-0063) ----
+ *
+ * The readers here are the check's own.  What the app's reader makes of the same texts is compared with them. */
 
 enum { KINDS = 12, BUFFERS = 64 };
 static struct { char name[16]; int buffers; } block_kind[KINDS];		/* in kappara's order */
 static struct { char disk[16], kind[16], file[200]; long block, uses; } held[BUFFERS];
 static int block_kinds;
+static struct { char disk[16], path[200]; long inode, home, bytes, blocks; } kept[SNAP_FILES];	/* the fourth list */
+static int files;
 
 static int kind_named(const char *name)
 {
@@ -761,10 +765,10 @@ static int kind_named(const char *name)
 }
 
 /* What is in the buffers.  Each has a block of a kind that the table has, and there are as many of each kind as
- * the table says; a block that is in a file has the name of its disk as /proc/mounts says it. */
-static void buffers(const struct status *s)
+ * the table says; a block that is in a file has the name of its disk as /proc/mounts says it.  Returns the text. */
+static char *buffers(const struct status *s)
 {
-	char *text = monitor_ask("buf"), *rest = text, *line;
+	char *whole = monitor_ask("buf"), *text = whole ? strdup(whole) : NULL, *rest = text, *line;
 	long lread = 0, breads = 0, bwrites = 0;
 	int part = 0, n = 0, of[KINDS] = { 0 }, all = 0;
 	block_kinds = 0;
@@ -805,21 +809,103 @@ static void buffers(const struct status *s)
 		all += of[k];
 	}
 	CHECK(all == n && of[0] > 0);
+	return whole;
+}
+
+/* The fourth list: the inode of each file and directory on a disk. */
+static void inodes(const char *list)
+{
+	CHECK((list = strstr(list, " INODE ")) && (list = strchr(list, '\n')));
+	files = 0;
+	for (list++; *list; files++) {
+		int n = 0;
+		CHECK(files < SNAP_FILES);
+		memset(&kept[files], 0, sizeof kept[files]);
+		CHECK(sscanf(list, "%15s %ld %ld %ld %199[^\n]\n%n", kept[files].disk, &kept[files].inode, &kept[files].home,
+		             &kept[files].bytes, kept[files].path, &n) == 5);
+		CHECK(n && kept[files].inode > 0 && kept[files].path[0] == '/');
+		list += n;
+	}
+	CHECK(files > 30);
+}
+
+/* Which of them is the first `n` letters of this path, and on that disk?  Or -1. */
+static int kept_as(const char *disk, const char *path, size_t n)
+{
+	for (int i = 0; i < files; i++)
+		if (!strcmp(kept[i].disk, disk) && strlen(kept[i].path) == n && !strncmp(kept[i].path, path, n)) return i;
+	return -1;
+}
+
+/* The app's picture of each file, out of the same texts.  1 is on the blocks of the directory with its name, 2 on that of
+ * its inode, 3 on its data, in the buffers and on the disk, and nothing else has a number.  All of these are in the rows
+ * that are drawn. */
+static void pictures(const char *buf, const char *list, short *const whose[], const long blocks[], const struct status *s)
+{
+	char *way = monitor_ask("layers");
+	struct status_snap *snap = way ? status_snap(buf, list, way) : NULL;
+	free(way);
+	CHECK(snap && snap->files == files && !snap->more && snap->disks == s->disks && snap->buffers == BUFFERS);
+	for (int f = 0; f < files; f++) {
+		const struct status_file *a = &snap->file[f];
+		const int dir = kept_as(kept[f].disk, kept[f].path, (size_t)(strrchr(kept[f].path, '/') - kept[f].path));
+		struct status_part part[3];
+		CHECK(!strcmp(a->path, kept[f].path) && !strcmp(snap->disk[a->disk].name, kept[f].disk));
+		CHECK(a->inode == kept[f].inode && a->home == kept[f].home && a->bytes == kept[f].bytes);
+		CHECK(a->blocks == kept[f].blocks && a->dir == dir && status_file_named(snap, a->path) == f);
+		CHECK(!strcmp(snap->disk[a->disk].above[0], "VFS") && !strcmp(snap->disk[a->disk].above[2], "buffers"));
+		for (int d = -1; d < s->disks; d++) {
+			const long all = d < 0 ? BUFFERS : blocks[d];
+			long row[2 * SNAP_ROWS + 1], marked = 0, drawn = 0, before = -1;
+			for (long at = 0; at < all; at++) {
+				int on = d, is = 0;
+				long block = at;
+				if (d < 0) {
+					for (on = s->disks - 1; on >= 0 && strcmp(s->disk[on].device, held[at].disk); on--) ;
+					block = held[at].block;
+				}
+				if (on == a->disk)
+					is = block == a->home ? 2 : whose[on][block] == f ? 3 : dir >= 0 && whose[on][block] == dir;
+				CHECK(status_mark(snap, f, d, at) == is);
+				CHECK(status_owner(snap, d, at) == (on < 0 ? -1 : whose[on][block]));
+				marked += is != 0;
+			}
+			const int rows = status_rows(snap, f, d, row);
+			for (int r = 0; r < rows; r++) {
+				if (row[r] < 0) continue;
+				CHECK(row[r] % SNAP_WIDE == 0 && row[r] > before && row[r] < all);
+				CHECK((r && row[r - 1] < 0) == (row[r] != (before < 0 ? 0 : before + SNAP_WIDE)));
+				before = row[r];
+				for (int i = 0; i < SNAP_WIDE; i++) drawn += status_mark(snap, f, d, row[r] + i) != 0;
+			}
+			CHECK(drawn == marked || (drawn < marked && a->blocks > (SNAP_ROWS - 3) * SNAP_WIDE));
+		}
+		status_parts(part, snap, f);
+		CHECK(part[0].says[0] && part[1].says[0] && !part[2].says[0] == !a->blocks && part[1].kind == kind_named("inodes"));
+	}
+	const int first = status_first_file(snap);
+	CHECK(snap->file[first].dir >= 0 && snap->file[first].held > 0);
+	printf("check-status: %d files on %d disks, the first one that Snapshot shows is %s\n", files, s->disks,
+	       snap->file[first].path);
+	free(snap);
 }
 
 /* What the blocks of the disks are for.  The second list has every block once, in order, and the third one says more about
- * some of them.  As many are free as /proc/mounts says, and a block that is in a buffer too is of the same kind there. */
-static void extents(const struct status *s)
+ * some of them.  As many are free as /proc/mounts says, and a block that is in a buffer too is of the same kind there.  Each
+ * file has as many blocks as its bytes need.  `buf`: what /proc/buf said just before. */
+static void extents(const struct status *s, char *buf)
 {
-	char *text = monitor_ask("extents"), *rest = text, *line;
-	signed char *of[STATUS_DISKS] = { NULL };	/* the kind of each block */
+	char *whole = monitor_ask("extents"), *text = whole ? strdup(whole) : NULL, *rest = text, *line;
+	signed char *of[STATUS_DISKS] = { NULL };	/* the kind of each block, */
+	short *whose[STATUS_DISKS] = { NULL };		/* and its file, or -1 */
 	long blocks[STATUS_DISKS] = { 0 }, next[STATUS_DISKS] = { 0 };
 	int list = 0, disks = 0, there = 0;
 	CHECK(text);
-	while ((line = strsep(&rest, "\n"))) {
-		char disk[16], what[16];
+	inodes(text);
+	while (list < 4 && (line = strsep(&rest, "\n"))) {
+		char disk[16], what[16], path[200];
 		long at, many;
-		int i = 0, number;
+		int i = 0, number, file = -1;
 		if (!*line || *line == '#') continue;
 		if (!strncmp(line, "DISK ", 5)) {
 			list++;
@@ -828,17 +914,25 @@ static void extents(const struct status *s)
 			CHECK(!strcmp(disk, s->disk[disks].device) && blocks[disks] == s->disk[disks].kb / 4);
 			CHECK(number > 0 && !strncmp(disk, what, strlen(what)));
 			CHECK((of[disks] = calloc((size_t)blocks[disks], 1)));
+			CHECK((whose[disks] = malloc((size_t)blocks[disks] * sizeof *whose[0])));
 			disks++;
-		} else {
-			CHECK(sscanf(line, "%15s %ld %ld %15s", disk, &at, &many, what) == 4);
+		} else if (list < 4) {
+			CHECK(sscanf(line, "%15s %ld %ld %15s %199[^\n]", disk, &at, &many, what, path) == 2 + list);
 			while (i < disks && strcmp(s->disk[i].device, disk)) i++;
 			CHECK(i < disks && many > 0 && at >= 0 && many <= blocks[i] - at && (list > 2 || at == next[i]));
 			memset(of[i] + at, kind_named(what), (size_t)many);
 			if (list == 2) next[i] = at + many;
+			else CHECK((file = kept_as(disk, path, strlen(path))) >= 0);
+			if (file >= 0) kept[file].blocks += many;
+			for (long b = at; b < at + many; b++) whose[i][b] = (short)file;
 		}
 	}
 	free(text);
-	CHECK(disks == s->disks);
+	CHECK(disks == s->disks && list == 4);
+	for (int f = 0; f < files; f++) CHECK(kept[f].blocks == (kept[f].bytes + 4095) / 4096);
+	pictures(buf, whole, whose, blocks, s);
+	free(buf);
+	free(whole);
 	for (int i = 0; i < disks; i++) {
 		long in[KINDS] = { 0 };
 		CHECK(next[i] == blocks[i]);
@@ -850,12 +944,124 @@ static void extents(const struct status *s)
 			CHECK(of[i][held[k].block] == kind_named(held[k].kind));
 			there++;
 		}
+		for (int f = 0; f < files; f++)
+			CHECK(strcmp(kept[f].disk, s->disk[i].device) || of[i][kept[f].home] == kind_named("inodes"));
 		free(of[i]);
+		free(whose[i]);
 	}
 	CHECK(there > 0);
 }
 
-/* ---- what read() and write() did, as the view Calls shows it --------- */
+/* The three sentences under the picture of this file. */
+static int tells(const struct status_snap *s, const char *path, const char *one, const char *two, const char *three)
+{
+	struct status_part part[3];
+	const char *const say[3] = { one, two, three };
+	int right = 1;
+	status_parts(part, s, status_file_named(s, path));
+	for (int i = 0; i < 3; i++) {
+		if (strcmp(part[i].says, say[i])) printf("check-status: it says \"%s\" and not \"%s\"\n", part[i].says, say[i]);
+		right &= !strcmp(part[i].says, say[i]);
+	}
+	return right;
+}
+
+/* The same with texts that have the examples of ADR-0063, and with texts that are no such lists. */
+static void sentences(void)
+{
+	static const char buf[] =
+		"# about\nLREAD 90 blocks asked for\nBREAD 20 of them\nBWRITE 30 written\n\nKIND        BUFFERS\nfile 6\n"
+		"directory 1\ninodes 1\nbitmap 1\nsuperblock 0\nfree 0\n- 2\n\nBUF  DISK      BLOCK  USES  KIND\n"
+		"  0  ram          55     1  -\n  1  ramdisk0     15     1  file /usr/bin/ftpd\n"
+		"  2  ramdisk0     16     1  file /usr/bin/ftpd\n  3  vioblk0     258     2  directory /home\n"
+		"  4  vioblk0     263     2  file /home/notes.txt\n  5  vioblk0       2     2  inodes\n"
+		"  6  ramdisk0     17     1  file /usr/bin/ftpd\n  7  ramdisk0     20     2  file /usr/bin/cat\n"
+		"  8  vioblk0     261     2  file /home/two parts\n  9  vioblk0     265     2  file /home/two parts\n"
+		" 10  vioblk0       1     1  bitmap\n 11  -             0     0  -\n";
+	static const char layers[] =
+		"3 files in /home /etc\nVFS  r  w\nkfs  r  w\nbuffers  r  w\nvioblk  r  w\nvioblk0  65536 KB\n\n"
+		"30 files in /usr/bin\nVFS  r  w\nkfs  r  w\nbuffers  r  w\nramdisk  r  w\nramdisk0  512 KB\n";
+	static const char lists[] =
+		"# about\n\nDISK       BLOCKS  DRIVER\nramdisk0      128  3 ramdisk\nvioblk0     16384  5 vioblk\n\n"
+		"DISK        BLOCK  COUNT  KIND\nramdisk0        0      1  superblock\nramdisk0        1      1  bitmap\n"
+		"ramdisk0        2      2  inodes\nramdisk0        4     18  file\nramdisk0       22    106  free\n"
+		"vioblk0         0      1  superblock\nvioblk0         1      1  bitmap\nvioblk0         2    256  inodes\n"
+		"vioblk0       258      8  file\nvioblk0       266  16118  free\n\nDISK        BLOCK  COUNT  KIND\n"
+		"vioblk0       258      1  directory /home\nvioblk0       263      1  file /home/notes.txt\n"
+		"vioblk0       264      1  file /home/one\nvioblk0       260      2  file /home/two parts\n"
+		"vioblk0       265      1  file /home/two parts\nramdisk0        6      1  directory /usr/bin\n"
+		"ramdisk0        4      2  file /usr/bin/ps\nramdisk0       15      3  file /usr/bin/ftpd\n"
+		"ramdisk0       20      2  file /usr/bin/cat\nvioblk0       259      1  directory /etc\n\n"
+		"DISK     INODE  BLOCK    BYTES  FILE\nvioblk0      1      2     4096  /home\n"
+		"vioblk0      6      2       11  /home/notes.txt\nvioblk0      7      2        1  /home/one\n"
+		"vioblk0      8      2     9000  /home/two parts\nvioblk0      9      2        0  /home/new\n"
+		"ramdisk0     1      2     4096  /usr/bin\nramdisk0     2      2     5304  /usr/bin/ps\n"
+		"ramdisk0     7      2     9600  /usr/bin/ftpd\nramdisk0     9      2     5304  /usr/bin/cat\n"
+		"vioblk0      2      2     4096  /etc\n";
+	static const char *const says[][4] = {
+		{ "/home/notes.txt", "Directory /home has the name. It says: inode 6.",
+		  "Inode 6 says: 11 bytes, and they are in block 263.", "Block 263 has them. A copy is in buffer 4." },
+		{ "/usr/bin/ftpd", "Directory /usr/bin has the name. It says: inode 7.",
+		  "Inode 7 says: 9600 bytes, from block 15 on.", "Blocks 15 to 17 have them. All of them are in memory." },
+		{ "/usr/bin/ps", "Directory /usr/bin has the name. It says: inode 2.",
+		  "Inode 2 says: 5304 bytes, from block 4 on.", "Blocks 4 and 5 have them. None of them is in memory." },
+		{ "/usr/bin/cat", "Directory /usr/bin has the name. It says: inode 9.",
+		  "Inode 9 says: 5304 bytes, from block 20 on.", "Blocks 20 and 21 have them. 1 of them is in memory." },
+		{ "/home/new", "Directory /home has the name. It says: inode 9.",
+		  "Inode 9 says: 0 bytes, so it has no block.", "" },
+		{ "/home/one", "Directory /home has the name. It says: inode 7.",
+		  "Inode 7 says: 1 byte, and it is in block 264.", "Block 264 has it. It is not in memory." },
+		{ "/home/two parts", "Directory /home has the name. It says: inode 8.",
+		  "Inode 8 says: 9000 bytes, in 2 pieces. The first one begins at block 260.",
+		  "3 blocks have them. 2 of them are in memory." },
+		{ "/home", "VFS shows this directory of vioblk0 here.",
+		  "Inode 1 says: 4096 bytes, and they are in block 258.", "Block 258 has them. A copy is in buffer 3." },
+		{ "/etc", "VFS shows this directory of vioblk0 here.",
+		  "Inode 2 says: 4096 bytes, and they are in block 259.", "Block 259 has them. It is not in memory." },
+	};
+	static const struct { int disk; long at; const char *says; } tell[] = {
+		{ 1, 1, "Block 1 of vioblk0: bitmap. In buffer 10." }, { 1, 300, "Block 300 of vioblk0: free. Not in memory." },
+		{ 0, 0, "Block 0 of ramdisk0: superblock. Not in memory." }, { -1, 5, "Block 2 of vioblk0: inodes. In buffer 5." },
+		{ -1, 0, "Buffer 0 has block 55 of ram. That disk is not mounted." }, { -1, 11, "Buffer 11 is still empty." },
+		{ 1, 16384, "" }, { -1, 12, "" },
+	};
+	struct status_snap *s = status_snap(buf, lists, layers);
+	char wrong[sizeof lists + 130 * 50], text[96];
+	long row[2 * SNAP_ROWS + 1];
+	CHECK(s && s->files == 10 && s->disk[1].kb == 65536 && !strcmp(s->disk[1].above[3], "vioblk"));
+	for (unsigned i = 0; i < sizeof says / sizeof says[0]; i++) CHECK(tells(s, says[i][0], says[i][1], says[i][2], says[i][3]));
+	for (unsigned i = 0; i < sizeof tell / sizeof tell[0]; i++) {
+		status_tell(text, sizeof text, s, tell[i].disk, tell[i].at);
+		CHECK(!strcmp(text, tell[i].says));
+	}
+	const int notes = status_file_named(s, "/home/notes.txt");
+	CHECK(status_first_file(s) == notes && status_file_named(s, "/home/not there") == -1);
+	CHECK(status_rows(s, notes, 1, row) == 4 && row[0] == 0 && row[1] == -1 && row[2] == 256 && row[3] == -1);
+	CHECK(status_rows(s, notes, 0, row) == 8 && row[7] == 112 && status_rows(s, notes, -1, row) == 1 && row[0] == 0);
+	free(s);
+
+	/* Without one of its lines the list of all blocks is not complete, and without the last list nobody knows the inodes. */
+	char *line = strstr(strcpy(wrong, lists), "ramdisk0        0"), *last = strstr(wrong, "vioblk0       266");
+	for (; line <= last; line = strchr(line, '\n') + 1) {
+		const size_t at = (size_t)(line - wrong);
+		memmove(line, strchr(line, '\n') + 1, strlen(strchr(line, '\n') + 1) + 1);
+		CHECK(!status_snap(buf, wrong, layers));
+		strcpy(wrong, lists);
+		line = wrong + at;
+	}
+	*strstr(wrong, "DISK     INODE") = 0;
+	CHECK(!status_snap(buf, wrong, layers) && !status_snap(buf, "", layers) && !status_snap("", lists, layers));
+	CHECK(!status_snap(buf, lists, ""));
+
+	/* More files than there is room for: they are counted. */
+	strcpy(wrong, lists);
+	for (int i = 0; i < 130; i++) sprintf(wrong + strlen(wrong), "vioblk0    %3d      5        0  /etc/a%d\n", 100 + i, i);
+	CHECK((s = status_snap(buf, wrong, layers)) && s->files == SNAP_FILES && s->more == 10 + 130 - SNAP_FILES);
+	CHECK(s->file[SNAP_FILES - 1].dir == status_file_named(s, "/etc"));
+	free(s);
+}
+
+/* ---- what read() and write() did, as the view Flow shows it ---------- */
 
 /* The sentence under the picture of this step. */
 static int says(const struct status_calls *r, int call, int step, const char *words)
@@ -1010,6 +1216,7 @@ int main(int argc, char **argv)
 	if (argc != 2) return 1;
 	serial_output = output;
 	CHECK(!monitor_ask("ps"));		/* there is nobody yet */
+	sentences();
 	for (int time = 0; time < 2; time++) {
 		struct status s = { 0 }, later;
 		int shells = 0, monitors = 0, sleepers = 0, runners = 0, open = 0;
@@ -1047,8 +1254,7 @@ int main(int argc, char **argv)
 		CHECK(home->kb == s.home_kb && home->free_kb == s.home_free_kb && home->written >= 1);
 		CHECK(strcmp(home->device, bin->device) && home->read >= 0);
 		layers(&s);
-		buffers(&s);
-		extents(&s);
+		extents(&s, buffers(&s));
 		file_calls(&s);
 		CHECK(s.pages_free * 4 == s.ram_free_kb && s.objects > 100 && s.objects_kb > 10);
 		const struct status_net *eth = net(&s, "eth0"), *lo = net(&s, "lo0");

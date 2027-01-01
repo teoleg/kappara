@@ -223,6 +223,69 @@ struct status_sight {
 /* `call` begins with 0, `step` with 1. */
 void status_sight(struct status_sight *v, const struct status_calls *r, int call, int step);
 
+/* The disks and the buffers at one moment: /proc/buf, /proc/extents and /proc/layers, for the picture of one file and its
+ * blocks (ADR-0063).  It is one piece of memory, so one free() is enough. */
+enum { SNAP_KINDS = 12, SNAP_BUFFERS = 256, SNAP_FILES = 128,
+       SNAP_WIDE = 16, SNAP_ROWS = 8 };	/* the picture has so many squares in a row, and at most so many rows of a disk */
+
+struct status_block {			/* a block of a disk */
+	short kind;			/* what it is for: kind[], or -1 */
+	short file;			/* whose it is: file[], or -1: no file's */
+	short buffer;			/* the buffer with a copy of it, or -1: it is not in memory */
+};
+
+struct status_file {			/* a file or a directory on a disk */
+	char path[200];
+	int  disk, kind;
+	int  dir;			/* the directory that has its name: file[], or -1: VFS shows it at this place */
+	long inode, home, bytes;	/* its inode: the number, the block that has it, and the size that it says */
+	long first, last, blocks;	/* its first and its last block, and how many it has; */
+	int  pieces;			/* they lie in so many runs */
+	long held;			/* so many of them are in memory */
+};
+
+struct status_snap {
+	int  kinds, buffers, disks, files;
+	int  more;			/* files that had no room here */
+	char kind[SNAP_KINDS][16];	/* in kappara's order; the last one is "-", nobody knows */
+	struct {
+		char name[16];		/* of its disk, or of the driver when that is not mounted; "-": it is still empty */
+		int  disk, kind;	/* disk[], or -1: that is not mounted */
+		long block;
+	} buffer[SNAP_BUFFERS];
+	struct {
+		char above[4][16];	/* the layers that a read goes through, from the top to the driver */
+		char name[16];
+		long kb, blocks;
+		struct status_block *block;
+	} disk[STATUS_DISKS];
+	struct status_file file[SNAP_FILES];
+};
+
+/* NULL: the texts are not what they should be. */
+struct status_snap *status_snap(const char *buf, const char *extents, const char *layers);
+int status_file_named(const struct status_snap *s, const char *path);	/* -1: it is not there any more */
+int status_first_file(const struct status_snap *s);	/* one that has all three parts, and one of its blocks in memory */
+
+/* A square of the picture is one block: number `at` on the disk `disk`, or, when that is -1, what buffer `at` has.
+ * status_mark says what it is for this file: 1 the directory that has its name, 2 its inode, 3 its data, 0 nothing.
+ * status_rows says which rows are drawn: the numbers that they begin with, and -1 where rows are left out. */
+int  status_mark(const struct status_snap *s, int file, int disk, long at);
+int  status_rows(const struct status_snap *s, int file, int disk, long row[2 * SNAP_ROWS + 1]);
+int  status_owner(const struct status_snap *s, int disk, long at);	/* file[], or -1 */
+void status_tell(char *to, unsigned long room, const struct status_snap *s, int disk, long at);	/* one without a file */
+
+/* The three parts of a file: what stands in its box, and the sentence under the picture. */
+struct status_part {
+	char head[24];			/* directory; inode 6; data */
+	char has[40], leads[16];	/* notes.txt, 6; 11 bytes, 263: where one finds the next part, or "" */
+	char place[48];			/* block 258; blocks 15 to 17; no block */
+	char says[320];			/* or "" */
+	int  kind;			/* of its block, or -1: there is none */
+	int  held;			/* a block of it is in memory */
+};
+void status_parts(struct status_part part[3], const struct status_snap *s, int file);
+
 /* Each takes the text of one file, and returns 0 if it is not what it should be. */
 int status_layers(struct status_layers *l, const char *text);
 int status_bio(struct status_calls *r, const struct status_layers *l, const char *text);

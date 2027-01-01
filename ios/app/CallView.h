@@ -18,3 +18,12 @@
 - (void)take:(const struct status_calls *)r;	/* another record, which has to stay where it is; NULL: none */
 - (void)show:(int)call step:(int)step;		/* the first call is 0, and its first step 1 */
 @end
+
+/* ---- what FileView.h draws with too ----------------------------------- */
+
+CGFloat width_of(NSString *text, UIFont *font);
+/* One line around the height `middle`, that begins at x, or `ends` there.  Is there less `room` than it needs, its letters
+ * get smaller, and then it loses its middle: of a file's name one wants to see both ends.  Returns how wide it is. */
+CGFloat text_at(NSString *text, CGFloat x, CGFloat middle, CGFloat room, BOOL ends, UIFont *font, UIColor *colour);
+/* Up or down.  `half`: half as wide is its head. */
+void arrow_at(CGFloat x, CGFloat from, CGFloat to, CGFloat half, CGFloat wide, UIColor *colour);

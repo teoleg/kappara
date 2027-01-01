@@ -532,6 +532,16 @@ static int node_bmap(struct inode *ino, uint64_t lbn, uint64_t *bn, uint64_t *ru
 	return -1;
 }
 
+/* System V's VOP_GETATTR, of a file and of a directory. */
+static int node_getattr(struct inode *ino, struct vattr *vap)
+{
+	const struct kfs_node *n = ino->i_private;
+	if (!n) return -1;
+	vap->va_nodeid = n->ino;
+	vap->va_size   = n->d.size;
+	return 0;
+}
+
 /* SVR4 vop_inactive: the last reference is gone. */
 static void node_inactive(struct inode *ino)
 {
@@ -549,6 +559,7 @@ static struct file_ops kfs_dir_fops = {
 	.rmdir    = kfs_dir_rmdir,
 	.rename   = kfs_dir_rename,
 	.bmap     = node_bmap,
+	.getattr  = node_getattr,
 	.inactive = node_inactive,
 };
 
@@ -641,12 +652,6 @@ static long regfile_seek(struct file *f, long offset, int whence)
 	return to;
 }
 
-static long regfile_size(struct inode *ino)
-{
-	struct kfs_node *n = ino->i_private;
-	return n ? (long)n->d.size : -1;
-}
-
 static struct file_ops regfile_fops = {
 	.open     = regfile_open,
 	.close    = regfile_close,
@@ -654,7 +659,7 @@ static struct file_ops regfile_fops = {
 	.write    = regfile_write,
 	.seek     = regfile_seek,
 	.bmap     = node_bmap,
-	.size     = regfile_size,
+	.getattr  = node_getattr,
 	.inactive = node_inactive,
 };
 
@@ -1217,11 +1222,17 @@ static const char *kfs_area(struct vfs *vfsp, uint64_t bn, uint64_t *run)
 	return kind;
 }
 
+static uint64_t kfs_itod(struct vfs *vfsp, uint64_t ino)
+{
+	return inode_block(vfsp->vfs_data, (uint32_t)ino);
+}
+
 static struct vfsops kfs_vfsops = {
 	.vfs_mount   = kfs_mount,
 	.vfs_statvfs = kfs_statvfs,
 	.vfs_area    = kfs_area,
 	.vfs_areas   = kfs_areas,
+	.vfs_itod    = kfs_itod,
 };
 
 int kfs_init(struct vfssw *vswp, int fstype)

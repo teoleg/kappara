@@ -13,7 +13,7 @@
  *                    what comes next there waits until that has been seen (`ready`);
  *                    @snapshot and @play are the keys of its screen Scheduler; a second @play
  *                    holds the replay 8 seconds after it began, or later on a slow Mac;
- *                    @record and @play are those of Files, Calls: the first @play ends the
+ *                    @record and @play are those of Files, Flow: the first @play ends the
  *                    record, and each one after it is a step;
  *                    @tab goes to its other tab;
  *                    @down goes to the last card of a screen; @switch is the key of the

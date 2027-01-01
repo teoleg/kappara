@@ -68,6 +68,12 @@ struct file;
 struct inode;
 struct vfs;
 
+/* What getattr says about a file or a directory: two of the members that System V's has. */
+struct vattr {
+	uint64_t va_nodeid;		/* the number of its inode; 0: it is in no file system */
+	uint64_t va_size;		/* bytes */
+};
+
 struct file_ops {
 	/* What /proc/layers calls the files with these functions when they are in no file system.  A file
 	 * system has its name in vfssw[]. */
@@ -108,10 +114,10 @@ struct file_ops {
 	 * blocks follow there in one piece?  0, or -1: it has no such block.  `bn` and `run` may be NULL.  Nothing
 	 * is read from the disk for it. */
 	int   (*bmap)  (struct inode *ino, uint64_t lbn, uint64_t *bn, uint64_t *run);
-	/* Optional: return the file's current size in bytes for ls -l.
-	 * Operates on the inode (not an open file) so callers don't have
-	 * to open just to stat. */
-	long  (*size)  (struct inode *ino);
+	/* System V's VOP_GETATTR: fill in *vap.  0, or -1.  It is asked about the inode, so nobody has to
+	 * open the file for it.  System V also says who asks and what is wanted; kappara has no users, and
+	 * both members are always filled in (ADR-0063). */
+	int   (*getattr)(struct inode *ino, struct vattr *vap);
 	/* SVR4 vop_inactive: called by vfs_iput when the inode's last
 	 * reference drops.  The FS releases whatever lived behind
 	 * i_private (kfs_file, kfs_dir, ...).  After this returns the
@@ -267,6 +273,9 @@ struct vfsops {					/* what a type can do */
 	 * known that had this. */
 	const char *(*vfs_area)(struct vfs *vfsp, uint64_t bn, uint64_t *run);
 	const char *const *vfs_areas;		/* always in the same order, and NULL at the end */
+	/* Which block has the inode with this number?  V7 has it as a macro, itod, inside the file system.
+	 * Here it is a function of the type, for /proc/extents (ADR-0063). */
+	uint64_t (*vfs_itod)(struct vfs *vfsp, uint64_t ino);
 };
 
 struct vfssw {					/* a type of file system */

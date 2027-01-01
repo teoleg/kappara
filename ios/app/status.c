@@ -247,7 +247,7 @@ int status_layers(struct status_layers *l, const char *text)
 	return l->kinds > 0;
 }
 
-/* ---- /proc/bio, for the picture Calls (ADR-0062) ---------------------- */
+/* ---- /proc/bio, for the picture Flow (ADR-0062) ----------------------- */
 
 static int is_step(const char *line)
 {
@@ -657,6 +657,341 @@ void status_sight(struct status_sight *v, const struct status_calls *r, int call
 	snprintf(back, room, "%ld µs", t.took);
 }
 
+/* ---- one file and its blocks, for the picture Snapshot (ADR-0063) ----- */
+
+static int kind_named(const struct status_snap *s, const char *name)
+{
+	for (int k = 0; k < s->kinds; k++)
+		if (!strcmp(s->kind[k], name)) return k;
+	return -1;
+}
+
+static int disk_named(const struct status_snap *s, const char *name)
+{
+	for (int i = 0; i < s->disks; i++)
+		if (!strcmp(s->disk[i].name, name)) return i;
+	return -1;
+}
+
+int status_file_named(const struct status_snap *s, const char *path)
+{
+	for (int i = 0; i < s->files; i++)
+		if (!strcmp(s->file[i].path, path)) return i;
+	return -1;
+}
+
+/* The name of a file is the end of its line, from `at` on, and can have blanks in it.  One that is too long loses its
+ * end, but not in the middle of a letter. */
+static void take_path(char *to, size_t room, const struct lines *l, int at)
+{
+	size_t n = l->length - (size_t)at;
+	if (n >= room)
+		for (n = room - 1; n && (l->whole[at + (int)n] & 0xc0) == 0x80; n--) ;
+	memcpy(to, l->whole + at, n);
+	to[n] = 0;
+}
+
+/* The next line of one of the lists in /proc/extents.  Each list begins with the names of its columns. */
+static int next_in(struct lines *l, int *list, int which)
+{
+	while (next_line(l)) {
+		if (!strncmp(l->line, "DISK ", 5)) ++*list;
+		else if (*list == which && l->line[0]) return 1;
+	}
+	return 0;
+}
+
+/* The names of the layers above a disk, from /proc/layers.  A disk that has only directories is not in there.  It gets the
+ * names of another one, and its driver is known from /proc/extents. */
+static void name_layers(struct status_snap *s, int d, const struct status_layers *l, const char *driver)
+{
+	int found = 0;
+	for (int i = 0; i < l->kinds && !found; i++) {
+		const struct status_kind *k = &l->kind[i];
+		const struct status_layer *disk = &k->layer[k->layers - 1];
+		if (!disk->kb || k->layers < 5) continue;
+		found = !strcmp(disk->name, s->disk[d].name);
+		strcpy(s->disk[d].above[0], k->layer[0].name);
+		for (int n = 1; n < 4; n++) strcpy(s->disk[d].above[n], disk[n - 4].name);
+	}
+	strcpy(s->disk[d].above[3], driver);
+}
+
+/* The second part of /proc/buf has the kinds of blocks, and the third one a line for each buffer. */
+static void take_buffers(struct status_snap *s, const char *text)
+{
+	struct lines l = { .rest = text };
+	int part = 0;
+	while (next_line(&l)) {
+		char kind[16], name[16];
+		long block;
+		if (!strncmp(l.line, "KIND ", 5)) {
+			part = 1;
+		} else if (!strncmp(l.line, "BUF ", 4)) {
+			part = 2;
+		} else if (part == 1 && s->kinds < SNAP_KINDS) {
+			s->kinds += sscanf(l.line, "%15s", s->kind[s->kinds]) == 1;
+		} else if (part == 2 && s->buffers < SNAP_BUFFERS
+		           && sscanf(l.line, "%*d %15s %ld %*d %15s", name, &block, kind) == 3) {
+			const int b = s->buffers++, d = disk_named(s, name);
+			strcpy(s->buffer[b].name, name);
+			s->buffer[b].disk  = d;
+			s->buffer[b].kind  = kind_named(s, kind);
+			s->buffer[b].block = block;
+			if (d < 0) continue;
+			if (block < 0 || block >= s->disk[d].blocks) s->buffer[b].disk = -1;
+			else s->disk[d].block[block].buffer = (short)b;
+		}
+	}
+}
+
+/* The directory that has the name of this file.  Each directory stands before what is in it.  -1: it is on no disk, or on
+ * another one. */
+static int directory_of(const struct status_snap *s, const struct status_file *f)
+{
+	const char *end = strrchr(f->path, '/');
+	for (int i = 0; end && i < s->files; i++) {
+		const struct status_file *d = &s->file[i];
+		if (d->disk == f->disk && strlen(d->path) == (size_t)(end - f->path)
+		    && !strncmp(d->path, f->path, (size_t)(end - f->path))) return i;
+	}
+	return -1;
+}
+
+/* The fourth list: the inode of each file. */
+static int take_files(struct status_snap *s, const char *text)
+{
+	struct lines l = { .rest = text };
+	int list = 0;
+	while (next_in(&l, &list, 4)) {
+		struct status_file f = { .kind = -1, .first = -1, .last = -1 };
+		char disk[16];
+		int at = 0;
+		if (sscanf(l.line, "%15s %ld %ld %ld %n", disk, &f.inode, &f.home, &f.bytes, &at) != 4 || !at) return 0;
+		if ((f.disk = disk_named(s, disk)) < 0) continue;	/* there was no room for this disk */
+		if (f.home < 0 || f.home >= s->disk[f.disk].blocks || f.bytes < 0) return 0;
+		take_path(f.path, sizeof f.path, &l, at);
+		f.dir = directory_of(s, &f);
+		if (s->files == SNAP_FILES) s->more++;
+		else s->file[s->files++] = f;
+	}
+	return s->files > 0;
+}
+
+/* The second list has what each block is for, in order.  The third one says whose the blocks of files and directories are,
+ * so that is put over it: in the second one a directory is a file. */
+static int take_blocks(struct status_snap *s, const char *text, int which)
+{
+	struct lines l = { .rest = text };
+	long next[STATUS_DISKS] = { 0 };
+	int list = 0;
+	while (next_in(&l, &list, which)) {
+		char disk[16], kind[16], path[sizeof s->file[0].path];
+		long first, many;
+		int at = 0, file = -1;
+		if (sscanf(l.line, "%15s %ld %ld %15s %n", disk, &first, &many, kind, &at) != 4) return 0;
+		const int d = disk_named(s, disk), k = kind_named(s, kind);
+		if (d < 0) continue;
+		if (first < 0 || many < 1 || many > s->disk[d].blocks - first || (which == 2 && first != next[d])) return 0;
+		next[d] = first + many;
+		if (which == 3) {
+			take_path(path, sizeof path, &l, at);
+			file = status_file_named(s, path);
+		}
+		for (long i = first; i < first + many; i++) {
+			struct status_block *b = &s->disk[d].block[i];
+			b->kind = (short)k;
+			b->file = (short)file;
+			if (file >= 0) s->file[file].held += b->buffer >= 0;
+		}
+		if (file < 0) continue;
+		struct status_file *f = &s->file[file];
+		if (!f->blocks) f->first = first;
+		f->pieces += !f->blocks || first != f->last + 1;
+		f->blocks += many;
+		f->last    = first + many - 1;
+		f->kind    = k;
+	}
+	for (int i = 0; which == 2 && i < s->disks; i++)
+		if (next[i] != s->disk[i].blocks) return 0;
+	return 1;
+}
+
+struct status_snap *status_snap(const char *buf, const char *extents, const char *layers)
+{
+	struct status_layers l;
+	struct lines is = { .rest = extents };
+	struct status_snap *s;
+	struct status_block *next;
+	char name[16], driver[16];
+	long blocks, all = 0;
+	int list = 0;
+	while (next_in(&is, &list, 1))
+		if (sscanf(is.line, "%*s %ld", &blocks) == 1 && blocks > 0) all += blocks;
+	if (!all || !status_layers(&l, layers) || !(s = calloc(1, sizeof *s + (size_t)all * sizeof *next))) return NULL;
+	next = (struct status_block *)(s + 1);
+	for (long i = 0; i < all; i++) next[i] = (struct status_block){ .kind = -1, .file = -1, .buffer = -1 };
+	is   = (struct lines){ .rest = extents };
+	list = 0;
+	while (s->disks < STATUS_DISKS && next_in(&is, &list, 1)) {
+		if (sscanf(is.line, "%15s %ld %*d %15s", name, &blocks, driver) != 3 || blocks < 1) continue;
+		strcpy(s->disk[s->disks].name, name);
+		s->disk[s->disks].blocks = blocks;
+		s->disk[s->disks].kb     = 4 * blocks;		/* one has 4096 bytes */
+		s->disk[s->disks].block  = next;
+		name_layers(s, s->disks++, &l, driver);
+		next += blocks;
+	}
+	take_buffers(s, buf);
+	if (s->kinds && s->buffers && take_files(s, extents) && take_blocks(s, extents, 2) && take_blocks(s, extents, 3))
+		return s;
+	free(s);
+	return NULL;
+}
+
+int status_first_file(const struct status_snap *s)
+{
+	for (int i = 0; i < s->files; i++)
+		if (s->file[i].dir >= 0 && s->file[i].held) return i;
+	return 0;
+}
+
+/* The disk and the number of the block that this square is, or 0: there is none, or its disk is not mounted. */
+static int square(const struct status_snap *s, int *disk, long *at)
+{
+	if (*disk >= 0) return *at >= 0 && *at < s->disk[*disk].blocks;
+	if (*at < 0 || *at >= s->buffers) return 0;
+	*disk = s->buffer[*at].disk;
+	*at   = s->buffer[*at].block;
+	return *disk >= 0;
+}
+
+int status_mark(const struct status_snap *s, int file, int disk, long at)
+{
+	const struct status_file *f = &s->file[file];
+	if (!square(s, &disk, &at) || disk != f->disk) return 0;
+	const int of = s->disk[disk].block[at].file;
+	return at == f->home ? 2 : of == file ? 3 : of >= 0 && of == f->dir ? 1 : 0;
+}
+
+int status_owner(const struct status_snap *s, int disk, long at)
+{
+	return square(s, &disk, &at) ? s->disk[disk].block[at].file : -1;
+}
+
+int status_rows(const struct status_snap *s, int file, int disk, long row[2 * SNAP_ROWS + 1])
+{
+	const long all = disk < 0 ? s->buffers : s->disk[disk].blocks;
+	long next = 0;
+	int n = 0, drawn = 0;
+	for (long first = 0; first < all && drawn < SNAP_ROWS; first += SNAP_WIDE) {
+		int wanted = all <= SNAP_ROWS * SNAP_WIDE;
+		for (int i = 0; i < SNAP_WIDE; i++) wanted |= status_mark(s, file, disk, first + i) != 0;
+		if (!wanted) continue;
+		if (first != next) row[n++] = -1;
+		row[n++] = first;
+		next = first + SNAP_WIDE;
+		drawn++;
+	}
+	if (next < all) row[n++] = -1;
+	return n;
+}
+
+void status_tell(char *to, unsigned long room, const struct status_snap *s, int disk, long at)
+{
+	const long buffer = at;
+	const int in_memory = disk < 0;
+	to[0] = 0;
+	if (!square(s, &disk, &at)) {
+		if (!in_memory || buffer < 0 || buffer >= s->buffers) return;
+		if (!strcmp(s->buffer[buffer].name, "-")) snprintf(to, room, "Buffer %ld is still empty.", buffer);
+		else snprintf(to, room, "Buffer %ld has block %ld of %s. That disk is not mounted.", buffer, at,
+		              s->buffer[buffer].name);
+		return;
+	}
+	const struct status_block *b = &s->disk[disk].block[at];
+	const int n = snprintf(to, room, "Block %ld of %s: %s.", at, s->disk[disk].name, b->kind < 0 ? "-" : s->kind[b->kind]);
+	if (n < 0 || (size_t)n >= room) return;
+	if (b->buffer < 0) snprintf(to + n, room - (size_t)n, " Not in memory.");
+	else snprintf(to + n, room - (size_t)n, " In buffer %d.", b->buffer);
+}
+
+/* block 258; blocks 13 and 14; blocks 15 to 17; 12 blocks; no block */
+static void name_blocks(char *to, size_t room, const struct status_file *f)
+{
+	if (!f->blocks) snprintf(to, room, "no block");
+	else if (f->blocks == 1) snprintf(to, room, "block %ld", f->first);
+	else if (f->pieces == 1) snprintf(to, room, "blocks %ld %s %ld", f->first, f->blocks == 2 ? "and" : "to", f->last);
+	else snprintf(to, room, "%ld blocks", f->blocks);
+}
+
+void status_parts(struct status_part part[3], const struct status_snap *s, int file)
+{
+	const struct status_file *f = &s->file[file], *dir = f->dir < 0 ? NULL : &s->file[f->dir];
+	const struct status_block *home = &s->disk[f->disk].block[f->home];
+	const char *last = strrchr(f->path, '/'), *them = f->bytes == 1 ? "it" : "them";
+	char size[40], blocks[48];
+	size_t n;
+	memset(part, 0, 3 * sizeof *part);
+	amount(size, sizeof size, f->bytes);
+	name_blocks(blocks, sizeof blocks, f);
+
+	/* 1, the directory */
+	snprintf(part[0].head, sizeof part[0].head, "directory");
+	part[0].kind = dir ? dir->kind : -1;
+	part[0].held = dir && dir->held;
+	if (dir) {
+		snprintf(part[0].has, sizeof part[0].has, "%.39s", last ? last + 1 : f->path);
+		snprintf(part[0].leads, sizeof part[0].leads, "%ld", f->inode);
+		name_blocks(part[0].place, sizeof part[0].place, dir);
+		snprintf(part[0].says, sizeof part[0].says, "Directory %s has the name. It says: inode %ld.", dir->path, f->inode);
+	} else {
+		snprintf(part[0].has, sizeof part[0].has, "none");
+		snprintf(part[0].place, sizeof part[0].place, "no block");
+		snprintf(part[0].says, sizeof part[0].says, "%s shows this directory of %s here.", s->disk[f->disk].above[0],
+		         s->disk[f->disk].name);
+	}
+
+	/* 2, the inode */
+	snprintf(part[1].head, sizeof part[1].head, "inode %ld", f->inode);
+	snprintf(part[1].has, sizeof part[1].has, "%s", size);
+	if (f->blocks) snprintf(part[1].leads, sizeof part[1].leads, "%ld", f->first);
+	snprintf(part[1].place, sizeof part[1].place, "block %ld", f->home);
+	part[1].kind = home->kind;
+	part[1].held = home->buffer >= 0;
+	n = (size_t)snprintf(part[1].says, sizeof part[1].says, "Inode %ld says: %s, ", f->inode, size);
+	if (!f->blocks)
+		snprintf(part[1].says + n, sizeof part[1].says - n, "so it has no block.");
+	else if (f->blocks == 1)
+		snprintf(part[1].says + n, sizeof part[1].says - n, "and %s in block %ld.", f->bytes == 1 ? "it is" : "they are",
+		         f->first);
+	else if (f->pieces == 1)
+		snprintf(part[1].says + n, sizeof part[1].says - n, "from block %ld on.", f->first);
+	else
+		snprintf(part[1].says + n, sizeof part[1].says - n, "in %d pieces. The first one begins at block %ld.", f->pieces,
+		         f->first);
+
+	/* 3, the data */
+	snprintf(part[2].head, sizeof part[2].head, "data");
+	snprintf(part[2].has, sizeof part[2].has, "%s", size);
+	snprintf(part[2].place, sizeof part[2].place, "%s", blocks);
+	part[2].kind = f->blocks ? f->kind : -1;
+	part[2].held = f->held > 0;
+	if (!f->blocks) return;
+	n = (size_t)snprintf(part[2].says, sizeof part[2].says, "%s %s %s. ", blocks, f->blocks == 1 ? "has" : "have", them);
+	if (part[2].says[0] == 'b') part[2].says[0] = 'B';
+	if (f->blocks > 1 && f->held == f->blocks)
+		snprintf(part[2].says + n, sizeof part[2].says - n, "All of them are in memory.");
+	else if (f->blocks > 1 && !f->held)
+		snprintf(part[2].says + n, sizeof part[2].says - n, "None of them is in memory.");
+	else if (f->blocks > 1)
+		snprintf(part[2].says + n, sizeof part[2].says - n, "%ld of them %s in memory.", f->held, f->held == 1 ? "is" : "are");
+	else if (f->held)
+		snprintf(part[2].says + n, sizeof part[2].says - n, "A copy is in buffer %d.",
+		         s->disk[f->disk].block[f->first].buffer);
+	else
+		snprintf(part[2].says + n, sizeof part[2].says - n, "It is not in memory.");
+}
 
 static void address(const char *text, const char *name, char out[16])
 {

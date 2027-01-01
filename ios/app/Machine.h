@@ -70,6 +70,9 @@ struct model_work {
 /* Each read() and write() of a file since the last look, with the blocks that it needed, the text of /proc/bio; and this
  * look begins a new record of them (ADR-0062). */
 - (void)blocks:(void (^)(NSString *text))then;
+/* What is in the buffers, and whose the blocks of the disks are: the texts of /proc/buf and /proc/extents (ADR-0063). */
+- (void)buffers:(void (^)(NSString *text))then;
+- (void)extents:(void (^)(NSString *text))then;
 /* All programs go over to the scheduler EEVDF, or to that of System V, while they run (ADR-0034).  The
  * answer is who has a core and who waits then, as from now:. */
 - (void)use:(BOOL)eevdf then:(void (^)(NSString *text))then;

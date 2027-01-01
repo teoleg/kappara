@@ -8,6 +8,8 @@ paths:
   - "uts/os/fs/vfs.c"
   - "uts/os/fs/kfs.c"
   - "uts/os/fs/procfs.c"
+  - "ios/app/FileView.h"
+  - "ios/app/FileView.m"
   - "ios/app/FilesPage.m"
 ---
 
@@ -164,3 +166,21 @@ The owner checks on the phone, in Files, Snapshot:
 
 - Reading and writing files costs nothing more.  kappara is asked when somebody taps, and not once a second.
 - `/proc/extents` gets longer by a line for each file.
+
+## When it was built
+
+- Two files that the list does not have asked for the old `size` too: `uts/os/user/user.c`, for the files inside the
+  kernel, and `tools/test-kfs.c`.  And a comment in `ios/app/Pages.h` said that a screen has two views at most.
+- kappara's command for a long list is `ll`.  This text calls it `ls -l`.
+- What the drawing did not have:
+  - `· · ·` stands at the end too when the disk goes on there.
+  - A tap on a square without a file puts a white edge around this block, above and below, and the line about it has the
+    same edge.
+  - After a tap on a name in the list the page goes back to its top, where the picture is.
+  - When the lists of kappara cannot be read, a card says so, and what one can do.
+- Words for what section 2 does not name:
+  - "Block 264 has it. It is not in memory." and "Blocks 4 and 5 have them. 1 of them is in memory."
+  - "Inode 8 says: 9000 bytes, in 2 pieces. The first one begins at block 260." and "3 blocks have them."
+  - After a tap: "Buffer 11 is still empty." and "Buffer 0 has block 55 of ram. That disk is not mounted."
+- `/proc/layers` does not list a disk that has only directories.  Its boxes get the names of another disk, and the driver
+  is the one that `/proc/extents` says.

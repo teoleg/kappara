@@ -335,7 +335,7 @@ before.
   0.15, 0.9 GB, is deleted.
 - **`Dashboard.m`** is the frame of the screens behind the key with the wheel, and behind the line on
   top: a head that stays, eight keys at the bottom that choose a screen, and in most screens a
-  switch between two views.  It asks kappara once a second for `cpuload`,
+  switch between two or three views.  It asks kappara once a second for `cpuload`,
   `ps`, `meminfo`, `mounts`, `netif`, `tcp`, `slabinfo`, `streams`, `arp` and `tellme`, and not at
   all while nobody looks.  `status.c` reads the answers, and says what happened between two of them
   (`status_changed`); `make check-status` tests it on a PC with a real kappara.  Every screen hears
@@ -420,9 +420,9 @@ before.
     called; and at the end the boxes have counted all, and there are as many threads as `ps` shows.
   - **Memory** (`MemoryPage.m`).  *Memory*: what is in use, with the last minute.  *Kernel*: the
     kernel's objects (slab).
-  - **Files** (`FilesPage.m`, `LayersView.m`, `CallView.m`).  No name of a directory, a file system, a disk, a driver or
-    a function is written in the app.
-    *Layers*: a drawing of `/proc/layers`, with the boxes and arrows of Streams: a column for each kind of
+  - **Files** (`FilesPage.m`, `LayersView.m`, `CallView.m`, `FileView.m`).  No name of a directory, a file system, a
+    disk, a driver or a function is written in the app, and none of a kind of block.
+    *Stack*: a drawing of `/proc/layers`, with the boxes and arrows of Streams: a column for each kind of
     file, from VFS down to the disk, and in each box the kernel's function that reads there.  Columns beside
     each other that go through the same layer have one box for it.  Where nothing can be written, no arrow
     goes down.  Kinds with more layers stand first, else their names decide, so a new file moves nothing.
@@ -430,8 +430,8 @@ before.
     card for each disk that is mounted: its directory, how full it is, and what is read from it and written
     to it, now and since kappara started (`/proc/mounts`).  Under them are the disk drivers by number
     (`/proc/streams`).
-    *Calls*: one `read()` or `write()` of a program, a drawing of [`/proc/bio`](PROCFS.md) (ADR-0062).  On top is the
-    program, and under it are the boxes of Layers.  On the left the calls go down, on the right the answers come back,
+    *Flow*: one `read()` or `write()` of a program, a drawing of [`/proc/bio`](PROCFS.md) (ADR-0062).  On top is the
+    program, and under it are the boxes of Stack.  On the left the calls go down, on the right the answers come back,
     and each arrow has its number.  The yellow box is the one at work, and the sentence under the drawing says what it
     does.  What the call did not come to is dark; `/proc/layers` has the names of it.  Each tap on an arrow key is one
     step, forward or back, and nothing moves by the clock.
@@ -442,6 +442,21 @@ before.
     (`status_sight`).  `make check-status` goes through all steps of a record of a running kappara: each one is one box
     further down or up than the one before, with the arrow between these two, and as many bytes are copied as the call
     gave back.
+    *Snapshot*: one file, from its name to its blocks, a drawing of [`/proc/buf` and `/proc/extents`](PROCFS.md) at one
+    moment (ADR-0063).  The boxes are those of Stack.  In that of the file system are the three things that a file has on
+    the disk: 1 the directory with its name, 2 its inode, 3 its data, and the yellow number in one leads to the next.  A
+    square is one block, in the buffers and on the disk, and the same 1, 2 and 3 mark these blocks in both.  On the disk it
+    is bright when a buffer has the block too.  An arrow down is yellow when a buffer has one of the blocks, else grey.
+    The place of a kind in the list of `/proc/buf` decides its colour.  Of a disk with more than 128 blocks only the rows
+    with a 1, 2 or 3 are drawn, 8 at most, and `· · ·` stands for the others.  Under the drawing a sentence says what each
+    of the three is, and after a tap on a square without a file what that block is.
+    When the view is opened it takes a snapshot, and after that only a tap on Snapshot takes another one; the time
+    beside the key is the phone's.  Under it is the list of the files on all disks, and how many blocks of each are in
+    memory.  A tap on a name or on a square chooses a file, and it stays chosen when the dashboard is closed.  128 files
+    have room, and a line says how many more there are.
+    `status.c` puts the answers together (`status_snap`), says what is in the boxes and in the sentences (`status_parts`,
+    `status_tell`), and which squares get a number (`status_mark`).  `make check-status` reads the same answers with code
+    of its own and compares every file, and every square of both disks and of the buffers.
   - **Streams** (`StreamsPage.m`, `StreamsView.m`).  *Open*: the open streams as a drawing, one for
     each kind however many are open, the stream head on top and the driver at the bottom, and the
     streams that are linked under a multiplexor below it.  All of it is what `/proc/streams` said a
@@ -537,12 +552,12 @@ number in `models/gemma4/release` changes (jobs `big` and `phone`;
 simulated iPhone, types commands, and leaves what kappara wrote in `OUT`.  `terminal` and `dashboard` are the
 two halves of the test; without one of them it runs both.  It asks kappara with `stty` how many letters fit
 in a row: 46, fewer after `A+`, the same after a new start of the app, and 46 again after `A-`.
-While `load net send` keeps 25 connections busy, it shows each of the fourteen views of the dashboard
+While `load net send` keeps 25 connections busy, it shows each of the fifteen views of the dashboard
 (`@tour`; `@dashboard 4` opens one view, `Dashboard.h` has the numbers).  The Scheduler has more starts of its
 own: with nothing to do, with a snapshot of `load sched nap` (`@snapshot`), and with a replay of it and of
 `load fs write` (`@play`).  In one more start it takes a snapshot, changes to EEVDF, takes one of that and
 plays it (`@eevdf`; `@ts` goes back), and looks twice at the scheduler that does not run (`@tab`).  One has
-Bold Text, a setting of the iPhone that makes every word wider.  Files, Calls has one start of its own, which
+Bold Text, a setting of the iPhone that makes every word wider.  Files, Flow has one start of its own, which
 records what `load fs read` does (`@record`) and goes on to the step in which the driver is at work (four times
 `@play`).  Then it goes to the keys at the end of
 Overview (`@down`), and to the question that Scheduler asks (`@switch`).  A later start has to show that
