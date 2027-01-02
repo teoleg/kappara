@@ -42,6 +42,10 @@ This is the fourth of the small parts about interrupts, after the page CPU (ADR-
 the replay stops where it stops today.  If an IRQ made that change, it is shown alone.  The boxes still
 count all of them.
 
+*Changed by [ADR-0074](0074-snapshot-records-everything.md) on 2027-01-01: Play shows every step of the snapshot, one
+after the other, and takes them from ftrace.  An IRQ that changed nothing is yellow too, and what another core does
+meanwhile comes in between.*
+
 ### 2. The kernel says which IRQ put a thread into its queue
 
 `sched.c` already counts how many threads an IRQ put into a queue.  One new line writes down which IRQ it

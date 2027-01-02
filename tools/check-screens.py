@@ -63,7 +63,7 @@ def looks(log):
         m = head.search(log, at)
         if not m:
             return
-        if m[8]:			# the app has a snapshot now: kappara's last answer from dispq
+        if m[8]:			# the app has a snapshot now: what ftrace wrote down in a second
             taken[m[8] == b"EEVDF"] = record
             at = m.end()
             continue
@@ -86,7 +86,7 @@ def looks(log):
                 snap_of = answers.pop("buf", ""), answers.pop("extents"), body
             else:
                 answers[name] = body
-            if m[1] == b"dispq":
+            if m[1] == b"second":
                 record = body
             elif m[1] in (b"runq", b"eevdf", b"ts"):	# the last two are the switch on Overview
                 newest = body
@@ -615,25 +615,23 @@ def seat_place(n):
     return 77.5 + 26.6 * (n % 10), SLEEP_Y + 27 * (n // 10 - 1)
 
 
-def core_times(dispq):
-    """Of a record: how many ms each thread of a program had a core.  Those that had less than half a
-    percent of the time are left out.  And how long the record is, as the app says it."""
-    part = re.search(r"^record, begun (\d+) ms ago.*\n.*\n((?:.+\n)*)", dispq, re.M)
-    steps = [(int(us), *rest) for us, *rest in re.findall(
-        r"^ *(\d+)  (run|queue|sleep|end) +(\d+) +\d+ +(-|\d+) +\d+  (\w+)", part[2], re.M)]
-    full = len(steps) == 2048
-    lasts = steps[-1][0] if full else max(steps[-1][0], 1000 * int(part[1]))
+def core_times(second):
+    """Of a snapshot: how many ms each thread of a program had a core.  Those that had less than half a
+    percent of the time are left out.  And how long the snapshot is, as the app says it.  In the first line
+    is that time, and each other one is a core that got a thread, or had it at the beginning."""
+    lasts, *lines = second.splitlines()
+    lasts = float(lasts)
     got, on = Counter(), {}
-    for us, step, tid, core, mode in steps + [(lasts, "over", "", "", "")]:
-        for c, (who, since) in list(on.items()):
-            if step == "over" or who == tid or (step == "run" and c == core):
-                got[who] += us - since
-                del on[c]
-        if step == "run" and mode != "kernel":
-            on[core] = tid, us
-    digits = 3 if lasts < 9500 else 2 if lasts < 95000 else 1
-    return ({tid: us / 1000 for tid, us in got.items() if us >= lasts / 200},
-            "%.*f s%s" % (digits, lasts / 1e6, ", full" if full else ""))
+    for ms, core, tid, of in map(str.split, lines):
+        who, since = on.pop(core, (None, 0))
+        got[who] += float(ms) - since
+        if of == "program":
+            on[core] = tid, float(ms)
+    for who, since in on.values():
+        got[who] += lasts - since
+    digits = 3 if lasts < 9.5 else 2 if lasts < 95 else 1
+    return ({tid: ms for tid, ms in got.items() if tid not in (None, "0") and ms >= lasts / 200},
+            "%.*f s" % (digits, lasts / 1000))
 
 
 def under_the_drawing(s, record):

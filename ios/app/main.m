@@ -369,7 +369,7 @@ static NSString *const green_look = @"greenTerminal";
 	}
 	if ([next isEqualToString:@"@snapshot"] || [next isEqualToString:@"@record"]) {
 		[[self openDashboard] recordPressed];
-		return [self typeNextIn:4];		/* a snapshot takes a second, and two looks at kappara */
+		return [self typeNextIn:4];		/* a snapshot takes a second, and four questions to kappara */
 	}
 	if ([next isEqualToString:@"@play"]) {
 		[[self openDashboard] playPressed];

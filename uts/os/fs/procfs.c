@@ -710,10 +710,9 @@ static int proc_intr_qopen(queue_t *q)
 
 /*
  * What the scheduler did since the last look, and the run queues now
- * (ADR-0032; disp_end and disp_begin in uts/os/proc/sched.c).  A snapshot on
- * the app's screen Scheduler is the first part.  The text is written where
- * /proc/cpuload has its own: only the first CPU runs the kernel, and it
- * writes one text at a time.
+ * (ADR-0032; disp_end and disp_begin in uts/os/proc/sched.c).  The text is
+ * written where /proc/cpuload has its own: only the first CPU runs the
+ * kernel, and it writes one text at a time.
  */
 static void pb_steps(struct procbuf *b, queue_t *q, const struct disp_step *s, unsigned n)
 {

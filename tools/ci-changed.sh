@@ -52,7 +52,7 @@
 # run.  Away from GitHub, `tools/ci-changed.sh OLD [NEW]` compares two commits.
 
 DOCUMENT='^docs/|^\.claude/|^man/[^/]*\.txt$|\.md$'
-APP='^ios/|^cmd/(bigmodel|maths)\.h$|^include/kappara/(abi/elf|io/model_req|io/modeldev|io/vt)\.h$|^uts/(aarch64/platform/virt\.h|os/io/vt\.c)$'
+APP='^ios/|^cmd/(bigmodel|maths)\.h$|^include/kappara/(abi/elf|core/ftrace|io/model_req|io/modeldev|io/vt)\.h$|^uts/(aarch64/platform/virt\.h|os/io/vt\.c)$'
 APP="$APP"'|^attic/raspi3b/font8x8\.c$|^include/kappara/arch/font8x8\.h$'
 APP="$APP"'|^tools/(test-app|send-app|take-kernel|model-parts)\.sh$|^tools/(check-screens|echo-server|store-build)\.py$'
 APP="$APP"'|^models/gemma4/sha256$|^\.github/workflows/iphone\.yml$'

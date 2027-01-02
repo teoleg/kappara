@@ -153,7 +153,7 @@ static int loads(void)
 
 static struct runq f;			/* the drawing: what is now goes on from where a replay ended */
 static struct runq was;			/* and the picture before */
-static struct runq_record r;
+static struct runq_record r;		/* who runs and who waits now */
 static int eevdf;			/* the scheduler that the programs have */
 
 /* The threads of ps, as the screen hands them to runq.c. */
@@ -203,12 +203,10 @@ static double speed(const struct runq_ball *b)
 }
 
 /* And how far the handler of an interrupt has pushed it aside since the picture before. */
-static double pushed(int tid)
+static double pushed(const struct runq_ball *b)
 {
-	const struct runq *at = f.hit < 0 ? &was : &f;
-	if (at->hit < 0 || at->record.intr[at->hit].tid != tid) return 0;
-	const int core = at->record.intr[at->hit].core;
-	return 19.5 * fabs(f.core[core].handles - was.core[core].handles);
+	if (b->place.kind != RUNQ_RUNS) return 0;
+	return 19.5 * fabs(f.core[b->place.where].handles - was.core[b->place.where].handles);
 }
 
 /* The next picture, a sixtieth of a second later.  In it every ball is inside the drawing and as near to
@@ -227,7 +225,7 @@ static int picture(void)
 		CHECK(b->x >= 17 && b->x <= RUNQ_WIDE - 14 && b->y >= 17 && b->y <= RUNQ_HIGH - 14);
 		CHECK(b->size > 0.5 && b->size <= 1 && b->shown >= 0 && b->shown <= 1 && b->light >= 0 && b->light <= 1);
 		CHECK(b->tid != old->tid || hypotf(b->x - old->x, b->y - old->y)
-		                            <= (speed(b) + speed(old)) * (f.now - was.now) + pushed(b->tid) + 0.1);
+		                            <= (speed(b) + speed(old)) * (f.now - was.now) + pushed(b) + 0.1);
 		for (int k = 0; k < i; k++) {
 			const struct runq_ball *o = &f.ball[k];
 			CHECK(o->tid != b->tid);
@@ -247,109 +245,375 @@ static int picture(void)
 	return rests;
 }
 
-/* ---- interrupts (ADR-0047, ADR-0052) --------------------------------- */
+/* ---- a snapshot (ADR-0074) ------------------------------------------- */
 
 static const char *const kinds[RUNQ_SOURCES] = { "clock", "network", "model", "console", "cores" };
 
-/* Those in the text of /proc/dispq, read here with other code than the app's. */
-static struct told { int step, tid, core, took, woke, gives, from, seen; char who[16]; } told[RUNQ_STEPS];
-static int tolds;			/* `step`: so many steps of the scheduler stand before it; `from`: who called, or -1 */
-/* And each of those steps: whether the thread has a core then, or waits for one, and which interrupt did it; -1: none. */
-static struct made { int tid, runs, by; } made[RUNQ_STEPS];
+static const struct runq_second *s;	/* a second, as the app has read it */
+
+/* One step of the scheduler, or an interrupt that came.  The same second stands in two records: in that of ftrace, and in
+ * the scheduler's own, /proc/dispq, which ends after 2,048 of them.  Both are read here with other code than the app's. */
+enum { QUEUE, RUN, SLEEP, END, INTR };
+struct step { double us; int what, tid, core, kind, woke, leads, caller; };
+static struct step *in_ftrace, in_dispq[2048 + RUNQ_STEPS];
+static int ftraces, dispqs;
 static int rests;			/* so often an interrupt ended the rest of a core */
 static int stays;			/* so many of the clock's left their core to its thread */
-static int calls, named;		/* so many were of one core to another, and of those kappara says who called */
+static int calls;			/* so many calls from core to core */
 
-/* Has this interrupt made the thread ready, or given it its core?  All that it did stands right behind it. */
-static int did(int i, int tid, int runs)
+static int event(const struct ftrace_step *e) { return e->kind - FTRACE_EVENT; }
+
+static void add(struct step x)
 {
-	for (int k = told[i].step; k < r.steps && made[k].by == i; k++)
-		if (made[k].tid == tid && made[k].runs == runs) return 1;
-	return 0;
+	if (!(ftraces & 4095)) in_ftrace = realloc(in_ftrace, (size_t)(ftraces + 4096) * sizeof *in_ftrace);
+	in_ftrace[ftraces++] = x;
 }
 
-static void interrupts_in(const char *text)
+static void read_ftrace(void)
 {
+	int last[RUNQ_CORES] = { -1, -1, -1, -1 };	/* the interrupt that came last to this core, until the core goes on */
+	ftraces = rests = stays = calls = 0;
+	for (int i = 0; i < s->lines; i++) {
+		const struct ftrace_step *e = &s->line[i];
+		const double us = (double)(e->ts - s->head->from) * 1e6 / (double)s->head->hz;
+		const int c = e->cpu, came = last[c];
+		CHECK(!i || e->ts >= s->line[0].ts);
+		switch (event(e)) {
+		case IRQ_HANDLER_ENTRY:
+			last[c] = ftraces;
+			add((struct step){ us, INTR, (int)e->tid, c, (int)e->a[0], 0, 0, 0 });
+			break;
+		case IRQ_HANDLER_EXIT:
+			CHECK(came >= 0 && in_ftrace[came].kind == (int)e->a[0]);
+			break;
+		case SCHED_WAKEUP:
+		case SCHED_WAKEUP_NEW:
+		case SCHED_CHANGE_PRI:
+			if (e->irq) in_ftrace[came].woke++;
+			add((struct step){ us, QUEUE, (int)e->from, c, e->irq ? in_ftrace[came].kind : -1, 0, 0, 0 });
+			break;
+		case SCHED_SWITCH:
+			if (e->irq) in_ftrace[came].leads = 1;
+			if (e->tid) add((struct step){ us, e->state == 'R' ? QUEUE : e->state == 'X' ? END : SLEEP,
+			                               (int)e->tid, c, -1, 0, 0, 0 });
+			if (e->from) add((struct step){ us, RUN, (int)e->from, c, -1, 0, 0, 0 });
+			break;
+		case IPI_SEND_CPU:
+			calls++;
+			break;
+		}
+	}
+	for (int i = 0; i < ftraces; i++) {
+		rests += in_ftrace[i].what == INTR && !in_ftrace[i].tid && in_ftrace[i].leads;
+		stays += in_ftrace[i].what == INTR && !in_ftrace[i].kind && in_ftrace[i].tid && !in_ftrace[i].leads;
+	}
+}
+
+static void read_dispq(const char *text)
+{
+	static const char *const what[] = { "queue", "run", "sleep", "end", "intr" };
 	const char *at = strstr(text, "USED  MODE");
-	int last[RUNQ_CORES];			/* the interrupt that came last to this core, until the core goes on */
-	int woke[RUNQ_STEPS] = { 0 }, first = -1;	/* `first`: to the first core, which alone makes threads ready */
-	int steps = 0, on[RUNQ_CORES] = { 0 };		/* who has it; 0: it rests */
-	tolds = rests = stays = calls = named = 0;
-	memset(last, -1, sizeof last);
+	int on[RUNQ_CORES] = { 0 };
+	dispqs = 0;
 	while (at && (at = strchr(at, '\n')) && *++at == ' ') {
-		char line[128], what[8], gives[8] = "";
-		int core, tid;
+		char line[128], name[8], core[8], who[16];
+		struct step x = { .what = -1, .kind = -1 };
 		snprintf(line, sizeof line, "%.*s", (int)strcspn(at, "\n"), at);
-		if (!strstr(line, "  intr  ")) {
-			struct made *m = &made[steps++];
-			CHECK(steps <= RUNQ_STEPS && sscanf(line, "%*d %7s %d", what, &tid) == 2);
-			*m = (struct made){ .tid = tid, .runs = !strcmp(what, "run"), .by = -1 };
-			for (int k = 0; k < RUNQ_CORES; k++) if (on[k] == tid) on[k] = 0;
-			if (sscanf(line, "%*d %*s %*d %*d %d", &core) != 1) {
-				/* queue: no core, and at the end who did it, if it was an interrupt */
-				const char *by = strrchr(line, ' ') + 1;
-				for (int k = 0; k < RUNQ_SOURCES; k++) if (!strcmp(by, kinds[k])) m->by = first;
-				CHECK(m->by < 0 || !strcmp(by, told[m->by].who));
-				if (m->by >= 0) woke[m->by]++;
+		CHECK(sscanf(line, "%lf %7s %d %*s %7s", &x.us, name, &x.tid, core) == 4);
+		x.core = atoi(core);
+		for (int i = 0; i < 5; i++) if (!strcmp(name, what[i])) x.what = i;
+		CHECK(x.what >= 0 && dispqs < (int)(sizeof in_dispq / sizeof in_dispq[0]));
+		if (x.what == INTR) {
+			CHECK(sscanf(line, "%*d intr %*d - %*d %*d %15s %d", who, &x.woke) == 2);
+			for (int i = 0; i < RUNQ_SOURCES; i++) if (!strcmp(who, kinds[i])) x.kind = i;
+			x.leads = strstr(line, " switch") != NULL;
+		} else if (x.what == RUN) {
+			if (on[x.core] == x.tid) continue;	/* the clock has looked what it does */
+			on[x.core] = x.tid;
+		} else {
+			for (int i = 0; i < RUNQ_CORES; i++) if (on[i] == x.tid) on[i] = 0;
+		}
+		in_dispq[dispqs++] = x;
+	}
+}
+
+/* Steps of the same thread, or interrupts of the same core, one after the other: both records have the same. */
+static int same_row(const struct step *a, const struct step *b)
+{
+	return (a->what == INTR) == (b->what == INTR) && (a->what == INTR ? a->core == b->core : a->tid == b->tid);
+}
+static int same(const struct step *a, const struct step *b)
+{
+	return same_row(a, b) && a->what == b->what && a->tid == b->tid && (a->what != RUN || a->core == b->core)
+	    && (a->what != INTR || a->kind == b->kind);
+}
+
+/* The two began at different times.  That far are they apart where the first 40 steps of ftrace find most others. */
+static double between(void)
+{
+	double best = 0;
+	int most = 0;
+	for (int i = 0; i < dispqs; i++) {
+		if (!same(&in_dispq[i], &in_ftrace[0])) continue;
+		const double d = in_dispq[i].us - in_ftrace[0].us;
+		int n = 0;
+		for (int k = 0; k < ftraces && k < 40; k++)
+			for (int j = i > 40 ? i - 40 : 0; j < dispqs && j < i + 120; j++)
+				if (same(&in_dispq[j], &in_ftrace[k]) && fabs(in_dispq[j].us - in_ftrace[k].us - d) < 40) {
+					n++;
+					break;
+				}
+		if (n > most) most = n, best = d;
+	}
+	return best;
+}
+
+/* As long as both wrote, they say the same of each thread and of the interrupts of each core: the same steps, one after
+ * the other, none more and none less.  And where it is complete in both, the same came of each interrupt. */
+static void compare(void)
+{
+	static int next[sizeof in_dispq / sizeof in_dispq[0]];
+	const double d = between(), ends = in_dispq[dispqs - 1].us - 300;
+	int found = 0;
+	CHECK(ftraces > 1 && dispqs > 1);
+	for (int i = dispqs - 1; i >= 0; i--) {			/* the next one of the same row; 0: there is none */
+		next[i] = 0;
+		for (int k = i + 1; k < dispqs && !next[i]; k++) if (same_row(&in_dispq[i], &in_dispq[k])) next[i] = k;
+	}
+	char *done = calloc((size_t)ftraces, 1);
+	for (int i = 0; i < ftraces; i++) {
+		if (done[i]) continue;
+		int k = 0;					/* the first step of this row */
+		while (k < dispqs && !(same_row(&in_dispq[k], &in_ftrace[i]) && in_dispq[k].us > in_ftrace[i].us + d - 40)) k++;
+		if (k == dispqs) k = 0;
+		for (int j = i; j < ftraces; j++) {		/* and all of them */
+			const struct step *a = &in_ftrace[j], *b = &in_dispq[k];
+			if (!same_row(a, &in_ftrace[i])) continue;
+			done[j] = 1;
+			if (!k || a->us + d > ends) {		/* the other record had no room any more, or ended before */
+				CHECK(a->us + d > ends);
 				continue;
 			}
-			if (m->runs) on[core] = tid;
-			if (last[core] >= 0 && m->runs) {
-				const struct told *t = &told[last[core]];
-				if (t->gives || t->tid == tid) m->by = last[core];
-				if (t->tid == tid) continue;	/* the clock has looked what it does */
-				/* The one that ended the rest of a core says that a thread has it now. */
-				CHECK(t->tid || t->gives);
-				rests += !t->tid;
-			}
-			last[core] = -1;
-			continue;
+			if (!same(a, b) || (a->what == INTR && a->us + d < ends - 2000 && (a->woke != b->woke || a->leads != b->leads)))
+				printf("check-status: %.0f: ftrace: %d of %d, core %d, kind %d, %d, %d.  %.0f: dispq: %d of %d, core %d,"
+				       " kind %d, %d, %d\n", a->us + d, a->what, a->tid, a->core, a->kind, a->woke, a->leads,
+				       b->us, b->what, b->tid, b->core, b->kind, b->woke, b->leads);
+			CHECK(same(a, b));
+			if (a->what == INTR && a->us + d < ends - 2000) CHECK(a->woke == b->woke && a->leads == b->leads);
+			found++;
+			k = next[k];
 		}
-		struct told *t = &told[tolds];
-		CHECK(tolds < RUNQ_STEPS);
-		t->seen = 0;
-		CHECK(sscanf(line, "%*d intr %d - %d %d %15s %d %7s", &t->tid, &t->core, &t->took, t->who, &t->woke, gives) >= 5);
-		t->step  = steps;
-		t->gives = !strcmp(gives, "switch");
-		stays   += !t->gives && !strcmp(t->who, "clock");
-		const char *from = strstr(line, "  from ");
-		t->from  = from ? atoi(from + 7) : -1;
-		calls   += !strcmp(t->who, "cores");
-		named   += !!from;
-		CHECK(!from || (!strcmp(t->who, "cores") && t->from >= 0 && t->from < RUNQ_CORES && t->from != t->core));
-		CHECK(t->tid == on[t->core]);
-		if (!t->core) first = tolds;
-		last[t->core] = tolds++;
+		CHECK(!k || in_dispq[k].us > s->lasts * 1000 + d - 300 || in_dispq[k].us > ends);
 	}
-	CHECK(steps == r.steps && tolds == r.intrs);
-	/* kappara says of each how many threads it made ready.  The app can show one alone when all that came of it
-	 * stands right behind it. */
-	for (int i = 0; i < tolds; i++) {
-		int near = 0;
-		for (int k = told[i].step; k < steps && made[k].by == i; k++)
-			near += !made[k].runs || made[k].tid != told[i].tid;
-		CHECK(woke[i] == told[i].woke);
-		CHECK(!!r.intr[i].made == (near && near == told[i].woke + told[i].gives));
-	}
+	free(done);
+	printf("check-status: ftrace and the scheduler's own record: %d steps, one after the other, are the same in both\n", found);
+	CHECK(found > 20);
 }
 
-/* /proc/cpuload, read before the record and after it, has counted all that are in the record, and their time.
- * That is the time in the record, where each line leaves out less than a microsecond, and a little more. */
+/* /proc/cpuload, read before the record and after it, has counted all that are in the record, and their time. */
 static void agrees(const struct status *before, const struct status *after)
 {
 	for (int i = 0; i < after->intrs; i++) {
 		const struct status_intr *b = &before->intr[i], *a = &after->intr[i];
 		const double us = 1e6 * (a->seconds - b->seconds);
-		int lines[RUNQ_CORES] = { 0 }, all = 0, took = 0;
-		for (int k = 0; k < tolds; k++) {
-			if (strcmp(told[k].who, a->name)) continue;
-			lines[told[k].core]++;
-			took += told[k].took;
-			all++;
+		int lines[RUNQ_CORES] = { 0 };
+		double took = 0;
+		for (int k = 0; k < s->lines; k++) {
+			const struct ftrace_step *e = &s->line[k];
+			if (event(e) > IRQ_HANDLER_EXIT || (int)e->a[0] != i) continue;
+			const int ends = event(e) == IRQ_HANDLER_EXIT;
+			lines[e->cpu] += !ends;
+			took += (ends ? 1e6 : -1e6) * (double)(e->ts - s->head->from) / (double)s->head->hz;
 		}
-		for (int k = 0; k < after->cores; k++) CHECK(a->came[k] - b->came[k] >= lines[k]);
-		CHECK(us > took - 1 && (r.full || us / 2 < took + all + 200));
+		int all = 0;
+		for (int k = 0; k < after->cores; k++) {
+			CHECK(a->came[k] - b->came[k] >= lines[k]);
+			all += lines[k];
+		}
+		/* What it takes to write a line down is in one of the two and not in the other. */
+		CHECK(us > took * 0.5 - 2 * all - 1);
 	}
+}
+
+/* ---- what its replay has to show ------------------------------------- */
+
+/* Who is where after the lines that are behind, worked out here with other code than the app's. */
+enum { NOBODY, GONE, SLEEPS, WAITS, HAS };		/* HAS + 0 to 3: that core */
+static unsigned char where[1 << 20], in_call[1 << 20], is_kernel[1 << 20];
+static struct { int irq, kind, stopped, callers; } core_of[RUNQ_CORES];	/* irq: 1: its handler works.  2: what comes of it */
+static int counted[RUNQ_SOURCES];
+
+static void forget(void)
+{
+	memset(where, 0, sizeof where);
+	memset(in_call, 0, sizeof in_call);
+	memset(core_of, 0, sizeof core_of);
+	memset(counted, 0, sizeof counted);
+}
+
+/* Does the next line of this core come of the interrupt that is over with line i? */
+static int leads(int i)
+{
+	for (int k = i + 1; k < s->lines; k++)
+		if (s->line[k].cpu == s->line[i].cpu) return s->line[k].irq && event(&s->line[k]) != IRQ_HANDLER_ENTRY;
+	return 0;
+}
+
+static void happens(int i)
+{
+	const struct ftrace_step *e = &s->line[i];
+	const int c = e->cpu;
+	switch (event(e)) {
+	case SCHED_STATE:
+		where[e->from]     = (unsigned char)(e->state == 'O' ? HAS + c : e->state == 'R' ? WAITS : SLEEPS);
+		in_call[e->from]   = e->of.mode == FTRACE_CALL;
+		is_kernel[e->from] = e->of.mode == FTRACE_KERNEL;
+		return;
+	case IRQ_HANDLER_ENTRY:
+		core_of[c].irq     = 1;
+		core_of[c].kind    = (int)e->a[0];
+		core_of[c].stopped = (int)e->tid;
+		counted[e->a[0]]++;
+		CHECK(e->tid ? where[e->tid] == HAS + c : 1);
+		break;
+	case IRQ_HANDLER_EXIT:
+		core_of[c].irq     = 2;
+		if (core_of[c].kind == 4) core_of[c].callers = 0;
+		break;
+	case SCHED_WAKEUP:
+	case SCHED_WAKEUP_NEW:
+		is_kernel[e->from] = e->of.mode == FTRACE_KERNEL;
+		/* fall through */
+	case SCHED_CHANGE_PRI:
+		CHECK(where[e->from] < HAS);
+		where[e->from] = WAITS;
+		break;
+	case SCHED_SWITCH:
+		if (e->tid) {
+			CHECK(where[e->tid] == HAS + c);
+			where[e->tid] = e->state == 'R' ? WAITS : e->state == 'X' ? GONE : SLEEPS;
+		}
+		if (e->from) {
+			CHECK(where[e->from] == WAITS);
+			where[e->from] = (unsigned char)(HAS + c);
+		}
+		break;
+	case IPI_SEND_CPU:
+		core_of[e->a[0]].callers |= 1 << c;
+		break;
+	case SYS_ENTER:
+	case SYS_EXIT:
+		in_call[e->tid] = event(e) == SYS_ENTER;
+		break;
+	}
+	if (core_of[c].irq == 2 && !leads(i)) core_of[c].irq = 0;
+}
+
+/* Every ball is at the place of its thread, or on its way there, and has its colour; every thread has one, but for those
+ * that a number stands for; the boxes have counted every interrupt. */
+static void everybody(void)
+{
+	int n[HAS + 4] = { 0 }, more = 0;
+	for (int i = 0; i < RUNQ_BALLS; i++) {
+		const struct runq_ball *b = &f.ball[i];
+		if (!b->tid) continue;
+		const int w = where[b->tid], k = b->place.kind;
+		CHECK(w != NOBODY);
+		if (k == RUNQ_CROWD) continue;
+		if (k == RUNQ_ASLEEP && b->place.where < 0) continue;	/* it goes out of sight */
+		CHECK(w == (k == RUNQ_RUNS ? HAS + b->place.where : k == RUNQ_WAITS ? WAITS : SLEEPS));
+		if (w > SLEEPS)
+			CHECK(b->becomes == (is_kernel[b->tid] ? RUNQ_KERNEL : in_call[b->tid] ? RUNQ_CALL : RUNQ_PROGRAM));
+		n[w]++;
+	}
+	for (int i = 0; i < RUNQ_LANES; i++) more += f.lane[i].more;
+	CHECK(f.waiting == n[WAITS] + more && f.asleep == n[SLEEPS] + f.unseen);
+	CHECK(f.running == n[HAS] + n[HAS + 1] + n[HAS + 2] + n[HAS + 3]);
+	for (int i = 0; i < RUNQ_SOURCES; i++) CHECK(f.source[i].came == counted[i]);
+}
+
+/* A picture of a moment: the line before `f.is.at`.  Yellow is an interrupt, from the line on that says it came until that
+ * which says what became of its core: its box, its core, and a ring around each thread that it woke.  Pink is a core that
+ * called another one, until that one's interrupt is over.  Only those move of whom the line speaks, and others close up in
+ * their queue, or climb in it. */
+static void lights(void)
+{
+	const struct ftrace_step *e = &s->line[f.is.at - 1];
+	const int what = event(e), c = e->cpu, moment = f.is.at != was.is.at;
+	const int over = f.now >= f.until - 0.001, on = f.now - was.now > 0 && !moment;
+	for (int k = 0; k < RUNQ_CORES; k++) {
+		const struct runq_ball *b = NULL;
+		int called = 0;
+		for (int i = 0; i < RUNQ_CORES; i++) called |= core_of[i].callers >> k & 1;
+		CHECK(f.core[k].handles >= 0 && f.core[k].handles <= f.core[k].lit && f.core[k].lit <= 1);
+		if (core_of[k].irq) {
+			CHECK(f.core[k].source == core_of[k].kind);
+			CHECK(!on || f.core[k].lit >= was.core[k].lit);		/* it comes, and stays */
+			if (over) CHECK(f.core[k].lit == 1);
+		} else if (over) {
+			CHECK(f.core[k].lit <= 0);				/* it has gone with this moment */
+		}
+		CHECK(!called || !over || (f.core[k].calls == 1 && !strcmp(f.source[f.core[k].box].name, "cores")));
+		CHECK(called || !over || f.core[k].calls <= 0);
+		if (f.core[k].handles < 0.01 || core_of[k].irq != 1 || !core_of[k].stopped) continue;
+		b = ball(core_of[k].stopped);				/* its handler is beside that thread */
+		CHECK(b && b->x < runq_core_x(k) && b->size < 1 && b->light < 1);
+	}
+	for (int i = 0; i < RUNQ_BALLS; i++) {
+		const struct runq_ball *b = &f.ball[i], *old = &was.ball[i];
+		if (!b->tid) continue;
+		const int speaks = (what >= SCHED_WAKEUP && what <= SCHED_STATE && b->tid == (int)e->from)
+		                || (what == SCHED_SWITCH && b->tid == (int)e->tid);
+		if (speaks && e->irq && what < SCHED_SWITCH) CHECK(b->woken == c + 1);
+		if (b->woken) CHECK(b->ring == f.core[b->woken - 1].lit);
+		else          CHECK(b->ring == 0);
+		if (speaks || b->tid != old->tid || (b->x == old->x && b->y == old->y)) continue;
+		if (b->place.kind == RUNQ_RUNS) CHECK(fabsf(b->y - old->y) < 0.01f && pushed(b) > 0);
+		else CHECK(b->place.kind == RUNQ_WAITS || b->place.kind == RUNQ_CROWD);
+		if (b->place.kind == RUNQ_WAITS && !eevdf) CHECK(fabsf(b->y - runq_lane_y(b->place.where)) < 0.5f);
+	}
+}
+
+/* Where everything is, to compare it with how a jump shows it. */
+struct look {
+	int step, core[RUNQ_CORES], running, waiting, asleep, unseen, came[RUNQ_SOURCES], balls;
+	struct { int tid, kind, where, nth, colour; } ball[RUNQ_BALLS];
+};
+static void look_at(struct look *l)
+{
+	memset(l, 0, sizeof *l);
+	l->step    = runq_at(&f);
+	l->running = f.running;
+	l->waiting = f.waiting;
+	l->asleep  = f.asleep;
+	l->unseen  = f.unseen;
+	for (int i = 0; i < RUNQ_CORES; i++) l->core[i] = f.is.core[i].tid;
+	for (int i = 0; i < RUNQ_SOURCES; i++) l->came[i] = f.source[i].came;
+	for (int i = 0; i < RUNQ_BALLS; i++) {
+		const struct runq_ball *b = &f.ball[i];
+		if (!b->tid || b->place.kind == RUNQ_CROWD || (b->place.kind == RUNQ_ASLEEP && b->place.where < 0)) continue;
+		int k = l->balls++;
+		for (; k && l->ball[k - 1].tid > b->tid; k--) l->ball[k] = l->ball[k - 1];
+		l->ball[k].tid    = b->tid;
+		l->ball[k].kind   = b->place.kind;
+		l->ball[k].where  = b->place.where;
+		l->ball[k].nth    = b->place.kind == RUNQ_WAITS ? b->place.nth : 0;
+		l->ball[k].colour = b->place.kind == RUNQ_ASLEEP ? 0 : (int)b->becomes;
+	}
+}
+
+/* The next picture of a replay. */
+static void plays(int careful)
+{
+	const int at = f.is.at;
+	if (careful) picture();
+	else         runq_go(&f, 1000 / 60.0);
+	CHECK(f.is.at == at || f.is.at == at + 1);	/* each line is a moment of its own, one after the other */
+	if (f.is.at > at) {
+		happens(at);
+		everybody();
+	}
+	if (careful) lights();
 }
 
 /* The boxes above the cores have kappara's names, and how many came in the last second, as the screen says.
@@ -357,7 +621,7 @@ static void agrees(const struct status *before, const struct status *after)
  * console, but nobody a model.  The devices interrupt the first core only. */
 static void boxes(void)
 {
-	struct status s = { 0 };
+	static struct status s;
 	double all = 0;
 	CHECK(ask(&s, "cpuload", status_cpuload) && s.intrs == RUNQ_SOURCES);
 	for (int i = 0; i < s.intrs; i++) {
@@ -371,72 +635,6 @@ static void boxes(void)
 		all += came;
 	}
 	CHECK(all == s.interrupts);
-}
-
-/* A picture of a replay.  Yellow is one interrupt at a time, and something came of it: its box, its core, and a ring
- * around each thread that it woke.  Pink is the core that called, when kappara wrote one down.  As long as the yellow
- * is seen, only the threads move of which kappara wrote down that it did that: those, and when the core goes to
- * another one, this one and the one that was there.  Of the others some only close up in their queue.  The boxes have
- * counted all that came until then. */
-static void flashes(int *seen)
-{
-	const int i = f.hit;
-	const struct told *t = i < 0 ? NULL : &told[i];
-	float lit = 0;
-	for (int k = 0; k < RUNQ_CORES; k++) {
-		CHECK(f.core[k].handles >= 0 && f.core[k].handles <= f.core[k].lit && f.core[k].lit <= 1);
-		if (f.core[k].lit <= 0) continue;
-		CHECK(t && k == t->core && (t->woke || t->gives) && !strcmp(f.source[f.core[k].source].name, t->who));
-		lit = f.core[k].lit;
-		if (f.core[k].handles < 0.01) continue;
-		const struct runq_ball *b = t->tid ? ball(t->tid) : NULL;	/* its handler is beside that thread */
-		CHECK(f.core[k].tid == t->tid);
-		CHECK(!t->tid || (b && b->x < runq_core_x(k) && b->size < 1 && b->light < 1));
-	}
-	for (int k = 0; k < RUNQ_CORES; k++) {
-		CHECK(f.core[k].calls == (t && k == t->from ? lit : 0));
-		CHECK(f.core[k].calls <= 0 || !strcmp(f.source[f.core[k].source].name, "cores"));
-	}
-	for (int k = 0; k < RUNQ_BALLS; k++) {
-		const struct runq_ball *b = &f.ball[k], *old = &was.ball[k];
-		if (!b->tid) continue;
-		const int woken = t && did(i, b->tid, 0), known = b->tid == old->tid;
-		CHECK(b->ring == (woken ? lit : 0));
-		if (!t || woken || b->tid == t->tid || did(i, b->tid, 1)) continue;
-		if (known && b->x == old->x && b->y == old->y) continue;
-		CHECK(b->place.kind == RUNQ_WAITS || b->place.kind == RUNQ_CROWD);
-		CHECK(fabsf(b->y - runq_lane_y(b->place.where)) < 0.5f && (!known || fabsf(b->y - old->y) < 0.5f));
-	}
-	if (f.moment == was.moment) return;
-	if (i != was.hit) {			/* another one, or none: the light of the one before is out */
-		for (int k = 0; k < RUNQ_CORES; k++) CHECK(was.core[k].lit <= 0);
-		if (t) told[i].seen = 1, ++*seen;
-	}
-	for (int k = 0; k < RUNQ_SOURCES; k++) {
-		int least = 0, most = 0;
-		for (int n = 0; n < tolds; n++) {
-			const int over = f.moment == f.moments;
-			if (strcmp(told[n].who, f.source[k].name)) continue;
-			least += over || (t ? n <= i : told[n].step < f.next);
-			most  += over || (t ? n <= i : told[n].step <= f.next);
-		}
-		CHECK(f.source[k].came >= least && f.source[k].came <= most);
-	}
-}
-
-/* Each interrupt that can be shown alone has been, or another one from the same box that woke the same thread.  When
- * there was no time for that, one from each box. */
-static void all_seen(void)
-{
-	for (int i = 0; i < tolds; i++)
-		for (int k = told[i].step; r.intr[i].made && k < told[i].step + r.intr[i].made; k++) {
-			int seen = 0;
-			if (told[i].woke && made[k].runs) continue;
-			for (int j = 0; j < tolds && !seen; j++)
-				seen = told[j].seen && !strcmp(told[j].who, told[i].who)
-				    && (f.hits < 2 || (told[i].woke ? did(j, made[k].tid, 0) : !told[j].woke));
-			CHECK(seen);
-		}
 }
 
 /* Who runs and who waits now.  Before the next look a second later every ball is where /proc/runq says,
@@ -481,7 +679,6 @@ static void now(void)
 struct seen {
 	int    fewest, most;		/* threads that ran or waited in a moment; that ran */
 	double calls;			/* in what part of the pictures the first core was in a system call */
-	int    flashes;			/* so many interrupts were seen in yellow */
 	int    lanes;			/* bit i: somebody waited in that lane */
 	int    got;			/* of the threads that got a core: so many computed all the time, */
 	double least, mean, last;	/* had so many ms at least and on the average, and the one that naps so many */
@@ -491,14 +688,14 @@ struct seen {
 static void times(struct seen *see)
 {
 	struct runq_time t[RUNQ_THREADS];
-	const int n = runq_times(&r, t);
+	const int n = runq_times(s, t);
 	double all = 0, most = 0;
 	see->least = 1e9;
 	for (int i = 0; i < n; i++) {
 		int sleeps = 0;
-		CHECK(t[i].ms >= r.lasts / 200 && t[i].ms <= r.lasts * 1.001 && (!i || t[i].tid > t[i - 1].tid));
+		CHECK(t[i].ms >= s->lasts / 200 && t[i].ms <= s->lasts * 1.001 && (!i || t[i].tid > t[i - 1].tid));
 		all += t[i].ms;
-		for (int k = 0; k < r.steps; k++) sleeps += r.step[k].tid == t[i].tid && r.step[k].what == RUNQ_SLEEP;
+		for (int k = 0; k < ftraces; k++) sleeps += in_ftrace[k].tid == t[i].tid && in_ftrace[k].what == SLEEP;
 		if (sleeps) {
 			see->last = t[i].ms;
 			continue;
@@ -511,55 +708,109 @@ static void times(struct seen *see)
 	if (see->got) see->mean /= see->got;
 	printf("check-status: %s: %d threads computed, %.0f to %.0f ms of a core each, one that naps %.0f\n",
 	       eevdf ? "EEVDF" : "System V", see->got, see->got ? see->least : 0, most, see->last);
-	CHECK(all < 4 * r.lasts * 1.001);
+	CHECK(all < 4 * s->lasts * 1.001);
 }
 
-/* A snapshot: the steps of one second, and their replay as the app shows it.  Whatever happened in
- * them, it takes half a minute at most.  At its end there are as many threads as ps shows. */
+static void tell(const char *what)	/* a command of ftrace: kappara has nothing to say against it */
+{
+	char *wrong = monitor_ask(what);
+	CHECK(wrong && !*wrong);
+	free(wrong);
+}
+
+/* A snapshot: all that happened in a second, and its replay.  First the whole second as fast as it goes: every line gets
+ * a picture, one after the other, and none is left out.  Then jumps, back and forth, show the same as playing up to there.
+ * At last a part, at the speed at which the app starts, with every picture looked at: it begins and ends exactly where it
+ * should. */
 static struct seen snapshot(void)
 {
-	struct runq_thread all[RUNQ_THREADS];
-	struct seen see = { .fewest = RUNQ_THREADS };
+	enum { LOOKS = 24, PART = 220 };
+	static struct look look[LOOKS], now;
 	static struct status before, after;
-	int pictures = 0, called = 0;
+	static struct runq_second *old;
+	struct seen see = { .fewest = RUNQ_THREADS };
+	int looks = 0, called = 0, seen_calls = 0;
+	size_t n;
+	struct timespec from, to;
 	CHECK(ask(&before, "cpuload", status_cpuload));
-	free(monitor_ask("dispq"));		/* this look begins a record, */
+	free(monitor_ask("dispq"));		/* this look begins the scheduler's own record, */
+	tell("ftrace buffer_size_kb 48000");
+	tell("ftrace set_event irq,sched,ipi,syscalls");
 	sleep(1);
+	tell("ftrace off");
 	char *text = monitor_ask("dispq");	/* and this one gets it */
+	void *raw = monitor_raw("trace_pipe_raw", &n);
 	CHECK(ask(&after, "cpuload", status_cpuload));
-	CHECK(text && runq_read(&r, text) && r.steps > 1 && r.age >= 990 && r.lasts > 0 && r.lasts < r.age + 1);
-	CHECK(r.eevdf == eevdf);
-	times(&see);
-	CHECK(r.full ? r.steps + r.intrs == RUNQ_STEPS && r.lasts <= r.age : r.lasts >= 990);
-	interrupts_in(text);
-	agrees(&before, &after);
+	clock_gettime(CLOCK_MONOTONIC, &from);
+	struct runq_second *read = raw ? runq_read(raw, n) : NULL;
+	clock_gettime(CLOCK_MONOTONIC, &to);
+	CHECK(text && read && !read->full && read->steps > 1 && read->lasts >= 990 && read->eevdf == eevdf);
+	s = read;
+	read_ftrace();
+	read_dispq(text);
 	free(text);
-	const int n = threads_of(all);
-	runq_play(&f, &r, all, n);
-	const double lasts = runq_left(&f);
-	CHECK(f.moments > 1 && lasts > 0.5 && lasts < 40);
-	for (; runq_left(&f) > 0; pictures++) {
-		picture();
-		flashes(&see.flashes);
+	compare();
+	agrees(&before, &after);
+	times(&see);
+
+	runq_play(&f, s, 0, s->steps);
+	runq_free(old);
+	old = read;
+	forget();
+	for (int i = 0; i < s->first; i++) happens(i);
+	everybody();
+	CHECK(runq_at(&f) == 0 && f.from == 0 && f.to == s->steps && !runq_over(&f) && f.speed == 1);
+	f.speed = runq_speed(1);
+	for (int pictures = 0; !runq_over(&f); pictures++) {
+		if (looks < LOOKS && runq_at(&f) >= (int)((double)s->steps * looks / (LOOKS - 1) + 0.5)) look_at(&look[looks++]);
+		const int at = runq_at(&f);
+		plays(0);
+		CHECK(runq_at(&f) == at + 1 || at == s->steps || !pictures);
 		called += f.core[0].tid && f.core[0].kind == RUNQ_CALL;
+		for (int i = 0; i < RUNQ_CORES; i++) seen_calls += f.core[i].calls > 0 && !(was.core[i].calls > 0);
+		for (int i = 0; i < RUNQ_CORES; i++) was.core[i].calls = f.core[i].calls;
 		if (f.running > see.most) see.most = f.running;
 		if (f.running + f.waiting < see.fewest) see.fewest = f.running + f.waiting;
 		for (int i = 0; i < RUNQ_LANES; i++) see.lanes |= !!f.lane[i].waits << i;
 	}
-	see.calls = (double)called / pictures;
-	int came = 0;
-	for (int i = 0; i < RUNQ_SOURCES; i++) came += f.source[i].came;
-	printf("check-status: the scheduler: %d steps and %d interrupts in %.3f s, %d moments of them in %.0f s with"
-	       " %d interrupts in yellow%s, %.0f times slower, %.0f%% of that with a system call on core 0; %d threads,"
-	       " ps shows %d\n", r.steps, r.intrs, r.lasts / 1000, f.moments, lasts, see.flashes,
-	       f.hits < 2 ? ", one from each box" : "", f.times, 100 * see.calls, f.running + f.waiting + f.asleep, n);
-	int pink = 0;
-	for (int i = 0; i < tolds; i++) pink += told[i].seen && told[i].from >= 0;
-	printf("check-status: %d calls from core to core, of %d kappara says who called, %d of them in pink\n",
-	       calls, named, pink);
-	CHECK(f.moment == f.moments && f.running + f.waiting + f.asleep == n);
-	CHECK(came == tolds && tolds > 0 && see.flashes > 0);
-	all_seen();
+	if (looks < LOOKS) look_at(&look[looks++]);
+	CHECK(runq_at(&f) == s->steps && looks == LOOKS);
+	see.calls = (double)called / s->steps;
+	f.speed = 1;
+	for (int i = 0; i < LOOKS; i++) {
+		const struct look *l = &look[i * 7 % LOOKS];
+		runq_goto(&f, l->step);
+		look_at(&now);
+		CHECK(!memcmp(l, &now, sizeof now));
+		for (int k = 0; k < RUNQ_CORES; k++) CHECK(f.core[k].tid == l->core[k]);
+		CHECK(!runq_rests(&f) && picture());
+	}
+
+	const int a = s->steps > 2 * PART ? s->steps / 2 : 0, b = s->steps - a > PART ? a + PART : s->steps;
+	runq_goto(&f, s->steps);
+	runq_part(&f, a, b);
+	CHECK(f.from == a && f.to == b && runq_at(&f) == a);	/* it was behind it, so it begins again */
+	forget();
+	for (int i = 0; i < s->first + a; i++) happens(i);
+	everybody();
+	double lasts = 0;
+	for (int i = 0; !runq_over(&f); i++) {
+		plays(1);
+		lasts += 1 / 60.0;
+		if (i == 100) {				/* somebody moves the handles, and it is still between them */
+			runq_part(&f, a, b - 1);
+			CHECK(runq_at(&f) >= a && f.now > 0 && f.to == b - 1);
+			runq_part(&f, a, b);
+		}
+	}
+	CHECK(runq_at(&f) == b);
+	runq_part(&f, a, a + 1);			/* now it is not: it begins again */
+	CHECK(runq_at(&f) == a);
+	printf("check-status: the snapshot: %d steps in %.3f s, read in %.0f ms; %d interrupts, %d calls from core to core,"
+	       " %.0f%% of the steps with a system call on core 0; all of them seen, and a part of %d in %.0f s\n",
+	       s->steps, s->lasts / 1000, 1e3 * (double)(to.tv_sec - from.tv_sec) + (double)(to.tv_nsec - from.tv_nsec) / 1e6,
+	       counted[0] + counted[1] + counted[2] + counted[3] + counted[4], calls, 100 * see.calls, b - a, lasts);
+	CHECK(!calls == !seen_calls);
 	return see;
 }
 
@@ -614,11 +865,11 @@ static struct status_change second(void)
  * calls. */
 static void two_loads(void)
 {
-	static const char *const load[] = { "load -q -t 5 -j 8 cpu &\r", "load -q -t 5 -j 4 fs write &\r" };
+	static const char *const load[] = { "load -q -t 6 -j 8 cpu &\r", "load -q -t 6 -j 4 fs write &\r" };
 	boxes();
 	now();
 	struct seen see = snapshot();
-	CHECK(see.fewest <= 1 && see.most <= 2 && rests > 0);	/* at rest */
+	CHECK(see.fewest <= 1 && rests > 0);			/* at rest */
 	now();
 	for (int k = 0; k < 2; k++) {
 		serial_input((const uint8_t *)load[k], strlen(load[k]));

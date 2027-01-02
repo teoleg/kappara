@@ -133,3 +133,16 @@ The drawing, the colours, the keys, and how an interrupt is shown.  While it pla
 - In Linux each CPU has a buffer of this size.  kappara has one for all, so the order is exact.
 - One file that is not in the list above: `uts/os/fs/procfs.c`.  The text of a million lines is made while it is read, and
   not all at once.
+
+**The app half**, version 2.0.65:
+
+- **Test 3** passed for the app too.  The six seconds have from 700 steps, at rest, to 219,678.  Each step was seen once and
+  in order, 24 jumps showed the same as playing up to there, and a part began and ended exactly at its handles.
+- At the start speed 220 steps took 163 to 313 seconds of the test's clock.  So a second at rest takes up to 16 minutes.
+- Yellow and pink can be on at the same core together.  Each has its own line to a box now.
+- When more than a million lines were needed, or somebody else used ftrace at that moment, there is nothing to play, and the
+  card says why.
+- A page of memory that a program gets is no system call: the ball stays blue.
+- While a long part plays, the iPhone can lock itself.  After that it goes on where it was.
+- Files that are not in the list above: `tools/ci-changed.sh`, so that a change of `ftrace.h` builds the app again;
+  `ios/app/main.m`, a comment; a note in ADR-0032.

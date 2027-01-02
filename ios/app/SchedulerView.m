@@ -113,7 +113,7 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 	UIImageView  *_flashes[RUNQ_SOURCES];
 	int           _numbers[RUNQ_SOURCES];
 	CAShapeLayer *_wires[RUNQ_CORES], *_callWires[RUNQ_CORES];
-	int           _wiredTo[RUNQ_CORES];
+	int           _wiredTo[RUNQ_CORES], _calledTo[RUNQ_CORES];
 	CGFloat       _shines[RUNQ_SOURCES], _lit[RUNQ_CORES], _handles[RUNQ_CORES], _calls[RUNQ_CORES];
 	UILabel      *_unseen, *_notRunning;
 	NSMutableArray<BallView *> *_balls;	/* the first is for the first ball of runq.c */
@@ -123,7 +123,9 @@ static CAShapeLayer *line_layer(UIColor *colour, CGFloat width)
 	CFTimeInterval _last;
 	CGFloat        _pixels;			/* of a letter, for each point of the drawing; 0: as iOS has them */
 	double        _worked;			/* ms, for so many pictures */
-	int           _pictures, _moment;
+	int           _pictures;
+	int           _at, _times[RUNQ_SOURCES], _mores[RUNQ_LANES], _without;	/* the step, and the numbers that stand there */
+	id            _keeps;			/* it has the snapshot that is shown */
 }
 
 - (instancetype)initWithFrame:(CGRect)frame
@@ -230,7 +232,7 @@ static void sharpen(UIView *v, CGFloat pixels)
 	for (int i = 0; i < RUNQ_CORES; i++) {		/* the way of an interrupt to this core */
 		_wires[i] = line_layer(fourth_colour(), 2.6);
 		_wires[i].opacity = 0;
-		_wiredTo[i] = -1;
+		_wiredTo[i] = _calledTo[i] = -1;
 		[_scene.layer addSublayer:_wires[i]];
 	}
 	[self buildRow];
@@ -340,6 +342,10 @@ static void sharpen(UIView *v, CGFloat pixels)
 	_notRunning.hidden = YES;
 	_eevdf = -1;
 	self.eevdf = 0;
+	_speed = 1;
+	_without = -1;
+	for (int i = 0; i < RUNQ_LANES; i++) _mores[i] = -1;
+	for (int i = 0; i < RUNQ_SOURCES; i++) _times[i] = -2;
 	[self count];
 	[self draw];
 }
@@ -489,13 +495,22 @@ static UIColor *dimmed(UIColor *colour, CGFloat light)
 	_came[i].textColor  = between(came ? bright : faint, bright, now);
 }
 
+static void lead(CAShapeLayer *wire, int box, int core)
+{
+	struct runq_path p;
+	runq_wire(box, core, &p);
+	CGPathRef way = new_path(&p);
+	wire.path = way;
+	CGPathRelease(way);
+}
+
 /* An interrupt comes to this core: its way from the box, and the handler where the thread was, or, when the
  * thread is still there, beside it.  The handler goes before the core gets another thread, and the light stays
- * until that is there.  Or this core called the one that gets it: then it has the other light. */
+ * until that is there.  Or this core calls another one: then it has the other light. */
 - (void)drawHandler:(int)i
 {
 	const CGFloat lit = _is->core[i].lit, much = _is->core[i].handles, calls = _is->core[i].calls;
-	const int from = _is->core[i].source;
+	const int from = _is->core[i].source, box = _is->core[i].box;
 	if (lit == _lit[i] && much == _handles[i] && calls == _calls[i]) return;
 	if ((much > 0.5) != (_handles[i] > 0.5)) {	/* whose name stands in it */
 		_runs[i] = -1;
@@ -509,15 +524,10 @@ static UIColor *dimmed(UIColor *colour, CGFloat light)
 	_lit[i]     = lit;
 	_handles[i] = much;
 	_calls[i]   = calls;
-	if (_wiredTo[i] != from) {
-		struct runq_path p;
-		runq_wire(from, i, &p);
-		CGPathRef way = new_path(&p);
-		_wires[i].path = way;
-		_callWires[i].path = way;
-		CGPathRelease(way);
-		_wiredTo[i] = from;
-	}
+	if (_wiredTo[i] != from) lead(_wires[i], from, i);
+	if (_calledTo[i] != box) lead(_callWires[i], box, i);
+	_wiredTo[i]  = from;
+	_calledTo[i] = box;
 	_wires[i].opacity     = lit;
 	_callWires[i].opacity = calls;
 	_cores[i].layer.borderColor = (calls > 0 ? toward(fifth_colour(), EDGE, calls) : yellow(EDGE, lit)).CGColor;
@@ -572,7 +582,7 @@ static UIColor *dimmed(UIColor *colour, CGFloat light)
 /* The flash and the number stand in the middle of the box together. */
 - (void)countBox:(int)i
 {
-	const int came = _is->source[i].came;
+	const int came = _times[i] = _is->source[i].came;
 	NSString *name = @(_is->source[i].name);
 	_kinds[i].text = _numbers[i] < 0 ? name : [NSString stringWithFormat:@"%d %@", _numbers[i], name];
 	_came[i].text  = came < 0 ? @"–" : [NSString stringWithFormat:@"%d", came];
@@ -582,16 +592,21 @@ static UIColor *dimmed(UIColor *colour, CGFloat light)
 	[self drawBox:i];
 }
 
-/* What changes only with another moment, or another look: the numbers. */
+/* What changes only with another step, or another look: the numbers.  There can be 60 steps in a second. */
 - (void)count
 {
-	_moment = _is->moment;
+	_at = runq_at(_is);
 	for (int i = 0; i < RUNQ_LANES; i++) {
 		const int more = _is->lane[i].more;
+		if (more == _mores[i]) continue;
+		_mores[i] = more;
 		_more[i].text = more ? [NSString stringWithFormat:@"+%d", more] : nil;
 	}
-	_unseen.text = _is->unseen ? [NSString stringWithFormat:@"+%d", _is->unseen] : nil;
-	for (int i = 0; i < RUNQ_SOURCES; i++) [self countBox:i];
+	if (_is->unseen != _without) {
+		_without = _is->unseen;
+		_unseen.text = _without ? [NSString stringWithFormat:@"+%d", _without] : nil;
+	}
+	for (int i = 0; i < RUNQ_SOURCES; i++) if (_is->source[i].came != _times[i]) [self countBox:i];
 }
 
 /* ---- the clock --------------------------------------------------------- */
@@ -601,7 +616,7 @@ static UIColor *dimmed(UIColor *colour, CGFloat light)
 	const CFTimeInterval now = link.timestamp, began = CACurrentMediaTime();
 	const double ms = _last > 0 ? (now - _last) * 1000 : 0;
 	runq_go(_is, ms);
-	const BOOL another = _is->moment != _moment;
+	const BOOL another = runq_at(_is) != _at;
 	_last = now;
 	if (another) [self count];
 	[self draw];
@@ -641,21 +656,41 @@ static UIColor *dimmed(UIColor *colour, CGFloat light)
 - (void)now:(const struct runq_record *)r threads:(const struct runq_thread *)all count:(int)n
 {
 	runq_now(_is, r, all, n);
+	_keeps = nil;
 	self.eevdf = r->eevdf;
 	[self count];
 	[self draw];
 	[self run];
 }
 
-- (void)play:(const struct runq_record *)r threads:(const struct runq_thread *)all count:(int)n
+- (void)play:(const struct runq_second *)r of:(id)of from:(int)from to:(int)to
 {
-	runq_play(_is, r, all, n);
+	runq_play(_is, r, from, to);
+	_is->speed = _speed;
+	_keeps     = of;
 	self.eevdf = r->eevdf;
-	_moment   = _is->moment;
-	_worked   = 0;
-	_pictures = 0;
+	_worked    = 0;
+	_pictures  = 0;
+	[self count];
+	[self draw];
 	[self run];
 }
+
+- (void)part:(int)from to:(int)to
+{
+	runq_part(_is, from, to);
+	[self count];
+	[self draw];
+}
+
+- (void)goTo:(int)step
+{
+	runq_goto(_is, step);
+	[self count];
+	[self draw];
+}
+
+- (void)setSpeed:(double)speed { _speed = _is->speed = speed; }
 
 - (void)setCalled:(NSDictionary<NSNumber *, NSString *> *)called
 {
@@ -677,6 +712,7 @@ static UIColor *dimmed(UIColor *colour, CGFloat light)
 {
 	[self stop];
 	runq_clear(_is);
+	_keeps = nil;
 	self.called = nil;
 	[self count];
 	[self draw];

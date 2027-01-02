@@ -59,11 +59,13 @@ struct model_work {
  * kappara that does not know one of the newer files (streams, arp, tellme) leaves its part
  * empty, and the rest is still good. */
 - (void)status:(void (^)(BOOL ok, struct status s))then;
-/* What kappara's scheduler does (ADR-0032), or nil.  On the main thread, later.  now: is who has a core
- * and who waits for one at this moment, the text of /proc/runq.  steps: are its steps since the last
- * look, the text of /proc/dispq, and this look begins a new record of them. */
+/* Who has a core and who waits for one at this moment, the text of /proc/runq (ADR-0032), or nil.  On the main
+ * thread, later. */
 - (void)now:(void (^)(NSString *text))then;
-- (void)steps:(void (^)(NSString *text))then;
+/* All that happens in a second, as ftrace writes it down: each interrupt, each step of the scheduler, each call from
+ * core to core and each system call (ADR-0074; struct ftrace_raw, and its steps).  Who gets it frees it.  Or NULL, and
+ * what is wrong.  Not on the main thread, later. */
+- (void)second:(void (^)(void *all, size_t n, NSString *wrong))then;
 /* What a read of each kind of file goes through, the text of /proc/layers, or nil.  On the main thread,
  * later. */
 - (void)layers:(void (^)(NSString *text))then;

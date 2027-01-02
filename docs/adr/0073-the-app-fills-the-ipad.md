@@ -76,6 +76,9 @@ Where the app says "This iPhone", it says "This iPad" there.  iOS knows the word
 
 The same moments as today, in 39 seconds at most.  The live picture keeps its speed.
 
+*Changed by [ADR-0074](0074-snapshot-records-everything.md) on 2027-01-01: Play shows every step, each twice as long as in
+2.0.63, and a line says how fast.  The 39 seconds are gone.*
+
 ```c
  #define PACE		1.4
 +#define REPLAY		(PACE / 1.5)	/* the same in a replay, which somebody wants to follow */

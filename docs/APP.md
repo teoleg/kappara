@@ -113,6 +113,7 @@ QEMU plays all but the last two itself.  On AWS `nvme.c` and `ena.c` take the pl
 | `include/kappara/io/vt.h` | the same |
 | `attic/raspi3b/font8x8.c` | kappara's letters, for the green terminal |
 | `include/kappara/arch/font8x8.h` | the same |
+| `include/kappara/core/ftrace.h` | what ftrace writes down of a second, for Scheduler's Snapshot |
 
 Nothing is copied: the app and its kernel are built from one commit, and both compile these files.
 
@@ -136,9 +137,10 @@ A comparison and the branch after it are one record.  `emu.h` and `cpu.c` explai
   that kappara writes to the disk at once.  Where kappara's file system asks for it, `disk_flush()` tells
   iOS that the phone must store what came first before what comes later (`F_BARRIERFSYNC`;
   `ARCHITECTURE.md`, "kfs").
-- **A line to ask kappara how it is**, a virtio console: `monitor_ask()` gets a file of `/proc` over it
-  (`ARCHITECTURE.md`, "The monitor").  An answer has no fixed length: the room for it grows while
-  it comes, up to 1 MB.  Ctrl-A s shows what comes.
+- **A line to ask kappara how it is**, a virtio console: `monitor_ask()` gets a file of `/proc` over it, or
+  gives a command to ftrace, and `monitor_raw()` gets an answer that is no text (`ARCHITECTURE.md`, "The
+  monitor").  An answer has no fixed length: the room for it grows while it comes, up to 64 MB.  Ctrl-A s shows
+  what comes.
 - **The size of the window** goes to kappara over the same device, as a virtio console does it: columns
   and rows in its configuration, and an interrupt when they change (`window_size()`).  On a PC the
   emulator asks its own terminal, also when that gets another size (`SIGWINCH`).
@@ -391,39 +393,44 @@ before.
     (ADR-0040).  The row on top is that of the kernel's threads.  A thread climbs while it waits.  In
     "later" are those that had more than their share.  The bar in a core fills in 20 ms then, again and
     again, also when nobody waits.
-    Between two looks the scheduler makes hundreds of steps.  A tap on Snapshot records them for a
-    second, with two looks at [`/proc/dispq`](PROCFS.md) (ADR-0032), and Play shows them in slow
-    motion, as often as one likes.  The app keeps the last snapshot of each scheduler until kappara
-    is switched off, so that one can compare them.  Under the drawing are bars
-    then: how long each program thread had a core in that second.  With more than about 14 threads
-    only some of the bars have a number.
-    A replay shows an interrupt by itself (ADR-0052).  First everything before it moves.  Then its box, the
-    line to the core and the edge of the core turn yellow, and in the core is the handler, a yellow ball
-    with the stopped thread small beside it.  When another core called, the edge of that one and its line to
-    the box turn pink (ADR-0053).  Each thread that the interrupt woke gets a yellow ring and goes into its
-    queue.  When the core goes to another thread because of it, that comes next, and then the light goes
-    out.  Until then nobody else moves, but that a queue closes up.
-    Each interrupt that did something is seen at least once with every thread that it woke, and again where it
-    made one of the moments that are shown, see below.  When another core did something in the same few
-    microseconds, it is only counted.  The boxes count every interrupt from the beginning of the snapshot.
-    kappara's record has room for 2,048 steps and interrupts.  Eight threads that compute make about
-    1,500 in a second, but work with files or TCP can fill it in 0.02 s, so the card under the drawing
-    says how long the snapshot is, and "full" when the record ended before the second was over.
+    Between two looks the scheduler makes hundreds of steps.  A tap on Snapshot records all that happens in a
+    second, with three commands of ftrace that one can type too (`second:` in `Machine.m`, ADR-0074): each
+    interrupt, each step of the scheduler, each call from core to core and each system call.  `ftrace dump` shows
+    the same lines then ([`FTRACE.md`](FTRACE.md)).  At rest kappara makes about 700 of them in a second, with
+    eight threads that compute about 2,000, and with four that write files about 220,000.  There is room for a
+    million.  Should there be more, the card says so, and there is nothing to play.
+    The app keeps the last snapshot of each scheduler until kappara is switched off, so that one can compare them.
+    Under the drawing are bars then: how long each program thread had a core in that second.  With more than about
+    14 threads only some of the bars have a number.
+    Play shows every step in slow motion, one after the other, as often as one likes.  Nothing is left out.  Where
+    the bars were come two lines then, and beside the key stands the step, "297 of 1,236".  *Part* has two
+    handles, and only what is between them is played; the white line is where it is now.  While one holds a handle,
+    the drawing shows that moment.  When the first one is let go, it plays from there, and after the second one it
+    goes on where it was.  The further the finger is below the line, the finer the handle moves, down to a quarter
+    of a step for each point.  *Speed* begins where a step takes about a second.  The left end is four times
+    slower, and at the right end each step has one picture, 60 in a second.  Both stay as they are for the next
+    Play, and a new snapshot begins with all of its second.
+    When an interrupt comes (ADR-0052), its box, the line to the core and the edge of the core turn yellow, and in
+    the core is the handler, a yellow ball with the stopped thread small beside it.  Each thread that it wakes gets
+    a yellow ring and goes into its queue.  When the core goes to another thread because of it, that comes next,
+    and then the light goes out.  What another core does in these microseconds comes in between, as it happened.
+    When a core calls another one, its edge and its line to the box turn pink (ADR-0053), until the interrupt of
+    the called one is over.  A ball is green from the beginning of a system call to its end.  When the kernel gets a
+    page of memory for a program, that is no system call, and the ball stays blue.  The boxes count every
+    interrupt from the beginning of the snapshot.
     Its two keys must not be under the menu.  So on a short display the drawing gets smaller, down to
     three quarters of its size.  Only on an iPhone SE, and on an iPad held sideways, that is not enough, and
     one scrolls.
-    `runq.c` works out the replay, which takes 39 seconds at most: a whole second is shown about 39
-    times slower.  That is not enough for every step.  The moments that last longest come first, and
-    of those that last about the same, some from every part of the snapshot.  Every thread that ran
-    and every queue in which somebody waited is seen at least once.  With very many threads there is no
-    time for all that: then one interrupt from each box is seen, or in the worst case none.
+    `runq.c` works out each picture.  It keeps how everything was after each 4,096 steps, so a handle finds its
+    moment at once in a busy second too.
     In a queue ten threads have room, and of more the first eight are drawn and the others are a
     number at its end.  30 threads have room to sleep, and there it is the same.
-    `make check-status` plays real pieces of both on a PC and looks at each picture of them: every ball
-    is in the drawing, moves without a jump, and none lies on another; only on the first core is one
-    in a system call; yellow is only an interrupt of which the kernel wrote down that it did something, and
-    as long as it is seen only its threads move; pink is only the core of which the kernel wrote down that it
-    called; and at the end the boxes have counted all, and there are as many threads as `ps` shows.
+    `make check-status` plays six real seconds on a PC, with both schedulers.  ftrace and `/proc/dispq` must say the
+    same of them.  Each step has a picture, in order and only once, and after it everybody is where the test, with
+    code of its own, says.  A jump to a step shows the same as playing up to there, and a part begins and ends
+    exactly at its handles.  Every ball is in the drawing, moves without a jump, and none lies on another; only on
+    the first core is one in a system call; yellow is only an interrupt and pink only a core that called; and at the
+    end the boxes have counted all.
   - **Memory** (`MemoryPage.m`).  *Memory*: what is in use, with the last minute.  *Kernel*: the
     kernel's objects (slab).
   - **Files** (`FilesPage.m`, `LayersView.m`, `CallView.m`, `FileView.m`).  No name of a directory, a file system, a

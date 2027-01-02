@@ -12,36 +12,38 @@
 
 pthread_cond_t answered = PTHREAD_COND_INITIALIZER;	/* see monitor_ask */
 /* An answer of kappara has no fixed length: the list of open streams grows with every
- * connection.  The room for it begins small and doubles, up to MONITOR_MOST. */
+ * connection, and a second of ftrace can have a million lines of 48 bytes (ADR-0074).  The room
+ * for it begins small and doubles, up to MONITOR_MOST. */
 #define MONITOR_FIRST	4096
-#define MONITOR_MOST	(1u << 20)
+#define MONITOR_MOST	(1u << 26)
 
 /* A virtio console.  kappara puts a buffer for the question into queue 0, and the answer, in
- * pieces and with a 0 at the end, into queue 1. */
+ * pieces, into queue 1.  The last piece is one 0 byte, and no other piece is that. */
 static struct {
-	char    ask[32];		/* empty: nothing to ask, or kappara has it */
+	char    ask[96];		/* empty: nothing to ask, or kappara has it */
 	char   *text;			/* the answer so far */
 	size_t  n, room;		/* its length, and the room that it has */
 	bool    complete;
+	unsigned pieces;		/* so many came: kappara still answers */
 	unsigned late;			/* answers to come for which nobody waits any more */
 } monitor;
 
-/* One byte of an answer; a 0 ends it.  What does not fit is left out, but the end still ends
- * the answer: else the next question would get the rest of this one, and so on for ever. */
-static void monitor_byte(uint8_t c)
+/* One piece of an answer.  What does not fit is left out, but the end still ends the answer: else
+ * the next question would get the rest of this one, and so on for ever. */
+static void monitor_piece(const uint8_t *p, uint32_t len, bool last)
 {
-	if (monitor.n + 1 >= monitor.room && monitor.room < MONITOR_MOST) {
+	while (monitor.n + len >= monitor.room && monitor.room < MONITOR_MOST) {
 		char *more = realloc(monitor.text, monitor.room * 2);
-		if (more) {
-			monitor.text  = more;
-			monitor.room *= 2;
-		}
+		if (!more) break;
+		monitor.text  = more;
+		monitor.room *= 2;
 	}
-	if (!c) {
+	if (last) {
 		monitor.text[monitor.n] = 0;
 		monitor.complete = true;
-	} else if (monitor.n + 1 < monitor.room) {
-		monitor.text[monitor.n++] = (char)c;
+	} else if (monitor.n + len < monitor.room) {
+		memcpy(monitor.text + monitor.n, p, len);
+		monitor.n += len;
 	}
 }
 
@@ -62,13 +64,10 @@ static void monitor_notify(struct virtio *d, unsigned which)
 	}
 	while ((first = next_request(q)) >= 0) {
 		if (!get_desc(q, (unsigned)first, &e) || !(p = dma(e.addr, e.len))) return;
-		for (uint32_t i = 0; i < e.len; i++) {
-			if (monitor.late) {
-				monitor.late -= !p[i];
-			} else if (monitor.text && !monitor.complete) {
-				monitor_byte(p[i]);
-			}
-		}
+		const bool last = e.len == 1 && !*p;
+		monitor.pieces++;
+		if (monitor.late) monitor.late -= last;
+		else if (monitor.text && !monitor.complete) monitor_piece(p, e.len, last);
 		if (monitor.complete) pthread_cond_broadcast(&answered);
 		request_done(d, q, (unsigned)first, 0);
 	}
@@ -110,6 +109,12 @@ void window_size(unsigned cols, unsigned rows)
 
 char *monitor_ask(const char *what)
 {
+	size_t n;
+	return monitor_raw(what, &n);
+}
+
+void *monitor_raw(const char *what, size_t *n)
+{
 	static pthread_mutex_t turn = PTHREAD_MUTEX_INITIALIZER;
 	struct virtio *d = &slots[29];
 	struct timespec until;
@@ -118,16 +123,21 @@ char *monitor_ask(const char *what)
 	lock();
 	if (machine.ncpus && !machine.stop && d->status & 4		/* the driver is there */
 	 && (monitor.text = malloc(MONITOR_FIRST))) {
-		clock_gettime(CLOCK_REALTIME, &until);
-		until.tv_sec += 2;
+		unsigned pieces;
 		snprintf(monitor.ask, sizeof monitor.ask, "%s\n", what);
 		monitor.n        = 0;
 		monitor.room     = MONITOR_FIRST;
 		monitor.complete = false;
 		monitor_notify(d, 0);
-		while (!monitor.complete && !machine.stop
-		    && !pthread_cond_timedwait(&answered, &machine.lock, &until)) { }
+		do {				/* as long as something comes, every two seconds */
+			pieces = monitor.pieces;
+			clock_gettime(CLOCK_REALTIME, &until);
+			until.tv_sec += 2;
+			while (!monitor.complete && !machine.stop
+			    && !pthread_cond_timedwait(&answered, &machine.lock, &until)) { }
+		} while (!monitor.complete && !machine.stop && monitor.pieces != pieces);
 		text = monitor.text;		/* it may have moved as it grew */
+		*n   = monitor.n;
 		if (!monitor.complete) {
 			if (!monitor.ask[0]) monitor.late++;
 			monitor.ask[0] = 0;

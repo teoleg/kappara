@@ -548,8 +548,8 @@ have caught up.
 
 ### /proc/dispq
 
-What the scheduler did since the last look, and who runs and who waits now (ADR-0032).  A snapshot on
-the screen Scheduler of the app's dashboard is drawn from it.
+What the scheduler did since the last look, and who runs and who waits now (ADR-0032).  Snapshot in the
+app's dashboard takes ftrace, which has room for more ([`FTRACE.md`](FTRACE.md)).
 
 ```
 kappara:/# load -q -t 5 -j 8 cpu &

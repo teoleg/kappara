@@ -2536,7 +2536,8 @@ lock of its own.  `intr_begin` takes that lock to write down an interrupt (ADR-0
 threads in a queue or another thread on the CPU, `disp_write` adds to that step (`cpu_intr_step`).  The
 step of a thread that it put into a queue says which kind of interrupt it was (ADR-0052).  And before one
 CPU calls another, `call_core` leaves its number in `cpu_caller` of that one, for the step of the interrupt
-(ADR-0053).  So nobody has to work that out from the times.
+(ADR-0053).  So nobody has to work that out from the times.  The record is for `cat` and for kappara's own tests:
+Snapshot in the app takes the lines of ftrace (ADR-0074).
 A step is 16 bytes (`struct disp_step`), half of them for EEVDF, and the 2,048 of a record
 are the array in `disp_record`.  Its `on` is 0 until somebody looks, and again
 when the array is full; a step then costs a look at that one word.  `disp_end` and

@@ -260,9 +260,11 @@ void     cpus_kick_locked(void);
 uint64_t psci(struct cpu *s, uint64_t fn, uint64_t a, uint64_t b, uint64_t c);
 void     machine_stop(void);
 size_t   serial_input(const uint8_t *p, size_t n);	/* how many it took */
-/* Ask kappara (uts/virt/virtio_console.c): its file /proc/WHAT, or "halt".  The caller frees
- * the text.  NULL: it is off, not that far yet, or does not answer.  "halt" always works. */
+/* Ask kappara (uts/virt/virtio_console.c): its file /proc/WHAT, a command of ftrace, or "halt".  The
+ * caller frees the text.  NULL: it is off, not that far yet, or does not answer.  "halt" always works. */
 char    *monitor_ask(const char *what);
+/* The same for an answer that is no text: *n gets how long it is.  Behind it stands a 0 byte more. */
+void    *monitor_raw(const char *what, size_t *n);
 /* The terminal has so many columns and rows now.  kappara may be off: it hears of it later. */
 void     window_size(unsigned cols, unsigned rows);
 extern void (*serial_output)(uint8_t c);

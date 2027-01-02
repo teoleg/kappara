@@ -238,13 +238,40 @@ static BOOL ask(struct status *s, const char *file, int (*parse)(struct status *
 	});
 }
 
-- (void)now:(void (^)(NSString *))then   { [self file:"runq" then:then]; }
-- (void)steps:(void (^)(NSString *))then { [self file:"dispq" then:then]; }
+- (void)now:(void (^)(NSString *))then    { [self file:"runq" then:then]; }
 - (void)layers:(void (^)(NSString *))then { [self file:"layers" then:then]; }
 - (void)blocks:(void (^)(NSString *))then { [self file:"bio" then:then]; }
 - (void)buffers:(void (^)(NSString *))then { [self file:"buf" then:then]; }
 - (void)extents:(void (^)(NSString *))then { [self file:"extents" then:then]; }
 - (void)use:(BOOL)eevdf then:(void (^)(NSString *))then { [self file:eevdf ? "eevdf" : "ts" then:then]; }
+
+/* A command for ftrace.  nil: kappara has nothing to say against it. */
+static NSString *ask_ftrace(const char *command)
+{
+	char *says = monitor_ask(command);
+	NSString *wrong = !says ? @"no answer" : *says ? @(says) : nil;
+	free(says);
+	return wrong;
+}
+
+/* The three lines that one can type too: docs/FTRACE.md. */
+- (void)second:(void (^)(void *, size_t, NSString *))then
+{
+	dispatch_async(self.asking, ^{
+		NSString *wrong = ask_ftrace("ftrace buffer_size_kb 48000");
+		if (!wrong) wrong = ask_ftrace("ftrace set_event irq,sched,ipi,syscalls");
+		if (wrong) {
+			then(NULL, 0, wrong);
+			return;
+		}
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), self.asking, ^{
+			size_t n = 0;
+			NSString *no = ask_ftrace("ftrace off");
+			void *all = no ? NULL : monitor_raw("trace_pipe_raw", &n);
+			then(all, n, all ? nil : no ?: @"no answer");
+		});
+	});
+}
 
 - (struct model_now)model
 {

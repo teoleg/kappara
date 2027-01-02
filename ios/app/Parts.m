@@ -4,6 +4,8 @@
 #import "Parts.h"
 #import "Charts.h"
 
+#include <math.h>
+
 UILabel *label(CGFloat size, UIFontWeight weight, UIColor *colour)
 {
 	UILabel *l = [UILabel new];
@@ -253,15 +255,194 @@ static UIButton *round_key(id target, SEL does)
 
 static void show_key(UIButton *b, NSString *picture, NSString *name, BOOL can)
 {
+	if (can && b.alpha == 1 && [b.accessibilityLabel isEqualToString:name]) return;	/* it does already */
 	[b setImage:symbol(picture, 14) forState:UIControlStateNormal];
 	b.alpha = can ? 1 : DIM;
 	b.accessibilityLabel  = name;
 	b.accessibilityTraits = UIAccessibilityTraitButton | (can ? 0 : UIAccessibilityTraitNotEnabled);
 }
 
+/* ---- a line with handles ----------------------------------------------- */
+
+/* The line moves it.  For who cannot see it, it is a thing that goes up and down by a twentieth. */
+@interface HandleView : UIView
+@property (nonatomic, copy) void (^goes)(int up);
+@end
+@implementation HandleView
+- (void)accessibilityIncrement { if (self.goes) self.goes(1); }
+- (void)accessibilityDecrement { if (self.goes) self.goes(-1); }
+@end
+
+@implementation HandleLine {
+	UIView     *_track, *_blue, *_now;
+	HandleView *_handle[2];
+	int         _first;			/* 0: there are both, 1: only the second */
+	int         _held;			/* 1 or 2; 0: nobody holds one */
+	CGFloat     _wide, _x;			/* of a handle; and where the finger was */
+	double      _wants;			/* where the handle would be without `step` */
+}
+
+- (instancetype)initWithHandles:(int)n
+{
+	self = [super initWithFrame:CGRectZero];
+	if (!self) return nil;
+	_first = 2 - n;
+	_wide  = 25 * screen_scale();
+	_at    = -1;
+	_track = [UIView new];
+	_blue  = [UIView new];
+	_now   = [UIView new];
+	_track.backgroundColor = [UIColor colorWithRed:0.227 green:0.227 blue:0.243 alpha:1];
+	_blue.backgroundColor  = accent_colour();
+	_now.backgroundColor   = UIColor.whiteColor;
+	for (UIView *v in @[_track, _blue, _now]) {
+		v.userInteractionEnabled = NO;
+		[self addSubview:v];
+	}
+	for (int i = _first; i < 2; i++) {
+		HandleView *h = [[HandleView alloc] initWithFrame:CGRectMake(0, 0, _wide, _wide)];
+		h.backgroundColor     = [UIColor colorWithRed:0.957 green:0.957 blue:0.961 alpha:1];
+		h.layer.cornerRadius  = _wide / 2;
+		h.layer.shadowColor   = UIColor.blackColor.CGColor;
+		h.layer.shadowOpacity = 0.45;
+		h.layer.shadowRadius  = 3;
+		h.layer.shadowOffset  = CGSizeMake(0, 1.5);
+		h.layer.shadowPath    = [UIBezierPath bezierPathWithOvalInRect:h.bounds].CGPath;
+		h.userInteractionEnabled = NO;
+		h.isAccessibilityElement = YES;
+		h.accessibilityTraits    = UIAccessibilityTraitAdjustable;
+		h.accessibilityRespondsToUserInteraction = YES;
+		__weak HandleLine *me = self;
+		h.goes = ^(int up) { [me handle:i + 1 goes:up]; };
+		_handle[i] = h;
+		[self addSubview:h];
+	}
+	return self;
+}
+
+- (void)names:(NSArray<NSString *> *)names
+{
+	for (int i = _first; i < 2; i++) _handle[i].accessibilityLabel = names[(NSUInteger)(i - _first)];
+}
+
+/* The two stand outside of what is between them.  So they never lie on each other, however short that is. */
+- (CGFloat)room { return MAX(1, self.bounds.size.width - _wide * (2 - _first)); }
+- (CGFloat)x:(double)value { return (CGFloat)(_most > 0 ? value / _most : 0) * self.room; }
+
+- (void)layoutSubviews
+{
+	[super layoutSubviews];
+	const CGFloat middle = self.bounds.size.height / 2, high = 5 * screen_scale(), half = _wide / 2;
+	const CGFloat left  = _first ? half : half + [self x:_from];
+	const CGFloat right = (_first ? half : half + _wide) + [self x:_to];
+	_track.frame = CGRectMake(half, middle - high / 2, MAX(0, self.bounds.size.width - _wide), high);
+	_blue.frame  = CGRectMake(left, middle - high / 2, MAX(0, right - left), high);
+	_track.layer.cornerRadius = _blue.layer.cornerRadius = high / 2;
+	_handle[0].center = CGPointMake(left, middle);
+	_handle[1].center = CGPointMake(right, middle);
+	_now.hidden = _at < 0;
+	_now.frame  = CGRectMake(_wide + [self x:_at] - 1.5, middle - 4.2 * high / 2, 3, 4.2 * high);
+}
+
+- (void)say
+{
+	for (int i = _first; i < 2; i++) {
+		const double is = i ? _to : _from;
+		_handle[i].accessibilityValue = _step > 0 ? [NSString stringWithFormat:@"%.0f of %.0f", is, _most]
+		                                          : [NSString stringWithFormat:@"%.0f%%", 100 * is / MAX(_most, 1e-9)];
+	}
+	[self setNeedsLayout];
+}
+
+- (void)setMost:(double)most { _most = most; [self say]; }
+- (void)setStep:(double)step { _step = step; [self say]; }
+- (void)setFrom:(double)from { _from = from; [self say]; }
+- (void)setTo:(double)to     { _to = to; [self say]; }
+- (void)setAt:(double)at     { _at = at; [self setNeedsLayout]; }
+
+/* As near to what the finger wants as it can go. */
+- (void)move
+{
+	const double least = _held == 1 ? 0 : _from + _step, most = _held == 1 ? _to - _step : _most;
+	_wants = MAX(least, MIN(most, _wants));
+	const double is = _step > 0 ? MAX(least, MIN(most, round(_wants / _step) * _step)) : _wants;
+	if (_held == 1) self.from = is;
+	else self.to = is;
+	if (self.holds) self.holds(_held);
+}
+
+- (void)let
+{
+	const int held = _held;
+	_held = 0;
+	if (held && self.lets) self.lets(held);
+}
+
+- (void)handle:(int)handle goes:(int)up
+{
+	if (_held) return;
+	_held  = handle;
+	_wants = (handle == 1 ? _from : _to) + up * MAX(_step, _most / 20);
+	[self move];
+	[self let];
+}
+
+- (BOOL)beginTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event
+{
+	(void)event;
+	CGFloat near = 36 * screen_scale();
+	_x    = [touch locationInView:self].x;
+	_held = 0;
+	for (int i = _first; i < 2; i++) {
+		const CGFloat far = fabs(_handle[i].center.x - _x);
+		if (far >= near) continue;
+		near  = far;
+		_held = i + 1;
+	}
+	if (!_held) return NO;
+	_wants = _held == 1 ? _from : _to;
+	[self move];
+	return YES;
+}
+
+/* As fast as the finger, until that is 30 points below the line.  From there on it gets finer, and at 150 points four of them
+ * are one step. */
+- (BOOL)continueTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event
+{
+	(void)event;
+	const CGPoint p = [touch locationInView:self];
+	const double same = _most / self.room, fine = _step > 0 ? MIN(same, _step / 4) : same;
+	const double below = (p.y - self.bounds.size.height / 2) / screen_scale();
+	_wants += (p.x - _x) * same * pow(fine / same, MAX(0, MIN(1, (below - 30) / 120)));
+	_x = p.x;
+	[self move];
+	return YES;
+}
+
+- (void)endTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event
+{
+	(void)touch; (void)event;
+	[self let];
+}
+- (void)cancelTrackingWithEvent:(UIEvent *)event
+{
+	(void)event;
+	[self let];
+}
+
+/* What begins here is for the handles: the screen does not scroll with it, and the card takes no tap. */
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gesture
+{
+	(void)gesture;
+	return NO;
+}
+@end
+
+/* ---- the keys ---------------------------------------------------------- */
+
 @implementation PlayKeys {
 	UIButton    *_back, *_round, *_capsule;
-	UIStackView *_player;
+	UIStackView *_player, *_rows, *_lines;
 	UILabel     *_word;
 	UIView      *_bar;
 }
@@ -291,7 +472,8 @@ static void show_key(UIButton *b, NSString *picture, NSString *name, BOOL can)
 	[_capsule.heightAnchor constraintEqualToConstant:32 * big].active = YES;
 	UIStackView *keys = across(@[_player, _capsule]);
 	keys.alignment = UIStackViewAlignmentCenter;
-	_view = card(@[keys]);
+	_rows = down(5, @[keys]);
+	_view = card(@[_rows]);
 	_view.clipsToBounds = YES;		/* its corners are round, and the bar's are not */
 	_bar  = [UIView new];
 	[_view addSubview:_bar];
@@ -311,8 +493,41 @@ static void show_key(UIButton *b, NSString *picture, NSString *name, BOOL can)
 - (void)playPressed   { if (self.plays) self.plays(); }
 - (void)recordPressed { if (self.records) self.records(); }
 
+static UIView *named(NSString *name, HandleLine *line)
+{
+	UILabel *says = label(13.5, UIFontWeightRegular, quiet_colour());
+	says.text = name;
+	UIStackView *row = stack(UILayoutConstraintAxisHorizontal, 0, @[says, line]);
+	[NSLayoutConstraint activateConstraints:@[
+		[says.widthAnchor constraintEqualToConstant:54 * screen_scale()],
+		[row.heightAnchor constraintEqualToConstant:34 * screen_scale()],
+	]];
+	return row;
+}
+
+- (void)lines:(int)steps from:(int)from to:(int)to
+{
+	if (!_lines) {
+		_part  = [[HandleLine alloc] initWithHandles:2];
+		_speed = [[HandleLine alloc] initWithHandles:1];
+		[_part names:@[@"Part, where it begins", @"Part, where it ends"]];
+		[_speed names:@[@"Speed"]];
+		_part.step  = 1;
+		_speed.most = 1;
+		_word.numberOfLines = 0;	/* it can also say why there is nothing to play */
+		_lines = down(0, @[named(@"Part", _part), named(@"Speed", _speed)]);
+		[_rows insertArrangedSubview:_lines atIndex:0];
+	}
+	_lines.hidden = !steps;
+	_part.most = steps;
+	_part.from = from;
+	_part.to   = to;
+	_part.at   = from;
+}
+
 - (void)cardPressed:(UITapGestureRecognizer *)tap
 {
+	if (_lines && !_lines.hidden && [tap locationInView:_lines].y < _lines.bounds.size.height) return;
 	if (!_round.superview || [tap locationInView:_capsule].x > -8) [self recordPressed];
 	else if (_back && [tap locationInView:_round].x < -6) [self backPressed];
 	else [self playPressed];

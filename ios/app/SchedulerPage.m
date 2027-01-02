@@ -4,8 +4,9 @@
  *
  * With each look of the dashboard this screen asks kappara who runs and who waits, and the threads in
  * the drawing go there.  The row above the cores says which interrupts came in the last second.  A tap on
- * Snapshot takes all steps that the scheduler makes in one second, and the interrupts with them, and a tap
- * on Play shows them in slow motion.  Without a tap kappara writes nothing down.
+ * Snapshot takes all that happens in one second, and a tap on Play shows it in slow motion, one step after the
+ * other and none left out (ADR-0074).  Two lines over the keys say then which part of it, and how fast.
+ * Without a tap kappara writes nothing down.
  *
  * The tabs at the top choose which of the two schedulers one sees (ADR-0034).  The screen opens with the
  * one that kappara uses, and goes there when that changes, whoever changed it: the key on the screen
@@ -19,19 +20,20 @@
 
 #include <math.h>
 
-/* The steps of one second, and the threads that were there then. */
+/* All of one second, and the names of the threads that were there then. */
 @interface SchedulerSnapshot : NSObject {
 @public
-	struct runq_record _record;
-	struct runq_thread _there[RUNQ_THREADS];
-	int                _count;
-	NSDictionary<NSNumber *, NSString *> *_called;	/* their names */
+	struct runq_second *_second;			/* NULL: there is none, */
+	NSString           *_wrong;			/* and why */
+	int                 _from, _to;			/* the part of it that Play shows */
+	NSDictionary<NSNumber *, NSString *> *_called;
 
 	NSArray<NSNumber *> *_got;			/* the core time of each program's thread, in ms, */
 	NSArray<NSString *> *_gotBy;			/* and their numbers */
 }
 @end
 @implementation SchedulerSnapshot
+- (void)dealloc { runq_free(_second); }
 @end
 
 /* Under the drawing: how long each program thread had a core in the snapshot.  Without one the place is
@@ -73,13 +75,28 @@
 {
 	_says.hidden = _columns.hidden = !s || !s->_got.count;
 	if (_says.hidden) return;
-	[_columns show:s->_got names:s->_gotBy full:s->_record.lasts / 2];
+	[_columns show:s->_got names:s->_gotBy full:s->_second->lasts / 2];
 	NSMutableString *all = [NSMutableString stringWithString:@"Core time each thread got"];
 	for (NSUInteger i = 0; i < s->_got.count; i++)
 		[all appendFormat:@", %@: %.0f ms", s->_gotBy[i], s->_got[i].doubleValue];
 	_columns.accessibilityLabel = all;
 }
 @end
+
+/* With -texts YES, for tools/check-screens.py: how long it was, and each time that a core got a thread, in ms. */
+static void write_second(const struct runq_second *r)
+{
+	if (![NSUserDefaults.standardUserDefaults boolForKey:@"texts"]) return;
+	NSMutableString *all = [NSMutableString stringWithFormat:@"%.6f\n", r->lasts];
+	for (int i = 0; i < r->lines; i++) {
+		const struct ftrace_step *e = &r->line[i];
+		const BOOL gets = e->kind == FTRACE_EVENT + SCHED_SWITCH;
+		if (!gets && !(e->kind == FTRACE_EVENT + SCHED_STATE && e->state == 'O')) continue;
+		[all appendFormat:@"%.6f %d %d %s\n", (double)(e->ts - r->head->from) * 1000 / (double)r->head->hz, e->cpu,
+		                  (int)e->from, (gets ? e->next : e->of).mode == FTRACE_KERNEL ? "kernel" : "program"];
+	}
+	write_text("\nanswer: second %zu\n%s", strlen(all.UTF8String), all.UTF8String);
+}
 
 @implementation SchedulerPage {
 	UISegmentedControl *_which;		/* the tabs: System V, EEVDF */
@@ -95,6 +112,8 @@
 	int            _eevdf;			/* the programs have: 1 EEVDF, 0 System V */
 	BOOL           _asked;			/* how it is now, and no answer yet */
 	BOOL           _records, _plays;
+	BOOL           _held, _stood;		/* somebody holds a handle of Part; and it stood still before that, */
+	int            _was;			/* after so many steps */
 	BOOL           _seen;			/* something, since this screen was opened */
 }
 
@@ -163,6 +182,11 @@ static UILabel *means(UIColor *colour, BOOL hollow, NSString *name)
 	_keys = [[PlayKeys alloc] initWithName:@"Snapshot"];
 	_keys.plays   = ^{ [me playPressed]; };
 	_keys.records = ^{ [me recordPressed]; };
+	[_keys lines:0 from:0 to:0];
+	_keys.part.holds  = ^(int handle) { [me holds:handle]; };
+	_keys.part.lets   = ^(int handle) { [me lets:handle]; };
+	_keys.speed.to    = RUNQ_SPEED_AT;
+	_keys.speed.holds = ^(int handle) { (void)handle; [me faster]; };
 	[self has:_eevdf];
 	return @[card(@[all]), _keys.view];
 }
@@ -217,30 +241,35 @@ static NSString *seconds(double ms)
 	return [NSString stringWithFormat:@"%.*f s", ms < 9.5 ? 3 : ms < 95 ? 2 : 1, ms / 1000];
 }
 
-/* A number that is easy to read: 30, 150, 3,500. */
-static NSString *about(double times)
+/* 1,236 */
+static NSString *commas(int n)
 {
-	const double step = fmax(10, pow(10, floor(log10(fmax(times, 1))) - 1));
-	return [NSNumberFormatter localizedStringFromNumber:@(fmax(round(times / step), 1) * step)
-	                                        numberStyle:NSNumberFormatterDecimalStyle];
+	static NSNumberFormatter *how;		/* to make one takes longer than to use it */
+	if (!how) {
+		how = [NSNumberFormatter new];
+		how.numberStyle = NSNumberFormatterDecimalStyle;
+	}
+	return [how stringFromNumber:@(n)];
 }
 
 - (void)showKeys
 {
-	const SchedulerSnapshot *s = _snapshots[_eevdf];
-	const BOOL off = self.off;
 	_which.enabled = self.machine.isOn && !_records;	/* a snapshot is of one scheduler */
-	/* How long the snapshot is, and that kappara's record was full before the second was over.
-	 * While it plays: how much slower than kappara was. */
-	NSString *word = _records || !s || off ? nil
-	               : _plays ? [about(_drawing.shown->times) stringByAppendingString:@"× slower"]
-	               : [seconds(s->_record.lasts) stringByAppendingString:s->_record.full ? @", full" : @""];
-	[_keys play:_plays || (s && !_records && !off) goes:_plays && !_drawing.stands word:word];
-	[_keys record:!off now:_records];
+	[_keys record:!self.off now:_records];
+	[self showPlay];
 }
 
-/* The first look throws away what was written down before it.  A second later the next one has all
- * that happened since. */
+/* And the word beside that key: how long the snapshot is, or why there is none.  While it plays: after how many steps
+ * it is, and how many there are. */
+- (void)showPlay
+{
+	const SchedulerSnapshot *s = _records || self.off ? nil : _snapshots[_eevdf];
+	NSString *word = !s ? nil : s->_wrong ?: seconds(s->_second->lasts);
+	if (_plays && s)
+		word = [NSString stringWithFormat:@"%@ of %@", commas(runq_at(_drawing.shown)), commas(s->_second->steps)];
+	[_keys play:s && s->_to goes:_plays && !(_held ? _stood : _drawing.stands) word:word];
+}
+
 - (void)recordPressed
 {
 	if (_records || self.off || !self.onDisplay || !self.machine.isOn) return;
@@ -249,23 +278,35 @@ static NSString *about(double times)
 	[self showKeys];
 	[_keys barFor:1];
 	__weak SchedulerPage *me = self;
-	[self.machine steps:^(NSString *before) {
-		(void)before;
-		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-			[me.machine steps:^(NSString *text) { [me took:text]; }];
+	[self.machine second:^(void *all, size_t n, NSString *wrong) {
+		struct runq_second *r = all ? runq_read(all, n) : NULL;
+		dispatch_async(dispatch_get_main_queue(), ^{
+			SchedulerSnapshot *s = [SchedulerSnapshot new];
+			s->_second = r;			/* and it frees that */
+			s->_wrong  = wrong;
+			[me took:s];
 		});
 	}];
 }
 
-- (void)took:(NSString *)text
+- (void)took:(SchedulerSnapshot *)s
 {
-	SchedulerSnapshot *s = [SchedulerSnapshot new];
-	const struct runq_record *r = &s->_record;
+	const struct runq_second *r = s->_second;
 	_records = NO;
-	if (text && runq_read(&s->_record, text.UTF8String)) {
-		s->_count  = _threads;
-		s->_called = _called;
-		memcpy(s->_there, _thread, sizeof s->_there);
+	if (r && r->full) {
+		runq_free(s->_second);
+		s->_second = NULL;
+		s->_wrong  = @"more than a million steps";
+	} else if (!r && !s->_wrong) {
+		s->_wrong = @"somebody else used ftrace";
+	} else if (r) {
+		NSMutableDictionary<NSNumber *, NSString *> *called = [NSMutableDictionary dictionary];
+		for (int i = 0; i < FTRACE_NAMES; i++) {
+			const int tid = (int)r->head->name[i].tid - 1;
+			const char *name = tid > 0 ? runq_name(r, tid) : NULL;
+			NSString *is = name ? @(name) : nil;
+			if (is) called[@(tid)] = is;
+		}
 		struct runq_time each[RUNQ_THREADS];
 		const int n = runq_times(r, each);
 		NSMutableArray<NSNumber *> *got = [NSMutableArray array];
@@ -274,40 +315,92 @@ static NSString *about(double times)
 			[got addObject:@(each[i].ms)];
 			[by addObject:[NSString stringWithFormat:@"%d", each[i].tid]];
 		}
-		s->_got   = got;
-		s->_gotBy = by;
-		_snapshots[r->eevdf] = s;
-		_eevdf = r->eevdf;
+		s->_called = called;
+		s->_got    = got;
+		s->_gotBy  = by;
+		s->_to     = r->steps;
+		_eevdf     = r->eevdf;
 		/* for tools/test-app.sh, and for tools/check-screens.py */
 		const char *with = r->eevdf ? "EEVDF" : "System V";
 		fprintf(stderr, "\nscheduler: %d steps in %.3f s with %s\n", r->steps, r->lasts / 1000, with);
+		write_second(r);
 		write_text("\nscheduler: %d steps in %.3f s with %s\n", r->steps, r->lasts / 1000, with);
 	}
+	_snapshots[_eevdf] = s;
 	[_keys bar:0];
 	[self has:_eevdf];
 }
 
 - (void)playPressed
 {
-	const SchedulerSnapshot *s = _snapshots[_eevdf];
+	SchedulerSnapshot *s = _snapshots[_eevdf];
 	if (_plays) {
 		_drawing.stands = !_drawing.stands;
-	} else if (s && !_records && !self.off && self.onDisplay) {
+	} else if (s && s->_to && !_records && !self.off && self.onDisplay) {
 		_drawing.called = s->_called;
-		[_drawing play:&s->_record threads:s->_there count:s->_count];
-		_plays = _drawing.shown->moments > 0;
+		[_drawing play:s->_second of:s from:s->_from to:s->_to];
+		_plays = YES;
+		_shares.hidden = YES;		/* the two lines take its place */
+		[_keys lines:s->_second->steps from:s->_from to:s->_to];
 	}
 	[self showKeys];
 }
 
+/* ---- Part and Speed -------------------------------------------------- */
+
+/* While somebody holds a handle, the drawing shows the moment where that is. */
+- (void)holds:(int)handle
+{
+	SchedulerSnapshot *s = _snapshots[_eevdf];
+	if (!_plays) return;
+	if (!_held) {
+		_held  = YES;
+		_stood = _drawing.stands;
+		_was   = runq_at(_drawing.shown);
+		_drawing.stands = YES;
+	}
+	s->_from = (int)_keys.part.from;
+	s->_to   = (int)_keys.part.to;
+	[_drawing goTo:handle == 1 ? s->_from : s->_to];
+	[self shows];
+}
+
+/* After the first it plays from there, and after the second it goes on where it was.  When that is not in the part any more,
+ * the part begins again. */
+- (void)lets:(int)handle
+{
+	const SchedulerSnapshot *s = _snapshots[_eevdf];
+	if (!_plays || !_held) return;
+	_held = NO;
+	[_drawing goTo:handle == 1 ? s->_from : _was];
+	[_drawing part:s->_from to:s->_to];
+	_drawing.stands = handle != 1 && _stood;
+	[self shows];
+}
+
+- (void)faster { _drawing.speed = runq_speed(_keys.speed.to); }
+
+/* Where it is now: the white line, and the word. */
+- (void)shows
+{
+	_keys.part.at = runq_at(_drawing.shown);
+	[self showPlay];
+}
+
 - (void)backToNow
 {
-	_plays = NO;
-	_drawing.stands = NO;
+	[self noLines];
 	_drawing.called = _called;
-	[_keys bar:0];
 	[self showKeys];
 	[self look];
+}
+
+- (void)noLines
+{
+	_plays = _held = NO;
+	_drawing.stands = NO;
+	_shares.hidden  = NO;
+	[_keys lines:0 from:0 to:0];
 }
 
 /* ---- the drawing ----------------------------------------------------- */
@@ -322,8 +415,8 @@ static NSString *about(double times)
 
 - (void)empty
 {
-	_plays = _seen = NO;
-	_drawing.stands = NO;
+	_seen = NO;
+	[self noLines];
 	[_drawing clear];
 	if (!_records) [_keys bar:0];
 	[self has:_eevdf];
@@ -357,13 +450,12 @@ static NSString *about(double times)
 }
 
 /* Who runs and who waits now?  While balls still go to where they were a moment ago, that is asked
- * a second later.  A replay that was ended before its time does not count.
+ * a second later.
  * A turn lasts 20 or 50 ms, and a second is a whole number of those.  So the question comes up to 50 ms
  * later, now more and now less: else each look could find a turn at the same moment (ADR-0040). */
 - (void)look
 {
-	const struct runq *is = _drawing.shown;
-	if (!self.onDisplay || self.off || _asked || _plays || (!is->moments && runq_left(is) > 0)) return;
+	if (!self.onDisplay || self.off || _asked || _plays || runq_left(_drawing.shown) > 0) return;
 	_asked = YES;
 	__weak SchedulerPage *me = self;
 	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, arc4random_uniform(50) * (int64_t)NSEC_PER_MSEC),
@@ -385,23 +477,25 @@ static NSString *about(double times)
 	_seen = YES;
 }
 
-- (BOOL)begins { return _records || (_plays && _drawing.shown->moment < 2); }
+- (BOOL)begins
+{
+	const struct runq *r = _drawing.shown;
+	return _records || (_plays && runq_at(r) < r->from + 2);
+}
 
 - (void)moved
 {
 	if (!_plays) return;
 	const struct runq *r = _drawing.shown;
-	if (r->moment == 2)			/* for tools/test-app.sh */
-		fprintf(stderr, "\nscheduler: plays %d moments in %.0f s, %.0f times slower, %.2f ms for a picture\n",
-		        r->moments, r->times * r->record.lasts / 1000, r->times, _drawing.cost);
+	[self shows];
+	if (runq_at(r) == r->from + 2)		/* for tools/test-app.sh */
+		fprintf(stderr, "\nscheduler: plays %d of %d steps, %.2f ms for a picture\n", r->to - r->from,
+		        _snapshots[_eevdf]->_second->steps, _drawing.cost);
 }
 
 - (void)drew
 {
-	if (!_plays) return;
-	const struct runq *r = _drawing.shown;
-	[_keys bar:runq_done(r)];
-	if (runq_left(r) <= 0) [self backToNow];
+	if (_plays && runq_over(_drawing.shown)) [self backToNow];
 }
 
 - (void)showNothing

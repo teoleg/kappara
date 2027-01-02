@@ -84,6 +84,9 @@ EEVDF a step also says how much time the thread is owed.  A step takes 16 bytes 
 *Changed by [ADR-0047](0047-kappara-writes-down-its-interrupts.md) on 2026-12-31: a record has the
 interrupts too, each with what came of it.*
 
+*Changed by [ADR-0074](0074-snapshot-records-everything.md) on 2027-01-01: a snapshot in the app comes from
+ftrace, with all that happened in the second.  The app does not read `/proc/dispq` any more.*
+
 Unix before: Solaris has these steps as probes of DTrace's provider `sched` (`enqueue`, `on-cpu`,
 `off-cpu`), and they too cost nothing until somebody asks.  `sar -q` of System V shows only the average
 length of the queue.

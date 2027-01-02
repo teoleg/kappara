@@ -251,8 +251,8 @@ if runs dashboard; then
 	# more, but there all programs get the scheduler EEVDF while they run, and every text is compared under
 	# both schedulers, also where the screen shows the one that does not run.  That one is grey, and has a
 	# picture of its own.  Then four threads that write files, which is mostly system
-	# calls.  The replay is held (the second @play) for its picture: with four busy cores GitHub's Mac needed
-	# more than a minute for one, and a replay is over after 39 seconds.
+	# calls.  The replay is held (the second @play) for its picture, with the lines Part and Speed over the keys:
+	# with four busy cores GitHub's Mac needed more than a minute for one.
 	start calm 120 '^scheduler: now' "uptime;@dashboard 3"
 	start scheduler 120 '^scheduler: [0-9]* steps' "load sched nap -t 120;@dashboard 3;@snapshot"
 	start replay 120 '^scheduler: plays' "load sched nap -t 120;@dashboard 3;@snapshot;@play;@play"

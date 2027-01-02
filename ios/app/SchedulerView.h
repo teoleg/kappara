@@ -6,8 +6,8 @@
  * priority, and with EEVDF it says how much time those in it are owed.  A thread is a ball with its number,
  * and a core with nothing to do shows its idle thread as a ring.  When an interrupt stops a core in a
  * snapshot, its handler is there, a yellow ball with a flash (ADR-0047), and the threads that it woke have a
- * yellow ring (ADR-0052).  A scheduler that does not run is grey, with nobody in it.  What is where, and how
- * it gets there, is in runq.c.
+ * yellow ring (ADR-0052).  A core that calls another one is pink (ADR-0053).  A scheduler that does not run is
+ * grey, with nobody in it.  What is where, and how it gets there, is in runq.c.
  */
 #import <UIKit/UIKit.h>
 
@@ -16,10 +16,13 @@
 @interface SchedulerView : UIView
 /* How it is now: the threads go there.  `all` are those of ps, without the idle threads. */
 - (void)now:(const struct runq_record *)r threads:(const struct runq_thread *)all count:(int)n;
-/* A snapshot, in slow motion. */
-- (void)play:(const struct runq_record *)r threads:(const struct runq_thread *)all count:(int)n;
+/* A snapshot, in slow motion, from one step to another (ADR-0074).  `of` has it, and is kept as long as it is shown. */
+- (void)play:(const struct runq_second *)r of:(id)of from:(int)from to:(int)to;
+- (void)part:(int)from to:(int)to;		/* only these.  Where it is now stays, if it is among them */
+- (void)goTo:(int)step;				/* how it is after so many of them, and it goes on from there */
+@property (nonatomic) double speed;		/* of a replay: runq.h */
 @property (nonatomic, readonly) const struct runq *shown;	/* what the drawing shows */
-@property (nonatomic, copy) void (^moved)(void);	/* another moment of a replay has begun */
+@property (nonatomic, copy) void (^moved)(void);	/* another step of a replay */
 @property (nonatomic, copy) void (^drew)(void);		/* another picture, as long as something changes */
 @property (nonatomic) BOOL stands;		/* it stands still, until this is NO again */
 @property (nonatomic, readonly) double cost;	/* so many ms of work a picture is, since play: */
