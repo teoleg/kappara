@@ -5808,22 +5808,36 @@ static const char *poll_several(void)
 	return bad;
 }
 
-/* It lasts at least as long as was asked for, and ends at the next clock tick.  The computer under us
- * may be busy, so one of ten has to be in time. */
+/* It lasts at least as long as was asked for, and ends with the next interrupt of the clock (poll(2): "rounded up to the
+ * nearest legal value available on that system").  They are 10 ms apart, and further where QEMU is late, as on GitHub's
+ * Mac.  So they are counted, and a wait that ends two of them after its time is in time (ADR-0077).  The computer under us
+ * may be busy, so one of ten tries has to be in time. */
+static int poll_best, poll_apart;	/* ms: the best try, and from one interrupt to the next */
+
 static const char *poll_time(void)
 {
+	static char late[80];
 	struct sigaction tell = { .sa_handler = full_tell }, old;
 	const char *bad = 0;
 	char c;
-	int p[2], best = POLL_MOST;
+	int p[2];
 	if (pipe(p) < 0) return "no pipe";
-	for (int i = 0; i < 10 && best > 120 && !bad; i++) {
+	poll_best  = POLL_MOST;
+	poll_apart = 10;
+	const long came = turn_clock(), began = clock_ns(CLOCK_MONOTONIC);
+	for (int i = 0; i < 10 && poll_best > 100 + 2 * poll_apart && !bad; i++) {
 		JOB_MUST(poll_timed(NULL, 0, 100) == 0 && poll_took >= 100, "a sleep of 100 ms is too short");
-		if (poll_took < best) best = poll_took;
+		const int slept = poll_took;
 		JOB_MUST(poll_one(p[0], POLLIN, 100) == 0 && poll_took >= 100, "a wait of 100 ms is too short");
-		if (poll_took > best) best = poll_took;
+		const int took = slept > poll_took ? slept : poll_took;
+		if (took < poll_best) poll_best = took;
+		const long n = turn_clock() - came, ms = (clock_ns(CLOCK_MONOTONIC) - began) / 1000000;
+		JOB_MUST(came >= 0 && n > 0, "the clock is not in /proc/cpuload");
+		if (n > 0) poll_apart = (int)((ms + n / 2) / n);
+		if (poll_apart < 10) poll_apart = 10;
 	}
-	JOB_MUST(best <= 120, "100 ms last longer than 120");
+	snprintf(late, sizeof late, "100 ms last %d, and the clock comes every %d ms", poll_best, poll_apart);
+	JOB_MUST(poll_best <= 100 + 2 * poll_apart, late);
 
 	full_told = 0;
 	sys_sigaction(SIGHUP, &tell, &old);
@@ -5918,8 +5932,8 @@ static int test_poll(void)
 		free(full_data);
 	}
 	if (bad) printf("poll: FAIL %s\n", bad);
-	else     printf("poll: PASS (data, room, a close, a reset and a signal end the wait; 100 ms last 100 to 120; "
-	                "select with its three sets)\n");
+	else     printf("poll: PASS (data, room, a close, a reset and a signal end the wait; 100 ms last %d, and the clock "
+	                "comes every %d ms; select with its three sets)\n", poll_best, poll_apart);
 	return bad ? 1 : 0;
 }
 

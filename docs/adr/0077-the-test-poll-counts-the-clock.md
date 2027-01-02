@@ -48,7 +48,7 @@ The test allows two real distances of the clock, and prints what it measured.
 
 ## When it was built
 
-- The change is finished and tested on Claude's computer.  It is not in the repository yet.
+- It went in with version 2.1.68 (the owner: "ok conplete 77").
 - **Test 1** passed, three times: 100 ms last 101, and the clock comes every 10 ms.
 - `best` is really the best of the ten tries now.  Before, a later and worse one could take its place.
 - One more file: `docs/SHELL.md`, where the 120 ms stood too.
