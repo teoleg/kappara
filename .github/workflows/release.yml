@@ -5,7 +5,7 @@
 # file starts this job, which makes the tag v1.0 on that commit, and the page with the kernel.
 # Nothing is built again: the kernel is the file that was tested and that the phone got.  GitHub
 # keeps it with the run of kernel.yml that made it.  The page has it a second time, packed for UTM:
-# kappara.utm.zip, which anybody can start on an iPhone (docs/PHONE.md).
+# kappara-1.0.utm.zip, which anybody can start on an iPhone (docs/PHONE.md).
 #
 # GitHub lets the token of a job make a tag only on a commit whose workflow files are the same
 # on some branch today.  So a release comes before the next change in .github/workflows.  When
@@ -40,9 +40,10 @@ jobs:
           file=$(ls docs/releases/*.md | sort -V | tail -1)
           version=$(basename "$file" .md)
           [[ $version =~ ^[1-9][0-9]*\.[0-9]+$ ]] || no "$file: a release has a number such as 1.0"
-          files=$(gh api "repos/$GH_REPO/releases/tags/v$version" --jq '.assets | length' 2> /dev/null) || files=0
-          if [ "$files" -ge 2 ]; then
-            echo "$version has its page and both of its files already"
+          files=$(gh api "repos/$GH_REPO/releases/tags/v$version" --jq '.assets[].name' 2> /dev/null) || files=
+          if [ "$(grep -cxF -e "kappara-$version-kernel.img" -e "kappara-$version.utm.zip" <<< "$files")" = 2 ]; then
+            gh release edit "v$version" --notes-file "$file"
+            echo "$version has both of its files already, and its page has the text of $file"
             exit 0
           fi
           commit=$(head -1 "$file" | grep -oE '[0-9a-f]{40}') || no "$file: no commit in the first line"
@@ -80,12 +81,13 @@ jobs:
         run: |
           kernel=kappara-$VERSION-kernel.img
           mv kernel/kernel.img "$kernel"
-          python3 tools/make-utm.py "$kernel" kappara.utm.zip "kappara-$VERSION"
+          utm=kappara-$VERSION.utm.zip
+          python3 tools/make-utm.py "$kernel" "$utm" "kappara-$VERSION"
           if gh api "repos/$GH_REPO/releases/tags/v$VERSION" > /dev/null 2>&1; then
             gh release edit "v$VERSION" --notes-file "$FILE"
-            gh release upload "v$VERSION" "$kernel" kappara.utm.zip --clobber
+            gh release upload "v$VERSION" "$kernel" "$utm" --clobber
           elif ! gh release create "v$VERSION" --target "$COMMIT" --title "kappara $VERSION" \
-                 --notes-file "$FILE" "$kernel" kappara.utm.zip; then
+                 --notes-file "$FILE" "$kernel" "$utm"; then
             echo "::error::Make the tag here and run this job again: https://github.com/$GH_REPO/releases/new?tag=v$VERSION&target=$COMMIT&title=kappara%20$VERSION"
             exit 1
           fi
