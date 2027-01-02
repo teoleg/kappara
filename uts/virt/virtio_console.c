@@ -9,6 +9,10 @@
  *     halt        switch off, as the command halt does
  *     ts, eevdf   the command dispadmin changes the scheduler and saves that (ADR-0036), and the
  *                 answer is /proc/runq as it is then
+ *     ftrace ...  the command ftrace, with what stands behind it.  The answer is what was wrong
+ *                 with it, and a 0 byte (ADR-0074)
+ *     trace_pipe_raw   what ftrace has written down, as it stands in its buffer: struct ftrace_raw
+ *                 and the steps, and then a 0 byte in a piece of its own.  The name is Linux's
  *
  * The kernel thread `monitor` answers, one question after the other.  It sleeps until one
  * comes, so a dashboard that nobody looks at costs nothing.
@@ -23,6 +27,7 @@
 #include "kappara/arch/intr.h"
 #include "kappara/arch/psci.h"
 #include "kappara/arch/virtio_console.h"
+#include "kappara/core/ftrace.h"
 #include "kappara/core/pmm.h"
 #include "kappara/core/printk.h"
 #include "kappara/core/spinlock.h"
@@ -68,11 +73,11 @@ static void wr64(unsigned reg_lo, const void *p)
 	wr(reg_lo + 4, (uint32_t)(a >> 32));
 }
 
-/* Give the page of queue n to the device: to fill it, or to take len bytes out of it. */
-static void give(int n, uint32_t len)
+/* Give len bytes of memory to the device: to fill them, or to take them. */
+static void give(int n, const void *at, uint32_t len)
 {
 	struct line *l = &vc.q[n];
-	l->desc[0] = (struct vring_desc){ (uint64_t)(uintptr_t)l->page, len,
+	l->desc[0] = (struct vring_desc){ (uint64_t)(uintptr_t)at, len,
 	                                  n == ASK ? VDESC_WRITE : 0, 0 };
 	l->avail->ring[l->avail->idx % VQ_NUM] = 0;
 	__asm__ volatile ("dmb sy" ::: "memory");
@@ -96,9 +101,9 @@ static uint32_t take(int n)
 	}
 }
 
-static void send(uint32_t len)
+static void send(const void *at, uint32_t len)
 {
-	give(ANSWER, len);
+	give(ANSWER, at, len);
 	take(ANSWER);
 }
 
@@ -112,11 +117,9 @@ static void send_file(const char *name)
 	int fd = vfs_lookup(path) ? sys_open_impl(path, 0) : -1;
 	if (fd >= 0) {
 		while ((n = sys_read_impl(fd, vc.q[ANSWER].page, PAGE_SIZE)) > 0)
-			send((uint32_t)n);
+			send(vc.q[ANSWER].page, (uint32_t)n);
 		sys_close_impl(fd);
 	}
-	vc.q[ANSWER].page[0] = 0;
-	send(1);
 }
 
 /* One way to change the scheduler, for the app as for everybody: the command. */
@@ -127,24 +130,37 @@ static void dispadmin(const char *cls)
 		kprintf("monitor: dispadmin -d %s failed\n", cls);
 }
 
+static void answer(const char *line, uint32_t len)
+{
+	char name[NAME_MAX + 1];
+	uint32_t n = 0;
+	while (n < len && n < NAME_MAX && ((line[n] >= 'a' && line[n] <= 'z') || line[n] == '_')) {
+		name[n] = line[n];
+		n++;
+	}
+	name[n] = 0;
+	if (!kstrcmp(name, "halt")) machine_off();
+	if (!kstrcmp(name, "ftrace")) {
+		const char *wrong = ftrace_command(line + n, len - n);
+		if (*wrong) send(wrong, (uint32_t)kstrlen(wrong));
+	} else if (!kstrcmp(name, "trace_pipe_raw")) {
+		ftrace_raw(send);
+	} else {
+		const char *cls = !kstrcmp(name, "ts") ? "TS" : !kstrcmp(name, "eevdf") ? "EEVDF" : NULL;
+		if (cls) dispadmin(cls);
+		send_file(cls ? "runq" : name);
+	}
+}
+
 static void monitor(void *unused)
 {
 	(void)unused;
 	for (;;) {
-		char name[NAME_MAX + 1];
-		uint32_t n = 0;
-		give(ASK, PAGE_SIZE);
+		give(ASK, vc.q[ASK].page, PAGE_SIZE);
 		uint32_t len = take(ASK);
-		const char *p = vc.q[ASK].page;
-		while (n < len && n < NAME_MAX && p[n] >= 'a' && p[n] <= 'z') {
-			name[n] = p[n];
-			n++;
-		}
-		name[n] = 0;
-		if (!kstrcmp(name, "halt")) machine_off();
-		const char *cls = !kstrcmp(name, "ts") ? "TS" : !kstrcmp(name, "eevdf") ? "EEVDF" : NULL;
-		if (cls) dispadmin(cls);
-		send_file(cls ? "runq" : name);
+		answer(vc.q[ASK].page, len);
+		vc.q[ANSWER].page[0] = 0;
+		send(vc.q[ANSWER].page, 1);
 	}
 }
 

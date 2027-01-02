@@ -2044,14 +2044,9 @@ PROC_DRIVER(procarp,    proc_arp_qopen);
 
 /*
  * What ftrace has written down, and the commands for it: uts/os/core/ftrace.c.  The text is not
- * made with procbuf, as in the other files here: ftrace sends its own pieces up the stream.
+ * made with procbuf, as in the other files here: it can be much larger than the memory, and so
+ * ftrace's own service routine sends it up the stream as it is read (ADR-0074).
  */
-static int proc_ftrace_qopen(queue_t *q)
-{
-	ftrace_dump_to_q(q);
-	return 0;
-}
-
 static int proc_ftrace_wq_putp(queue_t *q, mblk_t *mp)
 {
 	(void)q;
@@ -2062,9 +2057,11 @@ static int proc_ftrace_wq_putp(queue_t *q, mblk_t *mp)
 }
 
 static struct qinit ftrace_rinit = {
-	.qi_putp  = proc_rq_putp,
-	.qi_qopen = proc_ftrace_qopen,
-	.qi_minfo = &proc_minfo,
+	.qi_putp   = proc_rq_putp,
+	.qi_srvp   = ftrace_text,
+	.qi_qopen  = ftrace_open,
+	.qi_qclose = ftrace_close,
+	.qi_minfo  = &proc_minfo,
 };
 static struct qinit ftrace_winit = {
 	.qi_putp  = proc_ftrace_wq_putp,

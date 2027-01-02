@@ -653,7 +653,7 @@ static void cmd_help(int argc, char *argv[])
 	"  objdump      its libraries and its code\r\n"
 	"  test all     check the kernel\r\n"
 	"  load all     put the system under load\r\n"
-	"  ftrace       which kernel functions run\r\n"
+	"  ftrace       each thing the kernel does\r\n"
 	"\r\n"
 	"network\r\n"
 	"  ifconfig     addresses\r\n"

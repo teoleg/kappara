@@ -225,10 +225,12 @@ computes, and the first request there is `MODEL_HELLO`.
 
 **The monitor** (`uts/virt/virtio_console.c`).  The dashboard of the iPhone app shows what `/proc`
 says.  Its question comes over a virtio console, a line with the name of a file, and the kernel
-thread `monitor` opens `/proc/NAME` and sends back what it reads, with a 0 byte at the end.  `halt`
-instead of a name switches the machine off.  There is no other command, and nothing outside `/proc` can
-be read.  The thread sleeps until the interrupt of a question.  Without a virtio console there is no
-such thread.  The same device says how big the app's window is ("The size of the window").
+thread `monitor` opens `/proc/NAME` and sends back what it reads.  The last piece of an answer is one 0
+byte, and no other piece is that.  `halt` instead of a name switches the machine off, `ts` and `eevdf` change
+the scheduler, and a line that begins with `ftrace` is a command of ftrace: its answer is what was wrong with it.
+`trace_pipe_raw` gives what ftrace has written down, as it lies in the buffer, because that can be 200,000 steps
+in a second (ADR-0074).  Nothing outside `/proc` can be read.  The thread sleeps until the interrupt of a
+question.  Without a virtio console there is no such thread.  The same device says how big the app's window is ("The size of the window").
 
 The user windows need no holes in this range: their virtual addresses are
 all below 1 GB, where `virt` has no RAM.  `pmm_add_range(start, end)` can
@@ -2361,7 +2363,8 @@ unhandled faults so the panic dump tells you the function + offset.
 
 Each C function has room for a call at its start, and `uts/os/core/ftrace.c` writes it there and takes it away while
 kappara runs.  So every kernel can show which of its functions run, and while nobody asks, that costs one empty
-instruction for each call.  [`FTRACE.md`](FTRACE.md) has the commands and how it works.
+instruction for each call.  Between the functions it writes down what happens: an interrupt, a thread that is woken, a
+system call, a disk that is asked.  [`FTRACE.md`](FTRACE.md) has the commands and how it works.
 
 ## SMP
 

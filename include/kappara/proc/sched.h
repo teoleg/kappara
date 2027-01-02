@@ -586,6 +586,13 @@ struct kthread *kthread_create_no_dispatch(const char *name,
 void            kthread_dispatch         (struct kthread *t);
 /* function_graph begins (uts/os/core/ftrace.c): every thread gets its list for it, t_ret. */
 void            kthread_traced(void);
+/* For the lines of ftrace about the scheduler (ADR-0074).  sched_says: where it has this thread now; the caller holds
+ * the cpu_disp_lock of the first CPU.  sched_states: calls begin(1), and then there is a line, SCHED_STATE, for each
+ * thread, and nobody has changed its place between the two. */
+struct ftrace_step;
+struct ftrace_of;
+void            sched_says(const struct kthread *t, struct ftrace_step *say, struct ftrace_of *of);
+void            sched_states(void (*begin)(int));
 void            kthread_yield(void);
 void            kthread_exit(int status) __attribute__((noreturn));
 

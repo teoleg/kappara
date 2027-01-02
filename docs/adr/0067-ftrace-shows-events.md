@@ -195,6 +195,7 @@ The owner checks on the phone, in the terminal:
 - With `ping` behind, an interrupt that brings something while `ping` is awake is not shown: it does nothing to `ping`.
 - `prev_state` is `R`, `S`, `T` or `X`.  Linux's `D` is not there, because in kappara a signal ends every sleep.  Its `+`
   is not there either, because in the kernel no thread takes the CPU from another (ADR-0006).
-- `<idle>-0` is only CPU 0.  The others have the numbers that `ps` shows, for example `<idle>-18`.
+- `<idle>-0` is only CPU 0.  The others have the numbers that `ps` shows, for example `<idle>-18`.  *Changed by
+  [ADR-0074](0074-snapshot-records-everything.md): each CPU at rest is `<idle>-0`, as in Linux.*
 - `F 0 + 0` is a disk that is asked to write down what it has in its own memory.
 - Functions and events can be on together.  After `ftrace off` a command begins with what it asks for, and nothing else.

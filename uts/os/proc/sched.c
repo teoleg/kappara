@@ -751,6 +751,9 @@ unsigned disp_now(const struct disp_step **first)
 	return n;
 }
 
+/* With each record the class EEVDF begins anew to count what everybody should have got.  ftrace goes on with this. */
+static uint32_t share_before;
+
 /* A record begins, with who runs and who waits.  The caller holds cpu_disp_lock. */
 static void disp_start(void)
 {
@@ -762,7 +765,10 @@ static void disp_start(void)
 	__asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(hz));
 	disp_record.us    = (1000000ULL << 32) / hz;
 	disp_record.since = cntpct();
-	if (eevdf_on()) eevdf_record();
+	if (eevdf_on()) {
+		share_before += (uint32_t)disp_says(DISP_RUN, curthread, 0, 0).ds_share;
+		eevdf_record();
+	}
 	disp_record.n     = disp_who(disp_record.step, DISP_STEPS);
 	disp_record.on    = 1;
 	disp_record.mode  = disp_record.step[0].ds_mode;	/* who looks is on the first CPU */
@@ -782,6 +788,58 @@ unsigned disp_begin(const struct disp_step **first)
 	spin_unlock_irq_restore(&MASTER->cpu_disp_lock, f);
 	*first = disp_record.step;
 	return n;
+}
+
+/* ---- What ftrace writes down of a thread (ADR-0074) ---------------------- */
+
+void sched_says(const struct kthread *t, struct ftrace_step *say, struct ftrace_of *of)
+{
+	struct disp_step s = { 0 };
+	of->prio = (int8_t)t->t_pri;
+	of->mode = t->t_cid == SCLASS_SYS ? FTRACE_KERNEL : t->t_in_user ? FTRACE_USER : FTRACE_CALL;
+	if (t->t_cid == SCLASS_TS) of->used = (uint8_t)((TS_QUANTUM_TICKS - t->t_quantum_left) * 10);
+	say->eevdf = (uint8_t)eevdf_on();
+	if (!say->eevdf) return;
+	eevdf_says(&s, t);
+	if (t->t_cid == SCLASS_EEVDF) {
+		of->owed = s.ds_owed;
+		of->due  = s.ds_due;
+	}
+	say->share = (int32_t)(share_before + (uint32_t)s.ds_share);
+}
+
+/* Who has a CPU, who waits, the next one first, and who sleeps.  The caller holds cpu_disp_lock, and is on the first
+ * CPU: nobody is made, woken or ended there meanwhile.  Another CPU may have taken a thread off and waits for the lock
+ * to put it into its queue.  That one waits too, behind all the others. */
+static void say_states(void)
+{
+	uint8_t said[KSCHED_NTHREAD / 8] = { 0 };
+	if (eevdf_on()) eevdf_look();
+	for (unsigned i = 0; i < KSCHED_NCPU; i++) {
+		const struct kthread *t = cpus[i].cpu_thread;
+		if (!t || t == cpus[i].cpu_idle) continue;
+		trace(SCHED_STATE, t, 'O', i);
+		said[t->tid % KSCHED_NTHREAD / 8] |= (uint8_t)(1 << t->tid % 8);
+	}
+	for (int pri = KSCHED_NPRI - 1; pri >= 0; pri--)
+		for (const struct kthread *t = MASTER->cpu_dispq_head[pri]; t; t = t->next) {
+			trace(SCHED_STATE, t, 'R', 0u);
+			said[t->tid % KSCHED_NTHREAD / 8] |= (uint8_t)(1 << t->tid % 8);
+		}
+	for (unsigned i = 0; i < KSCHED_NTHREAD; i++) {
+		const struct kthread *t = tid_table[i];
+		if (!t || said[i / 8] >> i % 8 & 1 || t->t_pri == KSCHED_PRI_IDLE || t->state == KT_DEAD) continue;
+		if (t->state != KT_BLOCKED && !t->t_time) continue;	/* just made: SCHED_WAKEUP_NEW comes later */
+		trace(SCHED_STATE, t, t->state != KT_BLOCKED ? 'R' : t->t_stopsig ? 'T' : 'S', 0u);
+	}
+}
+
+void sched_states(void (*begin)(int))
+{
+	unsigned long f = spin_lock_irq_save(&MASTER->cpu_disp_lock);
+	begin(1);
+	say_states();
+	spin_unlock_irq_restore(&MASTER->cpu_disp_lock, f);
 }
 
 /* Append t at its priority level.  In the class EEVDF its deadline says where
@@ -901,6 +959,7 @@ static void ts_update(void)
 	dispq_recompute_max(c);
 	while (lifted) {
 		struct kthread *t = lifted;
+		const int was = t->t_pri;
 		lifted = t->next;
 		t->t_pri          = t->t_dispwait > TS_MAXWAIT ? TS_LWAIT : TS_BUSY;
 		t->t_quantum_left = TS_QUANTUM_TICKS;
@@ -908,6 +967,7 @@ static void ts_update(void)
 		if (t->t_pri == TS_LWAIT)
 			t->t_dispwait = 0;
 		dispq_push_locked(c, t);
+		trace(SCHED_CHANGE_PRI, t, was);
 	}
 	spin_unlock_irq_restore(&c->cpu_disp_lock, f);
 }
@@ -946,11 +1006,12 @@ static void dispq_notify(void)
 		}
 }
 
-/* Queue a thread that was woken or created. */
-static void dispq_push(struct kthread *t)
+/* Queue a thread that was woken or created: SCHED_WAKEUP or SCHED_WAKEUP_NEW. */
+static void dispq_push(struct kthread *t, enum ftrace_what why)
 {
 	unsigned long f = spin_lock_irq_save(&MASTER->cpu_disp_lock);
 	dispq_push_locked(MASTER, t);
+	trace(why, t);
 	spin_unlock_irq_restore(&MASTER->cpu_disp_lock, f);
 	dispq_notify();
 }
@@ -1098,8 +1159,7 @@ static struct kthread *kthread_create_internal(const char *name,
 void kthread_dispatch(struct kthread *t)
 {
 	if (!t) return;
-	trace(SCHED_WAKEUP_NEW, t);
-	dispq_push(t);
+	dispq_push(t, SCHED_WAKEUP_NEW);
 }
 
 struct kthread *kthread_create_no_dispatch(const char *name,
@@ -1296,7 +1356,6 @@ static void switch_to_next(int requeue_current, spinlock_t *extra_release)
 		disp_note(prev->state == KT_DEAD ? DISP_END : DISP_SLEEP, prev, prev->t_pri, c->cpu_id);
 	if (next != c->cpu_idle)
 		disp_note(DISP_RUN, next, next->t_pri, c->cpu_id);
-	trace(SCHED_SWITCH, prev, next);
 
 	/* (5) next's t_lockp transition cpu_disp_lock -> cpu_thread_lock.
 	 * We hold both, so concurrent thread_lock(next) sees the flip
@@ -1307,6 +1366,7 @@ static void switch_to_next(int requeue_current, spinlock_t *extra_release)
 	c->cpu_pswitch++;
 	prev->t_time += now - c->cpu_since;
 	c->cpu_since  = now;
+	trace(SCHED_SWITCH, prev, next);
 
 	c->cpu_idling = next == c->cpu_idle;
 	/* Only the master needs a tick when there is nothing to run. */
@@ -1472,6 +1532,7 @@ int sched_use(const char *name)
 		all = t->next;
 		dispq_push_locked(m, t);
 	}
+	say_states();		/* in case ftrace is on: everybody has another place now */
 	if (disp_record.on)
 		disp_start();
 	spin_unlock_irq_restore(&m->cpu_disp_lock, f);
@@ -1665,7 +1726,6 @@ static inline void woken(const struct kthread *t)
 {
 	const struct cpu *c = curcpu();
 
-	trace(SCHED_WAKEUP, t);
 	if (c->cpu_intr_since) intr_has_woken(c, t);
 }
 
@@ -1697,7 +1757,7 @@ void kthread_wake_all(struct wait_queue *wq)
 	while (t) {
 		struct kthread *n = t->next;
 		t->next = NULL;
-		dispq_push(t);
+		dispq_push(t, SCHED_WAKEUP);
 		t = n;
 	}
 }
@@ -1716,7 +1776,7 @@ void kthread_wake_one(struct wait_queue *wq)
 	}
 	spin_unlock_irq_restore(&wq->sq_lock, flags);
 	if (t)
-		dispq_push(t);
+		dispq_push(t, SCHED_WAKEUP);
 }
 
 /* Take t off the queue that it sleeps in, and make it ready.  The queue's lock is held.  The caller
@@ -1783,7 +1843,7 @@ static void time_over(struct kthread *t)
 {
 	timed      = t->t_later;
 	t->t_until = 0;
-	if (unsleep_anywhere(t)) dispq_push(t);
+	if (unsleep_anywhere(t)) dispq_push(t, SCHED_WAKEUP);
 }
 
 struct kthread *kthread_find(unsigned tid)
@@ -1886,7 +1946,7 @@ int kthread_signal(struct kthread *t, unsigned sig)
 
 	irq_restore(flags);
 	if (slept)
-		dispq_push(t);
+		dispq_push(t, SCHED_WAKEUP);
 	if (goes_on)
 		kthread_wake_all(&thread_exit_wq);	/* waitpid tells it */
 	return 0;
@@ -2166,7 +2226,7 @@ void kthread_exit(int status)
 	while (t) {
 		struct kthread *n = t->next;
 		t->next = NULL;
-		dispq_push(t);
+		dispq_push(t, SCHED_WAKEUP);
 		t = n;
 	}
 

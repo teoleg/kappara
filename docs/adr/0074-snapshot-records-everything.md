@@ -115,3 +115,21 @@ The drawing, the colours, the keys, and how an interrupt is shown.  While it pla
 ## Alternatives
 
 - **Make `/proc/dispq` bigger.**  Less work, but a second recorder beside ftrace.
+
+## When it was built
+
+**The kernel half**, pushed first:
+
+- **Test 2** passed.  The lines come in the right order, from who has a CPU at the beginning to the end.
+- **Test 3** passed for what the kernel writes down: in six snapshots, with both schedulers, ftrace and `/proc/dispq` have
+  the same steps of each thread and the same interrupts of each core, as long as `/proc/dispq` has room.  The second with
+  four threads that write files has 219,678 lines.
+- It found one fault: a CPU at rest was `<idle>` with a number of its own.  Now each is `<idle>-0`, as in Linux.
+- The drawing needs more than the names, so the lines of `sched` say it at their end: how much of its turn a thread has
+  used, and with EEVDF what it is owed and when its deadline is.  Linux has no such words.
+- The first lines have those that sleep, too.
+- A thread that waits for the end of another one now has its line `sched_wakeup` too.  It was missing.
+- While somebody reads `/proc/ftrace`, nothing is written down, as in Linux (`pause-on-trace`).
+- In Linux each CPU has a buffer of this size.  kappara has one for all, so the order is exact.
+- One file that is not in the list above: `uts/os/fs/procfs.c`.  The text of a million lines is made while it is read, and
+  not all at once.

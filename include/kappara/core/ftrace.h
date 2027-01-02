@@ -1,7 +1,8 @@
 /*
  * include/kappara/core/ftrace.h -- ftrace: which functions of the kernel run, and what happens there
  *
- * As in Linux (ADR-0065, ADR-0067).  docs/FTRACE.md says how to use it and how it works.
+ * As in Linux (ADR-0065, ADR-0067).  docs/FTRACE.md says how to use it and how it works.  The app on the phone draws
+ * what is written down here, so it takes this file too (ADR-0074).
  */
 #ifndef KAPPARA_FTRACE_H
 #define KAPPARA_FTRACE_H
@@ -34,14 +35,68 @@ struct ftrace_ret {
 struct ftrace_ret *ftrace_ret_new(void);
 
 /*
+ * What is written down: one of these for each line of /proc/ftrace.
+ */
+struct ftrace_of {		/* a thread, in a line of the scheduler */
+	int8_t		prio;
+	uint8_t		mode;		/* one of the three below */
+	uint8_t		used;		/* System V: so many ms of its turn it has used */
+	uint8_t		zero;
+	int16_t		owed, due;	/* EEVDF, in 10 us: so much time it is owed, and so far away its deadline is */
+};
+enum { FTRACE_USER, FTRACE_CALL, FTRACE_KERNEL };	/* in its program, in a system call, or one of the kernel's own */
+
+struct ftrace_step {
+	uint64_t	ts;		/* cntpct_el0 */
+	union {
+		uint64_t took;		/* FTRACE_LEAVE: how long it was under way, in the same ticks */
+		uint64_t a[3];		/* an event: its numbers, in the order of its text */
+		struct {		/* an event of the scheduler: */
+			struct ftrace_of of;	/* the thread `from`, but with SCHED_SWITCH `tid`, which leaves the CPU */
+			struct ftrace_of next;	/* `from`, which gets it.  SCHED_CHANGE_PRI: the priority before */
+			int32_t	share;	/* EEVDF, in 10 us: the average of all accounts */
+			char	state;	/* O, R, S, T or X */
+			uint8_t	eevdf;	/* programs have this scheduler */
+		};
+	};
+	uint32_t	fn;		/* the function.  An event: the one that its text names, or 0 */
+	uint32_t	from;		/* FTRACE_ENTER: where it was called.  An event: the other thread, or the disk */
+	uint32_t	tid;
+	uint8_t		kind;		/* 0: not written yet */
+	uint8_t		cpu;
+	uint8_t		depth;		/* how many functions are around it */
+	uint8_t		irq;		/* an event: the last interrupt of this CPU has led to it */
+};
+enum { FTRACE_ENTER = 1, FTRACE_LEAVE, FTRACE_EVENT };	/* FTRACE_EVENT + enum ftrace_what */
+
+/* The names of the threads, each at its number modulo FTRACE_NAMES, as in the kernel's own table.  They stay when the
+ * thread has ended.  Linux has the same, and calls it saved_cmdlines. */
+#define FTRACE_NAMES	256
+struct ftrace_name {
+	uint32_t	tid;		/* and 1 more: 0 is free */
+	char		name[32];
+};
+
+/* All of it for the app: this, and behind it the steps, the oldest first. */
+struct ftrace_raw {
+	uint64_t	hz;		/* ts goes on so much in a second */
+	uint64_t	from, to;	/* when it was switched on, and off */
+	uint64_t	written;	/* so many steps there were, */
+	uint64_t	steps;		/* and so many follow.  When that is less, the buffer was too small */
+	struct ftrace_name name[FTRACE_NAMES];
+};
+
+/*
  * Events: what has happened.  The names are those of Linux, and behind each stands what trace() gets with it.
  */
 enum ftrace_what {
 	IRQ_HANDLER_ENTRY,	/* enum intr_kind */
 	IRQ_HANDLER_EXIT,	/* enum intr_kind */
-	SCHED_WAKEUP,		/* struct kthread *: it slept, and is ready now */
+	SCHED_WAKEUP,		/* struct kthread *: it slept, and is in its queue now */
 	SCHED_WAKEUP_NEW,	/* struct kthread *: it was just made */
-	SCHED_SWITCH,		/* struct kthread *, struct kthread *: this CPU goes from the first to the second */
+	SCHED_SWITCH,		/* struct kthread *, struct kthread *: this CPU went from the first to the second */
+	SCHED_CHANGE_PRI,	/* struct kthread *, int: it waits, and got another priority.  Before it had that one */
+	SCHED_STATE,		/* struct kthread *, int, unsigned: where it is when this begins.  'O': it has that CPU */
 	IPI_SEND_CPU,		/* unsigned: this CPU calls that one */
 	SYS_ENTER,		/* uintptr_t, long, long, long: the function of the system call, and what it is given */
 	SYS_EXIT,		/* uintptr_t, long: the function, and what it gives back */
@@ -74,9 +129,14 @@ void ftrace_event(enum ftrace_what what, ...) __attribute__((cold));
 /* `function` for the start of the kernel, in one that was built with TRACE=1. */
 void ftrace_start(void);
 
-/* What somebody has written into /proc/ftrace, and what stands in it. */
-void ftrace_command(const char *s, size_t n);
-void ftrace_dump_to_q(struct queue *q);
+/* What somebody has written into /proc/ftrace.  Gives back what was wrong with it, or "". */
+const char *ftrace_command(const char *s, size_t n);
+/* Somebody opens /proc/ftrace, has room for more of its text, and closes it. */
+int  ftrace_open(struct queue *q);
+int  ftrace_text(struct queue *q);
+int  ftrace_close(struct queue *q);
+/* struct ftrace_raw and the steps.  `send` gets one piece after the other, and may sleep. */
+void ftrace_raw(void (*send)(const void *at, uint32_t size));
 
 /* For a backtrace: where a function really returns to.  lr is its return address as it was found, and
  * sp a place on the stack below its frame.  sp 0: it is the one that an exception has interrupted. */
