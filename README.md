@@ -6,30 +6,11 @@
 [![iPhone app](https://github.com/teoleg/kappara/actions/workflows/iphone.yml/badge.svg)](https://github.com/teoleg/kappara/actions/workflows/iphone.yml)
 [![AMI deploy](https://github.com/teoleg/kappara/actions/workflows/deploy.yml/badge.svg)](https://github.com/teoleg/kappara/actions/workflows/deploy.yml)
 
-**An operating system that you can ask how it works.**
+**An operating system you can talk to, made for learning how operating systems work.**
 
-Press a key, and a letter appears.  Between the two, a kernel thread picks the key up, a message
-travels up a stream, a program wakes up, and its system call returns.  Most systems hide that path
-under millions of lines.  kappara was made to show it.
-
-It is a small Unix-like operating system for 64-bit ARM, written from scratch to learn from: the
-kernel, the file system, TCP/IP, the shell, the C library and the programs, in about 60,000 lines
-of C and assembly.  Only the functions of `<math.h>` and the language model come from others.  It
-runs in QEMU on a PC and as an app on an iPhone, and it has run on an ARM server at AWS
-([where it runs](#where-it-runs)).  There are four ways to learn from it:
-
-- **Take it apart while it runs.**  Put a module into a stream that is open, change the scheduler
-  under load, make a device file of your own.  [Learn by doing](#learn-by-doing) has the
-  experiments.
-- **Watch it.**  Nearly every file in `/proc` begins with a few lines that say in plain words what
-  it shows.  The iPhone app draws the streams as they are at this moment, and plays the
-  scheduler's decisions in slow motion.
-- **Read it.**  The source code of the running system is on board, in `/usr/src`, where Unix has
-  kept it since the Seventh Edition.  The manual says of each subject, from `man boot` to
-  `man tcp`, how it works, why it was made this way, and which file to open.
-- **Ask it.**  A language model is inside, Google's Gemma 4.  The kernel hands it to programs as a
-  device, the way Unix hands out a disk or a terminal.  It answers from kappara's own manual,
-  documents and source code:
+**Talk to it.**  Ask kappara how it works, and it answers in its own words.  A language model is part
+of the system, Google's Gemma 4.  The kernel hands it to programs as a device, the way Unix hands out
+a disk or a terminal.  Before it answers, it reads in kappara's own manual, documents and source code:
 
 ```
 kappara:/# tellme why does kappara have two schedulers
@@ -49,6 +30,24 @@ dispadmin; and 2 more)
 ```
 
 Nothing outside the machine wrote that answer: no cloud, no API key, no GPU, no AI library.
+
+**Learn from it.**  The purpose of kappara is education.  Most systems hide how they work under
+millions of lines.  This one is small enough to read, and it shows what it does.  It is a Unix-like
+operating system for 64-bit ARM, written from scratch: the kernel, the file system, TCP/IP, the shell,
+the C library and the programs, in about 67,000 lines of C and assembly.  Only the functions of
+`<math.h>` and the language model come from others.  It runs in QEMU on a PC and as an app on an
+iPhone or iPad, and it has run on an ARM server at AWS ([where it runs](#where-it-runs)).  Besides
+asking, there are three ways to learn from it:
+
+- **Watch it.**  Nearly every file in `/proc` begins with a few lines that say in plain words what
+  it shows.  The app draws the streams as they are at this moment, follows one `read()` from the
+  program down to the disk and back, and plays each step of the scheduler in slow motion.
+- **Take it apart while it runs.**  Put a module into a stream that is open, change the scheduler
+  under load, make a device file of your own.  [Learn by doing](#learn-by-doing) has the
+  experiments.
+- **Read it.**  The source code of the running system is on board, in `/usr/src`, where Unix has
+  kept it since the Seventh Edition.  The manual says of each subject, from `man boot` to
+  `man tcp`, how it works, why it was made this way, and which file to open.
 
 ## Quick start
 
@@ -232,9 +231,8 @@ was chosen, and what was turned down ([`docs/ADR.md`](docs/ADR.md)).  The short 
 - **In QEMU**, for development: the machine `virt` with a Cortex-A72
   (`qemu-system-aarch64 -M virt,gic-version=3 -cpu cortex-a72`).
 - **On AWS Graviton.**  The image from `make ami` has booted real EC2 instances, with network,
-  telnet from the internet and a `/home` that survived reboots.  This is parked, and today's
-  larger kernel no longer fits its disk layout: see the warning at the top of
-  [`docs/AWS.md`](docs/AWS.md).
+  telnet from the internet and a `/home` that survived reboots
+  ([`docs/AWS.md`](docs/AWS.md)).
 
 ## AI inside the operating system
 

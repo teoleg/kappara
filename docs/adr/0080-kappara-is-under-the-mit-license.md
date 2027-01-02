@@ -25,6 +25,9 @@ paths:
 3. **Two files, because of GitHub.**  Its page says "MIT" only when nothing else stands in `LICENSE`, and when no second file
    has a name such as `COPYRIGHT` (the rules of Licensee, the program that GitHub uses for it).
 4. **What others made keeps its own licence:** the mathematics in `lib/libm`, and the language model.
+5. **The beginning of `README.md` is new.**  The owner, on the same day: "lets put emphasis in addition that i can talk to
+   os that its pirpose eductinal".  First comes that one can talk to kappara, with an answer as the example, and then that
+   it was made to learn from.  The paragraph about the way of a key goes.
 
 ## Files
 
@@ -32,7 +35,7 @@ paths:
 |---|---|
 | `LICENSE`, `NOTICE` | new, in the place of `COPYRIGHT` |
 | `Makefile` | both are in `/usr/src`, and the SDK gets `LICENSE` with the notices of `lib/libm` behind it |
-| `README.md` | "License" in the place of "Copyright" |
+| `README.md` | "License" in the place of "Copyright", and the new beginning |
 | `docs/BUILDING.md`, `docs/DEVELOP.md`, `lib/libm/COPYRIGHT` | the new names |
 | `docs/ADR.md`, this ADR and its link | |
 
