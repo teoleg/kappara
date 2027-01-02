@@ -133,6 +133,7 @@ details.
 | | |
 |---|---|
 | **iPhone and iPad** | an app, with a dashboard that draws the running kernel ([`APP.md`](docs/APP.md)) |
+| **Any iPhone or iPad** | in the free app UTM SE, with [one link](docs/PHONE.md) that you may pass on.  Without the model |
 | **QEMU**, on Linux or a Mac | for development ([`BUILDING.md`](docs/BUILDING.md)) |
 | **AWS Graviton** | as an image of its own.  It has run there, with a `/home` that survived restarts ([`AWS.md`](docs/AWS.md)) |
 
