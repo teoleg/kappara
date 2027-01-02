@@ -406,7 +406,8 @@ before.
     14 threads only some of the bars have a number.
     In a snapshot a ball is green from the system call on: on the core where its program makes the call, in the
     queue while it waits for the first core, and there.  It is blue again when the program goes on.  A thread that
-    needs the first core for something else, a new page of memory or its own start, is green while it waits for it.
+    needs the first core for something else, its first calculation with decimals or its own start, is green while it
+    waits for it.
     That work itself is blue, because ftrace has no event for its end.
     Play shows every step in slow motion, one after the other, as often as one likes.  Nothing is left out.  Where
     the bars were come two lines then, and beside the key stands the step, "297 of 1,236".  *Part* has two
@@ -421,8 +422,7 @@ before.
     a yellow ring and goes into its queue.  When the core goes to another thread because of it, that comes next,
     and then the light goes out.  What another core does in these microseconds comes in between, as it happened.
     When a core calls another one, its edge and its line to the box turn pink (ADR-0053), until the interrupt of
-    the called one is over.  A ball is green from the beginning of a system call to its end.  When the kernel gets a
-    page of memory for a program, that is no system call, and the ball stays blue.  The boxes count every
+    the called one is over.  A ball is green from the beginning of a system call to its end.  The boxes count every
     interrupt from the beginning of the snapshot.
     Its two keys must not be under the menu.  So on a short display the drawing gets smaller, down to
     three quarters of its size.  Only on an iPhone SE, and on an iPad held sideways, that is not enough, and
