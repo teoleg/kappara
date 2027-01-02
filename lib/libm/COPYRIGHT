@@ -1,7 +1,7 @@
 Most files of this directory were written elsewhere.  They are free to use, to change and to
 give away, as long as their notices stay.  libc.so contains them, so whoever gives away libc.so
 or the SDK gives this file with it.  kappara's own files, c99.c, float.c, one.c and
-math_private.h, are not among them.  What kappara's own COPYRIGHT says counts for those.
+math_private.h, are not among them.  Those are under kappara's own licence, the MIT License.
 
 
 e_*.c, s_*.c, k_*.c and k_log.h, but not k_exp.c:

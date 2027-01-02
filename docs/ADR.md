@@ -90,6 +90,7 @@ memory of the last one.  A decision that is only in a chat is lost.
 | [0077](adr/0077-the-test-poll-counts-the-clock.md) | The test poll counts the clock of its machine | accepted |
 | [0078](adr/0078-kernel-code-on-all-four-cores.md) | Kernel code on all four cores, in Solaris' way, in six steps | proposed |
 | [0079](adr/0079-work-begins-only-after-go.md) | Claude works only after `go`, and only so many steps | proposed |
+| [0080](adr/0080-kappara-is-under-the-mit-license.md) | kappara is under the MIT License | accepted |
 
 `tools/check-pages.py` ends the build when a file is missing in this table or has another status, so the
 table cannot get old.

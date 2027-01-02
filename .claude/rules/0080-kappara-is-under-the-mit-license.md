@@ -1,0 +1,1 @@
+../../docs/adr/0080-kappara-is-under-the-mit-license.md

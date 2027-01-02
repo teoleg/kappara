@@ -489,8 +489,8 @@ A map of the source.  The files of `/proc` and `/dev` are in [`docs/PROCFS.md`](
 | `docs/DYNAMIC.md`        | Dynamic linking roadmap (libc PIC → ld-kappara → dlopen)  |
 | `docs/INDIE.md`          | Running a simple program made for Linux: what works, and the old roadmap |
 
-## Copyright
+## License
 
-All rights reserved.  You may read kappara, and build it to learn from it or to try it out, and
-the programs that you write for it are yours.  For everything else, ask first.
-[`COPYRIGHT`](COPYRIGHT) has the exact words, also for the parts that others made.
+MIT.  You may use kappara, change it, publish it and sell it, as long as the copyright line and the
+text of the licence stay with it.  [`LICENSE`](LICENSE) has the exact words.  [`NOTICE`](NOTICE) names
+the parts that others made, which keep their own licences.

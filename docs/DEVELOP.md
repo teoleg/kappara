@@ -204,7 +204,7 @@ outside kappara's source: the C library, its headers, the start code, and the co
 
 ```
 build/sdk/
-  COPYRIGHT                 what you may do with it, and the notices of Sun and BSD, whose
+  LICENSE                   the MIT License, and the notices of Sun and BSD, whose
                             <math.h> is in libc.so
   bin/kappara-cc            the compiler command
   sysroot/include/          the headers of the C library
