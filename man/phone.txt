@@ -37,7 +37,7 @@ when their 50 ms are over. Bars show how long each thread had a core.
 
 Play shows every step of the snapshot. Part chooses from where to where it plays, and
 Speed how fast. The further your finger is below the line of Part, the finer its handles
-move.
+move. While it plays, the phone does not lock itself.
 
 The tabs at the top of that screen, System V and EEVDF, choose which scheduler you see. The
 one that does not run is grey. To change the scheduler, tap the key Scheduler at the end of

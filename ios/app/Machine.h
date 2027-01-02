@@ -55,6 +55,9 @@ struct model_work {
 @property (nonatomic, readonly) NSString *guests;
 - (BOOL)letGuestsIn:(BOOL)on;
 
+/* A replay goes on, and the phone must not lock itself: keep_awake() in Dashboard.h. */
+@property (nonatomic) BOOL replays;
+
 /* What kappara's /proc says; ok is NO when it did not answer.  On the main thread, later.  A
  * kappara that does not know one of the newer files (streams, arp, tellme) leaves its part
  * empty, and the rest is still good. */

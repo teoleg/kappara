@@ -80,6 +80,17 @@ It starts with every step twice as long as in 2.0.63.  Left is slower still, rig
 each step gets a picture of its own.  A quiet second has about 700 steps: about a quarter of an hour at the start speed and
 12 seconds at the fastest (worked out, not measured).
 
+### 5. The phone stays awake while it plays
+
+*Added on 2027-01-01, the owner: "yes keep the phone awake while it plays".*  A replay can take longer than the phone waits
+before it locks itself.  So it does not lock itself while Play goes on.  On Pause, at the end, and when one leaves the
+screen, it may again.
+
+```objc
+-	idleTimerDisabled = machine.guests || MemoryTest.shared.works;
++	idleTimerDisabled = machine.guests || machine.replays || MemoryTest.shared.works;
+```
+
 ### What stays
 
 The drawing, the colours, the keys, and how an interrupt is shown.  While it plays, the sliders take the place of the bars
@@ -90,7 +101,7 @@ The drawing, the colours, the keys, and how an interrupt is shown.  While it pla
 | What | Files |
 |---|---|
 | kernel | `uts/os/core/ftrace.c`, `include/kappara/core/ftrace.h`, `uts/os/proc/sched.c`, `include/kappara/proc/sched.h`, `uts/virt/virtio_console.c`, `user/init.c` |
-| the app | `ios/app/runq.c`, `runq.h`, `SchedulerPage.m`, `SchedulerView.m`, `SchedulerView.h`, `Parts.m`, `Parts.h`, `Machine.m`, `Machine.h`, `ios/emu/dev/virtio_console.c`, `ios/emu/emu.h`, `ios/release` (65) |
+| the app | `ios/app/runq.c`, `runq.h`, `SchedulerPage.m`, `SchedulerView.m`, `SchedulerView.h`, `Parts.m`, `Parts.h`, `Machine.m`, `Machine.h`, for point 5 `Dashboard.m` and `Dashboard.h`, `ios/emu/dev/virtio_console.c`, `ios/emu/emu.h`, `ios/release` (65, then 66) |
 | checks | `tools/test-status.c`, `tools/check-screens.py`, `tools/test-app.sh`, `tools/check-border.py` |
 | texts | `docs/FTRACE.md`, `docs/APP.md`, `docs/SHELL.md`, `docs/PROCFS.md`, `docs/ARCHITECTURE.md`, `man/ftrace.txt`, `man/phone.txt`, `docs/ADR.md`, notes in ADR-0052, 0067 and 0073, this ADR and its link |
 
@@ -104,6 +115,7 @@ The drawing, the colours, the keys, and how an interrupt is shown.  While it pla
    exactly the steps between the handles.
 4. GitHub's usual tests, with a picture of the sliders.  The version does not wait for them.
 5. The owner: Snapshot, Play, both sliders.
+6. The owner, for point 5: Play goes on for longer than the phone waits before it locks itself, and the phone stays on.
 
 ## Consequences
 
@@ -143,11 +155,11 @@ The drawing, the colours, the keys, and how an interrupt is shown.  While it pla
 - When more than a million lines were needed, or somebody else used ftrace at that moment, there is nothing to play, and the
   card says why.
 - A page of memory that a program gets is no system call: the ball stays blue.
-- While a long part plays, the iPhone can lock itself.  After that it goes on where it was.
+- While a long part plays, the iPhone can lock itself.  After that it goes on where it was.  *Not since 2.0.66: point 5.*
 - Files that are not in the list above: `tools/ci-changed.sh`, so that a change of `ftrace.h` builds the app again;
   `ios/app/main.m`, a comment; a note in ADR-0032.
 
-**After 2.0.65**, what test 4 found:
+**Version 2.0.66** has point 5, and repairs what test 4 found in 2.0.65:
 
 - On the simulated iPhone five snapshots passed.  On the iPad mini, which GitHub's Mac had only just started, Snapshot said
   "no answer".  kappara needed more than two seconds for `buffer_size_kb`, and the app waits no longer for an answer: behind

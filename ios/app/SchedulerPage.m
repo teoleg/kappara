@@ -14,6 +14,7 @@
  * Each of the two has a snapshot of its own here, so that one can compare them.
  */
 #import "Pages.h"
+#import "Dashboard.h"
 #import "Charts.h"
 #import "Parts.h"
 #import "SchedulerView.h"
@@ -267,7 +268,11 @@ static NSString *commas(int n)
 	NSString *word = !s ? nil : s->_wrong ?: seconds(s->_second->lasts);
 	if (_plays && s)
 		word = [NSString stringWithFormat:@"%@ of %@", commas(runq_at(_drawing.shown)), commas(s->_second->steps)];
-	[_keys play:s && s->_to goes:_plays && !(_held ? _stood : _drawing.stands) word:word];
+	const BOOL goes = _plays && !(_held ? _stood : _drawing.stands);
+	[_keys play:s && s->_to goes:goes word:word];
+	if (goes == self.machine.replays) return;
+	self.machine.replays = goes;
+	keep_awake(self.machine);
 }
 
 - (void)recordPressed

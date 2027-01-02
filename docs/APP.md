@@ -409,7 +409,7 @@ before.
     goes on where it was.  The further the finger is below the line, the finer the handle moves, down to a quarter
     of a step for each point.  *Speed* begins where a step takes about a second.  The left end is four times
     slower, and at the right end each step has one picture, 60 in a second.  Both stay as they are for the next
-    Play, and a new snapshot begins with all of its second.
+    Play, and a new snapshot begins with all of its second.  The phone does not lock itself while it plays.
     When an interrupt comes (ADR-0052), its box, the line to the core and the edge of the core turn yellow, and in
     the core is the handler, a yellow ball with the stopped thread small beside it.  Each thread that it wakes gets
     a yellow ring and goes into its queue.  When the core goes to another thread because of it, that comes next,

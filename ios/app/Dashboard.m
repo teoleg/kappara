@@ -13,7 +13,7 @@
 
 void keep_awake(Machine *machine)
 {
-	UIApplication.sharedApplication.idleTimerDisabled = machine.guests || MemoryTest.shared.works;
+	UIApplication.sharedApplication.idleTimerDisabled = machine.guests || machine.replays || MemoryTest.shared.works;
 }
 
 /* These and the other lengths here are for an iPhone.  On an iPad all of them are bigger: screen_scale().
