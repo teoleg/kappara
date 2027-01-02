@@ -14,9 +14,9 @@ which `kernel-tests` waits (`.github/workflows/iphone.yml`).  A test version wai
 
 Three things differ from a test version:
 
-- **The number.**  The first is 2.0, because 1.0 on GitHub is the code of 0.24.  Once Apple has
-  approved a version it takes only higher numbers, for TestFlight too.  So a test version after 2.0
-  has a number such as 2.0.32, and the next one for the store is 2.1.
+- **The number.**  The first was 2.0, because 1.0 on GitHub is the code of 0.24, and the second is 2.1.  Once
+  Apple has approved a version it takes only higher numbers, for TestFlight too.  So a test version after 2.1
+  has a number such as 2.1.69, and the next one for the store is 2.2.
 - **No switch "In the background".**  It asks iOS for the location, and Apple allows that only for
   something that the app does with it.  `tools/store-build.py` leaves the two entries for it out of
   `Info.plist`, and `KAPPARA_STORE` leaves out the code.  Before a version for the store
