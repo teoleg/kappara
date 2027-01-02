@@ -11,24 +11,25 @@ as fast.
 
 ## Install
 
-`make phone` packs the kernel into `build/kappara.utm.zip`, a complete
-virtual machine.  It is a download of 22 MB and uses 256 MB of memory.  Either way of getting it into UTM works:
+Each [release](https://github.com/teoleg/kappara/releases/latest) has `kappara.utm.zip`, a complete
+virtual machine.  It is a download of 7 MB and uses 256 MB of memory.  Anybody can have it: the link needs no account,
+and the [licence](../LICENSE) lets you pass it on.  Either way of getting it into UTM works:
 
 - **From the link (easiest).**  With UTM SE installed, paste this into
   Safari's address bar and confirm the download in UTM:
 
   ```
-  utm://downloadVM?url=https://github.com/teoleg/kappara/releases/download/phone/kappara.utm.zip
+  utm://downloadVM?url=https://github.com/teoleg/kappara/releases/latest/download/kappara.utm.zip
   ```
 
-  CI replaces that file when the number in `models/gemma4/release` changes and the
-  tests pass (the `phone` job in `.github/workflows/linux.yml`), not after every push: the same job
-  makes the model for the app, which takes hours.
+  It always gives the newest release.
 - **From a file.**  Save the zip to the Files app and tap it to unzip; UTM
   cannot open the zip itself.  Then, in UTM, tap `+`, choose "Open..." at the
   bottom under "Existing", and pick the `.utm`.  If that fails, use Files
   to move it into "On My iPhone" > "UTM SE" and reopen UTM: it
   lists every VM in that folder.
+
+`make phone` packs the same from a kernel that you built, as `build/kappara.utm.zip`.
 
 When UTM says that memory is low, stop other virtual machines and close other
 apps.  iOS may close UTM when they need the memory; the files in `/home` survive that.
@@ -36,9 +37,8 @@ apps.  iOS may close UTM when they need the memory; the files in `/home` survive
 Press play in UTM, and the boot log and the `kappara:/#` prompt appear in
 its terminal.
 
-To update, open the link again.  Every build has its own name, such as
-`kappara-0.392`, so it installs next to the old one; the higher number is
-the newer build, and the shell prints the same number when it starts.  The new one
+To update, open the link again.  Every release has its own name, such as
+`kappara-2.1`, so it installs next to the old one.  The new one
 starts with an empty `/home`; see "Your files" before you delete the old VM (stop it,
 then touch and hold it in the list and choose Delete).
 

@@ -67,7 +67,7 @@ the model read what is missing, and puts it back ("What a push starts at GitHub"
 ### The source in the image
 
 Every kernel shows under `/usr/src` what it was made from: the source code, the `Makefile`,
-`tools/`, `man/`, the documents, `COPYRIGHT` and the licence of the language model, byte for
+`tools/`, `man/`, the documents, `LICENSE`, `NOTICE` and the licence of the language model, byte for
 byte.  `USR_SRC` in the `Makefile` lists the files,
 by kind (`SRC_KINDS`), and `tools/make-src.py` writes a table of them that the kernel puts into
 its file tree when it starts (`usr_src_init` in `uts/os/user/user.c`).  The table is made again when one of the files

@@ -175,3 +175,8 @@ Playing all 10,000 takes about 3 minutes at the fastest speed.
   of the snapshot as before.
 - Files that are not in the list above: `include/kappara/core/ftrace.h`, one byte that says "this one went to the front";
   and `tools/test-app.sh` with a note in ADR-0075, which the owner allowed together with this ADR ("yes to both").
+- The limit above speaks of a new page of memory.  That was wrong: in kappara a program gets its pages when it asks for
+  them.  What stops it in that way is its first calculation with decimals, when the kernel gives it the registers for them.
+
+**At GitHub**, version 2.0.67: everything passed but `poll` on the Mac, which ADR-0077 repairs.  The app was at Apple 15
+minutes after the push.  Gemma needed 11 of them for the texts that had changed.

@@ -217,3 +217,5 @@ in that file.
   `app-on-mac` failed at its first start, before the app had written a word: "The system shell (SpringBoard) probably
   crashed".  That is the simulated iPhone itself.  So the script starts it again now, once in each run (the owner: "yes to
   both, build 76 and push to the phone").
+- The first whole run of `app-on-mac`, with version 2.0.67: 11:08 minutes until the kernel was there, then 6:58 for the
+  build and the 11 starts.  No start had to be repeated.

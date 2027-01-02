@@ -1243,7 +1243,7 @@ $(DLTEST_SO): $(DLTEST_BUILD)/dltest.o $(LIBC_SO)
 # so people can build cmd-shaped binaries without checking out uts/.
 SDK_BUILD := build/sdk
 
-$(SDK_BUILD)/.stamp: $(LIBC_SO) $(LIBC_CRT0) $(LDK_ELF) COPYRIGHT $(LIBM_DIR)/COPYRIGHT \
+$(SDK_BUILD)/.stamp: $(LIBC_SO) $(LIBC_CRT0) $(LDK_ELF) LICENSE $(LIBM_DIR)/COPYRIGHT \
                     tools/kappara-cc.in user/prog_linker.ld
 	rm -rf $(SDK_BUILD)
 	mkdir -p $(SDK_BUILD)/sysroot/include
@@ -1261,8 +1261,8 @@ $(SDK_BUILD)/.stamp: $(LIBC_SO) $(LIBC_CRT0) $(LDK_ELF) COPYRIGHT $(LIBM_DIR)/CO
 	cp user/prog_linker.ld $(SDK_BUILD)/sysroot/lib/prog_linker.ld
 	# <math.h> is in libc.so.  This one is empty: -lm, as everywhere else, works.
 	$(CROSS)ar rcs $(SDK_BUILD)/sysroot/lib/libm.a
-	{ cat COPYRIGHT; printf '\n\n--- lib/libm/COPYRIGHT ---\n\n'; cat $(LIBM_DIR)/COPYRIGHT; } \
-	    > $(SDK_BUILD)/COPYRIGHT
+	{ cat LICENSE; printf '\n\n--- lib/libm/COPYRIGHT ---\n\n'; cat $(LIBM_DIR)/COPYRIGHT; } \
+	    > $(SDK_BUILD)/LICENSE
 	# ld-kappara.so for completeness (kernel currently embeds its own
 	# copy, but binaries that ship via PT_INTERP -> /lib/ld-kappara.so
 	# would reference this artefact).
@@ -1397,7 +1397,7 @@ SRC_KINDS  := %.c %.h %.S %.m %.ld %.py %.sh %.in %.txt %.md \
               %.plist %.json %.xcprivacy %.pbxproj ios/release ios/store %/COPYRIGHT %/LICENSE
 NOT_IN_SRC := tools/adr-gate.py docs/adr/0001-% docs/adr/0017-% \
               tools/ci-changed.sh tools/ci-run.sh tools/take-kernel.sh docs/releases/%
-USR_SRC := Makefile README.md COPYRIGHT attic/raspi3b/font8x8.c \
+USR_SRC := Makefile README.md LICENSE NOTICE attic/raspi3b/font8x8.c \
            $(filter-out $(NOT_IN_SRC),$(filter $(SRC_KINDS),$(sort $(shell \
              find uts lib cmd user include ios tools man docs models -type f ! -name '.*' ! -path '*/xcuserdata/*'))))
 
