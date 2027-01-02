@@ -25,9 +25,11 @@ paths:
 3. **Two files, because of GitHub.**  Its page says "MIT" only when nothing else stands in `LICENSE`, and when no second file
    has a name such as `COPYRIGHT` (the rules of Licensee, the program that GitHub uses for it).
 4. **What others made keeps its own licence:** the mathematics in `lib/libm`, and the language model.
-5. **The beginning of `README.md` is new.**  The owner, on the same day: "lets put emphasis in addition that i can talk to
-   os that its pirpose eductinal".  First comes that one can talk to kappara, with an answer as the example, and then that
-   it was made to learn from.  The paragraph about the way of a key goes.
+5. **`README.md` is new.**  The owner, on the same day: "lets put emphasis in addition that i can talk to os that its
+   pirpose eductinal", "also readme contans some outdates statmemts too much details", "its boring....".  It shows before
+   it explains: first somebody asks the system, and it answers.  Then come five things to do with it, and three pictures of
+   the app.  What a document in `docs/` says already is only a link.  The table of the source files is gone: it missed
+   about 60 of them, and each file says in its first line what it is for.
 
 ## Files
 
@@ -35,7 +37,8 @@ paths:
 |---|---|
 | `LICENSE`, `NOTICE` | new, in the place of `COPYRIGHT` |
 | `Makefile` | both are in `/usr/src`, and the SDK gets `LICENSE` with the notices of `lib/libm` behind it |
-| `README.md` | "License" in the place of "Copyright", and the new beginning |
+| `README.md` | "License" in the place of "Copyright", and all that point 5 says |
+| `docs/pictures/` | three pictures, which the app's own test took on GitHub's Mac |
 | `docs/BUILDING.md`, `docs/DEVELOP.md`, `lib/libm/COPYRIGHT` | the new names |
 | `docs/ADR.md`, this ADR and its link | |
 
@@ -58,3 +61,9 @@ No new one.
 
 - **All rights reserved, as before.**  Nobody else could use kappara in work of their own.
 - **GPL.**  Whoever gives away a changed kappara would have to show the source.  The owner chose MIT.
+
+## When it was built
+
+- It went in with version 2.1.68.  The README came after it, with the page of the release 2.1.
+- **Test 1** passed: `/usr/src` has the 628 files that kappara was made from, and no others.
+- **Test 2** passed.
