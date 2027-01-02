@@ -1,0 +1,1 @@
+../../docs/adr/0074-snapshot-records-everything.md

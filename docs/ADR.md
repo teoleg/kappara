@@ -84,6 +84,7 @@ memory of the last one.  A decision that is only in a chat is lost.
 | [0070](adr/0070-ping-says-how-long-it-took.md) | ping says how long the answer took, and can run until Ctrl-C | accepted |
 | [0071](adr/0071-a-late-clock-counts-for-what-is-missing.md) | A late clock interrupt counts for all that are missing | accepted |
 | [0073](adr/0073-the-app-fills-the-ipad.md) | The app fills the iPad, and the replay runs slower | accepted |
+| [0074](adr/0074-snapshot-records-everything.md) | Snapshot records everything, and Play plays all of it | accepted |
 
 `tools/check-pages.py` ends the build when a file is missing in this table or has another status, so the
 table cannot get old.
