@@ -640,7 +640,8 @@ registered.
 
 ### A release
 
-A release has a number such as 1.0 and is made from a version that was in TestFlight: 1.0 is version 0.24.
+A release has a number such as 1.0 and is made from a version that was in TestFlight: 1.0 is version 0.24, and 2.1
+is version 2.1.68.
 To make one, add `docs/releases/1.0.md`.  Its first line names the commit of that version, and the file is the
 text of the release page.  The push that brings it starts `.github/workflows/release.yml`.  That makes the tag
 `v1.0` on the commit and a page under [Releases](https://github.com/teoleg/kappara/releases), with the source and
