@@ -394,12 +394,14 @@ static void compare(void)
 				CHECK(a->us + d > ends);
 				continue;
 			}
-			if (!same(a, b) || (a->what == INTR && a->us + d < ends - 2000 && (a->woke != b->woke || a->leads != b->leads)))
+			/* Of the last interrupts of each record it is not known what came of them. */
+			const int whole = a->what == INTR && a->us + d < ends - 2000 && a->us < s->lasts * 1000 - 2000;
+			if (!same(a, b) || (whole && (a->woke != b->woke || a->leads != b->leads)))
 				printf("check-status: %.0f: ftrace: %d of %d, core %d, kind %d, %d, %d.  %.0f: dispq: %d of %d, core %d,"
 				       " kind %d, %d, %d\n", a->us + d, a->what, a->tid, a->core, a->kind, a->woke, a->leads,
 				       b->us, b->what, b->tid, b->core, b->kind, b->woke, b->leads);
 			CHECK(same(a, b));
-			if (a->what == INTR && a->us + d < ends - 2000) CHECK(a->woke == b->woke && a->leads == b->leads);
+			if (whole) CHECK(a->woke == b->woke && a->leads == b->leads);
 			found++;
 			k = next[k];
 		}
@@ -440,7 +442,9 @@ static void agrees(const struct status *before, const struct status *after)
 /* Who is where after the lines that are behind, worked out here with other code than the app's. */
 enum { NOBODY, GONE, SLEEPS, WAITS, HAS };		/* HAS + 0 to 3: that core */
 static unsigned char where[1 << 20], in_call[1 << 20], is_kernel[1 << 20];
-static struct { int irq, kind, stopped, callers; } core_of[RUNQ_CORES];	/* irq: 1: its handler works.  2: what comes of it */
+/* irq: 1: its handler works.  2: what comes of it.  called: the cores whose call it is at work for.  callers: those that
+ * have called since. */
+static struct { int irq, kind, stopped, called, callers; } core_of[RUNQ_CORES];
 static int counted[RUNQ_SOURCES];
 
 static void forget(void)
@@ -473,12 +477,13 @@ static void happens(int i)
 		core_of[c].irq     = 1;
 		core_of[c].kind    = (int)e->a[0];
 		core_of[c].stopped = (int)e->tid;
+		core_of[c].called  = e->a[0] == 4 ? core_of[c].callers : 0;
+		if (e->a[0] == 4) core_of[c].callers = 0;
 		counted[e->a[0]]++;
 		CHECK(e->tid ? where[e->tid] == HAS + c : 1);
 		break;
 	case IRQ_HANDLER_EXIT:
 		core_of[c].irq     = 2;
-		if (core_of[c].kind == 4) core_of[c].callers = 0;
 		break;
 	case SCHED_WAKEUP:
 	case SCHED_WAKEUP_NEW:
@@ -506,7 +511,7 @@ static void happens(int i)
 		in_call[e->tid] = event(e) == SYS_ENTER;
 		break;
 	}
-	if (core_of[c].irq == 2 && !leads(i)) core_of[c].irq = 0;
+	if (core_of[c].irq == 2 && !leads(i)) core_of[c].irq = core_of[c].called = 0;
 }
 
 /* Every ball is at the place of its thread, or on its way there, and has its colour; every thread has one, but for those
@@ -544,7 +549,7 @@ static void lights(void)
 	for (int k = 0; k < RUNQ_CORES; k++) {
 		const struct runq_ball *b = NULL;
 		int called = 0;
-		for (int i = 0; i < RUNQ_CORES; i++) called |= core_of[i].callers >> k & 1;
+		for (int i = 0; i < RUNQ_CORES; i++) called |= (core_of[i].called | core_of[i].callers) >> k & 1;
 		CHECK(f.core[k].handles >= 0 && f.core[k].handles <= f.core[k].lit && f.core[k].lit <= 1);
 		if (core_of[k].irq) {
 			CHECK(f.core[k].source == core_of[k].kind);

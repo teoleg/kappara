@@ -564,20 +564,17 @@ number in `models/gemma4/release` changes (jobs `big` and `phone`;
 [`models/gemma4`](../models/gemma4/README.md)).  The app has their SHA-256 in it, the same as in
 `models/gemma4/sha256`.
 
-`tools/test-app.sh OUT [MODEL [terminal | dashboard | ask] [store]]` builds the app on a Mac, starts it in the
-simulated iPhone, types commands, and leaves what kappara wrote in `OUT`.  `terminal` and `dashboard` are the
-two halves of the test; without one of them it runs both.  It asks kappara with `stty` how many letters fit
+`tools/test-app.sh OUT [MODEL [ask] [store]]` builds the app on a Mac, starts it in the simulated iPhone, types
+commands, and leaves what kappara wrote in `OUT`.  Each of its starts is on the list in
+[ADR-0075](adr/0075-the-tests-are-one-list.md).  It asks kappara with `stty` how many letters fit
 in a row: 46, fewer after `A+`, the same after a new start of the app, and 46 again after `A-`.
 While `load net send` keeps 25 connections busy, it shows each of the fifteen views of the dashboard
-(`@tour`; `@dashboard 4` opens one view, `Dashboard.h` has the numbers).  The Scheduler has more starts of its
-own: with nothing to do, with a snapshot of `load sched nap` (`@snapshot`), and with a replay of it and of
-`load fs write` (`@play`).  In one more start it takes a snapshot, changes to EEVDF, takes one of that and
-plays it (`@eevdf`; `@ts` goes back), and looks twice at the scheduler that does not run (`@tab`).  One has
-Bold Text, a setting of the iPhone that makes every word wider.  Files, Flow has one start of its own, which
+(`@tour`; `@dashboard 4` opens one view, `Dashboard.h` has the numbers).  For the Scheduler it takes a snapshot of
+`load sched nap` (`@snapshot`) and looks at the scheduler that does not run (`@tab`), then changes to EEVDF
+(`@eevdf`; `@ts` goes back), does the same there, and plays that snapshot (`@play`).  For Files, Flow it
 records what `load fs read` does (`@record`) and goes on to the step in which the driver is at work (four times
-`@play`).  Then it goes to the keys at the end of
-Overview (`@down`), and to the question that Scheduler asks (`@switch`).  A later start has to show that
-kappara kept EEVDF.
+`@play`).  It goes to the keys at the end of Overview (`@down`), and to the question that Scheduler asks
+(`@switch`).  The last start has to show that kappara kept EEVDF.
 On the dashboard no command waits for a time alone: the next one comes when kappara has answered four
 times since, a snapshot or a record is there, and its replay is over the first moment.  By the clock alone a
 replay was once held in its first moment, on a slow Mac.
@@ -588,16 +585,13 @@ with code of its own, what has to stand there.
 With a wrong number or name the test fails at its end, and so it does with a sentence that is cut off, or a
 text that the script does not know: who adds one to the dashboard adds it there too.  The version and the
 numbers of the model and of the phone are not compared, because kappara does not say them.
-Two starts show the green look (`@green`), a full page and then `kc`.  `stty` has to say the same rows and
-columns in both looks, and the second start has to be green by itself.  The app writes how long it took to
-draw the terminal in each.
-Three starts at the end of `dashboard` are on a simulated iPad mini: the terminal, which has to have 80 columns,
-the replay of Scheduler, and Files, Snapshot.
-It looks with `strsetup -c` whether kappara got the model from the app, and asks the model nothing.
-With `ask` it does only that: it presses the key `tellme`, types a question, and waits until the
+One start shows the green look and the usual one (`@green`).  `stty` has to say the same rows and columns in both,
+and the next start has to be green by itself.  The app writes how long it took to draw the terminal in each.
+When there is a model, it looks with `strsetup -c` whether kappara got it from the app, and asks it nothing.
+With `ask` it asks it one question and does nothing else: it presses the key `tellme`, types, and waits until the
 dashboard has counted it ([`BUILDING.md`](BUILDING.md), "What a push starts at GitHub").
-It also builds the app for a real iPhone, unsigned, as the App Store gets it.  With `store` it also
-starts that build, on a simulated iPad ([`APPSTORE.md`](APPSTORE.md)).
+With `store` it also builds the app as the App Store gets it: for a real iPhone, unsigned, and for a simulated iPad,
+where it starts ([`APPSTORE.md`](APPSTORE.md)).
 
 No part of the test looks at a picture.  Pictures are for people, and GitHub's Mac needs 15 seconds for one,
 and more than a minute while kappara keeps four cores busy.  So the script takes only those that its line
@@ -605,17 +599,17 @@ and more than a minute while kappara keeps four cores busy.  So the script takes
 and with `store` there is one of each start and of each view of the dashboard.  All starts run, with a picture
 or without.
 
-`MODEL` says where the model comes from.  With `release`, curl fetches the two published files into
+`MODEL` says where the model comes from.  With `none` there is none, as for everyone who starts the app for the
+first time.  With `release`, curl fetches the two published files into
 the app's folder and their sums are checked.  With `app`, or without `MODEL`, the app fetches them
 itself, as on a phone: that is the test of `ModelDownload.m`.  Each of the two took some 10 minutes
 on GitHub's Mac.  `MODEL` can be a folder that has the two files already, fetched and checked with
-`tools/model-parts.sh parts FOLDER`: they are moved into the app's folder.  GitHub keeps such a
-folder from run to run.  `MODEL` can also be the whole file, `build/gemma4.model`.
+`tools/model-parts.sh parts FOLDER`: they are moved into the app's folder.  `MODEL` can also be the
+whole file, `build/gemma4.model`.
 
-GitHub runs the script for each push that changed the app, each half on an Intel Mac of its own (job
-`app-on-mac`; [`BUILDING.md`](BUILDING.md), "What a push starts at GitHub"), and keeps the pictures for 14 days.
-It runs it with the folder that it keeps, and the half `terminal` with `app` when the push changed what
-fetches the model.
+GitHub runs the script for each push that changed the app, on an Intel Mac (job `app-on-mac`;
+[`BUILDING.md`](BUILDING.md), "What a push starts at GitHub"), and keeps `OUT` for 14 days.  It runs it with `none`,
+and with `app` when the push changed what fetches the model.
 
 From April 2027 on App Store Connect takes only apps built with the SDK of Xcode 27.  On 26 December 2026
 GitHub tried it twice on a Mac with an Apple chip, and both times the job for the app failed.  Its workflow,

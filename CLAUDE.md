@@ -21,7 +21,9 @@
     every file, and every test with what it does, what it shows and how
     long it takes.  Its full text is shown in the chat before its file
     is written.
-  - A test that the ADR does not name is not written and not run.
+  - A test that the ADR does not name is not written and not run.  All
+    tests there are, at GitHub and here, are the list in ADR-0075, and
+    only the owner changes it.  "The usual tests" is no name.
   - What turns up on the way and is not in the ADR is told to the owner
     and left alone, until the ADR has it and they have said yes to that.
 
@@ -183,6 +185,9 @@
 
 ## Testing convention
 
+- Which tests there are, where each runs and how long it takes: the
+  list in ADR-0075.  `tools/adr-gate.py` refuses a commit with a test
+  that is not on it.
 - Canonical "is HEAD healthy?": `make test`.  Runs `smoke-ftp +
   smoke-sdk + smoke-linux + smoke-linux-mmap + smoke-tcp + smoke-telnet + smoke-loss + smoke-tellme + smoke-disk + smoke-files + smoke-load + smoke-model + smoke-jobs + smoke-clock + smoke-terminal + smoke-emu` plus `cmd/test all
   39/39` and reports a single "ALL TESTS PASS" line.

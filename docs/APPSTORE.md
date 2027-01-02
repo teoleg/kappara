@@ -19,8 +19,8 @@ Three things differ from a test version:
   has a number such as 2.0.32, and the next one for the store is 2.1.
 - **No switch "In the background".**  It asks iOS for the location, and Apple allows that only for
   something that the app does with it.  `tools/store-build.py` leaves the two entries for it out of
-  `Info.plist`, and `KAPPARA_STORE` leaves out the code.  `tools/test-app.sh` builds the app both
-  ways and looks whether the one for the store can ask for the location.
+  `Info.plist`, and `KAPPARA_STORE` leaves out the code.  Before a version for the store
+  `tools/test-app.sh` builds the app both ways and looks whether the one for the store can ask for the location.
 - **It may leave the team.**  A test version is marked for the owner's own testers.
 
 Before it is sent, the test on the Mac also starts this build on a simulated iPad.  The app is for both

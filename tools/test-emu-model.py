@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """test-emu-model.py EMU KERNEL MODEL: kappara in our emulator, with the model as a device.
 
-A question, which the machine must have counted as tellme did, two more that are typed ahead,
-one that is stopped in the middle, and `test all` after it.  Then two programs at the same
-moment (ADR-0015): two questions from two terminals, which the model must both answer in about
-the time of the two in a row, and `test all` on the other terminal while the model computes for
-two more questions.  Its test of the model asks the machine too.  Last, /proc/streams must show
-the two pieces of the model's stream while tellme asks (ADR-0019).
+A question, which the machine must have counted as tellme did, two more that are typed ahead, and
+one that is stopped in the middle.  Then two programs at the same moment (ADR-0015): two questions
+from two terminals, which the model must both answer in about the time of the two in a row, and
+`test model`, which asks the machine too, on the other terminal while the model computes for two
+more questions.  Last, /proc/streams must show the two pieces of the model's stream while tellme
+asks (ADR-0019).
 
 The shell has no `&` yet, so "at the same moment" is the second terminal, Ctrl-X 1.  What is on a
 terminal that is not in front does not come out, so /proc/tellme says what became of a question
@@ -132,11 +132,8 @@ say('\x03')
 time.sleep(0.5)
 start = at
 say('tellme -v how do i delete a folder\n')
-say('test all\n')
 wait(STATS, 300)
 if 'rmdir' not in flat(start): sys.exit(f'{text[start:]}\ntest-emu-model: after a stopped one: no rmdir')
-at = start
-wait(r'test: (\d+) passed, 0 failed \(of \1\)', 300)
 
 # Two questions at the same moment.  The second one waits for its turn, and both are answered in
 # about the time of the two in a row.  Without the turn the model would read a whole text again
@@ -158,9 +155,8 @@ if took > 1.5 * in_a_row + 3:
              'in a row')
 print(f'two at the same moment: {took:.1f} s; in a row: {in_a_row:.1f} s')
 
-# Two questions, typed ahead, and `test all` on the other terminal while the model computes for
-# them.  Its test of the model asks the machine from two files of its own, so three texts want
-# the turn.
+# Two questions, typed ahead, and `test model` on the other terminal while the model computes for
+# them.  That asks the machine from two files of its own, so three texts want the turn.
 terminal(0)
 asked, by_model = counts()
 say('tellme -v how do i delete a folder\n')
@@ -168,12 +164,13 @@ say('tellme -v how do i leave vi\n')
 time.sleep(0.3)
 terminal(1)
 began = time.time()
-say('test all\n')
-wait(r'test: (\d+) passed, 0 failed \(of \1\)', 300)
-print(f'test all beside two questions: {time.time() - began:.1f} s')
+say('test model\n')
+if wait(r'\nmodel: (PASS|FAIL)[^\n]*', 300).group(1) != 'PASS':
+    sys.exit(f'{text[-3000:]}\ntest-emu-model: test model beside two questions')
+print(f'test model beside two questions: {time.time() - began:.1f} s')
 now = until_counted((asked + 2, by_model + 2))
 if now != (asked + 2, by_model + 2):
-    sys.exit(f'{text[-3000:]}\ntest-emu-model: with test all beside them the model answered '
+    sys.exit(f'{text[-3000:]}\ntest-emu-model: with test model beside them the model answered '
              f'{now[1] - by_model} of 2')
 
 # The model's device is a stream of two pieces, a module on a driver (ADR-0019).  /proc/streams

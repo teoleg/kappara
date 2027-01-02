@@ -85,6 +85,7 @@ memory of the last one.  A decision that is only in a chat is lost.
 | [0071](adr/0071-a-late-clock-counts-for-what-is-missing.md) | A late clock interrupt counts for all that are missing | accepted |
 | [0073](adr/0073-the-app-fills-the-ipad.md) | The app fills the iPad, and the replay runs slower | accepted |
 | [0074](adr/0074-snapshot-records-everything.md) | Snapshot records everything, and Play plays all of it | accepted |
+| [0075](adr/0075-the-tests-are-one-list.md) | The tests are one list, and only the owner changes it | accepted |
 
 `tools/check-pages.py` ends the build when a file is missing in this table or has another status, so the
 table cannot get old.
@@ -134,6 +135,8 @@ commit before it is made and again before it is pushed, and refuses it with the 
    `tools/index-manual.c`.
 3. **A commit that accepts an ADR needs the second form.**  It is one that sets a status to `accepted` or adds a
    link in `.claude/rules/`.  When it also changes the ABI it is refused: accept in one commit, build in the next.
+4. **The tests are those of the list in ADR-0075.**  A test that is not on it, one that does not run any more, and a
+   change of the list without the second form are refused.
 
 Claude Code runs the script by itself.  `.claude/settings.json` names it as a hook: a command that the app runs
 before each shell command of Claude, and that can refuse the command.  Tried in a cloud session on 2026-12-27:

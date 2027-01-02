@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Refuse a commit or a push that does not name the owner's yes (ADR-0017).
+"""Refuse a commit or a push that does not name the owner's yes (ADR-0017), or that changes what is
+tested without it (ADR-0075).
 
   adr-gate.py --hook           Claude Code runs it so before each shell command
   adr-gate.py REV...           check commits by hand:  adr-gate.py origin/main..HEAD
   adr-gate.py --staged FILE    check what is staged, with the message in FILE
 
-Three things are checked for each commit:
+Four things are checked for each commit:
 
   1. The last line of its message names the yes that it rests on:
          ADR: 0016
@@ -14,6 +15,8 @@ Three things are checked for each commit:
      the first form, and the ADR that it names is accepted.
   3. A commit that accepts an ADR (its status becomes accepted, or a link is new in
      .claude/rules/) needs the second form: the owner's words.
+  4. The tests are those of the list in ADR-0075, none more and none less, and a commit that
+     changes that list needs the second form too.
 
 As a hook the script gets the shell command as text, before the command runs.  A push
 is checked on the commits themselves: all that it would send and no remote has yet.
@@ -23,7 +26,8 @@ a call of its own, and the push in another; any other shape is refused with the 
 
 What is not seen: a commit or push that a script makes, or one inside $( ), eval or
 "bash -c".  A commit that git makes itself (merge, cherry-pick, revert) is checked at
-the push.  The script stops forgetting.  It cannot stop somebody who wants to pass it.
+the push.  Of a test only its name is seen, not that it does more than before.  The
+script stops forgetting.  It cannot stop somebody who wants to pass it.
 """
 import json, os, re, subprocess, sys
 
@@ -95,13 +99,15 @@ class Tree:
         r = run(self.where, 'show', self.rev + ':' + path)
         return None if r.returncode else r.stdout
 
+    def names(self, folder):
+        if self.rev is None:
+            return []
+        return (out(self.where, 'ls-files', '--', folder) if self.rev == '' else
+                out(self.where, 'ls-tree', '-r', '--name-only', self.rev, '--', folder)).splitlines()
+
     def adr(self, number):
         """The status of the ADR with this number; None when there is none."""
-        if self.rev is None:
-            return None
-        names = (out(self.where, 'ls-files', '--', 'docs/adr') if self.rev == '' else
-                 out(self.where, 'ls-tree', '-r', '--name-only', self.rev, '--', 'docs/adr'))
-        for name in names.splitlines():
+        for name in self.names('docs/adr'):
             if re.fullmatch(r'docs/adr/%s-[^/]*\.md' % number, name):
                 return status(self.read(name)) or 'without a status'
         return None
@@ -121,7 +127,87 @@ def changes(where, new, parents):
     return found
 
 
-# ---- the three checks -------------------------------------------------------------
+# ---- the list of tests (ADR-0075) -------------------------------------------------
+
+LIST = 'docs/adr/0075-the-tests-are-one-list.md'
+TEST = r'(?:smoke|check|test|phonetest)[\w-]*|emu-speed|model-check'      # a target in the Makefile
+FLOWS = '.github/workflows/'
+TESTED_BY = re.compile(r'Makefile|cmd/test\.c|tools/(?:test|check)-[^/]*|%s.*|%s' % (re.escape(FLOWS), re.escape(LIST)))
+
+
+def the_list(text):
+    """That part of the ADR, as it stands there."""
+    part = re.search(r'^## The list\n(.*?)(?=^## |\Z)', text or '', re.S | re.M)
+    return part[1] if part else ''
+
+
+def listed(text):
+    """What is on the list: file -> names.  A heading names the file, `linux.yml` or `cmd/test.c`.  Below it the
+    names are the first cells of a table that begin with one, or all that the text has."""
+    places = {}
+    for head, body in re.findall(r'^### ([^\n]*)\n(.*?)(?=^### |\Z)', the_list(text), re.S | re.M):
+        cells = re.findall(r'^\| (`.*?) \|', body, re.M) or ([] if '|---' in body else [body])
+        names = {n for cell in cells for n in re.findall('`([^`]+)`', cell)}
+        places.setdefault(re.findall('`([^`]+)`', head)[-1], set()).update(names)
+    return places
+
+
+def runs(tree):
+    """The tests that the files have: file -> names."""
+    make, needs, places = tree.read('Makefile') or '', {}, {}
+    for targets, behind in re.findall(r'^([^\s#:=.][^:=\n]*):(?!=)([^\n]*)', make, re.M):
+        for t in targets.split():
+            needs.setdefault(t, set()).update(w for w in behind.split() if re.fullmatch(TEST, w))
+    tests = {t for t in needs if re.fullmatch(TEST, t)}
+
+    def with_needs(names, without):
+        found, todo = set(), set(names)
+        while todo:
+            t = todo.pop()
+            if t not in found and t not in without:
+                found.add(t)
+                todo |= needs.get(t, set())
+        return found
+
+    by_hand = set(tests)
+    for name in tree.names(FLOWS):
+        text = re.sub(r'(?m)(^|\s)#.*$', '', tree.read(name) or '')
+        found = set(re.findall(r'^  ([\w-]+):\s*$', text.partition('\njobs:\n')[2], re.M))         # its jobs
+        for line in re.findall(r'\bg?make\b([^\n;&|]*)', text):
+            words = line.split()
+            without = {b for a, b in zip(words, words[1:]) if a == '-o'}
+            found |= with_needs([w for w in words if re.fullmatch(TEST, w)], without)
+        found |= set(re.findall(r'tools/((?:test|check)-[\w.-]+)', text))
+        found |= set(re.findall(r'(qemu-system-\w+)\s+-M', text))                           # a start of its own
+        by_hand -= found
+        places[name[len(FLOWS):]] = found
+    places['Makefile'] = by_hand
+    places['tools/test-app.sh'] = set(re.findall(r'^\s*(?:start|tour) ([\w-]+) ', tree.read('tools/test-app.sh') or '', re.M))
+    places['cmd/test.c'] = set(re.findall(r'^\t\{ "(\w+)", *test_\w+ \},', tree.read('cmd/test.c') or '', re.M))
+    places['tools/'] = {n[6:] for n in tree.names('tools') if re.match(r'tools/(?:test|check)-', n)}
+    return places
+
+
+def wrong_tests(changed, old, new, words):
+    """What is wrong with the tests that a commit has, as sentences."""
+    before, now, said = old.read(LIST), new.read(LIST), []
+    if now is None or not any(TESTED_BY.fullmatch(p) for p in changed):
+        return ['the list of tests is gone (ADR-0075)'] if before and not now else []
+    if the_list(before) != the_list(now) and not words:
+        said.append('it changes the list of tests in ADR-0075: the last line must carry the owner\'s words, '
+                    '`Owner-said: "..."`')
+    have, are = listed(now), runs(new)
+    for place in sorted(have.keys() | are.keys()):
+        more = sorted(are.get(place, set()) - have.get(place, set()))
+        less = sorted(have.get(place, set()) - are.get(place, set()))
+        if more:
+            said.append('a test that is not on the list in ADR-0075: %s in %s' % (some(more), place))
+        if less:
+            said.append('on the list in ADR-0075 and not in %s any more: %s' % (place, some(less)))
+    return said
+
+
+# ---- the checks -------------------------------------------------------------------
 
 def some(paths):
     return ', '.join(paths[:3]) + (' and %d more' % (len(paths) - 3) if len(paths) > 3 else '')
@@ -160,7 +246,7 @@ def wrong(message, changed, old, new):
             said.append('there is no ADR %s in docs/adr' % adr[1])
         elif state != 'accepted':
             said.append('ADR %s is %s, not accepted' % (adr[1], state))
-    return said
+    return said + wrong_tests(changed, old, new, words)
 
 
 def wrong_commit(where, rev):

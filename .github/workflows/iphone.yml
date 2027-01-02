@@ -1,7 +1,9 @@
 # The iPhone app (docs/APP.md): its way to the phone, its emulator and the model on an ARM chip, as in
-# the iPhone; the app itself in the simulated iPhone, on two Macs; and the build for the App Store.  It
+# the iPhone; the app itself in the simulated iPhone, on a Mac; and the build for the App Store.  It
 # is a workflow of its own, so that the result for the kernel (linux.yml, "Linux QEMU") does not wait for
-# the Macs, which take longest.
+# the Mac, which takes longest.
+#
+# Each test here is on the list in ADR-0075, and only the owner changes that list (tools/adr-gate.py).
 #
 # The kernel in the app is the file that "Kernel" builds for every platform (kernel.yml).  Every job
 # here takes that file (tools/take-kernel.sh), and none builds it.
@@ -10,10 +12,10 @@
 # docs/BUILDING.md "What a push starts at GitHub"):
 #   - only documents: nothing here.
 #   - code, and nothing of the app: the emulator on ARM.  About 5 minutes.
-#   - the app (ios/, or what the Mac job runs): the app on two Macs too.  A new number in
-#     ios/release is such a change, so they run for every version that the phone gets.
-#   - the app's code that fetches the model: on one of the Macs the app then fetches the model
-#     itself, as on a phone.  Otherwise curl puts the published model into the app's folder.
+#   - the app (ios/, or what the Mac job runs): the app on a Mac too.  A new number in
+#     ios/release is such a change, so it runs for every version that the phone gets.
+#   - the app's code that fetches the model: on the Mac the app then fetches the model itself, as
+#     on a phone.  Otherwise it has none there.
 #   - the number in ios/release: the job `testflight` sends the app to the phone.  It waits for the
 #     kernel and for no test: the owner tries the version while the tests of the same push run.
 #
@@ -177,70 +179,38 @@ jobs:
             echo "store=yes" >> "$GITHUB_OUTPUT"
           fi
 
-  # The app in the simulated iPhone, on two Macs at the same time: each runs one half of the test, and
-  # `app-store` needs both (tools/test-app.sh; docs/BUILDING.md says what takes how long).  GitHub has few
-  # Macs with an Apple chip: jobs for them were dropped after 15 minutes in the queue.  An Intel Mac builds
-  # the same app.
+  # The app in the simulated iPhone: tools/test-app.sh, one Mac for all of its starts.  GitHub has few Macs
+  # with an Apple chip: jobs for them were dropped after 15 minutes in the queue.  An Intel Mac builds the
+  # same app.
   # The job runs only when the push changed the app or what this job runs (`changed`, app).  It waits for no
-  # other test, only for the kernel.  The app fetches the model itself only when the code for
-  # that changed (`changed`, fetch), and in one half; else it gets the two parts that GitHub keeps for this
-  # job (actions/cache).  The model is asked nothing here: what it computes is tested on the ARM server.
-  # The build for the App Store on a simulated iPad, and pictures of all screens, are left for the runs that
-  # need them, before a version goes to the App Store or by hand (`changed`, store).  Every other run takes
-  # only the pictures that tools/test-app.sh names.
+  # other test, only for the kernel.  The app has no model there: this test asks the model nothing, and what
+  # it computes is tested on the ARM server.  Only when the code that fetches it changed (`changed`, fetch)
+  # does the app fetch it, as on a phone.
+  # The build for the App Store, on a simulated iPad too, and pictures of all screens, are left for the runs
+  # that need them, before a version goes to the App Store or by hand (`changed`, store).  Every other run
+  # takes only the pictures that tools/test-app.sh names.
   app-on-mac:
     needs: changed
     if: ${{ !cancelled() && needs.changed.outputs.app != 'no' }}
     runs-on: macos-15-intel
-    strategy:
-      fail-fast: false        # a fault in one half does not stop the other: one run says everything
-      matrix:
-        half: [terminal, dashboard]
     concurrency:              # a newer push to the branch stops this job of the run before it
-      group: mac-${{ matrix.half }}-${{ github.ref }}
+      group: mac-${{ github.ref }}
       cancel-in-progress: true
     permissions:
       contents: read
       actions: read
-    timeout-minutes: 240  # with both halves on one Mac it took up to 39, and up to 180 for the kernel
-                          # when the whole index has to be made
+    timeout-minutes: 240      # about 13, and up to 180 for the kernel when the whole index has to be made
     steps:
       - uses: actions/checkout@v4
 
-      # It takes 5 to 10 minutes and needs nothing of this run, so it starts first, while the model's parts
-      # come and the kernel is made.  When it goes wrong here, the test starts it itself.
+      # It takes 1 to 10 minutes and needs nothing of this run, so it starts first, while the kernel is made.
+      # When it goes wrong here, the test starts it itself.
       - name: Start the simulated iPhone
         continue-on-error: true
         run: |
           ls -d /Applications/Xcode*.app
           sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
           tools/test-app.sh boot
-
-      # The model's two parts, 3 GB, as models/gemma4/sha256 names them.  They are kept as soon
-      # as they are fetched and checked, before the app's test moves them into the app's
-      # folder.  When keeping or fetching them fails here, the test fetches them itself.
-      - uses: actions/cache/restore@v4
-        id: parts
-        if: needs.changed.outputs.fetch == 'no' || matrix.half == 'dashboard'
-        continue-on-error: true
-        with:
-          path: build/model-parts
-          key: model-parts-${{ hashFiles('models/gemma4/sha256') }}
-
-      - name: The model's two parts, when GitHub has not kept them
-        id: fetched
-        if: >-
-          (needs.changed.outputs.fetch == 'no' || matrix.half == 'dashboard') &&
-          steps.parts.outputs.cache-hit != 'true'
-        continue-on-error: true
-        run: tools/model-parts.sh parts build/model-parts || { rm -rf build/model-parts; exit 1; }
-
-      - uses: actions/cache/save@v4
-        if: steps.fetched.outcome == 'success'
-        continue-on-error: true
-        with:
-          path: build/model-parts
-          key: model-parts-${{ hashFiles('models/gemma4/sha256') }}
 
       - name: Take the kernel
         env:
@@ -251,18 +221,15 @@ jobs:
         env:
           FETCH: ${{ needs.changed.outputs.fetch }}
           STORE: ${{ needs.changed.outputs.store }}
-          HALF: ${{ matrix.half }}
         run: |
-          # Without an answer the app fetches the model itself: every test runs.  One half is enough for it.
-          mkdir -p build/model-parts
-          ls -l build/model-parts
-          if [ "$FETCH" = no ] || [ "$HALF" = dashboard ]; then model=build/model-parts; else model=app; fi
-          tools/test-app.sh build/pictures "$model" "$HALF" $([ "$STORE" = no ] || echo store)
+          # Without an answer of `changed` every test runs, and the app fetches the model itself.
+          tools/test-app.sh build/pictures $([ "$FETCH" = no ] && echo none || echo app) \
+              $([ "$STORE" = no ] || echo store)
 
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
-          name: pictures-${{ matrix.half }}
+          name: pictures
           path: build/pictures
           retention-days: 14
 

@@ -844,8 +844,8 @@ smoke-net:
 	@$(EMUCC) $(EMU_CFLAGS) -o $(BUILD)/test-net tools/test-net.c ios/emu/net.c -lpthread
 	@$$([ $$(id -u) = 0 ] || echo sudo -n) timeout 100 $(BUILD)/test-net
 
-# Single instructions against QEMU; then kappara itself, with one and four CPUs.  The one with four
-# also changes the scheduler 500,000 times; nobody says how long that takes, so it waits for the result.
+# Single instructions against QEMU; then kappara itself.  `test all` runs with four CPUs, and after it the
+# scheduler changes 500,000 times; nobody says how long that takes, so it waits for the result.
 smoke-emu: $(EMU) $(KERNEL) check-vt check-status check-memtest smoke-net
 	@echo "==> the iPhone app's emulator: instructions as in QEMU, test all, man, the window, a disk, the network"; \
 	 D=$$(mktemp -d); trap "rm -rf $$D" EXIT; truncate -s 64M $$D/home; \
@@ -856,7 +856,7 @@ smoke-emu: $(EMU) $(KERNEL) check-vt check-status check-memtest smoke-net
 	 : > $$D/four; \
 	 ( sleep 3; echo "test all"; seen '^test: '; echo "test eevdf"; seen ' 500051 changes'; echo halt; sleep 1 ) \
 	     | timeout 140 $(EMU) -smp 4 $(KERNEL) > $$D/four 2>&1 & A=$$!; \
-	 ( printf '18 test all\n2 man scheduler\n2 tellme are you there\n' | ARGS="" boot > $$D/one ) & B=$$!; \
+	 ( printf '2 man scheduler\n2 tellme are you there\n' | ARGS="" boot > $$D/one ) & B=$$!; \
 	 ( echo "1 cp /etc/motd /home/m2" | ARGS="-disk $$D/home" boot > $$D/disk1; \
 	   echo "1 ls /home" | ARGS="-disk $$D/home" boot > $$D/disk2 ) & C=$$!; \
 	 python3 tools/echo-server.py 7007 & E=$$!; \
@@ -868,8 +868,7 @@ smoke-emu: $(EMU) $(KERNEL) check-vt check-status check-memtest smoke-net
 	 wait $$W || exit 1; \
 	 wait $$ISA || { echo "smoke-emu: differs from QEMU"; cat $$D/instructions; head -3 /proc/cpuinfo | tail -1; $(QEMU) --version | head -1; exit 1; }; \
 	 grep instructions: $$D/instructions; \
-	 for f in one four; do grep -aq '$(ALL_PASSED)' $$D/$$f \
-	     || { echo "smoke-emu: test all with $$f CPU"; tail -40 $$D/$$f; exit 1; }; done; \
+	 grep -aq '$(ALL_PASSED)' $$D/four || { echo "smoke-emu: test all"; tail -40 $$D/four; exit 1; }; \
 	 grep -aq '^eevdf: PASS.* 500051 changes' $$D/four && ! grep -a '$(WRONG_PRI)' $$D/four \
 	     || { echo "smoke-emu: 500000 changes of the scheduler"; tail -5 $$D/four; exit 1; }; \
 	 $(BARE) < $$D/one | tr -s '\r\n ' ' ' > $$D/one.bare; \
@@ -1019,12 +1018,13 @@ smoke-big: $(BIG_ELF) $(BUILD)/serve-model
 	@echo "==> smoke-big PASS"
 
 # Unified test runner.  Runs every smoke target in sequence + cmd/test
-# all under QEMU.  This is the canonical "is HEAD healthy?" check.
+# all under QEMU.  This is the canonical "is HEAD healthy?" check.  Which tests there are, and where
+# GitHub runs them, is the list in ADR-0075; only the owner changes it (tools/adr-gate.py).
 #
-# The last step types "test all" into two QEMUs at one time.  It gives them no fixed time: the
-# self-tests take 10 to 20 seconds on a fast PC, and more on a slow or busy one.  in.sh waits
-# for the prompt, types, waits until the result line is in the output file, and then types
-# Ctrl-A x, which ends QEMU.  Without a result line it gives up after two minutes.
+# The last step types "test all" into QEMU, with a CPU that has SVE: smoke-boot and smoke-emu run it with
+# four CPUs without.  It gives it no fixed time: the self-tests take 10 to 20 seconds on a fast PC, and more
+# on a slow or busy one.  in.sh waits for the prompt, types, waits until the result line is in the output
+# file, and then types Ctrl-A x, which ends QEMU.  Without a result line it gives up after two minutes.
 test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-loss smoke-tellme smoke-disk smoke-files smoke-load smoke-model smoke-jobs smoke-clock smoke-terminal smoke-emu
 	@TMPDIR=$$(mktemp -d); \
 	 trap "rm -rf $$TMPDIR" EXIT; \
@@ -1034,20 +1034,14 @@ test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet sm
 	     'echo "test all"; seen 240 "^test: " "$$1"' \
 	     'printf "\001x"' > $$TMPDIR/in.sh; \
 	 chmod +x $$TMPDIR/in.sh; \
-	 echo "==> cmd/test all under QEMU, without and with SVE"; \
-	 $$TMPDIR/in.sh $$TMPDIR/default | timeout 200 $(QEMU) $(QEMU_ARGS) \
-	         -kernel $(KERNEL) > $$TMPDIR/default 2>&1 & \
+	 echo "==> cmd/test all under QEMU, with SVE"; \
 	 $$TMPDIR/in.sh $$TMPDIR/max | timeout 200 $(QEMU) -M virt,gic-version=3,virtualization=on \
 	         -cpu max -nographic -m 256 -nic none \
-	         -kernel $(KERNEL) > $$TMPDIR/max 2>&1 & \
-	 wait; \
-	 for cpu in default max; do \
-	     grep -aE '^test:' $$TMPDIR/$$cpu | tail -1; \
-	     grep -aq '$(ALL_PASSED)' $$TMPDIR/$$cpu \
-	         || { echo "test: cmd/test all did not pass ($$cpu)"; \
-	              tail -20 $$TMPDIR/$$cpu; exit 1; }; \
-	     ! grep -a '$(WRONG_PRI)' $$TMPDIR/$$cpu || exit 1; \
-	 done; \
+	         -kernel $(KERNEL) > $$TMPDIR/max 2>&1; \
+	 grep -aE '^test:' $$TMPDIR/max | tail -1; \
+	 grep -aq '$(ALL_PASSED)' $$TMPDIR/max \
+	     || { echo "test: cmd/test all did not pass"; tail -20 $$TMPDIR/max; exit 1; }; \
+	 ! grep -a '$(WRONG_PRI)' $$TMPDIR/max || exit 1; \
 	 echo "==> ALL TESTS PASS"
 
 clean:

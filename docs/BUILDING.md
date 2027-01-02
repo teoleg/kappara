@@ -123,12 +123,12 @@ A shallow clone cannot count commits and gives `0.0`; run
 | `make check-text` | The text that `vi` and `ked` work on (`cmd/text.h`), on the PC: the biggest one that is allowed, one that is bigger by a byte, and random changes.  Part of `smoke-files` |
 | `make check-kfs` | The filesystem alone, on the PC: random changes, a disk that stops after every write or takes the last writes in any order, `rename` stopped half-way, a mount with too little memory, conversion of old disks, damaged disks, and a setting in `/etc` that is saved while the disk stops.  Part of `smoke-disk` |
 | `make run-emu`  | Boots `build/kernel.elf` in our own emulator, `build/emu` (`make emu`, `docs/APP.md`), with a network; with `-open` telnet and FTP into it work from this PC, on ports 2323 and 2121 of 127.0.0.1.  Ctrl-A x quits, Ctrl-A r restarts, Ctrl-A s shows what the app's dashboard asks for.  Needs clang |
-| `make smoke-emu` | Compares that emulator with QEMU, instruction by instruction (`tools/test-emulator.py`), then runs `test all` in it, with 1 and 4 CPUs, and tries disk and network.  `tools/test-window.py` gives it a window of 46 columns, as on the phone, and looks at the shell, `vi`, `kc` and the tables there, also while the size changes.  The biggest file of `/usr/src` goes through `vi` and `more` page by page, and no row may be missing |
+| `make smoke-emu` | Compares that emulator with QEMU, instruction by instruction (`tools/test-emulator.py`), then runs `test all` in it, with 4 CPUs, and tries disk and network.  `tools/test-window.py` gives it a window of 46 columns, as on the phone, and looks at the shell, `vi`, `kc` and the tables there, also while the size changes.  The biggest file of `/usr/src` goes through `vi` and `more` page by page, and no row may be missing |
 | `make smoke-net` | The network of that emulator (`ios/emu/net.c`) against Linux's TCP; part of `smoke-emu`.  Needs root or `sudo` without a password |
 | `make check-vt` | The terminal of the iPhone app (`uts/os/io/vt.c` with `ios/app/history.c`) and the letters of its green look (`ios/app/dots.c`), on a PC; part of `smoke-emu` |
 | `make check-memtest` | The app's test whether a bigger model fits into the phone's memory (`ios/app/memtest.c`), with small sizes on a PC; part of `smoke-emu` |
 | `make check-status` | Does the app's dashboard understand kappara's `/proc`?  Also draws who runs and who waits, and the replay of a snapshot, as the screen Scheduler does, with both schedulers, and switches kappara off and on; part of `smoke-emu` |
-| `make smoke-emu-model` | The language model as a device in that emulator (ADR-0007): a question, two more typed ahead, one that is stopped, and `test all` after it.  Then two programs at the same moment (ADR-0015): two questions from two terminals, which the model must both answer in about the time of the two in a row, and `test all` on the other terminal while the model computes.  Last, `/proc/streams` must show the two pieces of the model's stream while `tellme` asks (ADR-0019).  Needs the model, `build/gemma4.model` |
+| `make smoke-emu-model` | The language model as a device in that emulator (ADR-0007): a question, two more typed ahead, and one that is stopped.  Then two programs at the same moment (ADR-0015): two questions from two terminals, which the model must both answer in about the time of the two in a row, and `test model` on the other terminal while the model computes for two more.  Last, `/proc/streams` must show the two pieces of the model's stream while `tellme` asks (ADR-0019).  Needs the model, `build/gemma4.model` |
 | `make check-loops`, `make model-check` | Does this machine compute the model exactly like others, and how fast?  The second needs the model, and also checks that it is the published one (`models/gemma4/sha256`) |
 | `make emu-speed` | The same small programs in both, with times |
 | `make sdk`      | Headers, `libc.so` and the `kappara-cc` wrapper, for building programs outside this tree ([`DEVELOP.md`](DEVELOP.md)); `make sdk-tarball` packs them for another computer |
@@ -149,16 +149,20 @@ A shallow clone cannot count commits and gives `0.0`; run
 | `make run-telnet` | Boot headless + a shell over telnet in front, with `nc`; `exit` ends both |
 | `make run-ftp`  | Boot headless + an interactive `ftp 127.0.0.1 2121` session |
 
-The last step of `make test` runs `test all` in two QEMUs at one time: one as `make run` starts
-it, and one with QEMU's newest processor (`-cpu max`), which has SVE.  The step gives them no
-fixed time.  It waits for the result line of each and ends that QEMU then, and without a result
-line it gives up after two minutes.  On a PC with 4 CPUs it takes about 25 seconds.
+The last step of `make test` runs `test all` with QEMU's newest processor (`-cpu max`), which has SVE.
+As `make run` starts it, with four CPUs and without SVE, `make smoke-boot` runs it.  The step gives it no
+fixed time.  It waits for the result line and ends QEMU then, and without a result line it gives up after
+two minutes.
 
 ### What a push starts at GitHub
 
 Every push to a branch starts four workflows.  "Kernel" builds the kernel, once, and the other three take that
 file (ADR-0064).  They wait for the kernel and not for one another, so the result for Linux does not wait for the
 iPhone app, and each has a badge at the top of [`README.md`](../README.md).
+
+**Which tests run, where, what each does and how long it takes is the list in
+[ADR-0075](adr/0075-the-tests-are-one-list.md).**  Only the owner changes it: `tools/adr-gate.py` refuses a commit
+with a test that is not on the list.
 
 A badge names no branch.  GitHub then shows the last run on `main`, and when there is none, the
 last run on any branch.  So these four do not run on `main`, and the badges show the branch that
@@ -186,22 +190,21 @@ when somebody starts it ([`AWS.md`](AWS.md), "Pushing to AWS").
 The first job of each of the three that test, `changed`, says what the push changed (`tools/ci-changed.sh`), and
 their other jobs start by that:
 
-| Workflow | Job | What it does | Minutes | Starts |
-|----------|-----|--------------|---------|--------|
-| Kernel | `kernel` | Builds the kernel, lets the model read the texts that are new, and starts the kernel once | 1, and up to 10 with many new texts | always |
-| Kernel | `index` | Puts the index of the texts back at the release `phone` | under 1 | when a text was new |
-| each of the other three | `changed` | Code, or only documents?  Did the app change, and what fetches the model? | under 1 | always |
-| Linux QEMU | `build-and-test` | Runs `make test` on a PC, all but `smoke-emu` | 8 | always; for documents it runs the short test |
-| Linux QEMU | `big`, `phone` | Make the model and publish it with the bundle | hours | when the number in `models/gemma4/release` is new |
-| Mac | `qemu` | Runs `make smoke-boot` on a Mac | | not for documents |
-| iPhone app | `testflight` | Builds the app around the kernel and sends it to Apple; waits for no test | 3 | when the number in `ios/release` is new ([`APP.md`](APP.md), "Sending it to the phone") |
-| iPhone app | `emulator-on-arm` | `make smoke-emu` and the model's numbers on an ARM server | 7 | not for documents |
-| iPhone app | `app-on-mac` | The app in the simulated iPhone, on two Macs at the same time, each with one half of the test, and at the end of one on a simulated iPad mini.  For the App Store also that build on a simulated iPad, and pictures of all screens, some 20 minutes more | 14 and 19 | only when the app changed |
-| iPhone app | `kernel-tests` | Waits for Linux QEMU of the same commit | | when there is something for the App Store |
-| iPhone app | `app-store` | Sends the App Store's build to Apple; after the three before | 3 | when the number in `ios/store` is new (`docs/APPSTORE.md`) |
+| Workflow | Job | Starts |
+|----------|-----|--------|
+| Kernel | `kernel` | always |
+| Kernel | `index` | when a text was new |
+| each of the other three | `changed` | always |
+| Linux QEMU | `build-and-test` | always; for documents it runs the short test |
+| Linux QEMU | `big`, `phone` | when the number in `models/gemma4/release` is new |
+| Mac | `qemu` | not for documents |
+| iPhone app | `testflight` | when the number in `ios/release` is new ([`APP.md`](APP.md), "Sending it to the phone") |
+| iPhone app | `emulator-on-arm` | not for documents |
+| iPhone app | `app-on-mac` | only when the app changed |
+| iPhone app | `kernel-tests` | when there is something for the App Store |
+| iPhone app | `app-store` | when the number in `ios/store` is new, after the three before ([`APPSTORE.md`](APPSTORE.md)) |
 
-The minutes are without the time that a job waits for the kernel, or until GitHub has a machine free: for a Mac
-that was 2 to 10 minutes.
+A job also waits for the kernel, and until GitHub has a machine free: for a Mac that was 2 to 10 minutes.
 
 **A push that changes only documents gets the short test.**  A document is a file under `docs/`
 or `.claude/`, a manual page (`man/*.txt`), and every file whose name ends in `.md`.  Manual
@@ -212,53 +215,26 @@ workflows run nothing: not the Mac, not the emulator and the app.  What that
 leaves out: the ARM server asks the model questions too (`tools/test-emu-model.py`).  When a
 changed page changes one of those answers, that shows at the next push with code.
 
-**The simulated iPhone, `app-on-mac`, runs only when the app changed.**  For version 0.20 it
-took 31 minutes: 2 to build the app, 12 until the simulated iPhone had started and the app had
-fetched the model, 3 GB, 9 for three questions to the model, which is slow there, and 8 for
-the other starts of the app.  Since then curl puts the published model into the app's folder.
-The app fetches the model itself, as on a phone, only when the push changed what does that
-(`changed`, fetch): `ios/app/ModelDownload.m` and its header, the project file
-`ios/kappara.xcodeproj`, or the sums of the model in `models/gemma4/sha256`.
+**The simulated iPhone, `app-on-mac`, runs only when the app changed.**  It starts first, while the Mac waits for
+the kernel.  The build comes after its start and not beside it: the start takes all processors, and beside it two
+builds needed 12 minutes.  The app has no model there, because this test asks it nothing: what the model computes is
+tested on the ARM server.  The app fetches the model itself, as on a phone, only when the push changed what does that
+(`changed`, fetch): `ios/app/ModelDownload.m` and its header, the project file `ios/kappara.xcodeproj`, or the sums of
+the model in `models/gemma4/sha256`.
 
-For version 0.21 the job took 23 minutes, not the 31 of before: 1 to build the app, 10 until
-curl had fetched the two parts of the model and their sums were checked, 3 for the one question,
-and 8 for the other starts of the app.  So the starts of the app are 11 minutes now and were 17.
-Those 10 minutes for the model were spent at every run of the job, although the model is the same
-file each time.  Now GitHub keeps the two parts for this job (`actions/cache`,
-under the sums in `models/gemma4/sha256`), and curl fetches them only when they are not kept:
-the first time, after a new model, and after a week in which the job did not run.  With the
-kept model the job took 18 minutes for version 0.22: 2 until GitHub had brought the two parts
-back, 2 to build the app, 5 until the simulated iPhone had started, and 9 for the starts of the
-app, 3 of them for the eleven views of the dashboard.
+**Pictures, and the build for the App Store.**  Pictures are for people, and no test looks at one.  The script takes
+those that it names itself, and one of a start that fails.  The build for the App Store, and a picture of every start
+and every screen, are made when the number in `ios/store` is new or `tools/store-build.py` changed (`changed`, store),
+and in a run that somebody starts by hand.
 
-**Two Macs at the same time.**  On 31 December 2026 one Mac needed 19, 34 and 26 minutes, 5 to 10 of them
-until the simulated iPhone had started.  Now each of two Macs runs one half of the starts of the app,
-`terminal` or `dashboard`.  The simulated iPhone starts first, while the Mac
-waits for the kernel and for the model's parts anyway.  The builds come after its start and not beside it:
-it takes all processors, and beside it the two builds needed 12 minutes.  Nothing is left out: without the
-name of a half `tools/test-app.sh` makes the same starts, one after the other.  When the app has to fetch the
-model itself, it does so on one of the two Macs.  The first run with two took 14 and 19 minutes.  7 and 8 of
-them went into the model's parts, which GitHub's store hands over in 1 to 3 on other days.
-
-**Pictures only of what is new.**  For version 2.0.36 the job took 39 minutes.  11 of them were for the
-build for the App Store, only because `tools/test-app.sh` had changed, and some 8 for pictures, which no
-test looks at.  Now that build starts, and all pictures are taken, when the number in `ios/store` is new or
-`tools/store-build.py` changed (`changed`, store), and in a run that somebody starts by hand.  In every
-other run the script takes the few pictures that it names itself, and one of a start that fails.  What is
-tested stays the same: each run makes every start of the app, opens every screen of the dashboard, and
-compares its words and numbers with what kappara said.
-
-**The build that is published asks Gemma nothing.**  In the simulated iPhone one question took 9
-of the 31 minutes that `app-on-mac` needed for version 0.25.  So the job now only looks whether
-kappara got the model from the app, which takes a second.  On a Mac `tools/test-app.sh OUT MODEL
-ask` asks one: the key `tellme`, a question, the answer, and the dashboard that counts it.  What
-that leaves out: when something between the key `tellme`, the model and the dashboard breaks in
-the app, GitHub does not show it.  The phone does.
+**No test of the app asks Gemma.**  On a Mac `tools/test-app.sh OUT release ask` does: the key `tellme`, a question,
+the answer, and the dashboard that counts it.  What that leaves out: when something between the key, the model and the
+dashboard breaks in the app, GitHub does not show it.  The phone does.
 
 The app is the code under `ios/` and the files from outside that it is compiled with ([`APP.md`](APP.md),
 "What the app takes from kappara").  The job also runs when one of its own files changed:
 `tools/test-app.sh`, `tools/send-app.sh`, `tools/take-kernel.sh`, `tools/store-build.py`, `tools/model-parts.sh`,
-`tools/check-screens.py`, `tools/echo-server.py`, `models/gemma4/sha256`, and its workflow, `iphone.yml`.  The numbers in
+`tools/check-screens.py`, `models/gemma4/sha256`, and its workflow, `iphone.yml`.  The numbers in
 `ios/release` and `ios/store` are under `ios/`, so the job runs for each version that goes to
 Apple.  What that leaves out: the kernel file is in the app, and a push that
 changes only the kernel is tested in the app's emulator on the ARM server, not in the app.  When
@@ -266,7 +242,7 @@ such a change breaks what only the app shows, for example the dashboard, which r
 `/proc`, that shows at the next push that changes the app, at the latest with the next version.
 
 **A newer push stops the tests of the older one.**  `build-and-test`, `qemu`,
-`emulator-on-arm` and each half of `app-on-mac` are in a group for the branch (`concurrency` in the
+`emulator-on-arm` and `app-on-mac` are in a group for the branch (`concurrency` in the
 workflows).  When the job of a newer run starts, the same job of an older run is cancelled, and
 that run ends as cancelled.  The newer commit has the older one in it, and `changed` compares
 with the last run that passed, so nothing stays untested.  `testflight`, `app-store`, `big` and `phone` are

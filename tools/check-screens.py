@@ -380,7 +380,8 @@ def space(s, d):
 # now: what kappara said; sec: what happened since the look before, None when there was none.
 
 def overview(s, now, sec):
-    for name in ("Reads, tokens a second", "Writes, tokens a second"):	# from the model, not from kappara
+    here = (s.beside("Language model") or [None])[0] != "Not there"	# from the model, not from kappara
+    for name in ("Reads, tokens a second", "Writes, tokens a second") if here else ():
         s.checks += 1
         shown = s.under(name)
         if shown != "–" and not re.fullmatch(r"[\d.]+", shown or ""):
