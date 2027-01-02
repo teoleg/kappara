@@ -50,5 +50,6 @@ The test allows two real distances of the clock, and prints what it measured.
 
 - It went in with version 2.1.68 (the owner: "ok conplete 77").
 - **Test 1** passed, three times: 100 ms last 101, and the clock comes every 10 ms.
+- **Test 2** passed with version 2.1.68: 39 of 39 on GitHub's Mac.
 - `best` is really the best of the ten tries now.  Before, a later and worse one could take its place.
 - One more file: `docs/SHELL.md`, where the 120 ms stood too.
