@@ -35,6 +35,10 @@ enum {
 
 void trap_dispatch(struct trap_frame *tf, unsigned vec_id);
 
+/* For ftrace, when somebody has asked for events (uts/os/proc/syscall.c): a program makes a system call, and it is over. */
+void syscall_begins(const struct trap_frame *tf);
+void syscall_ends(long num, long ret);
+
 #endif /* __aarch64__ */
 
 #endif

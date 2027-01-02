@@ -44,6 +44,7 @@
 #include <stdint.h>
 
 #include "kappara/arch/psci.h"
+#include "kappara/arch/trap.h"
 #include "kappara/core/clock.h"
 #include "kappara/core/ftrace.h"
 #include "kappara/core/printk.h"
@@ -854,25 +855,42 @@ static const syscall_fn linux_syscall_table[LINUX_NR_MAX] = {
 	[226] = linux_sys_mprotect,
 };
 
-/* A system call while ftrace shows events (ADR-0067).  It stands by itself, so that all others have only the empty instruction. */
-static __attribute__((cold, noinline)) long traced(syscall_fn call, long a0, long a1, long a2, long a3, long a4, long a5)
+static syscall_fn call_of(long num)
 {
-	trace(SYS_ENTER, (uintptr_t)call, a0, a1, a2);
-	const long ret = call(a0, a1, a2, a3, a4, a5);
-	trace(SYS_EXIT, (uintptr_t)call, ret);
-	return ret;
+	/* Any number behind kappara's own is one of Linux. */
+	return (unsigned long)num < SYS_MAX      ? syscall_table[num]
+	     : (unsigned long)num < LINUX_NR_MAX ? linux_syscall_table[num] : NULL;
+}
+
+/* The function of a system call, for ftrace.  The two that need the registers of the program are not in the table. */
+static uintptr_t function_of(long num)
+{
+	return num == SYS_fork      ? (uintptr_t)sys_fork_impl
+	     : num == SYS_sigreturn ? (uintptr_t)sys_sigreturn_impl : (uintptr_t)call_of(num);
+}
+
+/* The events of a system call (ADR-0067).  It begins where the program makes it, on any CPU, and only then the thread goes
+ * to the first one, which alone runs the kernel.  So what it waits there belongs to the call (ADR-0076).  One that had
+ * begun before somebody asked for events has only an end. */
+__attribute__((cold)) void syscall_begins(const struct trap_frame *tf)
+{
+	const uintptr_t fn = (tf->esr >> 26 & 0x3f) == 0x15 ? function_of((long)tf->x[8]) : 0;	/* 0: a fault */
+	if (fn) trace(SYS_ENTER, fn, tf->x[0], tf->x[1], tf->x[2]);
+}
+
+__attribute__((cold)) void syscall_ends(long num, long ret)
+{
+	const uintptr_t fn = function_of(num);
+	if (fn) trace(SYS_EXIT, fn, ret);
 }
 
 long syscall_dispatch(long num, long a0, long a1, long a2,
 		      long a3, long a4, long a5)
 {
-	/* Any number behind kappara's own is one of Linux. */
-	const syscall_fn call = (unsigned long)num < SYS_MAX      ? syscall_table[num]
-			      : (unsigned long)num < LINUX_NR_MAX ? linux_syscall_table[num] : NULL;
+	const syscall_fn call = call_of(num);
 	if (!call) {
 		kprintf("syscall: bad number %ld\n", num);
 		return -1;
 	}
-	if (events_asked()) return traced(call, a0, a1, a2, a3, a4, a5);
 	return call(a0, a1, a2, a3, a4, a5);
 }

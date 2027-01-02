@@ -139,6 +139,24 @@ picture() {
 	echo "picture $1 $(base64 < "$out/$1.jpg" | tr -d '\n')"
 }
 
+# crashed NAME: has the simulated iPhone itself crashed, before the app has written a word?  Then the first line is
+# simctl's.  An app that crashes by itself is not that.
+crashed() {
+	head -1 "$out/$1.txt" | grep -q '^An error was encountered' &&
+	    grep -aq '^The system shell .* probably crashed' "$out/$1.txt"
+}
+# again NAME: the simulated iPhone starts again, once in each run.  After that the caller starts the app again.
+restarted=
+again() {
+	echo "test-app: $1: the simulated iPhone has crashed, and the app had not begun"
+	[ -z "$restarted" ] || exit 1
+	restarted=yes
+	xcrun simctl shutdown "$phone" || true
+	xcrun simctl boot "$phone"
+	xcrun simctl bootstatus "$phone" > /dev/null
+	echo "it is on again"
+}
+
 # start NAME SECONDS WHAT COMMANDS [ARGUMENTS]: until kappara has written WHAT, then its picture.  SECONDS
 # is only there to end a test that hangs.  One of GitHub's Macs needed three times as long as another.
 start() {
@@ -147,14 +165,20 @@ start() {
 	    -log YES -type "$4" "${@:5}" > "$out/$1.txt" 2>&1 &
 	for _ in $(seq "$2"); do
 		grep -aq "$3" "$out/$1.txt" && break
+		! crashed "$1" || break
 		sleep 1
 	done
 	# Not there in time: is the app stuck, and where?  What its queues do, the main thread's first, and a
 	# picture in any case.
-	grep -aq "$3" "$out/$1.txt" || {
+	grep -aq "$3" "$out/$1.txt" || crashed "$1" || {
 		late=yes
 		sample kappara 2 2>/dev/null | grep -A40 'DispatchQueue_' | cut -c1-200 | head -160 || true
 	}
+	if crashed "$1"; then
+		again "$1"
+		start "$@"
+		return
+	fi
 	picture "$1" $late
 	grep -aq "$3" "$out/$1.txt" ||
 	    { echo "test-app: $1: no '$3'"; tail -30 "$out/$1.txt"; exit 1; }
@@ -180,9 +204,15 @@ tour() {
 			touch "$files/pictured-$((n - 1))"
 		fi
 		grep -aq '^toured' "$out/$1.txt" && break
+		! crashed "$1" || break
 		sleep 1
 	done
 	rm -f "$files"/pictured-*
+	if crashed "$1"; then
+		again "$1"
+		tour "$@"
+		return
+	fi
 	grep -a '^screen: ' "$out/$1.txt" | tr -d '\r' | tr '\n' ';'
 	echo
 	[ "$(grep -ac '^screen: ' "$out/$1.txt")" = "$4" ] && grep -aq '^toured' "$out/$1.txt" ||

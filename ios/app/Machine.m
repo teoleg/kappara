@@ -254,23 +254,23 @@ static NSString *ask_ftrace(const char *command)
 	return wrong;
 }
 
-/* The three lines that one can type too: docs/FTRACE.md. */
+/* The lines that one can type too: docs/FTRACE.md.  There is room for about 10,000 steps.  When it is full before the
+ * second is over, the first ones stay and the others are not written down (ADR-0076).  Meanwhile nobody else here asks
+ * kappara anything, or its work on the answers would be in the snapshot too. */
 - (void)second:(void (^)(void *, size_t, NSString *))then
 {
 	dispatch_async(self.asking, ^{
-		NSString *wrong = ask_ftrace("ftrace buffer_size_kb 48000");
-		if (!wrong) wrong = ask_ftrace("ftrace set_event irq,sched,ipi,syscalls");
-		if (wrong) {
-			ask_ftrace("ftrace off");	/* what it has taken goes back */
-			then(NULL, 0, wrong);
-			return;
-		}
-		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), self.asking, ^{
-			size_t n = 0;
-			NSString *no = ask_ftrace("ftrace off");
-			void *all = no ? NULL : monitor_raw("trace_pipe_raw", &n);
-			then(all, n, all ? nil : no ?: @"no answer");
-		});
+		static const char *const begin[] = { "ftrace buffer_size_kb 480", "ftrace trace_options nooverwrite",
+		                                     "ftrace set_event irq,sched,ipi,syscalls" };
+		NSString *wrong = nil;
+		void *all = NULL;
+		size_t n = 0;
+		for (int i = 0; i < 3 && !wrong; i++) wrong = ask_ftrace(begin[i]);
+		if (!wrong) [NSThread sleepForTimeInterval:1];
+		NSString *no = ask_ftrace("ftrace off");
+		ask_ftrace("ftrace trace_options overwrite");	/* as it was.  What is written down stays, for ftrace dump */
+		if (!wrong && !no) all = monitor_raw("trace_pipe_raw", &n);
+		then(all, n, all ? nil : wrong ?: no ?: @"no answer");
 	});
 }
 

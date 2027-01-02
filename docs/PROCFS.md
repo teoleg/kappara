@@ -587,9 +587,9 @@ now
 | Column | What it says |
 |---|---|
 | `US` | microseconds since the record began |
-| `STEP` | `queue`: the thread went to the end of the queue of its priority.  `run`: a CPU took it.  `sleep`: it left its CPU and waits for something, or was stopped.  `end`: it is over.  `intr`: it was interrupted, see below |
+| `STEP` | `queue`: the thread went to the end of the queue of its priority.  `front`: it had to leave its CPU before its turn was over, and went to the front of that queue ([ADR-0076](adr/0076-the-most-urgent-one-has-the-core.md)).  `run`: a CPU took it.  `sleep`: it left its CPU and waits for something, or was stopped.  `end`: it is over.  `intr`: it was interrupted, see below |
 | `TID`, `PRI` | the thread, and its priority at that step |
-| `CPU` | where it ran, `-` with `queue` |
+| `CPU` | where it ran, `-` with `queue` and `front` |
 | `USED` | how many of the 50 ms of its turn a program's thread had used.  0 in the class EEVDF |
 | `MODE` | where it was: `user`, in its program; `call`, a program's thread in the kernel, mostly for a system call; `kernel`, a thread of the kernel.  `new`: it was just made, and has not run yet |
 

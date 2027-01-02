@@ -717,7 +717,7 @@ static int proc_intr_qopen(queue_t *q)
 static void pb_steps(struct procbuf *b, queue_t *q, const struct disp_step *s, unsigned n)
 {
 	const int eevdf = defaultcid == SCLASS_EEVDF;
-	static const char *const what[] = { "queue", "run", "sleep", "end", "intr" };
+	static const char *const what[] = { "queue", "run", "sleep", "end", "intr", "front" };
 	static const char *const mode[] = { "user", "call", "kernel", "new" };
 	pb_str(b, "       US  STEP     TID  PRI  CPU  USED  MODE");
 	pb_str(b, eevdf ? "      OWED     DUE      SHARE\n" : "\n");
@@ -746,7 +746,7 @@ static void pb_steps(struct procbuf *b, queue_t *q, const struct disp_step *s, u
 		/* The interrupt that put it into that queue (ADR-0052), at the end of the line. */
 		const char *by = s->ds_what == DISP_QUEUE && s->ds_cpu ? intr_name[s->ds_cpu - 1] : NULL;
 		pb_pad_dec(b, s->ds_pri, 5);
-		if (s->ds_what == DISP_QUEUE) pb_str(b, "    -");
+		if (s->ds_what == DISP_QUEUE || s->ds_what == DISP_FRONT) pb_str(b, "    -");
 		else pb_pad_dec(b, s->ds_cpu, 5);
 		pb_pad_dec(b, s->ds_used * 10u, 6);
 		pb_str(b, "  ");
@@ -779,11 +779,12 @@ static int proc_dispq_qopen(queue_t *q)
 	    "50 ms of its turn a program's thread has used; after them it\n"
 	    "goes to the end of a lower queue.\n"
 	    "Each look starts a record: who runs and who waits, then every\n"
-	    "step.  queue: a thread goes to the end of a queue.  run: a core\n"
-	    "takes it.  sleep: it waits for something.  end: it is over.  US\n"
-	    "counts microseconds.  MODE is where the thread is: in its\n"
-	    "program (user), in a system call, a thread of the kernel, or\n"
-	    "just made (new).  After 2048 steps the record is full, and\n"
+	    "step.  queue: a thread goes to the end of a queue.  front: it\n"
+	    "lost its core before its turn was over, and goes to the front.\n"
+	    "run: a core takes it.  sleep: it waits for something.  end: it\n"
+	    "is over.  US counts microseconds.  MODE is where the thread is:\n"
+	    "in its program (user), in a system call, a thread of the kernel,\n"
+	    "or just made (new).  After 2048 steps the record is full, and\n"
 	    "nothing is written down until the next look.\n"
 	    "intr: an interrupt stopped this thread, or a core at rest when\n"
 	    "TID is 0.  USED is then how many microseconds the kernel worked\n"

@@ -5,13 +5,14 @@ SYNOPSIS
      ftrace function [name [program]]
      ftrace set_event [event[,event...] [program]]
      ftrace buffer_size_kb number
+     ftrace trace_options overwrite | nooverwrite
      ftrace on
      ftrace off
      ftrace reset
      ftrace [dump]
 
 DESCRIPTION
-     ftrace shows which functions of the kernel run. function_graph shows a function and all that it calls, and how long each took. function prints a line for each call, and who called. Without a name, every function is shown. A second name is a program: then only its calls are shown. off stops it. dump prints what was written down. buffer_size_kb 48000 makes room for a million lines. Without it there is room for 2,048.
+     ftrace shows which functions of the kernel run. function_graph shows a function and all that it calls, and how long each took. function prints a line for each call, and who called. Without a name, every function is shown. A second name is a program: then only its calls are shown. off stops it. dump prints what was written down. buffer_size_kb 48000 makes room for a million lines. Without it there is room for 2,048. When it is full, the oldest lines go. With trace_options nooverwrite the first ones stay, and the rest is not written down.
 
      An event says what happened: an interrupt (irq), a thread was woken or a CPU went to another one (sched), a CPU called another (ipi), a program called the kernel (syscalls), a disk was asked (block). ftrace set_event irq,sched ping shows those of ping, and the interrupts that woke it. Without ping: those of every thread. ftrace set_event alone: no events.
 

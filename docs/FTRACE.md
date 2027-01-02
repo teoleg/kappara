@@ -4,7 +4,8 @@ Every kernel has it, as in Linux.  While it is off, each function and each place
 more, and that is all.  What is different from Linux stands in
 [ADR-0065](adr/0065-ftrace-as-in-linux-in-every-kernel.md), for the events in
 [ADR-0067](adr/0067-ftrace-shows-events.md) and [ADR-0068](adr/0068-an-event-is-an-empty-instruction.md), and for the
-buffer in [ADR-0074](adr/0074-snapshot-records-everything.md).
+buffer in [ADR-0074](adr/0074-snapshot-records-everything.md) and
+[ADR-0076](adr/0076-the-most-urgent-one-has-the-core.md).
 
 ## Commands
 
@@ -22,6 +23,8 @@ buffer in [ADR-0074](adr/0074-snapshot-records-everything.md).
 | `ftrace off`, `ftrace on` | stop, and go on.  What was written down stays |
 | `ftrace reset` | the buffer is empty again |
 | `ftrace buffer_size_kb 48000` | there is room for a million lines, and the buffer is empty.  Without it there is room for 2,048 |
+| `ftrace trace_options nooverwrite` | when the buffer is full, the first lines stay, and nothing more is written down |
+| `ftrace trace_options overwrite` | when it is full, the oldest lines go.  It is so until somebody says something else |
 | `ftrace`, `ftrace dump` | show what was written down |
 
 One can have functions and events together: a command for the one leaves the other as it is.  After `ftrace off` it
@@ -50,7 +53,7 @@ the number.
 | | `sched_change_pri` | a thread that waits for a CPU gets another priority |
 | | `sched_state` | where each thread is when this begins |
 | `ipi` | `ipi_send_cpu` | a CPU calls another one |
-| `syscalls` | `sys_enter`, `sys_exit` | a program calls the kernel, with the first three values; what it gets back.  Both are hexadecimal |
+| `syscalls` | `sys_enter`, `sys_exit` | a program calls the kernel, with the first three values; what it gets back.  Both are hexadecimal.  The CPU of `sys_enter` is the one where the program makes the call |
 | `block` | `block_rq_issue`, `block_rq_complete` | a disk is asked; it has answered |
 
 `set_event` takes groups and events, with a comma between them and no space.
@@ -103,13 +106,14 @@ An event has a line of the same kind.  Here IRQ 76, the network, wakes `ping`, a
 
 - `irq` is the number in `/proc/intr`, and `name` the function of its handler.
 - `<idle>` is a CPU that has nothing to do.  Its number is 0, whichever CPU it is, and its priority -1.
-- `prev_state`: `R` the thread could go on, `S` it sleeps, `T` it is stopped, `X` it has ended.
+- `prev_state`: `R` the thread could go on, `S` it sleeps, `T` it is stopped, `X` it has ended.  `R+`: it could go on and
+  its turn was not over, but a more urgent one has come.  So it goes to the front of its queue, and not to the end.
 - `used`: so many of the 50 ms of its turn the thread of a program has used, with the scheduler System V.  With EEVDF there
   is `owed`, `due` and `share` instead: what it is owed, how far away its deadline is, and what each should have got by now,
   all in ms.  These words are kappara's own.
 - The first lines are `sched_state`, one for each thread.  `state`: `O` it has the CPU that stands in front, `R` it waits,
-  the next one first, `S` it sleeps, `T` it is stopped.  `mode`: `user` its program works, `call` the kernel works for its
-  program, `kernel` it is a thread of the kernel.
+  the next one first, `R+` it is just on its way to the front of its queue, `S` it sleeps, `T` it is stopped.  `mode`:
+  `user` its program works, `call` the kernel works for its program, `kernel` it is a thread of the kernel.
 - `sched_change_pri: comm=load pid=41 oldprio=20 newprio=25`: it waited, and goes to the end of a higher queue.  Solaris has
   that in DTrace, as `change-pri`.
 - `block_rq_issue: vioblk0 R 5 + 1`: the disk reads 1 block, number 5.  `W` writes.  `F` writes down all that the disk
@@ -124,7 +128,8 @@ In `function_graph` an event is a comment, above the function that is called nex
 
 Two lines stand at the top only when they are needed:
 
-- `# entries-in-buffer/entries-written: 2048/5310`: the buffer was full, and the oldest steps are gone.
+- `# entries-in-buffer/entries-written: 2048/5310`: the buffer was full, and the oldest steps are gone.  With
+  `nooverwrite` it is the newest that are not there.
 - `# overrun: 12 calls lay too deep`: see below.
 
 ## How it works
@@ -170,7 +175,8 @@ A backtrace knows the list too (`ftrace_real`), so a panic names the right funct
 While nobody asks, that is one empty instruction (`events_asked()` in `ftrace.h`), and nothing is looked up.  A list has
 all these places, each with the address of the call of `ftrace_event` that belongs to it.  `ftrace set_event` writes a
 jump to there (`b`) into all of them, and `ftrace off` puts the empty instruction back.  `ftrace_event` keeps only what
-was asked for.  The lines are in `sched.c` and `syscall.c` in `uts/os/proc/`, and in `uts/os/io/buf.c`.
+was asked for.  The lines are in `sched.c` and `syscall.c` in `uts/os/proc/`, and in `uts/os/io/buf.c`.  Those for system
+calls are reached from `trap_dispatch` in `uts/aarch64/trap.c`, before the thread goes to the first CPU.
 
 **The buffer.**  One for all CPUs, functions and events together.  A step is 48 bytes (`struct ftrace_step`).  Each takes
 the next place in a way that no other CPU can disturb (`ldxr`, `stxr`), so there is no lock, and an interrupt may come at
@@ -180,6 +186,9 @@ any moment.
 the free memory, which ftrace takes when it is switched on.  `off` gives those back into which nothing was written, and
 `reset` after it all of them.  1024 pages always stay free; when that is not possible the command says
 `no memory for buffer_size_kb`.
+
+A full buffer takes each new step in the place of the oldest one.  With `nooverwrite` it only counts the new ones, so what
+stands there begins with the first step and has no gap.
 
 While somebody reads `/proc/ftrace`, nothing is written down, as in Linux (`pause-on-trace`).  The text is made while it is
 read, one piece after the other.  Lines `sched_state` say after that where everybody is, when something of that was missed.

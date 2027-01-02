@@ -57,6 +57,8 @@ struct ftrace_step {
 			int32_t	share;	/* EEVDF, in 10 us: the average of all accounts */
 			char	state;	/* O, R, S, T or X */
 			uint8_t	eevdf;	/* programs have this scheduler */
+			uint8_t	front;	/* R+: it was displaced before its turn was over, and goes to the front of
+					 * its queue */
 		};
 	};
 	uint32_t	fn;		/* the function.  An event: the one that its text names, or 0 */
@@ -80,9 +82,10 @@ struct ftrace_name {
 /* All of it for the app: this, and behind it the steps, the oldest first. */
 struct ftrace_raw {
 	uint64_t	hz;		/* ts goes on so much in a second */
-	uint64_t	from, to;	/* when it was switched on, and off */
+	uint64_t	from, to;	/* when it was switched on, and off, or the time of the last step that had room */
 	uint64_t	written;	/* so many steps there were, */
-	uint64_t	steps;		/* and so many follow.  When that is less, the buffer was too small */
+	uint64_t	steps;		/* and so many follow.  When that is less, the buffer was full: trace_options says
+					 * whether the first ones are here, or the last ones */
 	struct ftrace_name name[FTRACE_NAMES];
 };
 

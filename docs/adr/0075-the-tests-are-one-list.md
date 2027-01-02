@@ -125,6 +125,9 @@ The times are GitHub's for `92d2751`, on 2 January 2027.  Those of the app are w
 | `fetch` | Only when the code that fetches Gemma changed: the app fetches it itself | 10 min |
 | `key` | Only by hand: a question to Gemma with the key `tellme` | 10 min |
 
+When the simulated iPhone itself crashes before the app has written a word, the script starts it again, and then that start
+of the app.  It does so once in each run.  When the app crashes, the test fails.
+
 ### `test all`, the self-tests: `cmd/test.c`
 
 `fork`, `wait`, `sig`, `sigpriv`, `mask`, `segv`, `pipe`, `pipework`, `malloc`, `udp`, `pktfilt`, `tcp`, `tcpmulti`, `tcpbig`,
@@ -210,3 +213,7 @@ in that file.
 - The owner said yes to these two before they went in: "yes finish the workflow adr, then show the scheduler adr".
 - In `smoke-emu-model`, `test model` stands where `test all` ran beside two questions.  It is one of the 39, and asks Gemma
   too, so that three texts want it at the same moment, as before.
+- The first run at GitHub: Kernel 2:26, Mac 3:11, Linux QEMU 8:48 and the ARM server 6:56 minutes, all passed.
+  `app-on-mac` failed at its first start, before the app had written a word: "The system shell (SpringBoard) probably
+  crashed".  That is the simulated iPhone itself.  So the script starts it again now, once in each run (the owner: "yes to
+  both, build 76 and push to the phone").

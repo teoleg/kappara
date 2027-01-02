@@ -4,8 +4,9 @@
  *
  * With each look of the dashboard this screen asks kappara who runs and who waits, and the threads in
  * the drawing go there.  The row above the cores says which interrupts came in the last second.  A tap on
- * Snapshot takes all that happens in one second, and a tap on Play shows it in slow motion, one step after the
- * other and none left out (ADR-0074).  Two lines over the keys say then which part of it, and how fast.
+ * Snapshot takes all that happens from then on, for one second or until there are about 10,000 steps
+ * (ADR-0076).  A tap on Play shows it in slow motion, one step after the other and none left out (ADR-0074).
+ * Two lines over the keys say then which part of it, and how fast.
  * Without a tap kappara writes nothing down.
  *
  * The tabs at the top choose which of the two schedulers one sees (ADR-0034).  The screen opens with the
@@ -21,7 +22,7 @@
 
 #include <math.h>
 
-/* All of one second, and the names of the threads that were there then. */
+/* A snapshot, and the names of the threads that were there then. */
 @interface SchedulerSnapshot : NSObject {
 @public
 	struct runq_second *_second;			/* NULL: there is none, */
@@ -298,11 +299,7 @@ static NSString *commas(int n)
 {
 	const struct runq_second *r = s->_second;
 	_records = NO;
-	if (r && r->full) {
-		runq_free(s->_second);
-		s->_second = NULL;
-		s->_wrong  = @"more than a million steps";
-	} else if (!r && !s->_wrong) {
+	if (!r && !s->_wrong) {
 		s->_wrong = @"somebody else used ftrace";
 	} else if (r) {
 		NSMutableDictionary<NSNumber *, NSString *> *called = [NSMutableDictionary dictionary];

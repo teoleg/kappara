@@ -86,6 +86,7 @@ memory of the last one.  A decision that is only in a chat is lost.
 | [0073](adr/0073-the-app-fills-the-ipad.md) | The app fills the iPad, and the replay runs slower | accepted |
 | [0074](adr/0074-snapshot-records-everything.md) | Snapshot records everything, and Play plays all of it | accepted |
 | [0075](adr/0075-the-tests-are-one-list.md) | The tests are one list, and only the owner changes it | accepted |
+| [0076](adr/0076-the-most-urgent-one-has-the-core.md) | The most urgent one has the core, and a snapshot ends by itself | accepted |
 
 `tools/check-pages.py` ends the build when a file is missing in this table or has another status, so the
 table cannot get old.

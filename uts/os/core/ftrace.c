@@ -40,8 +40,9 @@ uint64_t ftrace_leave(uint64_t sp);
 
 enum { ENTER = FTRACE_ENTER, LEAVE, EVENT };
 
-/* One buffer for all CPUs, so the order is exact.  The oldest steps go when it is full.  The first NSTEPS have a place
- * that is always there, also before there is a page allocator.  For more there are pages (buffer_size_kb). */
+/* One buffer for all CPUs, so the order is exact.  The oldest steps go when it is full, or the newest are left out
+ * (trace_options).  The first NSTEPS have a place that is always there, also before there is a page allocator.  For more
+ * there are pages (buffer_size_kb). */
 #define NSTEPS	2048
 enum { IN_PAGE = PAGE_SIZE / sizeof(struct ftrace_step), POINTERS = PAGE_SIZE / sizeof(void *), TABLES = 64 };
 static struct ftrace_step   ring[NSTEPS];
@@ -49,7 +50,10 @@ static struct ftrace_step **table[TABLES];	/* each is a page, with the addresses
 static unsigned     asked;	/* so many pages it shall have, */
 static unsigned     pages;	/* and so many it has */
 static uint64_t     room = NSTEPS;
-static uint64_t     written;	/* all steps since it was emptied */
+static uint64_t     written;	/* all steps since it was emptied, */
+static uint64_t     dropped;	/* but for these: it was full, and */
+static int          overwrite = 1;	/* this was 0. */
+static uint64_t     cut;	/* `written` at the last of these */
 static unsigned     overrun;	/* calls left out, because FTRACE_DEPTH were under way */
 static volatile int on;
 static int          wanted;	/* `on`, but for the time in which somebody reads, */
@@ -84,20 +88,21 @@ static struct ftrace_raw raw;
 
 #define barrier()	__asm__ volatile ("" ::: "memory")
 
-/* (*p)++, and no other CPU gets the same number. */
-static uint64_t next(uint64_t *p)
+/* (*p)++, and no other CPU gets the same number.  When it is `end` already, it stays so. */
+static uint64_t next(uint64_t *p, uint64_t end)
 {
 	uint64_t was, now;
 	uint32_t no;
 
 	__asm__ volatile (
 		"1:	ldxr	%0, [%3]\n"
-		"	add	%1, %0, #1\n"
+		"	cmp	%0, %4\n"
+		"	cinc	%1, %0, lo\n"
 		"	stxr	%w2, %1, [%3]\n"
 		"	cbnz	%w2, 1b\n"
 		: "=&r"(was), "=&r"(now), "=&r"(no)
-		: "r"(p)
-		: "memory");
+		: "r"(p), "r"(end)
+		: "cc", "memory");
 	return was;
 }
 
@@ -132,11 +137,15 @@ static uint32_t number(const struct kthread *t)
 /* The next step.  Who gets it fills in the rest and then calls done(). */
 static struct ftrace_step *step(const struct kthread *t, uint8_t cpu, uint64_t fn, unsigned depth)
 {
-	struct ftrace_step *e;
+	struct ftrace_step *e = &lost[cpu];
 
 	writes[cpu]++;
 	__asm__ volatile ("dmb ish" ::: "memory");	/* before the look at `on`: see go */
-	e = on ? at(next(&written)) : &lost[cpu];
+	if (on) {
+		const uint64_t end = overwrite ? UINT64_MAX : room, i = next(&written, end);
+		if (i < end) e = at(i);
+		else cut = i, next(&dropped, UINT64_MAX);
+	}
 	e->kind  = 0;
 	barrier();
 	e->fn    = (uint32_t)fn;
@@ -349,6 +358,7 @@ void ftrace_event(enum ftrace_what what, ...)
 		sched_says(t, &say, &say.of);
 		sched_says(other, &say, &say.next);
 		say.state = state_of(t);
+		say.front = t->t_front;
 		break;
 	case SCHED_CHANGE_PRI:
 		other = va_arg(ap, const struct kthread *);
@@ -358,11 +368,11 @@ void ftrace_event(enum ftrace_what what, ...)
 	case SCHED_STATE:
 		other     = va_arg(ap, const struct kthread *);
 		say.state = (char)va_arg(ap, int);
+		say.front = other->t_front;
 		sched_says(other, &say, &say.of);
 		if (say.state != 'O') break;
 		t       = other;
 		say.cpu = (uint8_t)va_arg(ap, unsigned);
-		if (say.cpu && say.of.mode == FTRACE_CALL) say.of.mode = FTRACE_USER;	/* only the first one has the kernel */
 		break;
 	case IPI_SEND_CPU:
 		say.fn   = (uint32_t)(uintptr_t)__builtin_return_address(0) - 4;
@@ -560,7 +570,7 @@ static void forget(void)
 {
 	go(0);
 	kmemset(names, 0, sizeof names);
-	written = overrun = 0;
+	written = dropped = overrun = 0;
 	readers = 0;
 	emptied++;
 	missed  = 1;
@@ -642,6 +652,23 @@ static void buffer_size(const char *kb)
 	go_on();
 }
 
+/* As in Linux: what goes when the buffer is full.  overwrite: the oldest steps, as when nobody has said anything.
+ * nooverwrite: the newest, so the first ones are all there.  What is in the buffer stays. */
+static void option(const char *name)
+{
+	const int yes = !kstrcmp(name, "overwrite");
+
+	if (!yes && kstrcmp(name, "nooverwrite")) {
+		complain("no option with the name ", name);
+		return;
+	}
+	if (yes == overwrite) return;
+	go(0);
+	overwrite = yes;
+	if (dropped) missed = 1;	/* steps are not there, so the next lines say where everybody is */
+	go_on();
+}
+
 /* The events that a list names, with commas between them: one event, or all of a group.  0: one is not there. */
 static int events(const char *list, uint32_t *all)
 {
@@ -698,6 +725,8 @@ const char *ftrace_command(const char *s, size_t n)
 		begin();
 	} else if (!kstrcmp(verb, "buffer_size_kb")) {
 		buffer_size(fn);
+	} else if (!kstrcmp(verb, "trace_options")) {
+		option(fn);
 	} else if (!kstrcmp(verb, "set_event")) {
 		word(words, end, list, sizeof list);
 		if (!events(list, &these)) return wrong;
@@ -913,6 +942,7 @@ static void ftb_event(struct ftbuf *b, const struct ftrace_step *e)
 		ftb_thread(b, "prev_", e->tid, &e->of, e->eevdf);
 		ftb_str(b, " prev_state=");
 		ftb_putc(b, e->state);
+		if (e->front) ftb_putc(b, '+');
 		ftb_str(b, " ==>");
 		ftb_thread(b, "next_", e->from, &e->next, e->eevdf);
 		break;
@@ -925,6 +955,7 @@ static void ftb_event(struct ftbuf *b, const struct ftrace_step *e)
 		ftb_thread(b, "", e->from, &e->of, e->eevdf);
 		ftb_str(b, " state=");
 		ftb_putc(b, e->state);
+		if (e->front) ftb_putc(b, '+');
 		ftb_str(b, " mode=");
 		ftb_str(b, mode[e->of.mode]);
 		break;
@@ -1120,11 +1151,11 @@ static void ftb_head(struct ftbuf *b, uint64_t all)
 	ftb_str(b, "# tracer: ");
 	ftb_str(b, tracers[tracer]);
 	ftb_putc(b, '\n');
-	if (all > room) {
+	if (all + dropped > room) {
 		ftb_str(b, "# entries-in-buffer/entries-written: ");
 		ftb_u(b, room, 0, ' ');
 		ftb_putc(b, '/');
-		ftb_u(b, all, 0, ' ');
+		ftb_u(b, all + dropped, 0, ' ');
 		ftb_putc(b, '\n');
 	}
 	if (overrun) {
@@ -1199,8 +1230,8 @@ void ftrace_raw(void (*send)(const void *at, uint32_t size))
 
 	raw.hz      = ticks_a_second();
 	raw.from    = on_at;
-	raw.to      = wanted ? cntpct() : off_at;
-	raw.written = to;
+	raw.to      = dropped && cut == to ? at(to - 1)->ts : wanted ? cntpct() : off_at;
+	raw.written = to + dropped;
 	raw.steps   = to - i;
 	send(&raw, sizeof raw);
 	while (i < to && since == emptied) {	/* else somebody has given another command meanwhile */

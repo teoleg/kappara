@@ -2,7 +2,8 @@
  * ios/app/runq.h -- the run queues as a drawing: which thread is where, now and in a snapshot
  *
  * /proc/runq says who runs and who waits now.  A snapshot is all that ftrace has written down in a
- * second: each interrupt, each wake-up, each switch, each call from core to core and each system call.
+ * second, or until its buffer was full (ADR-0076): each interrupt, each wake-up, each switch, each call from
+ * core to core and each system call.
  * It is played in slow motion, one line after the other, and nothing is left out (ADR-0074).  A thread is
  * a ball that moves only on tracks: out of its queue and up to a core, and from there back into a queue,
  * or to those that sleep.  SchedulerView.m draws what stands here.
@@ -52,7 +53,8 @@ int runq_read_now(struct runq_record *r, const char *text);
 struct runq_thread {
 	int           tid;
 	unsigned char kernel;		/* it is one of the kernel's own */
-	unsigned char calls;		/* it is in a system call */
+	unsigned char calls;		/* 1: it is in a system call.  2: it needs the kernel for something else, and
+					 * waits for it */
 	unsigned char woken;		/* an interrupt of this core woke it, or put it into a higher queue, and is still
 					 * to be seen: the core, and 1 more */
 	signed char   seat;		/* where it sleeps; -1: there is no room for it */
@@ -87,7 +89,6 @@ struct runq_second {
 	const struct ftrace_step *line;		/* the oldest first */
 	int    lines, first;			/* so many, and so many of them say how it was at the beginning */
 	int    steps;				/* the others */
-	int    full;				/* more happened than ftrace had room for: there is nothing to play */
 	double lasts;				/* ms */
 	int    eevdf;				/* the scheduler that the programs had */
 	unsigned char *leads;			/* of each line.  1: here an interrupt ends, and the core goes to another

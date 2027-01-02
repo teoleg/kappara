@@ -30,6 +30,9 @@ paths:
 
 ### 1. Snapshot records everything
 
+*Changed by [ADR-0076](0076-the-most-urgent-one-has-the-core.md) on 2027-01-02: it ends after one second or about 10,000
+steps, whichever comes first.  Until then it records everything, as here.*
+
 For one second it does what one can type too:
 
 ```

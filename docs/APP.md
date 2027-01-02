@@ -393,15 +393,21 @@ before.
     (ADR-0040).  The row on top is that of the kernel's threads.  A thread climbs while it waits.  In
     "later" are those that had more than their share.  The bar in a core fills in 20 ms then, again and
     again, also when nobody waits.
-    Between two looks the scheduler makes hundreds of steps.  A tap on Snapshot records all that happens in a
-    second, with three commands of ftrace that one can type too (`second:` in `Machine.m`, ADR-0074): each
+    Between two looks the scheduler makes hundreds of steps.  A tap on Snapshot records all that happens from
+    then on, with commands of ftrace that one can type too (`second:` in `Machine.m`, ADR-0074): each
     interrupt, each step of the scheduler, each call from core to core and each system call.  `ftrace dump` shows
-    the same lines then ([`FTRACE.md`](FTRACE.md)).  At rest kappara makes about 700 of them in a second, with
-    eight threads that compute about 2,000, and with four that write files about 220,000.  There is room for a
-    million.  Should there be more, the card says so, and there is nothing to play.
+    the same lines then ([`FTRACE.md`](FTRACE.md)).  It ends after one second or about 10,000 of these steps,
+    whichever comes first (ADR-0076).  Until then nothing is left out, and the card says how long it was.  At rest
+    kappara makes about 700 steps in a second and with eight threads that compute about 2,000.  With four that
+    write files it is full after less than a tenth of a second.  While it records, the app asks kappara nothing,
+    or the work on the answers would be in it.  So the numbers on the other screens stand still for that second.
     The app keeps the last snapshot of each scheduler until kappara is switched off, so that one can compare them.
-    Under the drawing are bars then: how long each program thread had a core in that second.  With more than about
+    Under the drawing are bars then: how long each program thread had a core in that time.  With more than about
     14 threads only some of the bars have a number.
+    In a snapshot a ball is green from the system call on: on the core where its program makes the call, in the
+    queue while it waits for the first core, and there.  It is blue again when the program goes on.  A thread that
+    needs the first core for something else, a new page of memory or its own start, is green while it waits for it.
+    That work itself is blue, because ftrace has no event for its end.
     Play shows every step in slow motion, one after the other, as often as one likes.  Nothing is left out.  Where
     the bars were come two lines then, and beside the key stands the step, "297 of 1,236".  *Part* has two
     handles, and only what is between them is played; the white line is where it is now.  While one holds a handle,

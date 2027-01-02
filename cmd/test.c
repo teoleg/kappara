@@ -4252,6 +4252,11 @@ static int test_slabs(void)
  * In the class EEVDF it may be another one of that queue: see the test eevdf.
  * Only the first CPU has threads that are in the kernel (ADR-0006).
  *
+ * One that computes and has to leave its CPU before its turn is over goes to the
+ * front of its queue (ADR-0076).  And when it was more urgent than all that wait,
+ * it left the first CPU to one that needs the kernel: that one may stand further
+ * back than others, which can go on on any CPU.
+ *
  * The interrupts between the steps have to fit too (ADR-0047): the thread that one
  * stopped is the one which that CPU had, so many threads came into a queue as it
  * says, and the CPU went to another thread when it says so, and not before the
@@ -4268,15 +4273,17 @@ static volatile int dispq_stop;
 static struct dispq_thread {
 	int tid;		/* 0: from here on the table is empty */
 	enum { DISPQ_AWAY, DISPQ_WAITS, DISPQ_RUNS, DISPQ_LEAVES } is;
-	int cpu, pri, since;	/* since: the step that put it into its queue */
+	int cpu, pri, since;	/* since: the step that put it into its queue; at the front: below 0 */
 	char mode;
+	int passed;		/* it has left the first CPU to one that stood behind one with this priority; -1: it has not */
 } dispq_thread[DISPQ_SEEN], *dispq_on[DISPQ_CPUS];
 static int dispq_queued, dispq_in_turn;	/* in_turn: each queue is first come, first served */
+static int dispq_front;			/* so often a thread went to the front */
 
 struct dispq_step {
 	long us, owed, due;
-	char what, mode;	/* q, r, s, e, or i: an interrupt, and then */
-	int  tid, pri, cpu;
+	char what, mode;	/* q, f, r, s, e, or i: an interrupt, and then */
+	int  tid, pri, cpu, used;
 	long took;		/* so many us the kernel worked on it, */
 	int  woke, gives;	/* so many threads came into a queue, and the CPU goes to another one */
 	char who[9];
@@ -4374,7 +4381,7 @@ static int dispq_next(char **at, struct dispq_step *s)
 	while (*p == ' ') p++;
 	if (*p == '-') { s->cpu = -1; p++; }
 	else s->cpu = (int)strtol(p, &p, 10);
-	strtol(p, &p, 10);			/* how much of its turn it has used */
+	s->used = (int)strtol(p, &p, 10);	/* so many ms of its turn */
 	while (*p == ' ') p++;
 	s->mode = *p;				/* user, call, kernel, new */
 	while (*p > ' ') p++;
@@ -4432,7 +4439,7 @@ static const char *dispq_came(const struct dispq_step *s)
 /* What does not fit, or NULL. */
 static const char *dispq_play(const struct dispq_step *s, int number)
 {
-	if (s->what != 'q' && s->cpu >= 0 && s->cpu < DISPQ_CPUS) {
+	if (s->what != 'q' && s->what != 'f' && s->cpu >= 0 && s->cpu < DISPQ_CPUS) {
 		const char *wrong = dispq_came(s);
 		if (wrong) return wrong;
 	}
@@ -4446,14 +4453,24 @@ static const char *dispq_play(const struct dispq_step *s, int number)
 		return NULL;
 	}
 	struct dispq_thread *t = dispq_of(s->tid);
-	if (s->what == 'q') {
+	if (s->what == 'q' || s->what == 'f') {
+		const int front = s->what == 'f', ran = t->is == DISPQ_RUNS || t->is == DISPQ_LEAVES;
 		dispq_queues++;
 		/* Who has waited a second goes into a higher queue. */
 		if (t->is == DISPQ_WAITS && s->pri <= t->pri) return "waited already";
 		if (s->mode == 'n' && t->is != DISPQ_AWAY) return "is not new";
+		if (t->is == DISPQ_LEAVES && t->passed >= s->pri) return "left the first CPU to one that was not the first";
+		/* `since` is 0 when it was on its way from its CPU to its queue as the record began. */
+		if (front && (!dispq_in_turn || !(ran || !t->since) || s->mode != 'u'))
+			return "goes to the front, but did not compute";
+		/* After its turn it has a new one and has used nothing of it.  On the first CPU equals take turns with
+		 * each tick, so there it may go to the end with a part of its turn. */
+		if (!front && dispq_in_turn && ran && t->cpu && s->mode == 'u' && s->used)
+			return "goes to the end, but its turn was not over";
 		if (t->is == DISPQ_RUNS) dispq_on[t->cpu] = NULL;
-		*t = (struct dispq_thread){ s->tid, DISPQ_WAITS, 0, s->pri, number, s->mode };
+		*t = (struct dispq_thread){ s->tid, DISPQ_WAITS, 0, s->pri, front ? -number : number, s->mode, -1 };
 		dispq_queued = 1;
+		dispq_front += front;
 		return NULL;
 	}
 	if (s->cpu < 0 || s->cpu >= DISPQ_CPUS) return "has no CPU";
@@ -4468,15 +4485,21 @@ static const char *dispq_play(const struct dispq_step *s, int number)
 		/* The first lines say who runs already. */
 		if (t->is != DISPQ_WAITS && (t->is != DISPQ_AWAY || dispq_queued || dispq_on[s->cpu]))
 			return "had not waited";
+		int passed = -1;
 		for (int i = 0; s->cpu == 0 && t->is == DISPQ_WAITS && i < DISPQ_SEEN; i++) {
 			const struct dispq_thread *o = &dispq_thread[i];
-			if (o->is == DISPQ_WAITS
-			 && (o->pri > t->pri || (dispq_in_turn && o->pri == t->pri && o->since < t->since)))
-				return "was not the first";
+			if (o->is != DISPQ_WAITS
+			 || !(o->pri > t->pri || (dispq_in_turn && o->pri == t->pri && o->since < t->since)))
+				continue;
+			if (!dispq_in_turn || o->mode != 'u' || s->mode == 'u' || !dispq_on[0]) return "was not the first";
+			if (o->pri > passed) passed = o->pri;
 		}
-		if (dispq_on[s->cpu]) dispq_on[s->cpu]->is = DISPQ_LEAVES;
+		if (dispq_on[s->cpu]) {
+			dispq_on[s->cpu]->is     = DISPQ_LEAVES;
+			dispq_on[s->cpu]->passed = passed;
+		}
 		dispq_on[s->cpu] = t;
-		*t = (struct dispq_thread){ s->tid, DISPQ_RUNS, s->cpu, s->pri, number, s->mode };
+		*t = (struct dispq_thread){ s->tid, DISPQ_RUNS, s->cpu, s->pri, number, s->mode, -1 };
 		return NULL;
 	}
 	if (t->is != DISPQ_RUNS || t->cpu != s->cpu) return "did not run there";
@@ -4495,7 +4518,7 @@ static int test_dispq(void)
 	struct dispq_step s = { 0 };
 	static struct dispq_kind before[DISPQ_KINDS], after[DISPQ_KINDS], found[DISPQ_KINDS];
 
-	dispq_stop = dispq_queued = dispq_queues = 0;
+	dispq_stop = dispq_queued = dispq_queues = dispq_front = 0;
 	dispq_in_turn = !class_is("EEVDF");
 	memset(dispq_thread, 0, sizeof(dispq_thread));
 	memset(dispq_on, 0, sizeof(dispq_on));
@@ -4572,14 +4595,17 @@ static int test_dispq(void)
 	for (int i = 0; i < started; i++) {
 		seen += dispq_of((int)tid[i])->is != DISPQ_AWAY;	/* they never sleep */
 	}
+	/* This program slept meanwhile, and then it has displaced one of them. */
+	if (dispq_in_turn && !dispq_front) { puts("dispq: FAIL nobody went to the front of its queue"); return 1; }
 	if (steps < DISPQ_THREADS || seen < DISPQ_THREADS || computing < DISPQ_THREADS) {
 		printf("dispq: FAIL %d steps, %d of the %d threads that compute are in them, "
 		       "%d times in user mode\n", steps, seen, DISPQ_THREADS, computing);
 		return 1;
 	}
 	printf("dispq: PASS (%d steps in %ld ms fit together, %d of them interrupts: %d woke a thread, %d gave "
-	       "the CPU away; CPUs %d, threads that compute %d, lowest queue %d)\n", steps, (last - first) / 1000,
-	       intrs, woke, gave, cpus, DISPQ_THREADS, lowest);
+	       "the CPU away; %d times a thread went to the front of its queue; CPUs %d, threads that compute %d, "
+	       "lowest queue %d)\n", steps, (last - first) / 1000, intrs, woke, gave, dispq_front, cpus, DISPQ_THREADS,
+	       lowest);
 	return 0;
 }
 

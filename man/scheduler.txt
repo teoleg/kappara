@@ -27,10 +27,17 @@ gets when the kernel finds it in the queues for the second time before it has us
 busy the others are. Unix System V Release 4 has both as ts_maxwait and ts_lwait. In
 Solaris every program that waits goes up once a second, as high as one that slept.
 
-A timer interrupts the CPU 100 times a second. On the first core the kernel then changes
-to a thread that is as important or more, if one is ready. On the other cores a program
-first uses up its 50 milliseconds. To switch, it saves the CPU registers of one thread
-on that thread's stack, changes to the memory of the other, and loads its registers.
+A thread that wakes up gets a core at once when it is more important than one that has a
+core: the first core as soon as the interrupt that woke it is over, and another core is
+called for it. The one that had the core goes to the front of its queue, and keeps what is
+left of its 50 milliseconds. One that has used them up goes to the end, or goes on when
+nobody who waits is as important.
+
+A timer interrupts the CPU 100 times a second. On the first core the kernel then also
+changes to a thread that is just as important, if one is ready. On the other cores such a
+one waits until the 50 milliseconds are over. To switch, the kernel saves the CPU registers
+of one thread on that thread's stack, changes to the memory of the other, and loads its
+registers.
 
 A thread that waits for something is in none of the queues and takes no CPU time. It
 sleeps until its data arrives. When nothing is ready to run, the CPU itself sleeps until
@@ -39,7 +46,8 @@ the next interrupt.
 With several CPU cores, up to four, they all take threads from the same queues. The
 first core runs the kernel and may take every thread. The others take only programs that
 were calculating. When such a program asks the kernel for something, it goes back into
-the queue and continues on the first core. So two cores are never in the kernel at the
+the queue and continues on the first core. A program that only calculates there makes room
+for it at once, and may go on on another core. So two cores are never in the kernel at the
 same time, and it needs few locks.
 
 A thread that is in the kernel is not interrupted by another thread. The switch happens
@@ -62,7 +70,8 @@ as it had no more than the average.
 cat /proc/runq shows who runs and who waits now. cat /proc/dispq shows the scheduler at
 work: which thread went into which queue, which core took it, and which interrupts came,
 for up to 2048 steps since the last look. The screen Scheduler on the dashboard of the
-phone app shows both: now, and after a tap on Snapshot one second in slow motion.
+phone app shows who runs and who waits now. After a tap on Snapshot it shows in slow motion
+what happened then, for one second or about 10,000 steps.
 
 Why it is made this way
 
@@ -93,5 +102,6 @@ uts/os/proc/eevdf.c. The switch from one thread to another is
 context_switch in uts/aarch64/switch.S. A thread is a struct kthread, in
 include/kappara/proc/sched.h. The decision about the cores is docs/adr/0006, the one about
 a program that waits for the CPU is docs/adr/0025, the one about /proc/dispq is
-docs/adr/0032, the one about busy programs that go back up is docs/adr/0033, and those
-about EEVDF are docs/adr/0034 and docs/adr/0040.
+docs/adr/0032, the one about busy programs that go back up is docs/adr/0033, the one about
+who has to leave a core is docs/adr/0076, and those about EEVDF are docs/adr/0034 and
+docs/adr/0040.

@@ -317,14 +317,14 @@ static void leave(struct runq_state *s, int tid)
 		}
 }
 
-/* To the end of the queue of its priority.  EEVDF has one queue, in the order of the deadlines. */
-static void enter(struct runq_state *s, int tid, int priority, double till)
+/* To the end of the queue of its priority, or to the front.  EEVDF has one queue, in the order of the deadlines. */
+static void enter(struct runq_state *s, int tid, int priority, double till, int front)
 {
 	int i = 0;
 	leave(s, tid);
 	if (s->waits == RUNQ_THREADS) return;
 	while (i < s->waits && (s->wait[i].priority > priority || (s->wait[i].priority == priority
-	       && (!s->eevdf || s->wait[i].till <= till + 0.006)))) i++;
+	       && (s->eevdf ? s->wait[i].till <= till + 0.006 : !front)))) i++;
 	memmove(&s->wait[i + 1], &s->wait[i], (size_t)(s->waits - i) * sizeof s->wait[0]);
 	s->wait[i] = (struct runq_wait){ .tid = tid, .priority = priority, .till = till,
 	                                 .lane = lane_for(s, priority, till) };
@@ -369,6 +369,15 @@ static void dark(struct runq_state *s, int core)
 	for (int i = 0; i < s->people; i++) if (s->person[i].woken == core + 1) s->person[i].woken = 0;
 }
 
+/* Where a thread is when it gets a core, or when it waits or sleeps.  One that is in the kernel without a system call has
+ * mostly touched a page that it does not have yet, or is new.  Nothing says when the kernel's work on that is over, so it
+ * has the colour of the kernel only until it gets its core. */
+static void says(struct runq_thread *p, const struct ftrace_of *of, int runs)
+{
+	if (of->mode != FTRACE_CALL || (runs && p->calls == 2)) p->calls = 0;
+	else if (!runs && !p->calls) p->calls = 2;
+}
+
 static void takes_core(struct runq_state *s, int core, int tid, const struct ftrace_of *of, double ms)
 {
 	s->core[core].tid   = tid;
@@ -392,7 +401,7 @@ static void everybody(struct runq_state *s, const struct runq_second *r)
 		if (!p) continue;
 		p->calls = e->of.mode == FTRACE_CALL;
 		if (e->state == 'O') takes_core(s, e->cpu, p->tid, &e->of, ms_of(r, s->at));
-		if (e->state == 'R') enter(s, p->tid, e->of.prio, s->share + e->of.due / 100.0);
+		if (e->state == 'R') enter(s, p->tid, e->of.prio, s->share + e->of.due / 100.0, e->front);
 	}
 	if (!was.people) {
 		take_seats(s);
@@ -441,13 +450,15 @@ static void happen(struct runq_state *s, const struct runq_second *r)
 		if (!(p = add_person(s, (int)e->from, e->of.mode == FTRACE_KERNEL))) break;
 		if (p->seat < 0) p->seat = free_seat(s);
 		if (e->irq && s->core[c].irq) p->woken = (unsigned char)(c + 1);
-		enter(s, p->tid, e->of.prio, s->share + e->of.due / 100.0);
+		says(p, &e->of, 0);
+		enter(s, p->tid, e->of.prio, s->share + e->of.due / 100.0, 0);
 		break;
 	case SCHED_SWITCH:
 		s->core[c].tid = 0;
 		p = e->tid ? add_person(s, (int)e->tid, e->of.mode == FTRACE_KERNEL) : NULL;
+		if (p) says(p, &e->of, 0);
 		if (p && e->state == 'R') {
-			enter(s, p->tid, e->of.prio, s->share + e->of.due / 100.0);
+			enter(s, p->tid, e->of.prio, s->share + e->of.due / 100.0, e->front);
 		} else if (p && e->state == 'X') {
 			s->people--;
 			memmove(p, p + 1, (size_t)(&s->person[s->people] - p) * sizeof *p);
@@ -455,7 +466,7 @@ static void happen(struct runq_state *s, const struct runq_second *r)
 			p->seat = free_seat(s);
 		}
 		if (!e->from) break;
-		add_person(s, (int)e->from, e->next.mode == FTRACE_KERNEL);
+		if ((p = add_person(s, (int)e->from, e->next.mode == FTRACE_KERNEL))) says(p, &e->next, 1);
 		leave(s, (int)e->from);
 		takes_core(s, c, (int)e->from, &e->next, ms_of(r, s->at));
 		break;
@@ -502,13 +513,10 @@ struct runq_second *runq_read(void *answer, size_t n)
 	r->line = (const struct ftrace_step *)(h + 1);
 	if (n < sizeof *h || (n - sizeof *h) % each || (n - sizeof *h) / each != h->steps || !h->hz || h->to < h->from) goto no;
 	r->lasts = (double)(h->to - h->from) * 1000 / (double)h->hz;
-	r->full  = h->written > h->steps;
-	if (r->full) {
-		free(s);
-		return r;
-	}
 	r->lines = (int)h->steps;
 	if (!r->lines || !is(&r->line[0], SCHED_STATE)) goto no;
+	/* When more happened than there was room for, the last line is the end of it.  Else the first ones are gone. */
+	if (h->written > h->steps && h->to != r->line[r->lines - 1].ts) goto no;
 	r->leads = calloc((size_t)r->lines, 1);
 	r->at    = calloc((size_t)r->lines / KEPT + 1, sizeof *r->at);
 	if (!r->leads || !r->at) goto no;
@@ -918,7 +926,7 @@ void runq_now(struct runq *f, const struct runq_record *r, const struct runq_thr
 		if (p) p->calls = t->kind == RUNQ_CALL;
 		if (has_account(s, t->priority)) s->share = t->share;
 		if (!t->runs) {
-			enter(s, t->tid, t->priority, t->share + t->due);
+			enter(s, t->tid, t->priority, t->share + t->due, 0);
 			continue;
 		}
 		/* That queue it came from.  With EEVDF one that waited comes from where it is. */
@@ -984,7 +992,7 @@ void runq_part(struct runq *f, int from, int to)
 
 void runq_play(struct runq *f, const struct runq_second *r, int from, int to)
 {
-	if (r->full || r->steps < 1) return;
+	if (r->steps < 1) return;
 	settle(f);
 	f->second = r;
 	f->is     = r->at[0];

@@ -44,6 +44,7 @@
 
 #include <stdint.h>
 
+#include "kappara/core/ftrace.h"	/* events_asked */
 #include "kappara/core/kallsyms.h"
 #include "kappara/core/printk.h"
 #include "kappara/proc/sched.h"	/* cur */
@@ -132,6 +133,7 @@ void trap_dispatch(struct trap_frame *tf, unsigned vec_id)
 	}
 	if (vec_id == VEC_SYNC_LO64) {
 		sched_user_ends();
+		if (events_asked()) syscall_begins(tf);		/* here, and not when the first CPU has time (ADR-0076) */
 		sched_enter_kernel();
 	}
 	trap_sync(tf, vec_id);
@@ -161,6 +163,7 @@ static void trap_sync(struct trap_frame *tf, unsigned vec_id)
 	 * preempted by the timer and starving other threads.
 	 */
 	if (ec == 0x15) {
+		const long num = (long)tf->x[8];
 		curcpu()->cpu_syscall++;	/* IRQs are still masked */
 		/* SPSR.M[3:0]: 0 = EL0t, 5 = EL1h.  Anything other than 5
 		 * means the caller was at EL0 and the pointers it gave us
@@ -181,27 +184,24 @@ static void trap_sync(struct trap_frame *tf, unsigned vec_id)
 		 * another one here would re-loop endlessly if the same
 		 * signal is still pending.
 		 */
-		if ((long)tf->x[8] == SYS_sigreturn) {
+		if (num == SYS_sigreturn) {
 			tf->x[0] = (uint64_t)sys_sigreturn_impl(tf);
 			syscall_from_user = 0;
+			if (events_asked()) syscall_ends(num, (long)tf->x[0]);
 			return;
 		}
 
 		/* SYS_fork needs the trap frame to snapshot the caller's
 		 * EL0 state into the child kthread's saved-frame layout.
 		 * Routed here for the same reason as sigreturn. */
-		if ((long)tf->x[8] == SYS_fork) {
+		if (num == SYS_fork)
 			tf->x[0] = (uint64_t)sys_fork_impl(tf);
-			syscall_from_user = 0;
-			check_signals(tf);
-			return;
-		}
-
-		tf->x[0] = (uint64_t)syscall_dispatch(
-				(long)tf->x[8],
+		else
+			tf->x[0] = (uint64_t)syscall_dispatch(num,
 				(long)tf->x[0], (long)tf->x[1], (long)tf->x[2],
 				(long)tf->x[3], (long)tf->x[4], (long)tf->x[5]);
 		syscall_from_user = 0;
+		if (events_asked()) syscall_ends(num, (long)tf->x[0]);
 		/* DEC/BSD reliable-signal delivery point: check_signals
 		 * walks pending&~mask, takes the configured disposition
 		 * (default / ignore / user handler via sendsig), and on

@@ -229,6 +229,10 @@ struct kthread {
 	/* 1 while a timer or another interrupt has stopped the thread in user
 	 * mode.  Only then may it go on on any CPU. */
 	int            t_in_user;
+	/* Where it goes when it has to leave its CPU and could go on (ADR-0076).  t_back: its turn is over, so it goes
+	 * to the end of its queue (Solaris: TSBACKQ).  Without that it goes to the front, and t_front says so until
+	 * it is there. */
+	uint8_t        t_back, t_front;
 	int            t_syscall_from_user;	/* see uaccess.h */
 	/* Where to go on when a copy from or to the program faults, else 0. */
 	uintptr_t      t_lofault;
@@ -240,8 +244,6 @@ struct kthread {
 	/* How often ts_update has found the thread in the queue since it last
 	 * woke up or had used up its quantum (SVR4: ts_dispwait). */
 	short          t_dispwait;
-	/* The last second in which ts_update or ts_cl_tick has seen it. */
-	unsigned       t_second;
 	/* CPU time before the current turn, in ticks of cntpct_el0; see kthread_cpu_ms. */
 	uint64_t       t_time;
 	/* The class EEVDF (uts/os/proc/eevdf.c), also in ticks of cntpct_el0 and under
@@ -531,6 +533,7 @@ enum disp_what {
 	DISP_SLEEP,		/* it leaves its CPU and waits for something, or is stopped */
 	DISP_END,		/* it has ended */
 	DISP_INTR,		/* the CPU of this thread takes an interrupt */
+	DISP_FRONT,		/* as DISP_QUEUE, but to the front: it was displaced before its turn was over */
 };
 enum disp_mode {		/* where the thread is at that step */
 	DISP_USER,		/* a program's thread, in user mode */
@@ -544,7 +547,8 @@ struct disp_step {
 	uint32_t ds_pri  : 6;
 	uint32_t ds_what : 3;	/* enum disp_what */
 	uint32_t ds_mode : 2;	/* enum disp_mode */
-	uint32_t ds_cpu  : 3;	/* with DISP_QUEUE: 1 + the kind of the interrupt that put it there, or 0 */
+	uint32_t ds_cpu  : 3;	/* with DISP_QUEUE: 1 + the kind of the interrupt that put it there, or 0;
+				 * with DISP_FRONT: 0 */
 	uint32_t ds_used : 3;	/* ticks of its turn that a thread of the class TS has used.  With DISP_INTR:
 				 * 1 + the CPU that called this one, or 0 */
 	/* The class EEVDF, in units of 10 us: what the thread is owed, how far away its deadline is,

@@ -560,16 +560,17 @@ stack was overwritten, in that case a user's stack.  The lowest word now holds a
 row come from `pmm_alloc_run`, which takes them from memory never used before; a free
 stack goes to a list for the next thread, not back to pmm.
 
-The highest priority runs first, first in first out within a priority; the
-queues and the scheduling classes, one of which has another order, are described under
+The highest priority runs first, and within a priority the thread that came first; the
+queues and the scheduling classes, which have exceptions from that, are described under
 [SMP](#the-queue-and-the-classes).  `kthread_yield()`
 puts the running thread back on its queue and `switch_to_next` picks the
 next one, switching page tables too when the process differs.
 
-**A thread in the kernel is not interrupted by another one.**  An interrupt
-that finds a reason to switch does it at once only if the thread was in user
-mode.  Otherwise it sets `cpu_runrun` (SVR4's `runrun`), and
-`sched_leave_kernel` switches before a program goes on.  So kernel code
+**A thread in the kernel is not interrupted by another one.**  Who puts a more
+urgent thread into the queue sets `cpu_runrun` (SVR4's `runrun`), and so does an
+interrupt that finds another reason to switch.  When the interrupt is over,
+`intr_end` switches at once if the thread was in user mode.  Otherwise
+`sched_leave_kernel` does it before a program goes on.  So kernel code
 is alone until it sleeps or yields, and only what an interrupt handler also
 touches needs a lock.  The other side of it: a kernel thread must not loop
 for long without `kthread_yield` or a sleep.
@@ -2444,6 +2445,16 @@ of the other two:
   quantum -- I/O-bound threads stay at high priority, CPU-bound
   threads drift downward.
 
+  **The most urgent thread has a CPU, and has it at once
+  ([ADR-0076](adr/0076-the-most-urgent-one-has-the-core.md)).**  When a thread enters the queue
+  that is more urgent than the one on the master, `dispq_push_locked` sets the master's
+  `cpu_runrun`.  For the other CPUs `dispq_notify` calls the one with the least urgent thread.
+  Who has to leave before its quantum is over goes to the front of its row (`t_front`) and keeps
+  the rest of the quantum.  Who has used it up (`t_back`; Solaris: `TSBACKQ`) goes to the end, or
+  goes on when nobody in the queue is as urgent.  Between threads of the same priority the master
+  changes at each tick, the other CPUs when a quantum is over.  The master also gives way to a
+  less urgent thread that needs the kernel, because no other CPU can run that one.
+
   **A late clock interrupt counts for all that are missing
   ([ADR-0071](adr/0071-a-late-clock-counts-for-what-is-missing.md)).**  `sched_tick` asks
   `cntpct_el0` how many ticks are over since the last interrupt on this CPU.  That is 1, and
@@ -2472,9 +2483,8 @@ of the other two:
   **Busy threads walk down again each second (ADR-0033).**  The same look
   gives every other TS thread below `TS_BUSY = 25` that priority and a new
   quantum.  Its `t_dispwait` counts on.  A thread that has a CPU is not in
-  the queue: `ts_update` counts its runs in `ts_second`, and `ts_cl_tick`
-  compares that with the thread's own `t_second`.  So the thread is lifted
-  at its next tick, once for each second, and keeps the CPU.  25 is one
+  the queue: `ts_update` lifts it where it is, at the same moment, so none of
+  those that waited displaces it.  25 is one
   step below a thread that slept, which therefore still goes first.  In
   the table of Solaris `ts_maxwait` is 0 for all rows but the last: there
   every thread that waits goes up each second, as high as one that slept.
@@ -2525,8 +2535,8 @@ stay masked throughout.  The outgoing thread goes into the queue only after
 the queue has nothing for this CPU, the current thread goes on if it may, and
 otherwise the idle thread runs.  Its first argument says why the thread leaves: `SLEEPS`,
 `GIVES_WAY` (`kthread_yield`), or `GOES_ON`, when it was interrupted or needs another CPU.
-Only EEVDF treats the last two in different ways: who gives way goes behind the last
-deadline, and who was interrupted may stay.
+For a thread of a program that makes a difference: who was interrupted may stay.  With EEVDF
+who gives way goes behind the last deadline.
 
 **The record of the steps (ADR-0032).**  `/proc/dispq` shows what the scheduler did.
 `disp_note` writes a step down where it is made: in `dispq_push_locked` when a
@@ -2557,7 +2567,8 @@ off, so it costs the host nothing.
 
 Whoever queues a thread calls `dispq_notify`: it sends an interrupt to a
 sleeping CPU, the master last, or to the master if only that may run the
-thread.  No wake-up is lost: the queue is changed before `cpu_idling` is read
+thread.  When no CPU sleeps, it goes to the one with the least urgent thread, if one
+that waits is more urgent.  No wake-up is lost: the queue is changed before `cpu_idling` is read
 here, and `cpu_idling` is set before the queue is read there, with IRQs masked
 until WFI.
 
@@ -2690,8 +2701,8 @@ Cross-CPU interrupts use **SGI 0** (software-generated interrupt,
 the target's Aff0 bit set; the GIC delivers INTID 0 to that CPU.
 
 It has no payload: the interrupt means "look at the queue again".  On the
-master `sched_ipi` switches threads if one waits; anywhere else it only ends the
-WFI, and the idle loop looks.
+master `sched_ipi` switches threads if one waits, anywhere else if a more urgent one
+does.  On a CPU that sleeps it ends the WFI, and the idle loop looks.
 
 ### UART kprintf lock
 

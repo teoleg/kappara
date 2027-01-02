@@ -211,8 +211,8 @@ static double pushed(const struct runq_ball *b)
 
 /* The next picture, a sixtieth of a second later.  In it every ball is inside the drawing and as near to
  * where it was in the one before as its way lets it be, none is there twice, and no two rest on each
- * other.  Only the first core runs the kernel, so only there a ball has another colour than that of a
- * program.  When all rest, there is one for each thread, but for those that a number stands for.
+ * other.  Only the first core runs the kernel, so only there is one of the kernel's own threads.  When all
+ * rest, there is one for each thread, but for those that a number stands for.
  * Returns whether they do. */
 static int picture(void)
 {
@@ -233,7 +233,7 @@ static int picture(void)
 		}
 		if (b->moves) rests = 0;
 		else if (b->place.kind == RUNQ_RUNS) {
-			CHECK(b->kind == RUNQ_PROGRAM || !b->place.where);
+			CHECK(b->kind != RUNQ_KERNEL || !b->place.where);
 			runs++;
 		}
 		waits  += b->place.kind == RUNQ_WAITS;
@@ -245,7 +245,7 @@ static int picture(void)
 	return rests;
 }
 
-/* ---- a snapshot (ADR-0074) ------------------------------------------- */
+/* ---- a snapshot (ADR-0074, ADR-0076) --------------------------------- */
 
 static const char *const kinds[RUNQ_SOURCES] = { "clock", "network", "model", "console", "cores" };
 
@@ -253,7 +253,7 @@ static const struct runq_second *s;	/* a second, as the app has read it */
 
 /* One step of the scheduler, or an interrupt that came.  The same second stands in two records: in that of ftrace, and in
  * the scheduler's own, /proc/dispq, which ends after 2,048 of them.  Both are read here with other code than the app's. */
-enum { QUEUE, RUN, SLEEP, END, INTR };
+enum { QUEUE, RUN, SLEEP, END, INTR, FRONT };		/* FRONT: into a queue too, but before the others there */
 struct step { double us; int what, tid, core, kind, woke, leads, caller; };
 static struct step *in_ftrace, in_dispq[2048 + RUNQ_STEPS];
 static int ftraces, dispqs;
@@ -294,7 +294,8 @@ static void read_ftrace(void)
 			break;
 		case SCHED_SWITCH:
 			if (e->irq) in_ftrace[came].leads = 1;
-			if (e->tid) add((struct step){ us, e->state == 'R' ? QUEUE : e->state == 'X' ? END : SLEEP,
+			if (e->tid) add((struct step){ us, e->state == 'R' ? e->front ? FRONT : QUEUE
+			                                                   : e->state == 'X' ? END : SLEEP,
 			                               (int)e->tid, c, -1, 0, 0, 0 });
 			if (e->from) add((struct step){ us, RUN, (int)e->from, c, -1, 0, 0, 0 });
 			break;
@@ -311,7 +312,7 @@ static void read_ftrace(void)
 
 static void read_dispq(const char *text)
 {
-	static const char *const what[] = { "queue", "run", "sleep", "end", "intr" };
+	static const char *const what[] = { "queue", "run", "sleep", "end", "intr", "front" };
 	const char *at = strstr(text, "USED  MODE");
 	int on[RUNQ_CORES] = { 0 };
 	dispqs = 0;
@@ -321,7 +322,7 @@ static void read_dispq(const char *text)
 		snprintf(line, sizeof line, "%.*s", (int)strcspn(at, "\n"), at);
 		CHECK(sscanf(line, "%lf %7s %d %*s %7s", &x.us, name, &x.tid, core) == 4);
 		x.core = atoi(core);
-		for (int i = 0; i < 5; i++) if (!strcmp(name, what[i])) x.what = i;
+		for (int i = 0; i < 6; i++) if (!strcmp(name, what[i])) x.what = i;
 		CHECK(x.what >= 0 && dispqs < (int)(sizeof in_dispq / sizeof in_dispq[0]));
 		if (x.what == INTR) {
 			CHECK(sscanf(line, "%*d intr %*d - %*d %*d %15s %d", who, &x.woke) == 2);
@@ -442,6 +443,8 @@ static void agrees(const struct status *before, const struct status *after)
 /* Who is where after the lines that are behind, worked out here with other code than the app's. */
 enum { NOBODY, GONE, SLEEPS, WAITS, HAS };		/* HAS + 0 to 3: that core */
 static unsigned char where[1 << 20], in_call[1 << 20], is_kernel[1 << 20];
+static unsigned char inside[1 << 20];		/* it waits or sleeps, and goes on in the kernel */
+static int stands[1 << 20], last, first;	/* of those with the same priority the lowest number is the next one */
 /* irq: 1: its handler works.  2: what comes of it.  called: the cores whose call it is at work for.  callers: those that
  * have called since. */
 static struct { int irq, kind, stopped, called, callers; } core_of[RUNQ_CORES];
@@ -449,8 +452,10 @@ static int counted[RUNQ_SOURCES];
 
 static void forget(void)
 {
+	last = first = 0;
 	memset(where, 0, sizeof where);
 	memset(in_call, 0, sizeof in_call);
+	memset(inside, 0, sizeof inside);
 	memset(core_of, 0, sizeof core_of);
 	memset(counted, 0, sizeof counted);
 }
@@ -463,6 +468,14 @@ static int leads(int i)
 	return 0;
 }
 
+/* It waits from now on, or sleeps.  In its program it is in no system call. */
+static void stops(uint32_t tid, const struct ftrace_of *of, int front)
+{
+	inside[tid] = of->mode == FTRACE_CALL;
+	stands[tid] = front ? --first : ++last;
+	if (of->mode == FTRACE_USER) in_call[tid] = 0;
+}
+
 static void happens(int i)
 {
 	const struct ftrace_step *e = &s->line[i];
@@ -472,6 +485,7 @@ static void happens(int i)
 		where[e->from]     = (unsigned char)(e->state == 'O' ? HAS + c : e->state == 'R' ? WAITS : SLEEPS);
 		in_call[e->from]   = e->of.mode == FTRACE_CALL;
 		is_kernel[e->from] = e->of.mode == FTRACE_KERNEL;
+		stops(e->from, &e->of, e->front);
 		return;
 	case IRQ_HANDLER_ENTRY:
 		core_of[c].irq     = 1;
@@ -492,33 +506,39 @@ static void happens(int i)
 	case SCHED_CHANGE_PRI:
 		CHECK(where[e->from] < HAS);
 		where[e->from] = WAITS;
+		stops(e->from, &e->of, 0);
 		break;
 	case SCHED_SWITCH:
 		if (e->tid) {
 			CHECK(where[e->tid] == HAS + c);
 			where[e->tid] = e->state == 'R' ? WAITS : e->state == 'X' ? GONE : SLEEPS;
+			stops(e->tid, &e->of, e->front);
 		}
 		if (e->from) {
 			CHECK(where[e->from] == WAITS);
-			where[e->from] = (unsigned char)(HAS + c);
+			where[e->from]  = (unsigned char)(HAS + c);
+			inside[e->from] = 0;
+			if (e->next.mode == FTRACE_USER) in_call[e->from] = 0;
 		}
 		break;
 	case IPI_SEND_CPU:
 		core_of[e->a[0]].callers |= 1 << c;
 		break;
-	case SYS_ENTER:
+	case SYS_ENTER:					/* on the core where the program makes it */
 	case SYS_EXIT:
+		CHECK(where[e->tid] == HAS + c);
 		in_call[e->tid] = event(e) == SYS_ENTER;
 		break;
 	}
 	if (core_of[c].irq == 2 && !leads(i)) core_of[c].irq = core_of[c].called = 0;
 }
 
-/* Every ball is at the place of its thread, or on its way there, and has its colour; every thread has one, but for those
- * that a number stands for; the boxes have counted every interrupt. */
+/* Every ball is at the place of its thread, or on its way there, and has its colour: one that waits inside the kernel has
+ * that of a system call.  In each queue they stand in kappara's order.  Every thread has a ball, but for those that a number
+ * stands for.  The boxes have counted every interrupt. */
 static void everybody(void)
 {
-	int n[HAS + 4] = { 0 }, more = 0;
+	int n[HAS + 4] = { 0 }, more = 0, row[RUNQ_LANES][RUNQ_THREADS] = { { 0 } };
 	for (int i = 0; i < RUNQ_BALLS; i++) {
 		const struct runq_ball *b = &f.ball[i];
 		if (!b->tid) continue;
@@ -528,9 +548,13 @@ static void everybody(void)
 		if (k == RUNQ_ASLEEP && b->place.where < 0) continue;	/* it goes out of sight */
 		CHECK(w == (k == RUNQ_RUNS ? HAS + b->place.where : k == RUNQ_WAITS ? WAITS : SLEEPS));
 		if (w > SLEEPS)
-			CHECK(b->becomes == (is_kernel[b->tid] ? RUNQ_KERNEL : in_call[b->tid] ? RUNQ_CALL : RUNQ_PROGRAM));
+			CHECK(b->becomes == (is_kernel[b->tid] ? RUNQ_KERNEL
+			                     : in_call[b->tid] || inside[b->tid] ? RUNQ_CALL : RUNQ_PROGRAM));
+		if (w == WAITS) row[b->place.where][b->place.nth] = stands[b->tid];
 		n[w]++;
 	}
+	for (int i = 0; i < RUNQ_LANES && !eevdf; i++)
+		for (int k = 1; row[i][k]; k++) CHECK(row[i][k - 1] && row[i][k - 1] < row[i][k]);
 	for (int i = 0; i < RUNQ_LANES; i++) more += f.lane[i].more;
 	CHECK(f.waiting == n[WAITS] + more && f.asleep == n[SLEEPS] + f.unseen);
 	CHECK(f.running == n[HAS] + n[HAS + 1] + n[HAS + 2] + n[HAS + 3]);
@@ -687,6 +711,7 @@ struct seen {
 	int    lanes;			/* bit i: somebody waited in that lane */
 	int    got;			/* of the threads that got a core: so many computed all the time, */
 	double least, mean, last;	/* had so many ms at least and on the average, and the one that naps so many */
+	int    full;			/* it ended before the second was over */
 };
 
 /* The core time of each program in the record.  Together it is all that the cores had. */
@@ -723,13 +748,14 @@ static void tell(const char *what)	/* a command of ftrace: kappara has nothing t
 	free(wrong);
 }
 
-/* A snapshot: all that happened in a second, and its replay.  First the whole second as fast as it goes: every line gets
- * a picture, one after the other, and none is left out.  Then jumps, back and forth, show the same as playing up to there.
+/* A snapshot, and its replay.  It has all that happened in a second, or in the time until there was no more room: then the
+ * first lines are all there, as many as have room.  First all of it as fast as it goes: every line gets a picture, one after
+ * the other, and none is left out.  Then jumps, back and forth, show the same as playing up to there.
  * At last a part, at the speed at which the app starts, with every picture looked at: it begins and ends exactly where it
  * should. */
 static struct seen snapshot(void)
 {
-	enum { LOOKS = 24, PART = 220 };
+	enum { LOOKS = 24, PART = 220, ROOM = 2048 + 97 * 85 };	/* 480 KB: what is always there, and 97 pages */
 	static struct look look[LOOKS], now;
 	static struct status before, after;
 	static struct runq_second *old;
@@ -739,17 +765,21 @@ static struct seen snapshot(void)
 	struct timespec from, to;
 	CHECK(ask(&before, "cpuload", status_cpuload));
 	free(monitor_ask("dispq"));		/* this look begins the scheduler's own record, */
-	tell("ftrace buffer_size_kb 48000");
+	tell("ftrace buffer_size_kb 480");
+	tell("ftrace trace_options nooverwrite");
 	tell("ftrace set_event irq,sched,ipi,syscalls");
 	sleep(1);
 	tell("ftrace off");
 	char *text = monitor_ask("dispq");	/* and this one gets it */
+	tell("ftrace trace_options overwrite");	/* what is written down stays */
 	void *raw = monitor_raw("trace_pipe_raw", &n);
 	CHECK(ask(&after, "cpuload", status_cpuload));
 	clock_gettime(CLOCK_MONOTONIC, &from);
 	struct runq_second *read = raw ? runq_read(raw, n) : NULL;
 	clock_gettime(CLOCK_MONOTONIC, &to);
-	CHECK(text && read && !read->full && read->steps > 1 && read->lasts >= 990 && read->eevdf == eevdf);
+	CHECK(text && read && read->steps > 1 && read->eevdf == eevdf);
+	see.full = read->head->written > read->head->steps;
+	CHECK(see.full ? read->lines == ROOM && read->lasts < 990 : read->lines <= ROOM && read->lasts >= 990);
 	s = read;
 	read_ftrace();
 	read_dispq(text);
@@ -892,6 +922,7 @@ static void two_loads(void)
 		} else {
 			/* How much is the kernel's work changes from second to second. */
 			CHECK(see.calls > 0.1 && c.in_calls > 0.03 && c.programs > 0.03);
+			CHECK(see.full);
 		}
 		for (int i = 0; i < 150 && loads(); i++) usleep(100000);
 		CHECK(!loads());
