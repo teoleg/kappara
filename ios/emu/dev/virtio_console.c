@@ -113,9 +113,16 @@ char *monitor_ask(const char *what)
 	return monitor_raw(what, &n);
 }
 
+/* It waits as long as something comes, every two seconds.  Else kappara has crashed, and "halt" comes behind this question.
+ * Only a command of ftrace may take a minute once kappara has it: 48 MB are taken page by page, and a slow Mac needed more
+ * than two seconds for that. */
+#define STEP		2	/* seconds */
+#define AT_WORK		30	/* steps */
+
 void *monitor_raw(const char *what, size_t *n)
 {
 	static pthread_mutex_t turn = PTHREAD_MUTEX_INITIALIZER;
+	const bool command = !strncmp(what, "ftrace ", 7);
 	struct virtio *d = &slots[29];
 	struct timespec until;
 	char *text = NULL;
@@ -123,19 +130,20 @@ void *monitor_raw(const char *what, size_t *n)
 	lock();
 	if (machine.ncpus && !machine.stop && d->status & 4		/* the driver is there */
 	 && (monitor.text = malloc(MONITOR_FIRST))) {
-		unsigned pieces;
+		unsigned pieces, silent = 0;
 		snprintf(monitor.ask, sizeof monitor.ask, "%s\n", what);
 		monitor.n        = 0;
 		monitor.room     = MONITOR_FIRST;
 		monitor.complete = false;
 		monitor_notify(d, 0);
-		do {				/* as long as something comes, every two seconds */
+		do {
 			pieces = monitor.pieces;
 			clock_gettime(CLOCK_REALTIME, &until);
-			until.tv_sec += 2;
+			until.tv_sec += STEP;
 			while (!monitor.complete && !machine.stop
 			    && !pthread_cond_timedwait(&answered, &machine.lock, &until)) { }
-		} while (!monitor.complete && !machine.stop && monitor.pieces != pieces);
+			silent = monitor.pieces == pieces ? silent + 1 : 0;
+		} while (!monitor.complete && !machine.stop && silent < (command && !monitor.ask[0] ? AT_WORK : 1));
 		text = monitor.text;		/* it may have moved as it grew */
 		*n   = monitor.n;
 		if (!monitor.complete) {

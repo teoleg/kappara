@@ -146,3 +146,13 @@ The drawing, the colours, the keys, and how an interrupt is shown.  While it pla
 - While a long part plays, the iPhone can lock itself.  After that it goes on where it was.
 - Files that are not in the list above: `tools/ci-changed.sh`, so that a change of `ftrace.h` builds the app again;
   `ios/app/main.m`, a comment; a note in ADR-0032.
+
+**After 2.0.65**, what test 4 found:
+
+- On the simulated iPhone five snapshots passed.  On the iPad mini, which GitHub's Mac had only just started, Snapshot said
+  "no answer".  kappara needed more than two seconds for `buffer_size_kb`, and the app waits no longer for an answer: behind
+  that question "Switch off" waits, and kappara may have crashed.  A command of ftrace that kappara has got may take a minute
+  now.
+- The app then left the 48 MB taken.  When a snapshot fails, it sends `ftrace off` now.
+- The lines Part and Speed were hidden in a way that `ios/app/Parts.h` forbids, because iOS may then leave their place empty.
+  In the picture of the iPad it did not.

@@ -442,9 +442,9 @@ static void show_key(UIButton *b, NSString *picture, NSString *name, BOOL can)
 
 @implementation PlayKeys {
 	UIButton    *_back, *_round, *_capsule;
-	UIStackView *_player, *_rows, *_lines;
+	UIStackView *_player, *_rows;
 	UILabel     *_word;
-	UIView      *_bar;
+	UIView      *_bar, *_lines;
 }
 
 - (instancetype)initWithName:(NSString *)name
@@ -515,7 +515,7 @@ static UIView *named(NSString *name, HandleLine *line)
 		_part.step  = 1;
 		_speed.most = 1;
 		_word.numberOfLines = 0;	/* it can also say why there is nothing to play */
-		_lines = down(0, @[named(@"Part", _part), named(@"Speed", _speed)]);
+		_lines = hideable(down(0, @[named(@"Part", _part), named(@"Speed", _speed)]));
 		[_rows insertArrangedSubview:_lines atIndex:0];
 	}
 	_lines.hidden = !steps;

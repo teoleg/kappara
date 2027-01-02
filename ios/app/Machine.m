@@ -261,6 +261,7 @@ static NSString *ask_ftrace(const char *command)
 		NSString *wrong = ask_ftrace("ftrace buffer_size_kb 48000");
 		if (!wrong) wrong = ask_ftrace("ftrace set_event irq,sched,ipi,syscalls");
 		if (wrong) {
+			ask_ftrace("ftrace off");	/* what it has taken goes back */
 			then(NULL, 0, wrong);
 			return;
 		}
