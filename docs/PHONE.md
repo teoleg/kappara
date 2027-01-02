@@ -11,18 +11,16 @@ as fast.
 
 ## Install
 
-Each [release](https://github.com/teoleg/kappara/releases/latest) has `kappara.utm.zip`, a complete
+Each [release](https://github.com/teoleg/kappara/releases/latest) has a file such as `kappara-2.1.utm.zip`, a complete
 virtual machine.  It is a download of 7 MB and uses 256 MB of memory.  Anybody can have it: the link needs no account,
 and the [licence](../LICENSE) lets you pass it on.  Either way of getting it into UTM works:
 
-- **From the link (easiest).**  With UTM SE installed, paste this into
+- **From the link (easiest).**  With UTM SE installed, copy all of this, from `utm` to `zip`, into
   Safari's address bar and confirm the download in UTM:
 
-  ```
-  utm://downloadVM?url=https://github.com/teoleg/kappara/releases/latest/download/kappara.utm.zip
-  ```
+  `utm://downloadVM?url=https://github.com/teoleg/kappara/releases/download/v2.1/kappara-2.1.utm.zip`
 
-  It always gives the newest release.
+  The page of a newer release has its own link.
 - **From a file.**  Save the zip to the Files app and tap it to unzip; UTM
   cannot open the zip itself.  Then, in UTM, tap `+`, choose "Open..." at the
   bottom under "Existing", and pick the `.utm`.  If that fails, use Files

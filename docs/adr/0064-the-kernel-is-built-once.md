@@ -48,7 +48,8 @@ came with `phone.yml`.  The kernels that "Linux QEMU" and "AWS image" test have 
 
    The PC that runs the tests gets all files of that build.  So `make test` compiles only its own test programs.
    *Added on 2027-01-02, by the owner's word ("release utm file must be sharable with others"): the page of a release has
-   that file packed for UTM too, `kappara.utm.zip`, which anybody can download and start.*
+   that file packed for UTM too, which anybody can download and start.  Its name has the version ("version in a name also
+   important"): `kappara-2.1.utm.zip`.*
 3. **Before the file is handed over, it starts once in QEMU, up to the prompt.**  That takes about 10 seconds.  So
    the phone never gets a kernel that does not start.
 4. **"To the phone" becomes a job of "iPhone app".**  It still waits for no test.
