@@ -28,6 +28,7 @@ ARCH_OBJS   := \
     $(BUILD)/uts/aarch64/trap.o \
     $(BUILD)/uts/aarch64/mmu.o \
     $(BUILD)/uts/aarch64/switch.o \
+    $(BUILD)/uts/aarch64/ftrace.o \
     $(BUILD)/uts/aarch64/thread.o \
     $(BUILD)/uts/aarch64/fpsimd.o \
     $(BUILD)/uts/aarch64/fpsimd_asm.o \
@@ -52,12 +53,14 @@ ARCH_OBJS   := \
     $(BUILD)/uts/virt/pcie.o \
     $(BUILD)/uts/virt/nvme.o \
     $(BUILD)/uts/virt/ena.o \
+    $(BUILD)/uts/virt/pl031.o \
     $(BUILD)/uts/aarch64/userblob.o \
     $(BUILD)/uts/aarch64/helloblob.o \
     $(BUILD)/uts/aarch64/usrblobs.o \
     $(BUILD)/usrsrc.o
 KERNEL_OBJS := \
     $(BUILD)/uts/os/core/printk.o \
+    $(BUILD)/uts/os/core/clock.o \
     $(BUILD)/uts/os/core/pmm.o \
     $(BUILD)/uts/os/core/string.o \
     $(BUILD)/uts/os/core/kmem.o \
@@ -67,6 +70,7 @@ KERNEL_OBJS := \
     $(BUILD)/uts/os/core/ftrace.o \
     $(BUILD)/uts/os/proc/process.o \
     $(BUILD)/uts/os/proc/sched.o \
+    $(BUILD)/uts/os/proc/eevdf.o \
     $(BUILD)/uts/os/proc/signal.o \
     $(BUILD)/uts/os/proc/syscall.o \
     $(BUILD)/uts/os/fs/vfs.o \
@@ -80,7 +84,9 @@ KERNEL_OBJS := \
     $(BUILD)/uts/os/io/bram.o \
     $(BUILD)/uts/os/io/modeldev.o \
     $(BUILD)/uts/os/io/stream_head.o \
+    $(BUILD)/uts/os/io/poll.o \
     $(BUILD)/uts/os/io/vt.o \
+    $(BUILD)/uts/os/io/vt_test.o \
     $(BUILD)/uts/os/io/ldterm.o \
     $(BUILD)/uts/os/io/tty.o \
     $(BUILD)/uts/os/net/netif.o \
@@ -122,35 +128,23 @@ CFLAGS  := -Wall -Wextra -Werror -std=gnu11 \
            -MMD -MP \
            -O2 -g
 
-# Function tracing: `make TRACE=1` turns on gcc's -finstrument-functions
-# so every C function entry/exit calls into uts/os/core/ftrace.c.  A handful
-# of TUs MUST opt out -- otherwise the hook recurses through them while
-# recording or while dumping the trace itself.  The opt-out list is the
-# trace plumbing + everything it uses transitively:
-#   ftrace.c    the tracer itself (would recurse on its own hooks)
-#   printk.c    used by kprintf-based dump path
-#   uart.c      used by printk
-#   string.c    kmemset/kmemcpy are called from every code path; tracing
-#               them would multiply event volume for zero diagnostic value
-#   kallsyms.c  used by the dump's symbol-name formatter
+# ftrace (docs/FTRACE.md): the compiler leaves room for a call at each C function, an empty
+# instruction at its start and two in front of it, and makes a list of the places.
+# -fno-ipa-ra: without it a caller may count on registers that the function does not touch, and
+# ftrace does.
+CFLAGS += -fpatchable-function-entry=3,2 -fno-ipa-ra
+
+# What ftrace itself calls while it writes down a step or prints them, and what kprintf calls.
+$(addprefix $(BUILD)/uts/,os/core/ftrace.o os/core/string.o os/core/kallsyms.o os/core/printk.o \
+                          aarch64/uart.o): CFLAGS += -fpatchable-function-entry=0
+
+# `make TRACE=1`: ftrace is on from the first line of kmain.
 TRACE ?= 0
 ifeq ($(TRACE),1)
-    CFLAGS += -finstrument-functions
+    CFLAGS += -DFTRACE_START
 endif
 
-# Files that must NEVER be instrumented (whether TRACE is on or off):
-NOINST_OBJS := \
-    $(BUILD)/uts/os/core/ftrace.o \
-    $(BUILD)/uts/os/core/printk.o \
-    $(BUILD)/uts/os/core/string.o \
-    $(BUILD)/uts/os/core/kallsyms.o
-NOINST_OBJS += $(BUILD)/uts/aarch64/uart.o
-
-$(NOINST_OBJS): CFLAGS += -fno-instrument-functions
-
-# Strip -finstrument-functions from .S compilation: it is a C-only
-# pass that GCC complains about when asked to handle an assembly file.
-ASFLAGS := $(filter-out -finstrument-functions, $(CFLAGS))
+ASFLAGS := $(CFLAGS)
 LDFLAGS := -nostdlib -static
 
 LIBGCC  := $(shell $(CC) -print-libgcc-file-name 2>/dev/null)
@@ -174,7 +168,12 @@ VERSION := 0.$(shell [ "$$(git rev-parse --is-shallow-repository 2>/dev/null)" =
 # target (its first rule wins).
 .DEFAULT_GOAL := all
 
-all: $(KERNEL)
+# In every build: nothing crosses the border between kappara and the iPhone app (docs/APP.md).
+.PHONY: check-border
+check-border:
+	@python3 tools/check-border.py
+
+all: check-border $(KERNEL)
 
 # Rewritten only when the version changed, so nothing rebuilds otherwise.
 $(BUILD)/version.h: FORCE
@@ -213,7 +212,7 @@ $(KSYM_OBJ): $(KSYM_SRC)
 $(ELF): $(OBJS) $(KSYM_OBJ) $(LINKER_LD)
 	$(LD) $(LDFLAGS) -T $(LINKER_LD) -o $@ $(OBJS) $(KSYM_OBJ) $(LIBGCC)
 
-$(KERNEL): $(ELF)
+$(KERNEL): $(ELF) | check-border
 	$(OBJCOPY) -O binary $< $@
 	@# AWS.md stage B: pad the file so its size matches the PE
 	@# SizeOfImage we baked into the header.  Without this the
@@ -365,7 +364,7 @@ phonetest-run: $(PHONETEST_ZIP)
 # Use this when you want to drive the shell over telnet -- the kernel
 # splash + boot trace go to /tmp/kappara-virt.log instead of stdout,
 # and stdin/stdout belong to the telnet session on tty4.
-.PHONY: run-telnet run-ftp smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-loss smoke-tellme smoke-disk smoke-files smoke-load smoke-model smoke-jobs test
+.PHONY: run-telnet run-ftp smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-loss smoke-tellme smoke-disk smoke-files smoke-load smoke-model smoke-jobs smoke-clock smoke-terminal test
 run-telnet: $(KERNEL)
 	@command -v nc >/dev/null 2>&1 || { \
 		echo "run-telnet: need 'nc' on PATH (apt install netcat-openbsd)"; \
@@ -540,7 +539,7 @@ smoke-sdk: $(KERNEL) sdk
 	     || { echo "smoke-sdk: the program did not get its answer from its own shared library"; \
 	          echo "$$OUT"; exit 1; }; \
 	 echo "$$OUT" | grep -q ' T twice' && echo "$$OUT" | grep -q ' U dlopen' \
-	     && ! grep -q 'SIGSEGV' $$LOG && echo "$$OUT" | grep -q '^up [0-9]' \
+	     && ! grep -q 'SIGSEGV' $$LOG && echo "$$OUT" | grep -q '[ap]m  up [0-9]' \
 	     || { echo "smoke-sdk: nm did not show the symbols of the two files, or faulted"; \
 	          echo "$$OUT"; exit 1; }; \
 	 echo "$$OUT" | tr -d '\r' | grep -xFf $$TMPDIR/expected | cmp -s - $$TMPDIR/expected \
@@ -649,13 +648,13 @@ smoke-tcp: $(KERNEL)
 # files is new and written with vi.
 # The filesystem itself, on this PC, with a disk that stops at any moment.
 .PHONY: check-kfs
-$(BUILD)/test-kfs: tools/test-kfs.c uts/os/fs/kfs.c include/kappara/fs/kfs.h include/kappara/fs/blkdev.h
+$(BUILD)/test-kfs: tools/test-kfs.c uts/os/fs/kfs.c $(wildcard include/kappara/fs/*.h) include/kappara/abi/syscall.h
 	@mkdir -p $(@D)
 	$(HOSTCC) -O2 -g -std=gnu11 -Wall -Wextra -Wno-sign-compare -Wno-format-truncation \
 	    -Iinclude -include stdint.h -include stdarg.h -o $@ $<
 
 check-kfs: $(BUILD)/test-kfs
-	@P=; for part in random full stops convert damage; do $< $$part & P="$$P $$!"; done; \
+	@P=; for part in random full stops convert damage rename phone incomplete settings; do $< $$part & P="$$P $$!"; done; \
 	 for p in $$P; do wait $$p || BAD=1; done; [ -z "$$BAD" ] && echo "==> check-kfs PASS"
 
 smoke-disk: $(UTM_ZIP) check-kfs
@@ -664,9 +663,9 @@ smoke-disk: $(UTM_ZIP) check-kfs
 	 python3 tools/make-utm.py --args $(UTM_ZIP) $$D | tr '\n' '\0' > $$D/args; \
 	 boot() { ( sleep 4; for c in "$$@"; do echo "$$c"; sleep 1; done; sleep 1 ) \
 	     | xargs -0 -a $$D/args timeout -s KILL $$((6 + $$#)) $(QEMU) 2>&1 | tr -d '\0'; }; \
-	 boot "teach who is rex = A dog that survives." "cp /etc/motd /home/m2" \
+	 boot "teach who is rex = A dog that survives." "cp /etc/motd /home/m2" "dispadmin -d EEVDF" \
 	     "vi /home/v" "iTyped in vi" "$$(printf '\033'):wq" > $$D/1 || true; \
-	 boot "teach -l" "ls /home" "cat /home/v" > $$D/2 || true; \
+	 boot "teach -l" "ls /home" "cat /home/v" "dispadmin -d" > $$D/2 || true; \
 	 python3 -c "open('$$D/other', 'w').write('Somebody\'s files. ' * 100000)"; \
 	 cp $$D/other $$D/$(UTM_NAME).utm/Data/home.qcow2; \
 	 boot "touch /home/x" "mount" > $$D/3 || true; \
@@ -675,6 +674,8 @@ smoke-disk: $(UTM_ZIP) check-kfs
 	     || { echo "smoke-disk: files did not survive"; tail -8 $$D/1 $$D/2; exit 1; }; \
 	 grep -q '^Typed in vi' $$D/2 \
 	     || { echo "smoke-disk: vi did not save a new file"; tail -8 $$D/2; exit 1; }; \
+	 grep -q '^EEVDF' $$D/2 \
+	     || { echo "smoke-disk: the scheduler is not the one of /etc/scheduler.conf"; tail -8 $$D/2; exit 1; }; \
 	 grep -q '^ramdisk1  on  /home' $$D/3 && cmp $$D/other $$D/$(UTM_NAME).utm/Data/home.qcow2 \
 	     || { echo "smoke-disk: the unknown disk was used"; tail -8 $$D/3; exit 1; }; \
 	 raw() { F=$$1; shift; ( sleep 4; for c in "$$@"; do echo "$$c"; sleep 1; done ) \
@@ -704,23 +705,28 @@ check-text:
 smoke-files: $(KERNEL) check-text
 	@echo "==> cp, mv, vi and ked do not lose anything"; python3 tools/test-files.py $(KERNEL)
 
-# load (man load) on a fresh disk: every scenario passes, and a scenario that cannot work
-# says WRONG.  `load all` starts some thousand programs, more than kappara could find
-# before their numbers were used again (ADR-0020).
+# load (man load) on a fresh disk: every test passes, and one that cannot work says WRONG.
+# `load all` starts some thousand programs, more than kappara could find before their
+# numbers were used again (ADR-0020), and it writes into pipes faster than anybody could
+# read without a limit (ADR-0037).
 smoke-load: $(KERNEL)
-	@echo "==> load: every scenario passes, and a wrong one is told"; \
+	@echo "==> load: every test passes, and a wrong one is told"; \
 	 D=$$(mktemp -d); trap "rm -rf $$D" EXIT; truncate -s 64M $$D/home; : > $$D/out; \
 	 seen() { i=0; while [ $$i -lt $$2 ] && ! grep -aq "$$1" $$D/out; do sleep 1; i=$$((i + 1)); done; }; \
 	 ( sleep 5; echo "load all"; seen '^load: \(all ok\|[0-9]* WRONG\)' 120; \
-	   echo "load -q fs -d /nodisk"; seen '^load: 1 WRONG' 30; echo halt; sleep 2 ) \
+	   echo "load -q fs write -d /nodisk"; seen '^fs write: WRONG' 30; echo halt; sleep 2 ) \
 	 | timeout 200 $(QEMU) -M virt,gic-version=3 -cpu cortex-a72 -smp $(SMP) -nographic -m 256 \
 	     -netdev user,id=n0 -device virtio-net-device,netdev=n0 -global virtio-mmio.force-legacy=false \
 	     -drive if=none,id=h,format=raw,file=$$D/home -device virtio-blk-device,drive=h \
 	     -kernel $(KERNEL) > $$D/out 2>&1; \
-	 grep -aq '^load: all ok' $$D/out && grep -aq '^fs    WRONG  /nodisk is not on a disk' $$D/out \
-	     && grep -aq '^load: 1 WRONG' $$D/out \
+	 grep -aq '^load: all ok' $$D/out && grep -aq '^fs write: WRONG, /nodisk is not on a disk' $$D/out \
 	     || { echo "smoke-load: FAIL"; tr -d '\0\r' < $$D/out | tail -40; exit 1; }; \
 	 echo "==> smoke-load PASS"
+
+# What `test all` says at its end when each of its tests has passed, however many there are.
+ALL_PASSED := ^test: \([0-9][0-9]*\) passed, 0 failed (of \1)
+# The kernel says this when a clock tick ran beside a change of the scheduler (sched_use, ADR-0035).
+WRONG_PRI := a thread had a wrong priority
 
 # The shortest test of all: kappara starts in QEMU and passes `test all`.  It asks nothing of
 # the machine but QEMU and a shell, not even `timeout`, which a Mac does not have: the keys
@@ -733,8 +739,8 @@ smoke-boot: $(KERNEL)
 	 ( seen 'kappara:/# ' 180; sleep 2; echo "test all"; seen '^test: ' 300; sleep 1; printf '\001x' ) \
 	 | $(QEMU) $(QEMU_ARGS) -kernel $(KERNEL) > $$D/out 2>&1; \
 	 grep -a '^test: ' $$D/out | tail -1; \
-	 grep -aq '^test: 32 passed, 0 failed' $$D/out \
-	     || { echo "smoke-boot: test all did not pass 32/32"; \
+	 grep -aq '$(ALL_PASSED)' $$D/out \
+	     || { echo "smoke-boot: test all did not pass"; \
 	          tr -d '\0\r' < $$D/out | grep -a 'FAIL' | cut -c1-300; tr -d '\0\r' < $$D/out | tail -5; exit 1; }; \
 	 echo "==> smoke-boot PASS"
 
@@ -760,9 +766,10 @@ smoke-ami: $(AMI_IMG)
 	         -device nvme,drive=home,serial=kappara-home \
 	         -netdev user,id=n0 -device virtio-net-device,netdev=n0 > $$1 2>&1; }; \
 	 : > $$D/1; ( seen 'kappara:/# ' 180 $$D/1; sleep 2; echo "cp /etc/motd /home/kept"; sleep 1; \
-	     echo "test all"; seen '^test: ' 240 $$D/1; echo halt; sleep 3 ) | boot $$D/1; \
+	     echo "test all"; seen '^test: ' 240 $$D/1; echo "dispadmin -d EEVDF"; sleep 1; echo halt; sleep 3 ) \
+	     | boot $$D/1; \
 	 : > $$D/2; ( seen 'kappara:/# ' 180 $$D/2; sleep 2; echo "ls /home"; sleep 1; echo "mount"; \
-	     sleep 1; echo halt; sleep 3 ) | boot $$D/2; \
+	     sleep 1; echo "dispadmin -d"; sleep 1; echo halt; sleep 3 ) | boot $$D/2; \
 	 bad=0; \
 	 grep -aq 'kappara: efi_main' $$D/1 && grep -aq 'kappara: ExitBootServices' $$D/1 \
 	     || { echo "smoke-ami: the firmware did not start the kernel"; tr -d '\0\r' < $$D/1 | tail -20; exit 1; }; \
@@ -772,9 +779,11 @@ smoke-ami: $(AMI_IMG)
 	 grep -aq '^kept' $$D/2 && grep -aq '^nvme0n1p1  on  /home' $$D/2 \
 	     && ! grep -aq 'nvme0n1p1 formatted\|new format' $$D/2 \
 	     || { echo "smoke-ami: the file in /home did not survive"; tr -d '\0\r' < $$D/2 | tail -20; bad=1; }; \
+	 grep -aq '^EEVDF' $$D/2 \
+	     || { echo "smoke-ami: the scheduler is not the one of /etc/scheduler.conf"; bad=1; }; \
 	 grep -a '^test: ' $$D/1 | tail -1; \
-	 grep -aq '^test: 32 passed, 0 failed' $$D/1 \
-	     || { echo "smoke-ami: test all did not pass 32/32"; tr -d '\0\r' < $$D/1 | grep -a 'FAIL' | cut -c1-300; bad=1; }; \
+	 grep -aq '$(ALL_PASSED)' $$D/1 \
+	     || { echo "smoke-ami: test all did not pass"; tr -d '\0\r' < $$D/1 | grep -a 'FAIL' | cut -c1-300; bad=1; }; \
 	 [ $$bad = 0 ] || exit 1; \
 	 echo "==> smoke-ami PASS"
 
@@ -782,13 +791,15 @@ smoke-ami: $(AMI_IMG)
 # clang: gcc does not promise the tail calls that it is made of.
 EMU     := $(BUILD)/emu
 EMUCC   ?= clang
-EMU_SRC := $(wildcard ios/emu/*.c)
+EMU_SRC := $(wildcard ios/emu/*.c ios/emu/dev/*.c)
+EMU_HDR := $(wildcard ios/emu/*.h ios/emu/dev/*.h) cmd/bigmodel.h cmd/maths.h include/kappara/abi/elf.h \
+           include/kappara/io/model_req.h include/kappara/io/modeldev.h uts/aarch64/platform/virt.h
 EMU_CFLAGS := -O2 -g -Wall -Wextra -Werror -std=gnu11 -fno-strict-aliasing -fno-math-errno \
               $(SAME_MATHS) $(HOST_CPU)
 
 .PHONY: emu run-emu smoke-emu emu-speed
 emu: $(EMU)
-$(EMU): $(EMU_SRC) ios/emu/emu.h ios/emu/elf.h ios/emu/net.h cmd/bigmodel.h cmd/maths.h include/kappara/io/model_req.h
+$(EMU): $(EMU_SRC) $(EMU_HDR) | check-border
 	@mkdir -p $(@D)
 	$(EMUCC) $(EMU_CFLAGS) -o $@ $(EMU_SRC) -lm -lpthread
 
@@ -806,17 +817,17 @@ emu-speed: $(EMU) $(BUILD)/emu-speed.elf
 	@echo "==> QEMU"; $(QEMU) -M virt,gic-version=3 -cpu cortex-a72 -nographic -nic none -m 128 \
 	    -kernel $(BUILD)/emu-speed.elf < /dev/null
 
-# The terminal of the iPhone app, ios/app/vt.c.
+# The terminal of the iPhone app: kappara's, with ios/app/history.c.
 .PHONY: check-vt
 check-vt:
 	@mkdir -p $(BUILD)
-	@cc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -o $(BUILD)/test-vt \
-	    tools/test-vt.c ios/app/vt.c && $(BUILD)/test-vt
+	@cc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude -o $(BUILD)/test-vt \
+	    tools/test-vt.c ios/app/history.c ios/app/dots.c && $(BUILD)/test-vt
 
 # The numbers of the app's dashboard, asked from a real kappara.
 .PHONY: check-status
 check-status: $(EMU) $(KERNEL)
-	@$(EMUCC) $(EMU_CFLAGS) -o $(BUILD)/test-status tools/test-status.c ios/app/status.c \
+	@$(EMUCC) $(EMU_CFLAGS) -o $(BUILD)/test-status tools/test-status.c ios/app/status.c ios/app/runq.c \
 	    $(filter-out %/main.c,$(EMU_SRC)) -lm -lpthread && timeout 120 $(BUILD)/test-status $(KERNEL)
 
 # The app's test whether a bigger model fits into the phone's memory.
@@ -833,15 +844,19 @@ smoke-net:
 	@$(EMUCC) $(EMU_CFLAGS) -o $(BUILD)/test-net tools/test-net.c ios/emu/net.c -lpthread
 	@$$([ $$(id -u) = 0 ] || echo sudo -n) timeout 100 $(BUILD)/test-net
 
-# Single instructions against QEMU; then kappara itself, with one and four CPUs.
+# Single instructions against QEMU; then kappara itself.  `test all` runs with four CPUs, and after it the
+# scheduler changes 500,000 times; nobody says how long that takes, so it waits for the result.
 smoke-emu: $(EMU) $(KERNEL) check-vt check-status check-memtest smoke-net
 	@echo "==> the iPhone app's emulator: instructions as in QEMU, test all, man, the window, a disk, the network"; \
 	 D=$$(mktemp -d); trap "rm -rf $$D" EXIT; truncate -s 64M $$D/home; \
 	 python3 tools/test-emulator.py $(EMU) --count 150 > $$D/instructions 2>&1 & ISA=$$!; \
 	 boot() { ( sleep 3; while read -r t c; do echo "$$c"; sleep $$t; done; echo halt; sleep 1 ) \
 	     | timeout 60 $(EMU) $$ARGS $(KERNEL) 2>&1 | tr -d '\0'; }; \
-	 ( echo "18 test all" | ARGS="-smp 4" boot > $$D/four ) & A=$$!; \
-	 ( printf '18 test all\n2 man scheduler\n2 tellme are you there\n' | ARGS="" boot > $$D/one ) & B=$$!; \
+	 seen() { i=0; while [ $$i -lt 60 ] && ! grep -aq "$$1" $$D/four; do sleep 1; i=$$((i + 1)); done; }; \
+	 : > $$D/four; \
+	 ( sleep 3; echo "test all"; seen '^test: '; echo "test eevdf"; seen ' 500051 changes'; echo halt; sleep 1 ) \
+	     | timeout 140 $(EMU) -smp 4 $(KERNEL) > $$D/four 2>&1 & A=$$!; \
+	 ( printf '2 man scheduler\n2 tellme are you there\n' | ARGS="" boot > $$D/one ) & B=$$!; \
 	 ( echo "1 cp /etc/motd /home/m2" | ARGS="-disk $$D/home" boot > $$D/disk1; \
 	   echo "1 ls /home" | ARGS="-disk $$D/home" boot > $$D/disk2 ) & C=$$!; \
 	 python3 tools/echo-server.py 7007 & E=$$!; \
@@ -853,8 +868,9 @@ smoke-emu: $(EMU) $(KERNEL) check-vt check-status check-memtest smoke-net
 	 wait $$W || exit 1; \
 	 wait $$ISA || { echo "smoke-emu: differs from QEMU"; cat $$D/instructions; head -3 /proc/cpuinfo | tail -1; $(QEMU) --version | head -1; exit 1; }; \
 	 grep instructions: $$D/instructions; \
-	 for f in one four; do grep -q '^test: 32 passed, 0 failed' $$D/$$f \
-	     || { echo "smoke-emu: test all with $$f CPU"; tail -40 $$D/$$f; exit 1; }; done; \
+	 grep -aq '$(ALL_PASSED)' $$D/four || { echo "smoke-emu: test all"; tail -40 $$D/four; exit 1; }; \
+	 grep -aq '^eevdf: PASS.* 500051 changes' $$D/four && ! grep -a '$(WRONG_PRI)' $$D/four \
+	     || { echo "smoke-emu: 500000 changes of the scheduler"; tail -5 $$D/four; exit 1; }; \
 	 $(BARE) < $$D/one | tr -s '\r\n ' ' ' > $$D/one.bare; \
 	 grep -q 'preemptive, with 64 priorities' $$D/one.bare && grep -q 'has no language model' $$D/one.bare \
 	     || { echo "smoke-emu: man, or tellme without a model"; tail $$D/one; exit 1; }; \
@@ -975,6 +991,25 @@ smoke-jobs: $(KERNEL) $(EMU)
 	@echo "==> &, Ctrl-Z, jobs, fg, bg in QEMU, over telnet and in the app's emulator"; \
 	 python3 tools/test-jobs.py $(EMU) $(KERNEL)
 
+smoke-terminal: $(KERNEL)
+	@echo "==> another console and back, in QEMU: the same screen again, with signs of up to four bytes"; \
+	 python3 tools/test-terminal.py $(KERNEL)
+
+# kappara's calendar, compiled for this computer under other names.
+CALENDAR := gmtime localtime mktime strftime asctime ctime tzset timezone altzone daylight tzname \
+            getenv open errno
+$(BUILD)/test-calendar: tools/test-calendar.c lib/libc/src/calendar.c $(wildcard lib/libc/include/*.h)
+	@mkdir -p $(@D)
+	$(HOSTCC) -O2 -g -std=gnu11 -Wall -Wextra -ffreestanding -Ilib/libc/include \
+	    $(foreach f,$(CALENDAR),-D$f=k_$f) -c lib/libc/src/calendar.c -o $@.o
+	$(HOSTCC) -O2 -g -std=gnu11 -Wall -Wextra tools/test-calendar.c $@.o -o $@
+
+smoke-clock: $(KERNEL) $(EMU) $(BUILD)/test-calendar
+	@echo "==> the calendar; the clock and ntpd with a time server, in QEMU; the clock in the app's emulator"; \
+	 D=$$(mktemp -d); trap "rm -rf $$D" EXIT; \
+	 $(BUILD)/test-calendar $$D & C=$$!; \
+	 python3 tools/test-clock.py $(KERNEL) $(EMU) && wait $$C && echo "==> smoke-clock PASS"
+
 # The big model in kappara in QEMU, where a program computes it itself (ADR-0005): tellme, the
 # mapping, modeld over the network, and the same scores as on this machine.  QEMU is slow at that.
 smoke-big: $(BIG_ELF) $(BUILD)/serve-model
@@ -983,13 +1018,14 @@ smoke-big: $(BIG_ELF) $(BUILD)/serve-model
 	@echo "==> smoke-big PASS"
 
 # Unified test runner.  Runs every smoke target in sequence + cmd/test
-# all under QEMU.  This is the canonical "is HEAD healthy?" check.
+# all under QEMU.  This is the canonical "is HEAD healthy?" check.  Which tests there are, and where
+# GitHub runs them, is the list in ADR-0075; only the owner changes it (tools/adr-gate.py).
 #
-# The last step types "test all" into two QEMUs at one time.  It gives them no fixed time: the
-# self-tests take 10 to 20 seconds on a fast PC, and more on a slow or busy one.  in.sh waits
-# for the prompt, types, waits until the result line is in the output file, and then types
-# Ctrl-A x, which ends QEMU.  Without a result line it gives up after two minutes.
-test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-loss smoke-tellme smoke-disk smoke-files smoke-load smoke-model smoke-jobs smoke-emu
+# The last step types "test all" into QEMU, with a CPU that has SVE: smoke-boot and smoke-emu run it with
+# four CPUs without.  It gives it no fixed time: the self-tests take 10 to 20 seconds on a fast PC, and more
+# on a slow or busy one.  in.sh waits for the prompt, types, waits until the result line is in the output
+# file, and then types Ctrl-A x, which ends QEMU.  Without a result line it gives up after two minutes.
+test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet smoke-loss smoke-tellme smoke-disk smoke-files smoke-load smoke-model smoke-jobs smoke-clock smoke-terminal smoke-emu
 	@TMPDIR=$$(mktemp -d); \
 	 trap "rm -rf $$TMPDIR" EXIT; \
 	 printf '%s\n' '#!/bin/sh' \
@@ -998,19 +1034,14 @@ test: smoke-ftp smoke-sdk smoke-linux smoke-linux-mmap smoke-tcp smoke-telnet sm
 	     'echo "test all"; seen 240 "^test: " "$$1"' \
 	     'printf "\001x"' > $$TMPDIR/in.sh; \
 	 chmod +x $$TMPDIR/in.sh; \
-	 echo "==> cmd/test all under QEMU, without and with SVE"; \
-	 $$TMPDIR/in.sh $$TMPDIR/default | timeout 200 $(QEMU) $(QEMU_ARGS) \
-	         -kernel $(KERNEL) > $$TMPDIR/default 2>&1 & \
+	 echo "==> cmd/test all under QEMU, with SVE"; \
 	 $$TMPDIR/in.sh $$TMPDIR/max | timeout 200 $(QEMU) -M virt,gic-version=3,virtualization=on \
 	         -cpu max -nographic -m 256 -nic none \
-	         -kernel $(KERNEL) > $$TMPDIR/max 2>&1 & \
-	 wait; \
-	 for cpu in default max; do \
-	     grep -aE '^test:' $$TMPDIR/$$cpu | tail -1; \
-	     grep -aq 'test: 32 passed, 0 failed' $$TMPDIR/$$cpu \
-	         || { echo "test: cmd/test all did not pass 32/32 ($$cpu)"; \
-	              tail -20 $$TMPDIR/$$cpu; exit 1; }; \
-	 done; \
+	         -kernel $(KERNEL) > $$TMPDIR/max 2>&1; \
+	 grep -aE '^test:' $$TMPDIR/max | tail -1; \
+	 grep -aq '$(ALL_PASSED)' $$TMPDIR/max \
+	     || { echo "test: cmd/test all did not pass"; tail -20 $$TMPDIR/max; exit 1; }; \
+	 ! grep -a '$(WRONG_PRI)' $$TMPDIR/max || exit 1; \
 	 echo "==> ALL TESTS PASS"
 
 clean:
@@ -1033,7 +1064,9 @@ stop:
 
 USER_CC     := $(CROSS)gcc
 HOSTCC      ?= cc
-USER_LD     := $(CROSS)ld
+# Both tables of symbol hashes: ld-kappara, the kernel and nm count the names in a
+# file with the old one (DT_HASH), and the ld of binutils 2.46 writes only the new one.
+USER_LD     := $(CROSS)ld --hash-style=both
 USER_CFLAGS := -Wall -Wextra -Werror -std=gnu11 \
                -ffreestanding -nostdlib -nostartfiles \
                -fno-stack-protector -fno-pie -fno-pic \
@@ -1105,6 +1138,7 @@ LIBC_SRCS   := $(LIBC_DIR)/src/string.c \
                $(LIBC_DIR)/src/strtod.c  \
                $(LIBC_DIR)/src/stdlib.c  \
                $(LIBC_DIR)/src/io.c      \
+               $(LIBC_DIR)/src/poll.c    \
                $(LIBC_DIR)/src/proc.c    \
                $(LIBC_DIR)/src/signal.c  \
                $(LIBC_DIR)/src/malloc.c  \
@@ -1112,6 +1146,7 @@ LIBC_SRCS   := $(LIBC_DIR)/src/string.c \
                $(LIBC_DIR)/src/ctype.c   \
                $(LIBC_DIR)/src/errno.c   \
                $(LIBC_DIR)/src/time.c    \
+               $(LIBC_DIR)/src/calendar.c \
                $(LIBC_DIR)/src/dlfcn.c   \
                $(LIBC_DIR)/src/resolv.c
 LIBC_OBJS   := $(patsubst $(LIBC_DIR)/src/%.c,$(CMD_BUILD)/libc/%.o,$(LIBC_SRCS)) \
@@ -1156,12 +1191,10 @@ $(CMD_BUILD)/libm/%.o: $(LIBM_DIR)/%.c | $(CMD_BUILD)/libm
 $(CMD_BUILD)/libc/resolv.o: LIBC_CFLAGS += -Iinclude
 
 $(LIBC_CRT0): $(LIBC_DIR)/aarch64/crt0.S | $(CMD_BUILD)/libc
-	$(USER_CC) $(filter-out -finstrument-functions,$(LIBC_CFLAGS)) \
-	           -c $< -o $@
+	$(USER_CC) $(LIBC_CFLAGS) -c $< -o $@
 
 $(LIBC_SETJMP): $(LIBC_DIR)/aarch64/setjmp.S | $(CMD_BUILD)/libc
-	$(USER_CC) $(filter-out -finstrument-functions,$(LIBC_CFLAGS)) \
-	           -c $< -o $@
+	$(USER_CC) $(LIBC_CFLAGS) -c $< -o $@
 
 $(LIBC_A): $(LIBC_OBJS) $(LIBM_OBJS) $(LIBC_SETJMP)
 	$(CROSS)ar rcs $@ $^
@@ -1290,9 +1323,9 @@ cross:
 CMD_BUILD  := build/cmd
 CMD_NAMES  := ps ping ifconfig netstat test tcpconnect ftpd \
               ls ll cat cp mv rm head tail wc grep echo uptime \
-              nm ldd objdump host mount more dhcpagent mkfs
-# These go to /bin instead: the /usr/bin directory block is full.
-BIN_NAMES  := tellme modeld load mknod strsetup vi ked
+              nm ldd objdump host mount more dhcpagent mkfs date ntpd
+# These go to /bin instead.
+BIN_NAMES  := tellme modeld load mknod strsetup dispadmin vi ked
 CMD_ELFS   := $(addprefix $(CMD_BUILD)/, $(addsuffix .elf, $(CMD_NAMES) $(BIN_NAMES)))
 
 CMD_CFLAGS := -Wall -Wextra -Werror -std=gnu11 -mno-outline-atomics \
@@ -1358,12 +1391,14 @@ $(INDEX): build/manual
 # /usr/src in kappara: the source code and the documents that this kernel is made from, byte for
 # byte as they are here now.  Only these kinds of files, so that a key or a picture that lies in
 # one of the directories does not get in.  Left out is what belongs to Claude or to git: .claude,
-# CLAUDE.md, .github and .gitignore, which are not named here, and NOT_IN_SRC.
+# CLAUDE.md, .github and .gitignore, which are not named here, and NOT_IN_SRC.  Of attic/ only the
+# letters are in use: the app's green terminal draws with them (ios/app/dots.c).
 SRC_KINDS  := %.c %.h %.S %.m %.ld %.py %.sh %.in %.txt %.md \
               %.plist %.json %.xcprivacy %.pbxproj ios/release ios/store %/COPYRIGHT %/LICENSE
 NOT_IN_SRC := tools/adr-gate.py docs/adr/0001-% docs/adr/0017-% \
-              tools/ci-changed.sh tools/ci-run.sh docs/releases/%
-USR_SRC := Makefile README.md COPYRIGHT $(filter-out $(NOT_IN_SRC),$(filter $(SRC_KINDS),$(sort $(shell \
+              tools/ci-changed.sh tools/ci-run.sh tools/take-kernel.sh docs/releases/%
+USR_SRC := Makefile README.md COPYRIGHT attic/raspi3b/font8x8.c \
+           $(filter-out $(NOT_IN_SRC),$(filter $(SRC_KINDS),$(sort $(shell \
              find uts lib cmd user include ios tools man docs models -type f ! -name '.*' ! -path '*/xcuserdata/*'))))
 
 # The list is a file, so that a file that is gone starts this too.

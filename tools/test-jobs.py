@@ -105,13 +105,13 @@ def jobs(t):
 
     t.stop("ping 10.0.2.77", "PING", "ping 10.0.2.77$")
     t.type(CTRL_C)
-    got = t.stop("load cpu -t 2", "seconds each$", PROMPT)
-    t.check("fg: load ends as if it had never stopped", got, "^load: all ok$")
+    got = t.stop("load cpu -t 2", "Ctrl-C ends it$", PROMPT)
+    t.check("fg: load ends as if it had never stopped", got, "^Result: ok, ")
     t.stop("tellme", r"\? $", "tellme$")
     t.check("fg: tellme still waits for a question", t.type("\r"), "WRONG", False)
 
     t.type("load cpu -t 60 -q &\r")
-    t.type("load cpu -t 60 | more\r", "seconds each$")
+    t.type("load cpu -t 60 | more\r", "Ctrl-C ends it$")
     t.type(CTRL_C)
     got = t.type("jobs\r")
     t.check("Ctrl-C ends both sides of a pipe", got, "more", False)
@@ -127,11 +127,12 @@ def jobs(t):
     got = t.until("kill %1", r"^\[1\] Signal 15 more$")
     t.check("kill %1 ends a stopped one too, and nobody says that it runs", got, "Running", there=False)
 
-    t.type("load cpu -t 2 | more\r", "seconds each$")
+    t.type("stty rows 24 columns 60\r")     # one page for all that load writes: more waits for no key
+    t.type("load cpu -t 2 | more\r", "Ctrl-C ends it$")
     t.check("Ctrl-Z stops a pipe", t.type(CTRL_Z), r"^\[1\] Stopped   load cpu -t 2 \| more$")
     got = t.until("bg", r"^\[1\] Done      load cpu -t 2 \| more$")
     t.check("bg", got, r"^\[1\] Running   load cpu -t 2 \| more$")
-    t.check("it goes on there, and what it writes appears", got, "load: all ok$")
+    t.check("it goes on there, and what it writes appears", got, "Result: ok, ")
 
 
 def pipes(command):
@@ -168,7 +169,7 @@ def telnet(tty=""):
 def programs(t):
     """The names of the programs that run; not the shells and what starts with kappara."""
     return [l.split()[-1] for l in t.type("ps\r").split("\n")
-            if re.match(r" *\d+ +[A-Z]+ +\d+ +TS ", l) and not re.search("user-init|ftpd| ps$", l)]
+            if re.match(r" *\d+ +[A-Z]+ +\d+ +TS ", l) and not re.search("user-init|ftpd|ntpd| ps$", l)]
 
 
 def broken_off(serial):

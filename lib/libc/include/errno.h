@@ -1,12 +1,8 @@
 #ifndef _ERRNO_H
 #define _ERRNO_H
 
-/* Single global errno -- TLS comes later (R_AARCH64_TLSDESC).
- * The kappara syscall ABI doesn't actually set this yet; libc
- * callers can assign to it and read it back, but nothing in the
- * kernel populates it.  Stage 1 just makes the declaration real
- * so compiling code that mentions `errno` doesn't error out.
- * waitpid is the one call that sets it. */
+/* Why a call failed: System V's numbers.  One for all threads of a program (TLS comes later).  Not
+ * every call sets it: docs/ARCHITECTURE.md, "lib/libc". */
 extern int errno;
 
 #define EPERM       1
@@ -43,6 +39,7 @@ extern int errno;
 #define ENAMETOOLONG 36
 #define ENOSYS     38
 #define ENOTEMPTY  39
+#define EOVERFLOW  79
 #define ECONNRESET 104
 #define ECONNREFUSED 111
 

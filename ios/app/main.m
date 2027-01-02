@@ -1,19 +1,29 @@
 /*
  * ios/app/main.m -- kappara as an app: a terminal on the emulated computer (docs/APP.md)
  *
- * For tests there are two arguments:
+ * For tests there are arguments:
  *
  *   -log YES         what kappara writes goes to stderr too
+ *   -texts YES       what kappara answers the dashboard, and every text that it shows, go into the
+ *                    file `texts` in the app's folder (tools/check-screens.py)
  *   -fetch YES       fetch the model without waiting for a finger
  *   -type COMMANDS   type these, `;` between them, each when kappara has been silent for a while.
  *                    @restart and @dashboard are not typed but do what the buttons do;
- *                    @dashboard 4 opens it at its screen 4 (Dashboard.h has the numbers);
- *                    @tour shows each of its screens, with a line "screen: 4 Memory, Kernel"
+ *                    @dashboard 4 opens it at its screen 4 (Dashboard.h has the numbers), and
+ *                    what comes next there waits until that has been seen (`ready`);
+ *                    @snapshot and @play are the keys of its screen Scheduler; a second @play
+ *                    holds the replay 8 seconds after it began, or later on a slow Mac;
+ *                    @record and @play are those of Files, Flow: the first @play ends the
+ *                    record, and each one after it is a step;
+ *                    @tab goes to its other tab;
+ *                    @down goes to the last card of a screen; @switch is the key of the
+ *                    scheduler on Overview, which asks, and @eevdf and @ts are the yes to that;
+ *                    @tour shows each of its screens, with a line "screen: 5 Memory, Kernel"
  *                    when one is ready for a picture, and keeps it until the test has left a
- *                    file pictured-4 in the app's folder (tools/test-app.sh);
+ *                    file pictured-5 in the app's folder (tools/test-app.sh);
  *                    @look opens the dashboard for 3 seconds, @open lets other computers in,
  *                    @proc, @dev, @tellme, @bigger and @smaller are the keys under the terminal:
- *                    after @tellme the next one is the question
+ *                    after @tellme the next one is the question; @green is the key above it
  */
 #import <UIKit/UIKit.h>
 
@@ -36,6 +46,7 @@
 	UIButton       *_modelButton;
 	UIView         *_dot;		/* the line above the terminal: what the model does */
 	UILabel        *_state, *_speed;
+	UIButton       *_look;		/* at the end of that line: green, or the usual colours */
 	CGFloat         _scale;		/* of its letters */
 	NSTimer        *_timer;
 	NSMutableArray<NSString *> *_toType;
@@ -67,6 +78,7 @@
 		[all.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
 		[all.bottomAnchor constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor],
 	]];
+	[self showLook];
 
 	NSString *commands = [NSUserDefaults.standardUserDefaults stringForKey:@"type"];
 	_toType = [[commands componentsSeparatedByString:@";"] mutableCopy];
@@ -92,7 +104,32 @@
 	if ([NSUserDefaults.standardUserDefaults boolForKey:@"fetch"]) [_model start];
 }
 
-/* The line above the terminal says what the model does.  A tap on it opens the dashboard. */
+/* What is on the key for the look of the terminal: a screen on its foot, with a prompt. */
+static UIImage *screen_sign(void)
+{
+	UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(24, 21)];
+	return [[r imageWithActions:^(UIGraphicsImageRendererContext *context) {
+		(void)context;
+		UIBezierPath *p = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(1.2, 1.2, 21.6, 15)
+		                                             cornerRadius:2.6];
+		[p moveToPoint:CGPointMake(8, 19.6)];		/* the foot */
+		[p addLineToPoint:CGPointMake(16, 19.6)];
+		[p moveToPoint:CGPointMake(12, 16.4)];
+		[p addLineToPoint:CGPointMake(12, 19.4)];
+		[p moveToPoint:CGPointMake(5.6, 6)];		/* > */
+		[p addLineToPoint:CGPointMake(8.4, 8.5)];
+		[p addLineToPoint:CGPointMake(5.6, 11)];
+		[p moveToPoint:CGPointMake(10.8, 11.4)];	/* _ */
+		[p addLineToPoint:CGPointMake(15, 11.4)];
+		p.lineWidth     = 1.7;
+		p.lineCapStyle  = kCGLineCapRound;
+		p.lineJoinStyle = kCGLineJoinRound;
+		[p stroke];
+	}] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+}
+
+/* The line above the terminal says what the model does.  A tap on it opens the dashboard.  At its end
+ * is the key for the look of the terminal, no higher than the line, so that no line of text is lost. */
 - (UIView *)stateLine
 {
 	_dot = [UIView new];
@@ -119,7 +156,38 @@
 	line.accessibilityHint = @"Opens the dashboard";
 	[line addGestureRecognizer:[[UITapGestureRecognizer alloc]
 		initWithTarget:self action:@selector(dashboard)]];
-	return line;
+	_look = [UIButton buttonWithType:UIButtonTypeSystem];
+	[_look setImage:screen_sign() forState:UIControlStateNormal];
+	_look.backgroundColor = key_colour();
+	_look.layer.cornerRadius = 8;
+	_look.accessibilityLabel = @"Green terminal";
+	[_look addTarget:self action:@selector(changeLook) forControlEvents:UIControlEventTouchUpInside];
+	[_look.widthAnchor constraintEqualToConstant:48].active = YES;
+	[_look.heightAnchor constraintEqualToConstant:30].active = YES;
+	UIStackView *both = [[UIStackView alloc] initWithArrangedSubviews:@[line, _look]];
+	both.alignment = UIStackViewAlignmentCenter;
+	both.layoutMarginsRelativeArrangement = YES;
+	both.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(0, 0, 0, 8);
+	return both;
+}
+
+/* The app keeps the look for the next start, as it keeps the size of the letters. */
+static NSString *const green_look = @"greenTerminal";
+
+- (void)showLook
+{
+	const BOOL green = [NSUserDefaults.standardUserDefaults boolForKey:green_look];
+	_terminal.green = green;
+	_look.tintColor = green ? terminal_green() : UIColor.whiteColor;
+	_look.accessibilityValue = green ? @"On" : @"Off";
+	fprintf(stderr, "\nterminal: %s\n", green ? "green" : "usual");
+}
+
+- (void)changeLook
+{
+	fprintf(stderr, "\nterminal: %.2f ms for a picture\n", _terminal.took);
+	[NSUserDefaults.standardUserDefaults setBool:!_terminal.green forKey:green_look];
+	[self showLook];
 }
 
 /* Twice a second. */
@@ -279,14 +347,50 @@
 	[self performSelector:@selector(typeNext) withObject:nil afterDelay:1.5];
 }
 
+/* After what kappara answers with nothing in the terminal. */
+- (void)typeNextIn:(double)seconds
+{
+	if (_toType.count) [self performSelector:@selector(typeNext) withObject:nil afterDelay:seconds];
+}
+
 - (void)typeNext
 {
+	/* What the one before began on the dashboard has to be seen first.  By the clock alone a replay was
+	 * held in its first moment, on a slow Mac. */
+	UIViewController *front = self.presentedViewController;
+	if ([front isKindOfClass:Dashboard.class] && !((Dashboard *)front).ready) return [self typeNextIn:0.5];
 	if (!_terminal.showsEnd) fputs("\napp: the last line is not on the screen\n", stderr);
 	NSString *next = _toType.firstObject;
 	[_toType removeObjectAtIndex:0];
 	if ([next isEqualToString:@"@restart"]) return [_machine restart];
 	if ([next hasPrefix:@"@dashboard"]) {
 		[[self openDashboard] goToScreen:[next substringFromIndex:10].intValue];
+		return [self typeNextIn:3];
+	}
+	if ([next isEqualToString:@"@snapshot"] || [next isEqualToString:@"@record"]) {
+		[[self openDashboard] recordPressed];
+		return [self typeNextIn:4];		/* a snapshot takes a second, and four questions to kappara */
+	}
+	if ([next isEqualToString:@"@play"]) {
+		[[self openDashboard] playPressed];
+		return [self typeNextIn:8];
+	}
+	if ([next isEqualToString:@"@eevdf"] || [next isEqualToString:@"@ts"]) {
+		[[self openDashboard] choose:[next isEqualToString:@"@eevdf"]];
+		return [self typeNextIn:3];
+	}
+	if ([next isEqualToString:@"@tab"]) {
+		[[self openDashboard] otherTab];
+		return [self typeNextIn:3];
+	}
+	if ([next isEqualToString:@"@down"]) {
+		[[self openDashboard] scrollBy:99];
+		fputs("\ndashboard: the last card\n", stderr);
+		return [self typeNextIn:3];
+	}
+	if ([next isEqualToString:@"@switch"]) {
+		[[self openDashboard] schedulerPressed];
+		fputs("\ndashboard: asks\n", stderr);
 		return;
 	}
 	if ([next isEqualToString:@"@tour"]) {
@@ -307,9 +411,11 @@
 	if ([next isEqualToString:@"@tellme"]) return [self ask];
 	if ([next isEqualToString:@"@bigger"] || [next isEqualToString:@"@smaller"]) {
 		[self pressed:next];
-		/* kappara hears of it a moment later, and may write nothing then. */
-		if (_toType.count) [self performSelector:@selector(typeNext) withObject:nil afterDelay:1];
-		return;
+		return [self typeNextIn:1];		/* kappara hears of it a moment later */
+	}
+	if ([next isEqualToString:@"@green"]) {
+		[self changeLook];
+		return [self typeNextIn:1];
 	}
 	if ([next isEqualToString:@"@open"]) {
 		[_machine letGuestsIn:YES];
@@ -340,18 +446,18 @@
 	});
 }
 
-/* A screen of the tour stays until the test has its picture: it then leaves a file pictured-4 in
- * the app's folder.  The simulated iPhone on GitHub's Mac needs 15 seconds for a picture, and
- * with a fixed time for each screen the pictures showed a later screen than their names said.
- * Without a test the next screen comes after a minute. */
+/* A screen of the tour stays until the test is done with it, which then leaves a file pictured-5 in
+ * the app's folder, and until it has been seen (`ready`).  The simulated iPhone on GitHub's Mac
+ * needs 15 seconds for a picture, and with a fixed time for each screen the pictures showed a
+ * later screen than their names said.  Without a test the next screen comes after a minute. */
 - (void)tourWaits:(int)screen since:(NSDate *)since
 {
 	NSString *folder = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,
 	                                                       NSUserDomainMask, YES).firstObject;
 	NSString *taken = [folder stringByAppendingPathComponent:
 		[NSString stringWithFormat:@"pictured-%d", screen]];
-	if ([NSFileManager.defaultManager fileExistsAtPath:taken] || -since.timeIntervalSinceNow > 60)
-		return [self tourNext];
+	const BOOL done = [self openDashboard].ready && [NSFileManager.defaultManager fileExistsAtPath:taken];
+	if (done || -since.timeIntervalSinceNow > 60) return [self tourNext];
 	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(),
 	               ^{ [self tourWaits:screen since:since]; });
 }

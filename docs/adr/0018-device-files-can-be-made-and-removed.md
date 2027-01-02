@@ -105,6 +105,7 @@ knows the name: `host localhost` says 127.0.0.1; after `rm /dev/udp` it says "ca
   in this way, and kappara has no permissions that could forbid it.
 - Different from Digital UNIX: there the administrator edits the table, and `-i` runs at every boot.
   On kappara the kernel makes its files itself, and `/etc` lives in memory, so an edit could not stay.
+  *Since ADR-0036 `/etc` is on the disk.  The kernel's list in it can still not be edited.*
 - kappara keeps its split of the device number: 8 bits for the driver and 24 for the device, where
   System V has 14 and 18.  Programs use `makedev`, so only that header knows the split.
 - Not in this decision:

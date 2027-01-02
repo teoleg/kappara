@@ -15,9 +15,9 @@
 	UIStackView *_queues;
 	UIView      *_queueCard;		/* hidden when kappara has no such objects */
 
-	UILabel     *_moduleCount, *_driverCount, *_diskCount;
+	UILabel     *_moduleCount, *_driverCount;
 	ChipsView   *_modules;
-	UIStackView *_drivers, *_disks;
+	UIStackView *_drivers;
 }
 
 - (NSString *)name   { return @"Streams"; }
@@ -29,16 +29,13 @@
 	if (view) {
 		_moduleCount = label(15, UIFontWeightRegular, quiet_colour());
 		_driverCount = label(15, UIFontWeightRegular, quiet_colour());
-		_diskCount   = label(15, UIFontWeightRegular, quiet_colour());
 		_modules = [[ChipsView alloc] initWithFrame:CGRectZero];
 		_drivers = down(7, @[]);
-		_disks   = down(7, @[]);
 		return @[
 			card(@[line(title(@"Modules and drivers, by name"), _moduleCount), _modules,
 			       note(@"These are the names that push takes.  Filled: on an open stream now.")]),
 			card(@[line(title(@"Drivers, by number"), _driverCount), _drivers,
 			       note(@"The number is what mknod takes, and what ll /dev shows.")]),
-			card(@[line(title(@"Disk drivers, by number"), _diskCount), _disks]),
 		];
 	}
 	_open    = label(15, UIFontWeightRegular, quiet_colour());
@@ -60,35 +57,6 @@
 	[_drawing show:s];
 }
 
-/* Numbers with their names, three in a row. */
-static void numbered(UIStackView *rows, const struct status_driver *d, int n)
-{
-	const NSUInteger want = ((NSUInteger)n + 2) / 3;
-	while (rows.arrangedSubviews.count < want)
-		[rows addArrangedSubview:tiles(@[label(13.5, UIFontWeightRegular, text_colour()),
-		                                 label(13.5, UIFontWeightRegular, text_colour()),
-		                                 label(13.5, UIFontWeightRegular, text_colour())])];
-	for (NSUInteger i = 0; i < rows.arrangedSubviews.count; i++) {
-		UIStackView *row = (UIStackView *)rows.arrangedSubviews[i];
-		row.hidden = i >= want;
-		for (NSUInteger k = 0; k < 3 && !row.hidden; k++) {
-			UILabel *l = (UILabel *)row.arrangedSubviews[k];
-			const NSUInteger at = 3 * i + k;
-			if (at >= (NSUInteger)n) {
-				l.attributedText = nil;
-				continue;
-			}
-			NSString *number = [NSString stringWithFormat:@"%d", d[at].number];
-			NSMutableAttributedString *text = [[NSMutableAttributedString alloc]
-				initWithString:[NSString stringWithFormat:@"%@  %s", number, d[at].name]
-				    attributes:@{ NSFontAttributeName: l.font, NSForegroundColorAttributeName: text_colour() }];
-			[text addAttribute:NSForegroundColorAttributeName value:quiet_colour()
-			             range:NSMakeRange(0, number.length)];
-			l.attributedText = text;
-		}
-	}
-}
-
 - (void)show:(const struct status *)s changed:(const struct status_change *)c
 {
 	if (!s->streams && !s->modules) {	/* a kappara that has no such list */
@@ -102,10 +70,17 @@ static void numbered(UIStackView *rows, const struct status_driver *d, int n)
 	                                      open, s->streams];
 	_open.text = open;
 
-	/* What the drawing shows, and of each multiplexor what it is: kappara's lines say which
-	 * driver has streams linked under it. */
-	NSMutableString *about = [NSMutableString stringWithString:@"One drawing for each kind of stream, "
-		"however many are open.  A program writes at the top, and the driver is at the bottom."];
+	/* What the drawing shows: what stands over the streams, and of each multiplexor what it is.
+	 * kappara's lines say which driver has streams linked under it. */
+	const char *first = s->entries ? s->entry[0].name : "";
+	int own = 0;
+	for (int i = 0; i < s->streams; i++) own += s->stream[i].kernel;
+	NSMutableString *about = [NSMutableString stringWithString:!s->entries
+		? @"One drawing for each kind of stream, however many are open."
+		: [NSString stringWithFormat:@"A read() or write() of a program comes in through %s, as it does for a file.  "
+			"There %s calls the file system, here the stream head.", first, first]];
+	if (own)
+		[about appendString:@"  kernel: kappara built these streams for itself, and no program has them open."];
 	int said[STATUS_STREAMS] = { 0 }, groups = 0;
 	for (int i = 0; i < s->streams; i++) {
 		const int group = s->stream[i].group;
@@ -133,7 +108,7 @@ static void numbered(UIStackView *rows, const struct status_driver *d, int n)
 	NSMutableArray<NSArray<NSString *> *> *rows = [NSMutableArray array];
 	for (NSArray<NSString *> *of in @[@[@"Stream heads in use", @"stream_head"],
 	                                  @[@"Pairs of queues in use", @"queue"],
-	                                  @[@"Messages in use", @"dblk_"],
+	                                  @[@"Messages in use", @"mblk"],
 	                                  @[@"TCP connections in use", @"tcp_tcb"]]) {
 		const struct status_slab sum = status_objects(s, of[1].UTF8String);
 		[rows addObject:@[of[0], [NSString stringWithFormat:@"%ld of %ld", sum.used, sum.all]]];
@@ -149,22 +124,19 @@ static void numbered(UIStackView *rows, const struct status_driver *d, int n)
 	[_modules show:names filled:used];
 	_moduleCount.text = [NSString stringWithFormat:@"%d", s->modules];
 	_driverCount.text = [NSString stringWithFormat:@"%d", s->drivers];
-	_diskCount.text   = [NSString stringWithFormat:@"%d", s->disk_drivers];
-	numbered(_drivers, s->driver, s->drivers);
-	numbered(_disks, s->disk_driver, s->disk_drivers);
+	fill_numbers(_drivers, s->driver, s->drivers);
 }
 
 - (void)showNothing
 {
 	self.sub = @"kappara is off";
-	_open.text = _moduleCount.text = _driverCount.text = _diskCount.text = @"–";
+	_open.text = _moduleCount.text = _driverCount.text = @"–";
 	_about.text = @"One drawing for each kind of stream, however many are open.";
 	[_drawing clear];
 	[_modules show:@[] filled:[NSSet set]];
 	fill(_queues, @[]);
 	_queueCard.hidden = YES;
-	numbered(_drivers, NULL, 0);
-	numbered(_disks, NULL, 0);
+	fill_numbers(_drivers, NULL, 0);
 }
 
 @end

@@ -13,11 +13,14 @@
 - (instancetype)initWithMachine:(Machine *)machine;
 @property (nonatomic, readonly) Machine  *machine;
 @property (nonatomic, readonly) NSString *name;		/* on its key at the bottom */
-@property (nonatomic, readonly) NSString *symbol;	/* the picture on that key, one of iOS's */
+@property (nonatomic, readonly) NSString *symbol;	/* the picture on that key, one of iOS's, */
+@property (nonatomic, readonly) UIImage  *picture;	/* or one that the screen draws itself */
 @property (nonatomic, readonly) NSString *heading;	/* at the top, in big letters */
-@property (nonatomic, copy)     NSString *sub;		/* under it: how things are, in a few words */
-@property (nonatomic, readonly) NSArray<NSString *> *views;	/* two: there is a switch between them */
+@property (nonatomic, readonly) UIView   *beside;	/* a switch of its own beside that, or nil */
+@property (nonatomic, copy)     NSString *sub;		/* under it: how things are, in a few words, or nil */
+@property (nonatomic, readonly) NSArray<NSString *> *views;	/* more than one: a switch is between them */
 - (NSArray<UIView *> *)cards:(NSUInteger)view;		/* asked once for each view */
+@property (nonatomic, readonly) BOOL fits;		/* all its cards shall be seen at once: one can give way */
 
 /* kappara answered.  `c` is what changed since its answer before, NULL when there was none.
  * keep: comes every second, for what has a memory, like a graph of the last minute.  show:
@@ -27,10 +30,18 @@
 - (void)showNothing;					/* kappara is off */
 /* Every second while this screen is on the display, for what does not come from kappara. */
 - (void)tick;
+/* It is the one on the display now, or no more. */
+@property (nonatomic) BOOL onDisplay;
+/* The two keys of a picture that plays what kappara has written down, if this screen has one (Parts.h). */
+- (void)recordPressed;
+- (void)playPressed;
+@property (nonatomic, readonly) BOOL begins;		/* the record is not there yet, or its replay is in its
+							 * first moment */
 @end
 
 /* In the order of the keys at the bottom. */
-enum { PAGE_OVERVIEW, PAGE_PROCESSOR, PAGE_MEMORY, PAGE_STREAMS, PAGE_NETWORK, PAGE_MODEL, PAGES };
+enum { PAGE_OVERVIEW, PAGE_PROCESSOR, PAGE_SCHEDULER, PAGE_MEMORY, PAGE_FILES,
+       PAGE_STREAMS, PAGE_NETWORK, PAGE_MODEL, PAGES };
 
 @interface OverviewPage : DashboardPage
 @property (nonatomic, copy) void (^go)(int page, int view);	/* a tap on a card leads there */
@@ -39,7 +50,14 @@ enum { PAGE_OVERVIEW, PAGE_PROCESSOR, PAGE_MEMORY, PAGE_STREAMS, PAGE_NETWORK, P
 @interface ProcessorPage : DashboardPage
 @end
 
+@interface SchedulerPage : DashboardPage
+- (void)otherTab;					/* its tabs */
+@end
+
 @interface MemoryPage : DashboardPage
+@end
+
+@interface FilesPage : DashboardPage
 @end
 
 @interface StreamsPage : DashboardPage
@@ -52,3 +70,17 @@ enum { PAGE_OVERVIEW, PAGE_PROCESSOR, PAGE_MEMORY, PAGE_STREAMS, PAGE_NETWORK, P
 - (instancetype)initWithMachine:(Machine *)machine model:(ModelDownload *)model;	/* nil: it is here */
 - (void)roomPressed;					/* the key of the memory test */
 @end
+
+/* ---- what two of them show -------------------------------------------- */
+
+/* How full a disk is: its directory, "15.7 MB of 64 MB", and a bar under both. */
+@interface DiskLine : NSObject
+- (instancetype)initWithName:(UILabel *)where;		/* the directory comes into this label */
+@property (nonatomic, readonly) UIView *view;
+- (void)show:(const struct status_disk *)d;
+@end
+
+NSString *disks_there(const struct status *s);		/* 2 disks */
+
+/* Drivers with their numbers, three in a row. */
+void fill_numbers(UIStackView *rows, const struct status_driver *d, int n);

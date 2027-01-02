@@ -15,18 +15,61 @@ dashboard of the app, on the screen Network. In UTM that does not work.
 The line above the terminal says what the language model does: ready, reads or writes,
 with its speed in tokens a second. A token is a short word or a part of one.
 
+The key at the right end of that line gives the terminal the look of an old one: green
+letters made of dots on black. Another tap brings the usual look back, and the app keeps
+your choice.
+
 Under the terminal are two rows of keys. The keys A- and A+ make the letters smaller or
 bigger, and the app keeps that size. Two fingers on the screen do the same. kappara
 learns how many letters fit, and the command stty prints it.
 
-The key with the wheel opens the dashboard. The dashboard has six screens, with keys at
-the bottom to choose one: Overview, CPU, Memory, Streams, Network and Model. The
-Overview can restart kappara. A tap on the line above the terminal opens the dashboard
-too.
+The key with the wheel opens the dashboard. The dashboard has eight screens, with keys at
+the bottom to choose one: Overview, CPU, Scheduler, Memory, Files, Streams, Network and
+Model. The Overview can restart kappara, switch it off, and change its scheduler. A tap on
+the line above the terminal opens the dashboard too.
+
+The screen Scheduler of the dashboard shows where the threads are now, with a new look
+each second: on a core, in the run queue of their priority, or asleep. To see something,
+start work first: load sched nap -t 60, then the key with the wheel, then Scheduler. Tap
+Snapshot, and the app records all that happens in a second. Tap Play to see that in slow
+motion, as often as you like: threads go from a queue to a core, and back one queue lower
+when their 50 ms are over. Bars show how long each thread had a core.
+
+Play shows every step of the snapshot. Part chooses from where to where it plays, and
+Speed how fast. The further your finger is below the line of Part, the finer its handles
+move. While it plays, the phone does not lock itself.
+
+The tabs at the top of that screen, System V and EEVDF, choose which scheduler you see. The
+one that does not run is grey. To change the scheduler, tap the key Scheduler at the end of
+the Overview. It asks first, and then all programs go over at once, while they run (man
+scheduler). With EEVDF the rows show how many milliseconds away the deadline of each thread
+is. The app keeps one snapshot of each, so you can compare.
+
+The screen Files of the dashboard shows every disk that is mounted: how full it is, and
+what is read from it and written to it. The command mount prints the same numbers. At the
+top it draws what a read goes through, for each kind of file: VFS, the file system, the
+buffers, the driver and the disk. Under each name stands the function of the kernel that
+reads there. cat /proc/layers prints the same.
+
+The switch at the top leads to Flow: one read or write of a program, from top to bottom
+and back. Tap Record, close the dashboard, type a command that reads a file, for example
+cat /etc/TIMEZONE, and come back. Then each tap on the arrow to the right is one step. On
+the left the calls go down, on the right the answers come back, and the yellow box is the
+one at work. When the block is in memory already, the way turns back at the buffers.
+cat /proc/bio prints the same.
+
+Snapshot, the third view, shows one file and its blocks. 1 is the directory that has its
+name, 2 its inode, 3 its data. The same number marks the block in the buffers and on the
+disk. Bright: it is in memory too. Tap on a name in the list or on a square to see another
+file, and on Snapshot to look again. cat /proc/buf and cat /proc/extents print the same.
 
 The screen Streams of the dashboard draws the open streams, one drawing for each kind:
 the stream head on top, the modules under it, the driver at the bottom. A module that
 push puts on a stream is in the drawing a second later.
+
+VFS stands over the streams that programs have open, as it stands over the files on the
+screen Files: a read of a program comes to VFS first, and VFS calls the stream head. Over
+the streams that the kernel built for itself stands kernel: no program has them open.
 
 The switch "In the background" of the dashboard, on the screen Model under This iPhone,
 lets kappara go on while another app is on the screen. iOS allows that only to an app

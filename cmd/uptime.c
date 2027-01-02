@@ -1,17 +1,16 @@
 /*
- * cmd/uptime.c -- how long kappara has been running, and the load average.
+ * cmd/uptime.c -- the time of day, how long kappara has been running, and the load average.
  *
- *     up 42s, load average: 0.00, 0.00, 0.00
- *     up 1h 03m 12s, load average: 0.52, 0.31, 0.12
+ *      2:10am  up 42s, load average: 0.00, 0.00, 0.00
+ *     10:47am  up 1h 03m 12s, load average: 0.52, 0.31, 0.12
  *
- * The time is the clock that never goes back (clock_gettime).  The load
+ * How long is told by the clock that nobody can set (CLOCK_MONOTONIC).  The load
  * average is the kernel's, taken from its line in /proc/cpuload: how many
  * threads ran or waited for a CPU, on average over the last 1, 5 and 15
  * minutes.
  *
- * uptime is from 3BSD, and SunOS and Solaris kept it.  There the line
- * begins with the time of day and the number of users, which kappara does
- * not have.
+ * uptime is from 3BSD, and SunOS and Solaris kept it.  There the line also has
+ * the number of users, which kappara does not have.
  */
 
 #include <stdio.h>
@@ -54,6 +53,10 @@ int main(int argc, char **argv)
 		printf("uptime: clock_gettime failed\n");
 		return 1;
 	}
+
+	const time_t now = time(NULL);
+	const struct tm *t = localtime(&now);
+	printf("%2d:%02d%s  ", (t->tm_hour + 11) % 12 + 1, t->tm_min, t->tm_hour < 12 ? "am" : "pm");
 
 	long secs = ts.tv_sec;
 	long h = secs / 3600;

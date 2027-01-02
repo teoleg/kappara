@@ -1,0 +1,51 @@
+ntpd - keep the clock right, with the help of a time server
+
+SYNOPSIS
+     ntpd
+
+DESCRIPTION
+     ntpd asks a time server on the internet what time it is, and corrects the clock. It starts by itself when kappara has got its address in the network, and works in the background.
+
+     It asks at once, again after 64 seconds, and then less and less often, at last every 17 minutes. When the clock is off by less than 0.128 seconds, it goes a little faster or slower until it is right. When it is off by more, it is set.
+
+     ntpd says nothing while all is well. It ends when no server wants to be asked, and when the clock is suddenly off by more than 1000 seconds. When /etc/ntp.conf names no server, it does not run at all.
+
+EXAMPLES
+     Example 1 Does it run?
+
+          ps
+
+     Example 2 How far off is the clock?
+
+          ntpdate -q time.cloudflare.com
+
+     Example 3 Ask another server
+
+          vi /etc/ntp.conf
+          kill 24
+          ntpd
+
+     24 stands for the number that ps shows beside ntpd.
+
+EXIT STATUS
+     0             ntpd runs, or /etc/ntp.conf names no server
+     1             one runs already
+     2             ntpd was used wrongly
+
+FILES
+     /etc/ntp.conf
+     One server in each line. When one does not answer, the next is asked. The first start makes the file with this server:
+
+          server time.cloudflare.com
+
+     Without such a line kappara asks nobody. Lines with # are for people. ntpd reads the file when it starts.
+
+SEE ALSO
+     date, network, ntpdate, timezone
+
+NOTES
+     It speaks NTP version 4, RFC 5905, in the simple form for a computer that nobody else asks for the time. The answers are not protected against forgery.
+
+     When the packets take longer one way than the other, the clock is off by half of the difference.
+
+     Solaris has an ntpd too. NTP and the first ntpd are the work of David Mills at the University of Delaware.

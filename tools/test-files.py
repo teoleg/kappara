@@ -112,12 +112,22 @@ for i in range(20):
 else:
     done(f"the disk does not get full: {got}")
 print("test-files: a file that does not fit is not copied without a word")
-got = type("mv /home/fill0 /home/big\n")
-check("mv then keeps the old one", got + type("ls /home\n"), "fill0\n")
-type(f"rm /home/fill{i}\n")
-type("rm /home/big /home/fill1 /home/fill2\n")
 type("mv /home/fill0 /home/big\n")
-check("mv keeps it too when there is no such directory",
+if not {"big"} <= (names := set(ls("/home"))) or "fill0" in names:
+    done(f"a new name on a full disk: {sorted(names)}")
+print("test-files: mv gives another name when the disk is full")
+got = type("mv /usr/bin/uptime /home/long\n")
+if "has only the first" not in got or cat("/home/long") != "ab" or set(ls("/home")) != names \
+        or "uptime" not in ls("/usr/bin"):
+    done(f"mv from another disk to a full one: {got}{type('ls /home')}")
+print("test-files: mv from another disk to a full one leaves both files as they were")
+type(f"rm /home/fill{i} /home/fill1 /home/fill2\n")
+got = type("mv /usr/bin/uptime /home/long\n")
+if "uptime" in ls("/usr/bin") or any(".part" in n for n in ls("/home")):
+    done(f"mv from another disk: {got}{type('ls /home')}")
+type("mv /home/long /usr/bin/uptime\n")
+check("mv from one disk to another and back", type("uptime\n"), "load average")
+check("mv keeps the file when there is no such directory",
       type("mv /home/big /nowhere/big\n") + type("ls /home\n"), "big\n")
 
 check("vi refuses a file that is not text", type("vi /home/big\n"), "not a text file")
@@ -146,15 +156,15 @@ for path in made_from:
 for folder, names in folders.items():
     if names != (got := set(ls(folder))):
         done(f"{folder} should have {sorted(names)} and has {sorted(got)}")
-theirs = re.compile(r"claude|(^|/)\.git|adr-gate|/ci-|/adr/00(01|17)-|/releases/", re.I)
+theirs = re.compile(r"claude|(^|/)\.git|adr-gate|/ci-|/take-kernel|/adr/00(01|17)-|/releases/", re.I)
 if wrong := [p for p in made_from if theirs.search(p)]:
     done(f"these belong to Claude or to git: {wrong}")
 # Also the files that are new and not committed yet: without them this passes here and fails on GitHub.
 in_git = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard",
                          *{p.split("/")[0] for p in made_from}],
                         capture_output=True, text=True).stdout.split()
-# No source: pictures, and what the converter of the model reads and writes.
-not_source = re.compile(r"\.png$|^models/gemma4/(calibration|release|sha256)$")
+# No source: pictures, what the converter of the model reads and writes, and what is retired.
+not_source = re.compile(r"\.png$|^models/gemma4/(calibration|release|sha256)$|^attic/")
 if missing := [p for p in in_git if os.path.exists(p) and p not in made_from
                and not not_source.search(p) and not theirs.search(p)]:
     done(f"these are not in /usr/src: {missing} (SRC_KINDS in the Makefile)")

@@ -1,4 +1,73 @@
-ftrace - trace the kernel
+ftrace - show which functions of the kernel run
 
-ftrace shows which kernel functions ran, for debugging. It needs a kernel
-built with make TRACE=1.
+SYNOPSIS
+     ftrace function_graph [name [program]]
+     ftrace function [name [program]]
+     ftrace set_event [event[,event...] [program]]
+     ftrace buffer_size_kb number
+     ftrace trace_options overwrite | nooverwrite
+     ftrace on
+     ftrace off
+     ftrace reset
+     ftrace [dump]
+
+DESCRIPTION
+     ftrace shows which functions of the kernel run. function_graph shows a function and all that it calls, and how long each took. function prints a line for each call, and who called. Without a name, every function is shown. A second name is a program: then only its calls are shown. off stops it. dump prints what was written down. buffer_size_kb 48000 makes room for a million lines. Without it there is room for 2,048. When it is full, the oldest lines go. With trace_options nooverwrite the first ones stay, and the rest is not written down.
+
+     An event says what happened: an interrupt (irq), a thread was woken or a CPU went to another one (sched), a CPU called another (ipi), a program called the kernel (syscalls), a disk was asked (block). ftrace set_event irq,sched ping shows those of ping, and the interrupts that woke it. Without ping: those of every thread. ftrace set_event alone: no events.
+
+EXAMPLES
+     Example 1 What does the kernel do when cat reads a file?
+
+          ftrace function_graph sys_read_impl cat
+          cat /etc/TIMEZONE
+          ftrace dump
+
+     The last one prints:
+
+   # tracer: function_graph
+   # CPU DURATION  FUNCTION CALLS
+   0)           | sys_read_impl() {
+   0)    0.1 us |   user_ptr_ok();
+   0)           |   regfile_read() {
+   0)           |     bread() {
+   0)    0.3 us |       getblk();
+   0)           |       strategy_and_wait() {
+   0)    0.1 us |         bdev_lookup();
+   0)           |         vioblk_strategy() {
+   0) + 22.6 us |           request();
+   0)           |           biodone() {
+   0)    0.1 us |             kthread_wake_all();
+   0)    0.3 us |           }
+   0) + 23.5 us |         }
+   0)    0.1 us |         biowait();
+   0) + 24.1 us |       }
+   0) + 24.9 us |     }
+   0)    0.3 us |     copy_to_caller();
+   0)           |     brelse() {
+   0)    0.1 us |       kthread_wake_all();
+   0)    0.3 us |     }
+   0) + 25.8 us |   }
+   0) + 26.2 us | }
+
+     sys_read_impl is VFS, regfile_read kfs, bread the buffers, vioblk_strategy the driver. The times are an example. A plus stands before more than 10 microseconds.
+
+     Example 2 What does an interrupt do to ping?
+
+          ftrace set_event irq,sched ping
+          ping google.com 1
+          ftrace dump
+
+     In the middle of what comes:
+
+   ping-39 [000] 84.101210: sched_switch: prev_comm=ping prev_pid=39 prev_prio=30 prev_used=0 prev_state=S ==> next_comm=<idle> next_pid=0 next_prio=-1
+   <idle>-0 [000] 84.120934: irq_handler_entry: irq=76 name=virtio_net_irq
+   <idle>-0 [000] 84.120961: sched_wakeup: comm=ping pid=39 prio=30 used=0
+   <idle>-0 [000] 84.120963: irq_handler_exit: irq=76 ret=handled
+   <idle>-0 [000] 84.120966: sched_switch: prev_comm=<idle> prev_pid=0 prev_prio=-1 prev_state=R ==> next_comm=ping next_pid=39 next_prio=30 next_used=0
+
+     ping sleeps. Interrupt 76 comes from the network and wakes it. The CPU goes to ping. The numbers are an example.
+
+FILES
+     /proc/ftrace
+     It takes the same words and prints the same.

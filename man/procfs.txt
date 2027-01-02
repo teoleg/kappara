@@ -1,8 +1,8 @@
 procfs - the files in /proc
 
 The files in /proc show the state of the system as text: ps, meminfo, slabinfo, cpuload,
-tcp, netif, arp, mounts, streams, tellme and others. ll /proc lists them, and cat shows
-one.
+intr, runq, dispq, tcp, netif, arp, mounts, vfssw, layers, buf, extents, bio, streams,
+tellme and others. ll /proc lists them, and cat shows one.
 
 How it works
 
@@ -13,8 +13,8 @@ one.
 Each file in /proc but ftrace begins with an explanation in lines that start with #. cat
 - leaves them out: cat - /proc/meminfo.
 
-Two of the files can be written too. ftrace takes on, off and reset. tellme takes one
-word from the program tellme for each question, and counts what became of it.
+Two of the files can be written too. ftrace takes its commands (man ftrace). tellme takes
+one word from the program tellme for each question, and counts what became of it.
 
 The dashboard of the phone app, ps, netstat, ifconfig, mount and tellme all read the
 state from /proc.

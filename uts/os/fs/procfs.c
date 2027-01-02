@@ -30,12 +30,16 @@
 #include "kappara/arch/fpsimd.h"
 #include "kappara/arch/acpi.h"
 #include "kappara/arch/efi.h"
+#include "kappara/arch/gic.h"
+#include "kappara/arch/intr.h"
 #include "kappara/arch/nvme.h"
 #include "kappara/arch/pcie.h"
 #include "kappara/fs/kfs.h"
 #include "kappara/io/cdevsw.h"
 #include "kappara/io/modeldev.h"
+#include "kappara/core/clock.h"
 #include "kappara/core/ftrace.h"
+#include "kappara/core/kallsyms.h"
 #include "kappara/core/kmem.h"
 #include "kappara/net/arp.h"
 #include "kappara/net/ip.h"
@@ -112,6 +116,14 @@ static void pb_pad_dec(struct procbuf *b, unsigned long v, int width)
 	while (i--) pb_putc(b, tmp[i]);
 }
 
+/* A number in a column of a table.  A blank is always in front of it, also when it has more digits than the
+ * column has room for: two numbers without one would be read as one. */
+static void pb_column(struct procbuf *b, unsigned long v, int width)
+{
+	pb_putc(b, ' ');
+	pb_pad_dec(b, v, width - 1);
+}
+
 /* 1234 ms: "1.23" */
 static void pb_seconds(struct procbuf *b, unsigned long ms, int width)
 {
@@ -128,6 +140,22 @@ static void pb_hundredths(struct procbuf *b, unsigned long v)
 	pb_putc(b, '.');
 	pb_putc(b, (char)('0' + v / 10 % 10));
 	pb_putc(b, (char)('0' + v % 10));
+}
+
+/* -123 hundredths in a column: "   -1.23" */
+static void pb_ms(struct procbuf *b, long v, int width)
+{
+	char s[16];
+	int  i = sizeof(s), minus = v < 0;
+	unsigned long u = minus ? -(unsigned long)v : (unsigned long)v;
+	for (int digits = 0; digits < 3 || u; digits++, u /= 10) {
+		if (digits == 2) s[--i] = '.';
+		s[--i] = (char)('0' + u % 10);
+	}
+	if (minus) s[--i] = '-';
+	pb_putc(b, ' ');
+	for (int n = (int)sizeof(s) - i + 1; n < width; n++) pb_putc(b, ' ');
+	while (i < (int)sizeof(s)) pb_putc(b, s[i++]);
 }
 
 /* Lowercase hex, zero-padded to `width` digits (use 0 for compact).
@@ -207,11 +235,13 @@ static int proc_ps_qopen(queue_t *q)
 	    "the illusion they all run at once.\n"
 	    "  TID   = a unique number naming each thread\n"
 	    "  STATE = RUN (on a CPU now), READY (waiting its turn),\n"
-	    "          BLOCK (asleep until something it needs happens),\n"
+	    "          SLEEP (until something that it needs happens),\n"
 	    "          STOP (stopped with Ctrl-Z; fg or bg lets it go on)\n"
 	    "  PRI   = priority: higher numbers get picked first\n"
-	    "  CL    = class: SYS = kernel's own threads, TS = your programs\n"
-	    "  TIME  = how many seconds a CPU has worked for it");
+	    "  CL    = class: SYS = kernel's own threads, TS or EEVDF =\n"
+	    "          your programs (dispadmin changes it)\n"
+	    "  TIME  = how many seconds a CPU has worked for it; for main\n"
+	    "          and idle, how long their CPU had nothing to do");
 	pb_str(&ps_pb, "  TID  STATE  PRI  CL       TIME  NAME\n");
 	for (struct kthread *t = kthread_next(-1); t; t = kthread_next((long)t->tid)) {
 		if (ps_pb.len + PS_ROW_MAX > PB_SIZE)
@@ -229,9 +259,8 @@ static int proc_ps_qopen(queue_t *q)
 			pb_pad_dec(&ps_pb, (unsigned long)t->t_pri, 3);
 		}
 		pb_str(&ps_pb, "  ");
-		pb_pad_str(&ps_pb, sclass[t->t_cid]->name, 4);
-		if (t->t_pri == KSCHED_PRI_IDLE) pb_str(&ps_pb, "      -");
-		else pb_seconds(&ps_pb, kthread_cpu_ms(t), 7);
+		pb_pad_str(&ps_pb, sclass[t->t_cid]->name, 5);
+		pb_seconds(&ps_pb, kthread_cpu_ms(t), 8);
 		pb_str(&ps_pb, "  ");
 		pb_str(&ps_pb, t->name ? t->name : "?");
 		pb_putc(&ps_pb, '\n');
@@ -304,7 +333,7 @@ static int proc_slab_qopen(queue_t *q)
 	    "its objects are, how many are in use vs free, and how much\n"
 	    "total RAM it holds.  This is the plumbing behind 'meminfo'.");
 	pb_str(&slab_pb,
-	       "NAME           OBJSZ   USED   FREE  TOTAL  SLABS    KB\n");
+	       "NAME          OBJSZ   USED   FREE  TOTAL  SLABS    KB\n");
 	unsigned long total_slabs = 0;
 	for (unsigned i = 0; i < kmem_num_caches(); i++) {
 		const struct kmem_cache *c = kmem_get_cache(i);
@@ -323,7 +352,7 @@ static int proc_slab_qopen(queue_t *q)
 		pb_pad_dec(&slab_pb, kib,           6);
 		pb_putc(&slab_pb, '\n');
 	}
-	pb_str(&slab_pb, "                                                ");
+	pb_pad_str(&slab_pb, "", 40);		/* under SLABS and KB */
 	pb_pad_dec(&slab_pb, total_slabs,         7);
 	pb_pad_dec(&slab_pb, total_slabs * 4, 6);
 	pb_str(&slab_pb, "  (totals)\n");
@@ -431,6 +460,7 @@ static void stream_one_open(struct stdata *sd, void *arg)
 	stream_room();
 	if (sd->sd_flags & SD_EOF) pb_str(&stream_pb, "  [EOF]");
 	if (sd->sd_peer)           pb_str(&stream_pb, "  [pipe]");
+	if (sd->sd_flags & SD_KERNEL) pb_str(&stream_pb, "  [kernel]");
 	/* A stream that is linked under a multiplexor with I_LINK: which
 	 * one, by the table of links.  (Until this was so, the read queues
 	 * were followed from the driver up for eight steps, and a stream
@@ -444,6 +474,8 @@ static void stream_one_open(struct stdata *sd, void *arg)
 	pb_putc(&stream_pb, '\n');
 }
 
+static void pb_layer(struct procbuf *b, const char *name, uintptr_t reads, uintptr_t writes);	/* at /proc/layers */
+
 static int proc_stream_qopen(queue_t *q)
 {
 	pb_reset(&stream_pb);
@@ -456,9 +488,14 @@ static int proc_stream_qopen(queue_t *q)
 	    "Then come the drivers by number: a file in /dev or /proc has\n"
 	    "the number of its driver, as ll shows.  Number 30 is the\n"
 	    "driver clone: such a file has the real driver as its second\n"
-	    "number, and every open gets a stream of its own.  The last\n"
-	    "list is every stream currently open, shown top (nearest the\n"
-	    "program) to bottom (nearest the device).");
+	    "number, and every open gets a stream of its own.\n"
+	    "A read and a write of a program come to VFS first, as they do\n"
+	    "for every file, and VFS calls the stream head.  The functions\n"
+	    "that do it stand beside them: first reading, then writing.\n"
+	    "The last list is every stream currently open, shown top\n"
+	    "(nearest the program) to bottom (nearest the device).\n"
+	    "[kernel]: the kernel built it for itself, and no program has\n"
+	    "it open.");
 	_Static_assert(CDEV_MAJ_CLONE == 30, "the text above says 30");
 	stream_rows_q = q;
 	pb_str(&stream_pb, "registered modules/drivers:\n");
@@ -472,6 +509,12 @@ static int proc_stream_qopen(queue_t *q)
 	pb_str(&stream_pb, "\ndisk drivers by number:\n");
 	bdev_for_each(stream_one_disk, NULL);
 	stream_numbers_end();
+	stream_room();
+	pb_str(&stream_pb, "\na read and a write of a program:\n  ");
+	pb_layer(&stream_pb, "VFS", (uintptr_t)sys_read_impl, (uintptr_t)sys_write_impl);
+	stream_room();
+	pb_str(&stream_pb, "  ");
+	pb_layer(&stream_pb, "strhead", (uintptr_t)stream_fops.read, (uintptr_t)stream_fops.write);
 	stream_room();
 	pb_str(&stream_pb, "\nopen streams:\n");
 	streams_for_each_open(stream_one_open, NULL);
@@ -491,12 +534,24 @@ static int proc_stream_qopen(queue_t *q)
  * Snapshots are unlocked single-word reads -- a sample may be stale
  * by one instruction, which is fine for a diagnostic dump.
  *
- * Under the rows: what all CPUs together have counted since the start, and
+ * Under the rows: what all CPUs together have counted since the start, the
+ * interrupts by who it was and by CPU, as vmstat -i and intrstat have them, and
  * the load average (sched_get_counts).  System V shows such counts with sar,
  * BSD with vmstat, and the load average with uptime.  Two readings of a
- * count give how many there were between them.
+ * count give how many there were between them.  The kernel time is what sar
+ * calls %sys, in seconds.
  */
 static struct procbuf cpu_pb;
+
+/* The number of the interrupt of this kind, or "-": it has no handler. */
+static void pb_irq(struct procbuf *b, enum intr_kind kind)
+{
+	unsigned irq = 0;
+	while (irq < INTR_IRQS && !(intr_handler(irq) && intr_kind_of(irq) == kind)) irq++;
+	if (irq < INTR_IRQS) pb_pad_dec(b, irq, 3);
+	else                 pb_str(b, "  -");
+	pb_putc(b, ' ');
+}
 
 static int proc_cpu_qopen(queue_t *q)
 {
@@ -517,9 +572,12 @@ static int proc_cpu_qopen(queue_t *q)
 	    "the AI model faster.\n"
 	    "Under the table are counts since kappara started: how often a\n"
 	    "core went from one thread to another, how many system calls\n"
-	    "programs made, and how many interrupts came.  The load average\n"
-	    "is how many threads ran or waited for a core, on average over\n"
-	    "the last 1, 5 and 15 minutes.");
+	    "programs made, how many interrupts came, and how many seconds\n"
+	    "of TIME the cores worked in the kernel.  The interrupts have a\n"
+	    "table: the number in /proc/intr (IRQ), who it was, how many\n"
+	    "each core got, and how many microseconds the kernel worked on\n"
+	    "them.  The load average is how many threads ran or waited for\n"
+	    "a core, on average over the last 1, 5 and 15 minutes.");
 	unsigned online = sched_ncpu();
 	pb_str(&cpu_pb, "cores online: ");
 	pb_pad_dec(&cpu_pb, online, 0);
@@ -532,10 +590,12 @@ static int proc_cpu_qopen(queue_t *q)
 	pb_pad_dec(&cpu_pb, sve_vector_bytes() * 8, 0);
 	pb_str(&cpu_pb, " bits\n\n");
 
+	unsigned long kernel_ms = 0;
 	pb_str(&cpu_pb, "CPU  STATE  DISPQ     TIME  CURRENT\n");
 	for (unsigned i = 0; i < online; i++) {
 		struct sched_cpu_info info;
 		sched_get_cpu_info(i, &info);
+		kernel_ms += info.kernel_ms;
 		pb_pad_dec(&cpu_pb, info.cpu_id, 3);
 		pb_str(&cpu_pb, "  ");
 		pb_pad_str(&cpu_pb, info.idle ? "IDLE" : "BUSY", 5);
@@ -555,7 +615,25 @@ static int proc_cpu_qopen(queue_t *q)
 	pb_str(&cpu_pb, "\nsystem calls: ");
 	pb_pad_dec(&cpu_pb, n.syscall, 0);
 	pb_str(&cpu_pb, "\ninterrupts: ");
-	pb_pad_dec(&cpu_pb, n.intr, 0);
+	unsigned long intr = 0;
+	for (int k = 0; k < INTR_KINDS; k++)
+		for (unsigned i = 0; i < online; i++) intr += n.intr[k][i];
+	pb_pad_dec(&cpu_pb, intr, 0);
+	pb_str(&cpu_pb, "\nIRQ          ");
+	for (unsigned i = 0; i < online; i++) {
+		pb_str(&cpu_pb, "     CPU ");
+		pb_pad_dec(&cpu_pb, i, 0);
+	}
+	pb_str(&cpu_pb, "     TIME, us");
+	for (int k = 0; k < INTR_KINDS; k++) {
+		pb_putc(&cpu_pb, '\n');
+		pb_irq(&cpu_pb, k);
+		pb_pad_str(&cpu_pb, intr_name[k], 9);
+		for (unsigned i = 0; i < online; i++) pb_column(&cpu_pb, n.intr[k][i], 10);
+		pb_column(&cpu_pb, n.intr_us[k], 13);
+	}
+	pb_str(&cpu_pb, "\nkernel time: ");
+	pb_seconds(&cpu_pb, kernel_ms, 0);
 	pb_str(&cpu_pb, "\nload average:");
 	for (int i = 0; i < 3; i++) {
 		pb_putc(&cpu_pb, ' ');
@@ -563,6 +641,199 @@ static int proc_cpu_qopen(queue_t *q)
 	}
 	pb_putc(&cpu_pb, '\n');
 	pb_flush_to_q(&cpu_pb, q);
+	return 0;
+}
+
+/* ---- /proc/intr ----------------------------------------------------- */
+
+/*
+ * Every interrupt that has a handler (ADR-0048).  The columns are those of ::interrupts in mdb, the
+ * debugger of Solaris, without the three that describe PC hardware.
+ */
+static int proc_intr_qopen(queue_t *q)
+{
+	struct procbuf *b = &cpu_pb;
+	pb_reset(b);
+	pb_about(b,
+	    "intr -- the interrupts that have a handler, in the columns of\n"
+	    "::interrupts in Solaris.  IRQ: its number at the interrupt\n"
+	    "controller.  IPL: its priority level; kappara has no levels,\n"
+	    "and while it handles one interrupt all others wait.  Trg: Edg,\n"
+	    "it counts once when it comes, or Lvl, it counts as long as the\n"
+	    "device holds it.  Type: IPI, one core calls another, or Fixed,\n"
+	    "a line of its own.  CPU: the core that gets it.  Share: how\n"
+	    "many handlers share it.  ISR(s): the function that is called.\n"
+	    "cat /proc/cpuload says how often each one came.\n"
+	    "The second list has the threads that each interrupt woke, the\n"
+	    "last six, the newest first.  TID is the number in ps, and AGO\n"
+	    "says how many seconds ago it was.");
+	pb_str(b, "IRQ IPL Trg Type  CPU Share ISR(s)\n");
+	for (unsigned irq = 0; irq < INTR_IRQS; irq++) {
+		const intr_fn isr = intr_handler(irq);
+		uint64_t offset;
+		int edge, core;
+		if (!isr) continue;
+		const int seen = gic_look(irq, &edge, &core) == 0;
+		const char *name = ksym_lookup((uint64_t)(uintptr_t)isr, &offset);
+		pb_pad_dec(b, irq, 3);
+		pb_str(b, "   - ");
+		pb_str(b, !seen ? "-  " : edge ? "Edg" : "Lvl");
+		pb_str(b, irq < 16 ? " IPI   " : " Fixed ");
+		if (irq < 32) pb_str(b, "all");		/* each core has its own */
+		else if (seen) pb_pad_dec(b, (unsigned)core, 3);
+		else pb_str(b, "  -");
+		pb_str(b, "     1 ");
+		pb_str(b, name ? name : "?");
+		pb_putc(b, '\n');
+	}
+	unsigned long hz;
+	__asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(hz));
+	pb_str(b, "\nIRQ   TID      AGO WOKE\n");
+	for (unsigned irq = 0; irq < INTR_IRQS; irq++) {
+		struct intr_woke woke[INTR_WOKE];
+		if (!intr_handler(irq)) continue;
+		intr_get_woke(intr_kind_of(irq), woke);
+		for (unsigned i = 0; i < INTR_WOKE && woke[i].tid; i++) {
+			pb_pad_dec(b, irq, 3);
+			pb_pad_dec(b, woke[i].tid, 6);
+			pb_seconds(b, (cntpct() - woke[i].since) / (hz / 1000), 9);
+			pb_putc(b, ' ');
+			pb_str(b, woke[i].name);
+			pb_putc(b, '\n');
+		}
+	}
+	pb_flush_to_q(b, q);
+	return 0;
+}
+
+/* ---- /proc/dispq ---------------------------------------------------- */
+
+/*
+ * What the scheduler did since the last look, and the run queues now
+ * (ADR-0032; disp_end and disp_begin in uts/os/proc/sched.c).  The text is
+ * written where /proc/cpuload has its own: only the first CPU runs the
+ * kernel, and it writes one text at a time.
+ */
+static void pb_steps(struct procbuf *b, queue_t *q, const struct disp_step *s, unsigned n)
+{
+	const int eevdf = defaultcid == SCLASS_EEVDF;
+	static const char *const what[] = { "queue", "run", "sleep", "end", "intr", "front" };
+	static const char *const mode[] = { "user", "call", "kernel", "new" };
+	pb_str(b, "       US  STEP     TID  PRI  CPU  USED  MODE");
+	pb_str(b, eevdf ? "      OWED     DUE      SHARE\n" : "\n");
+	for (; n--; s++) {
+		if (b->len > PB_SIZE - 96) pb_send(b, q);
+		pb_pad_dec(b, s->ds_when, 9);
+		pb_str(b, "  ");
+		pb_pad_str(b, what[s->ds_what], 5);
+		pb_pad_dec(b, s->ds_tid, 7);
+		if (s->ds_what == DISP_INTR) {
+			/* Who it is, and what came of it. */
+			pb_str(b, "    -");
+			pb_pad_dec(b, s->ds_cpu, 5);
+			pb_column(b, (unsigned)s->ds_share / 10, 6);
+			pb_str(b, "  ");
+			pb_pad_str(b, intr_name[s->ds_pri], 8);
+			pb_pad_dec(b, (unsigned)s->ds_owed, 4);
+			if (s->ds_due) pb_str(b, "  switch");
+			if (s->ds_used) {		/* the core that called this one (ADR-0053) */
+				pb_str(b, "  from ");
+				pb_pad_dec(b, s->ds_used - 1u, 0);
+			}
+			pb_putc(b, '\n');
+			continue;
+		}
+		/* The interrupt that put it into that queue (ADR-0052), at the end of the line. */
+		const char *by = s->ds_what == DISP_QUEUE && s->ds_cpu ? intr_name[s->ds_cpu - 1] : NULL;
+		pb_pad_dec(b, s->ds_pri, 5);
+		if (s->ds_what == DISP_QUEUE || s->ds_what == DISP_FRONT) pb_str(b, "    -");
+		else pb_pad_dec(b, s->ds_cpu, 5);
+		pb_pad_dec(b, s->ds_used * 10u, 6);
+		pb_str(b, "  ");
+		pb_pad_str(b, mode[s->ds_mode], eevdf || by ? 6 : 0);
+		if (eevdf) {
+			pb_ms(b, s->ds_owed, 8);
+			pb_ms(b, s->ds_due, 8);
+			pb_ms(b, s->ds_share, 11);
+		}
+		if (by) {
+			pb_str(b, "  ");
+			pb_str(b, by);
+		}
+		pb_putc(b, '\n');
+	}
+}
+
+static int proc_dispq_qopen(queue_t *q)
+{
+	struct procbuf *b = &cpu_pb;
+	const struct disp_step *s;
+	uint32_t us;
+	unsigned threads, n = disp_end(&s, &us, &threads);
+	pb_reset(b);
+	pb_about(b,
+	    "dispq -- what the scheduler did since the last look, and the\n"
+	    "run queues now.  A thread that could run but has no core waits\n"
+	    "in the queue of its priority.  A core that is free takes the\n"
+	    "first thread of the highest queue.  USED is how many of the\n"
+	    "50 ms of its turn a program's thread has used; after them it\n"
+	    "goes to the end of a lower queue.\n"
+	    "Each look starts a record: who runs and who waits, then every\n"
+	    "step.  queue: a thread goes to the end of a queue.  front: it\n"
+	    "lost its core before its turn was over, and goes to the front.\n"
+	    "run: a core takes it.  sleep: it waits for something.  end: it\n"
+	    "is over.  US counts microseconds.  MODE is where the thread is:\n"
+	    "in its program (user), in a system call, a thread of the kernel,\n"
+	    "or just made (new).  After 2048 steps the record is full, and\n"
+	    "nothing is written down until the next look.\n"
+	    "intr: an interrupt stopped this thread, or a core at rest when\n"
+	    "TID is 0.  USED is then how many microseconds the kernel worked\n"
+	    "on it.  Behind that is who it was, how many threads got ready,\n"
+	    "and switch when the core went to another thread.  The line queue\n"
+	    "of each thread that it made ready ends with the same word.\n"
+	    "cores: another core called this one, from says which.\n"
+	    "With the scheduler EEVDF all programs wait in one queue, and\n"
+	    "who is next depends on three times in milliseconds.  OWED: what\n"
+	    "the thread should have got and did not, below 0 when it had\n"
+	    "more.  DUE: how far away its deadline is.  SHARE: what each\n"
+	    "should have got since the record began.  man scheduler.");
+	if (n) {
+		pb_str(b, "record, begun ");
+		pb_pad_dec(b, us / 1000, 0);
+		pb_str(b, " ms ago, with ");
+		pb_pad_dec(b, threads, 0);
+		pb_str(b, " threads\n");
+		pb_steps(b, q, s, n);
+		pb_putc(b, '\n');
+	}
+	n = disp_begin(&s);
+	pb_str(b, "now\n");
+	pb_steps(b, q, s, n);
+	pb_flush_to_q(b, q);
+	return 0;
+}
+
+/* ---- /proc/runq ----------------------------------------------------- */
+
+/*
+ * The run queues now, as at the end of /proc/dispq, but no record begins.  The
+ * app looks once a second while its screen Scheduler is open.
+ */
+static int proc_runq_qopen(queue_t *q)
+{
+	struct procbuf *b = &cpu_pb;
+	const struct disp_step *s;
+	const unsigned n = disp_now(&s);
+	pb_reset(b);
+	pb_about(b,
+	    "runq -- who runs and who waits for a core at this moment.\n"
+	    "run: the thread has the core of the column CPU.  queue: it\n"
+	    "waits in the queue of its priority.  The highest queue comes\n"
+	    "first, and in each queue the thread that is next.  Who is not\n"
+	    "here sleeps.  The columns are those of /proc/dispq, which also\n"
+	    "writes down what happens next.  A look at this file does not.");
+	pb_steps(b, q, s, n);
+	pb_flush_to_q(b, q);
 	return 0;
 }
 
@@ -1137,7 +1408,7 @@ static int proc_nvme_qopen(queue_t *q)
 	return 0;
 }
 
-/* ---- /proc/mounts -- live kfs mount table -------------------------- */
+/* ---- /proc/mounts -- what is mounted ------------------------------- */
 
 static struct procbuf mounts_pb;
 
@@ -1165,36 +1436,34 @@ static void pb_dentry_path(struct procbuf *b, struct dentry *d)
 	}
 }
 
-static int mount_row(struct block_device *bd, struct dentry *mp, void *arg)
+static void mount_row(struct procbuf *b, struct vfs *v)
 {
-	struct procbuf *b = arg;
-	pb_str(b, bd->bd_name ? bd->bd_name : "?");
+	struct statvfs st;
+	pb_str(b, v->vfs_bdev->bd_name ? v->vfs_bdev->bd_name : "?");
 	pb_str(b, "  on  ");
-	pb_dentry_path(b, mp);
-	pb_str(b, "  type kfs  ");
-	uint64_t total, unused;
-	if (kfs_space(bd, &total, &unused) == 0) {
-		pb_pad_dec(b, total, 0);
+	pb_dentry_path(b, v->vfs_vnodecovered);
+	pb_str(b, "  type ");
+	pb_str(b, vfssw[v->vfs_fstype].vsw_name);
+	pb_str(b, "  ");
+	if (v->vfs_op->vfs_statvfs(v, &st) == 0) {
+		pb_pad_dec(b, st.f_blocks * st.f_frsize / 1024, 0);
 		pb_str(b, " KB, ");
-		pb_pad_dec(b, unused, 0);
+		pb_pad_dec(b, st.f_bfree * st.f_frsize / 1024, 0);
 		pb_str(b, " KB free");
 	}
 	pb_putc(b, '\n');
-	return 0;
 }
 
 /* What the disk under a mount has read and written (buf_io_counts). */
-static int mount_io_row(struct block_device *bd, struct dentry *mp, void *arg)
+static void mount_io_row(struct procbuf *b, struct vfs *v)
 {
-	struct procbuf *b = arg;
+	const struct block_device *bd = v->vfs_bdev;
 	unsigned long reads, writes;
-	(void)mp;
 	buf_io_counts(bd->bd_dev, &reads, &writes);
 	pb_pad_str(b, bd->bd_name ? bd->bd_name : "?", 9);
 	pb_pad_dec(b, reads, 13);
 	pb_pad_dec(b, writes, 9);
 	pb_putc(b, '\n');
-	return 0;
 }
 
 static int proc_mounts_qopen(queue_t *q)
@@ -1213,10 +1482,500 @@ static int proc_mounts_qopen(queue_t *q)
 	    "kappara started.  A block that the kernel still had in memory\n"
 	    "is not read again, and so not counted.");
 	pb_str(&mounts_pb, "DEVICE     MOUNTPOINT     FSTYPE  SPACE\n");
-	kfs_for_each_mount(mount_row, &mounts_pb);
+	for (struct vfs *v = rootvfs; v; v = v->vfs_next) mount_row(&mounts_pb, v);
 	pb_str(&mounts_pb, "\nDISK       BLOCKS READ  WRITTEN\n");
-	kfs_for_each_mount(mount_io_row, &mounts_pb);
+	for (struct vfs *v = rootvfs; v; v = v->vfs_next) mount_io_row(&mounts_pb, v);
 	pb_flush_to_q(&mounts_pb, q);
+	return 0;
+}
+
+/* ---- /proc/vfssw -- the types of file systems (ADR-0055) ------------ */
+
+/* The function at this address, in a column, by its name in the kernel's own symbol table. */
+static void pb_function(struct procbuf *b, uintptr_t fn, int width)
+{
+	uint64_t offset;
+	const char *name = fn ? ksym_lookup(fn, &offset) : "-";
+	pb_pad_str(b, name ? name : "?", width);
+}
+
+/* The text is written where /proc/mounts has its own: only the first CPU runs the kernel, and it
+ * writes one text at a time. */
+static int proc_vfssw_qopen(queue_t *q)
+{
+	struct procbuf *b = &mounts_pb;
+	pb_reset(b);
+	pb_about(b,
+	    "vfssw -- the types of file systems that this kernel has, and the\n"
+	    "functions of each.  The table is that of System V.\n"
+	    "MOUNTED: how many disks are mounted as this type now.\n"
+	    "INIT: called once, when kappara starts.  MOUNT: checks a disk\n"
+	    "and puts its files into the tree of names.  STATVFS: says how\n"
+	    "big a mounted disk is, and how much of it is free.\n"
+	    "cat /proc/mounts says which disk is mounted where.");
+	pb_str(b, "TYPE  MOUNTED  INIT      MOUNT      STATVFS\n");
+	for (int i = 0; i < nfstype; i++) {
+		const struct vfssw *t = &vfssw[i];
+		unsigned mounted = 0;
+		for (struct vfs *v = rootvfs; v; v = v->vfs_next) mounted += v->vfs_fstype == i;
+		pb_pad_str(b, t->vsw_name, 5);
+		pb_column(b, mounted, 8);
+		pb_str(b, "  ");
+		pb_function(b, (uintptr_t)t->vsw_init, 8);
+		pb_str(b, "  ");
+		pb_function(b, (uintptr_t)t->vsw_vfsops->vfs_mount, 9);
+		pb_str(b, "  ");
+		pb_function(b, (uintptr_t)t->vsw_vfsops->vfs_statvfs, 0);
+		pb_putc(b, '\n');
+	}
+	pb_flush_to_q(b, q);
+	return 0;
+}
+
+/* ---- /proc/layers -- what a read goes through (ADR-0056) ------------- */
+
+/* Files of one kind have the same functions and are in the same file system, or in none.  For those in none
+ * there are three tables of functions, and kfs mounts four disks at most: seven kinds.  A kind can be in
+ * every directory that stands right under "/"; for more than KIND_DIRS of them the line ends in "...". */
+#define FILE_KINDS	16
+#define KIND_DIRS	8
+static struct file_kind {
+	const struct file_ops *fops;
+	const struct vfs      *vfsp;
+	int                    disks;		/* the files are disks themselves, in /dev */
+	unsigned               files, dirs;
+	struct dentry         *dir[KIND_DIRS];
+	int                    more;		/* directories that had no room here */
+} file_kinds[FILE_KINDS];
+
+/* Where a file in the directory `d` is, in short: the directory right under "/", or the one that its disk
+ * is mounted on. */
+static struct dentry *place_of(struct dentry *d)
+{
+	while (d->d_parent && d->d_parent != vfs_root()
+	       && d->d_parent->d_inode->i_vfsp == d->d_inode->i_vfsp)
+		d = d->d_parent;
+	return d;
+}
+
+/* Walk over the whole tree of names and count.  Nothing else runs in the kernel meanwhile. */
+static unsigned count_kinds(void)
+{
+	unsigned n = 0;
+	for (struct dentry *d = vfs_root(); d; d = vfs_next(d)) {
+		const struct inode *i = d->d_inode;
+		if (!i || i->i_type == INODE_DIR) continue;
+		struct file_kind *k = file_kinds;
+		while (k < file_kinds + n && (k->fops != i->i_fops || k->vfsp != i->i_vfsp)) k++;
+		if (k == file_kinds + n) {
+			if (n == FILE_KINDS) continue;
+			n++;
+			kmemset(k, 0, sizeof(*k));
+			k->fops  = i->i_fops;
+			k->vfsp  = i->i_vfsp;
+			k->disks = i->i_type == INODE_BLOCKDEV;
+		}
+		k->files++;
+		struct dentry *at = place_of(d->d_parent);
+		unsigned w = 0;
+		while (w < k->dirs && k->dir[w] != at) w++;
+		if (w < k->dirs) continue;
+		if (w < KIND_DIRS) k->dir[k->dirs++] = at;
+		else k->more = 1;
+	}
+	return n;
+}
+
+static void pb_layer(struct procbuf *b, const char *name, uintptr_t reads, uintptr_t writes)
+{
+	pb_pad_str(b, name ? name : "?", 8);
+	pb_str(b, "  ");
+	pb_function(b, reads, 16);
+	pb_str(b, "  ");
+	pb_function(b, writes, 0);
+	pb_putc(b, '\n');
+}
+
+static int proc_layers_qopen(queue_t *q)
+{
+	struct procbuf *b = &mounts_pb;		/* as /proc/vfssw */
+	const unsigned n = count_kinds();
+	pb_reset(b);
+	pb_about(b,
+	    "layers -- what a read and a write go through.  There is one part\n"
+	    "for each kind of file: files of one kind have the same functions\n"
+	    "and are on the same disk.\n"
+	    "Each line is a layer: its name, the function of the kernel that\n"
+	    "reads there, and the one that writes.  '-': nothing can write.\n"
+	    "A program calls the layer at the top, and each layer calls the\n"
+	    "one under it.  The last line is the disk, and how big it is.\n"
+	    "The disks in /dev have different drivers, so what they have in\n"
+	    "common ends at the buffers.\n"
+	    "cat /proc/vfssw shows the types of file systems.");
+	for (const struct file_kind *k = file_kinds; k < file_kinds + n; k++) {
+		const struct file_ops *ops = k->fops;
+		const struct vfs *v = k->vfsp;
+		if (k > file_kinds) pb_putc(b, '\n');
+		pb_pad_dec(b, k->files, 0);
+		pb_str(b, k->files == 1 ? " file in" : " files in");
+		for (unsigned i = 0; i < k->dirs; i++) {
+			pb_putc(b, ' ');
+			pb_dentry_path(b, k->dir[i]);
+		}
+		pb_str(b, k->more ? " ...\n" : "\n");
+		pb_layer(b, "VFS", (uintptr_t)sys_read_impl, (uintptr_t)sys_write_impl);
+		pb_layer(b, v ? vfssw[v->vfs_fstype].vsw_name : ops->name, (uintptr_t)ops->read,
+			 (uintptr_t)ops->write);
+		if (v || k->disks)		/* every disk is behind the buffers */
+			pb_layer(b, "buffers", (uintptr_t)bread, (uintptr_t)bwrite);
+		if (v) {
+			const struct block_device *bd = v->vfs_bdev;
+			const struct bdev_entry *e = bdev_lookup(MAJOR(bd->bd_dev));
+			pb_layer(b, e->name, (uintptr_t)e->d_strategy, (uintptr_t)e->d_strategy);
+			pb_pad_str(b, bd->bd_name, 8);
+			pb_str(b, "  ");
+			pb_pad_dec(b, (unsigned long)bd->bd_nblocks * BLK_SIZE / 1024, 0);
+			pb_str(b, " KB\n");
+		}
+		pb_send(b, q);
+	}
+	pb_flush_to_q(b, q);
+	return 0;
+}
+
+/* ---- /proc/buf -- what is in the buffers (ADR-0057) ------------------ */
+
+static struct held {			/* a block, and what the kernel can say about it */
+	dev_t          dev;
+	uint64_t       blkno;
+	const char    *disk, *kind;
+	struct dentry *file;
+} held[BUF_POOL_SIZE];
+
+/* What are the first n of these blocks for?  Nothing was noted while kappara worked.  Each mounted file system is
+ * asked now, and it answers from memory. */
+static void ask_blocks(unsigned n)
+{
+	for (struct held *h = held; h < held + n; h++) {
+		const struct bdev_entry *e = bdev_lookup(MAJOR(h->dev));
+		h->disk = e ? e->name : "-";	/* of a disk that is not mounted, the driver */
+		h->kind = "-";
+		h->file = NULL;
+		for (struct vfs *v = rootvfs; v; v = v->vfs_next) {
+			if (v->vfs_bdev->bd_dev != h->dev) continue;
+			const char *kind = v->vfs_op->vfs_area(v, h->blkno, NULL);
+			h->disk = v->vfs_bdev->bd_name;
+			if (kind) h->kind = kind;
+		}
+	}
+	for (struct dentry *d = vfs_root(); d; d = vfs_next(d)) {
+		struct inode *ino = d->d_inode;
+		uint64_t bn, run;
+		if (!ino || !ino->i_vfsp || !ino->i_fops->bmap) continue;
+		const dev_t dev = ino->i_vfsp->vfs_bdev->bd_dev;
+		for (uint64_t lbn = 0; ino->i_fops->bmap(ino, lbn, &bn, &run) == 0; lbn += run + 1)
+			for (struct held *h = held; h < held + n; h++) {
+				if (h->dev != dev || h->blkno < bn || h->blkno > bn + run) continue;
+				h->kind = ino->i_type == INODE_DIR ? "directory" : "file";
+				h->file = d;
+			}
+	}
+}
+
+/* The end of a line: what the block is for. */
+static void pb_held(struct procbuf *b, const struct held *h)
+{
+	pb_str(b, "  ");
+	pb_str(b, h->kind);
+	if (h->file) {
+		pb_putc(b, ' ');
+		pb_dentry_path(b, h->file);
+	}
+	pb_putc(b, '\n');
+}
+
+static void pb_count(struct procbuf *b, const char *name, unsigned long v, const char *what)
+{
+	pb_pad_str(b, name, 6);
+	pb_column(b, v, 10);
+	pb_str(b, what);
+}
+
+static void pb_kind(struct procbuf *b, const char *kind)
+{
+	unsigned n = 0;
+	for (unsigned i = 0; i < BUF_POOL_SIZE; i++) n += !kstrcmp(held[i].kind, kind);
+	pb_pad_str(b, kind, 12);
+	pb_column(b, n, 7);
+	pb_putc(b, '\n');
+}
+
+static int proc_buf_qopen(queue_t *q)
+{
+	struct procbuf *b = &mounts_pb;		/* as /proc/vfssw */
+	unsigned long asked, reads, writes;
+	buf_counts(&asked, &reads, &writes);
+	for (unsigned i = 0; i < BUF_POOL_SIZE; i++) {
+		held[i].dev   = buf_nth(i)->b_dev;
+		held[i].blkno = buf_nth(i)->b_blkno;
+	}
+	ask_blocks(BUF_POOL_SIZE);
+	pb_reset(b);
+	pb_about(b,
+	    "buf -- what is in the buffers.  A disk is slow, so the kernel keeps\n"
+	    "the blocks that were used last in memory, one in each buffer.  A\n"
+	    "block has 4096 bytes.  The first three lines count since the start.\n"
+	    "BLOCK: its number on the disk.  USES: how often it was asked for\n"
+	    "since it is here.  KIND: what it is for.  'file' and 'directory'\n"
+	    "are followed by the name, the other words are those of the file\n"
+	    "system.  free: the file is gone, its block is still in memory.\n"
+	    "'-': the disk is not mounted, or the buffer is still empty.\n"
+	    "cat /proc/mounts counts for each disk.");
+	pb_count(b, "LREAD",  asked,  "   blocks asked for\n");
+	pb_count(b, "BREAD",  reads,  "   of them came from a disk\n");
+	pb_count(b, "BWRITE", writes, "   blocks written to a disk\n");
+
+	pb_str(b, "\nKIND        BUFFERS\n");
+	pb_kind(b, "file");
+	pb_kind(b, "directory");
+	for (int i = 0; i < nfstype; i++)
+		for (const char *const *w = vfssw[i].vsw_vfsops->vfs_areas; *w; w++) pb_kind(b, *w);
+	pb_kind(b, "-");
+
+	pb_str(b, "\nBUF  DISK      BLOCK  USES  KIND\n");
+	for (unsigned i = 0; i < BUF_POOL_SIZE; i++) {
+		pb_pad_dec(b, i, 3);
+		pb_str(b, "  ");
+		pb_pad_str(b, held[i].disk, 8);
+		pb_column(b, held[i].blkno, 7);
+		pb_column(b, buf_nth(i)->b_uses, 6);
+		pb_held(b, &held[i]);
+		if (b->len > PB_SIZE / 2) pb_send(b, q);
+	}
+	pb_flush_to_q(b, q);
+	return 0;
+}
+
+/* ---- /proc/bio -- what read() and write() did with files (ADR-0062) --- */
+
+/* The name of a disk, or of its driver when the disk is not mounted. */
+static const char *disk_name(dev_t dev)
+{
+	const struct bdev_entry *e = bdev_lookup(MAJOR(dev));
+	const char *name = e ? e->name : "-";
+	for (struct vfs *v = rootvfs; v; v = v->vfs_next)
+		if (v->vfs_bdev->bd_dev == dev) name = v->vfs_bdev->bd_name;
+	return name;
+}
+
+static void pb_named(struct procbuf *b, const char *what, unsigned long v)
+{
+	pb_str(b, what);
+	pb_pad_dec(b, v, 0);
+}
+
+/* The beginning of a line: `deep` calls down, into a function of this layer or back from it.  The signs are those of
+ * Solaris's dtrace -F.  After it comes what the function is asked for, or what it gives back. */
+static void pb_way(struct procbuf *b, int deep, int back, uintptr_t fn, const char *layer)
+{
+	for (int i = 0; i < deep; i++) pb_putc(b, ' ');
+	pb_str(b, back ? deep ? "<- " : "<= " : deep ? "-> " : "=> ");
+	pb_function(b, fn, 19 - deep);
+	pb_putc(b, ' ');
+	pb_pad_str(b, layer, 8);
+	pb_putc(b, ' ');
+}
+
+/* Down to the buffers and back, and on to the driver if they called it. */
+static void pb_trip(struct procbuf *b, const struct bio_block *k)
+{
+	const int reads = k->fn == BIO_BREAD, flushes = k->fn == BIO_BFLUSH;
+	const uintptr_t fn = reads ? (uintptr_t)bread : flushes ? (uintptr_t)bflush : (uintptr_t)bwrite;
+	pb_way(b, 2, 0, fn, "buffers");
+	if (flushes) {
+		pb_str(b, disk_name(k->dev));
+	} else {
+		pb_named(b, "block ", k->blkno);
+		if (k->kind) pb_putc(b, ' ');
+		if (k->kind) pb_str(b, k->kind);
+	}
+	pb_putc(b, '\n');
+	if (k->driver) {
+		const struct bdev_entry *e = bdev_lookup(MAJOR(k->dev));
+		const uintptr_t of = flushes ? (uintptr_t)e->d_flush : (uintptr_t)e->d_strategy;
+		pb_way(b, 3, 0, of, e->name);
+		pb_str(b, disk_name(k->dev));
+		pb_putc(b, '\n');
+		pb_way(b, 3, 1, of, "");
+		pb_pad_dec(b, k->took, 0);
+		pb_str(b, " us\n");
+	}
+	pb_way(b, 2, 1, fn, "");
+	pb_str(b, reads ? "" : flushes ? "0" : "0, ");		/* bread gives a buffer, the other two 0 */
+	if (!flushes) pb_named(b, "buffer ", k->buf);
+	pb_putc(b, '\n');
+}
+
+static void pb_result(struct procbuf *b, uintptr_t fn, int deep, long n)
+{
+	pb_way(b, deep, 1, fn, "");
+	pb_named(b, n < 0 ? "-" : "", n < 0 ? -(unsigned long)n : (unsigned long)n);
+	pb_putc(b, '\n');
+}
+
+static void pb_call(struct procbuf *b, const struct bio_call *c, queue_t *q)
+{
+	const uintptr_t vfs = c->writes ? (uintptr_t)sys_write_impl : (uintptr_t)sys_read_impl;
+	const uintptr_t fs  = c->writes ? (uintptr_t)c->ops->write : (uintptr_t)c->ops->read;
+	pb_putc(b, '\n');
+	pb_str(b, c->who);
+	pb_named(b, " ", (unsigned long)c->tid);
+	pb_str(b, "  ");
+	pb_str(b, c->path);
+	pb_putc(b, '\n');
+	pb_way(b, 0, 0, vfs, "VFS");
+	pb_named(b, "", (unsigned long)c->fd);
+	pb_named(b, ", ", c->len);
+	pb_putc(b, '\n');
+	pb_way(b, 1, 0, fs, c->vfsp ? vfssw[c->vfsp->vfs_fstype].vsw_name : c->ops->name);
+	pb_named(b, "byte ", c->pos);
+	pb_putc(b, '\n');
+	for (const struct bio_block *k = bio.block; k < bio.block + bio.blocks; k++) {
+		if (k->call != c - bio.call) continue;
+		pb_trip(b, k);
+		if (b->len > PB_SIZE / 2) pb_send(b, q);
+	}
+	if (c->more) {
+		pb_named(b, "  ... ", c->more);
+		pb_str(b, " more\n");
+	}
+	pb_result(b, fs, 1, c->result);
+	pb_result(b, vfs, 0, c->result);
+	if (b->len > PB_SIZE / 2) pb_send(b, q);
+}
+
+/* As /proc/dispq: a look ends the record, and begins a new one when its text is complete. */
+static int proc_bio_qopen(queue_t *q)
+{
+	struct procbuf *b = &mounts_pb;		/* as /proc/vfssw */
+	unsigned shown = 0;
+	bio.on = 0;
+	pb_reset(b);
+	pb_about(b,
+	    "bio -- each read() and write() of a file since the last look, from\n"
+	    "top to bottom and back.  A look ends the record and begins a new\n"
+	    "one.  So look once, run a command, and look again.\n"
+	    "First comes the program, its number and the file.  '=>' and '->':\n"
+	    "a function of the kernel is called.  '<-' and '<=': it returns.\n"
+	    "Beside it stands its layer, as in /proc/layers, and what it is\n"
+	    "asked for or gives back.  '3, 1024': the program has the file open\n"
+	    "as number 3, and has room for, or sends, 1024 bytes.  us: how many\n"
+	    "microseconds the driver took.  When a block is in memory already,\n"
+	    "no driver is called.\n"
+	    "After 32 calls or 64 blocks the record is full, and nothing is\n"
+	    "written down until the next look.");
+	if (bio.since) {
+		pb_named(b, "record of ", (unsigned long)(clock_up() - bio.since) / 1000000);
+		pb_named(b, " ms, ", BUF_POOL_SIZE);
+		pb_named(b, " buffers of ", BUF_BLOCK_SIZE);
+		pb_str(b, " bytes\n");
+		for (const struct bio_call *c = bio.call; c < bio.call + bio.calls; c++) {
+			if (c->open) continue;		/* it has not returned yet */
+			pb_call(b, c, q);
+			shown++;
+		}
+		if (!shown) pb_str(b, "\nno read() and no write() of a file\n");
+		if (bio.calls == BIO_CALLS || bio.blocks == BIO_BLOCKS) pb_str(b, "\nfull\n");
+	} else {
+		pb_str(b, "no record yet.  This look has begun one.\n");
+	}
+	pb_flush_to_q(b, q);
+	bio_begin();
+	return 0;
+}
+
+/* ---- /proc/extents -- whose the blocks of the disks are (ADR-0059) --- */
+
+static void pb_extent(struct procbuf *b, const struct vfs *v, uint64_t bn, uint64_t run, const char *kind)
+{
+	pb_pad_str(b, v->vfs_bdev->bd_name, 8);
+	pb_column(b, bn, 9);
+	pb_column(b, run + 1, 7);
+	pb_str(b, "  ");
+	pb_str(b, kind);
+}
+
+/* As with /proc/buf, nothing was noted while kappara worked.  The file systems are asked now, and they answer from
+ * memory.  The text has a line for each file, so what is there goes up to the reader between the lines. */
+static int proc_extents_qopen(queue_t *q)
+{
+	struct procbuf *b = &mounts_pb;		/* as /proc/vfssw */
+	uint64_t bn, run;
+	pb_reset(b);
+	pb_about(b,
+	    "extents -- which blocks of a disk are whose.  A disk is a row of\n"
+	    "blocks of 4096 bytes, and an extent is a run of them side by side.\n"
+	    "The first list has the disks that are mounted, and for each the\n"
+	    "number and the name of its driver.\n"
+	    "The second list has every block of each disk, in order.  COUNT: how\n"
+	    "many there are side by side.  KIND: what they are for.  'file' are\n"
+	    "those of files and directories.  The other words are those of the\n"
+	    "file system.  '-': it does not use them.\n"
+	    "The third list says which file or directory has them.  One that\n"
+	    "has two lines lies in two pieces.\n"
+	    "The fourth list has the inode of each file and directory: its\n"
+	    "number, the block that has it, and how many bytes the file has.\n"
+	    "cat /proc/buf shows which blocks are in memory too.");
+	pb_str(b, "DISK       BLOCKS  DRIVER\n");
+	for (const struct vfs *v = rootvfs; v; v = v->vfs_next) {
+		const unsigned major = MAJOR(v->vfs_bdev->bd_dev);
+		pb_pad_str(b, v->vfs_bdev->bd_name, 8);
+		pb_column(b, v->vfs_bdev->bd_nblocks, 9);
+		pb_str(b, "  ");
+		pb_pad_dec(b, major, 0);
+		pb_putc(b, ' ');
+		pb_str(b, bdev_lookup(major)->name);
+		pb_putc(b, '\n');
+	}
+
+	pb_str(b, "\nDISK        BLOCK  COUNT  KIND\n");
+	for (struct vfs *v = rootvfs; v; v = v->vfs_next)
+		for (bn = 0; bn < v->vfs_bdev->bd_nblocks; bn += run + 1) {
+			const char *kind = v->vfs_op->vfs_area(v, bn, &run);
+			pb_extent(b, v, bn, run, kind ? kind : "-");
+			pb_putc(b, '\n');
+			if (b->len > PB_SIZE / 2) pb_send(b, q);
+		}
+
+	pb_str(b, "\nDISK        BLOCK  COUNT  KIND\n");
+	for (struct dentry *d = vfs_root(); d; d = vfs_next(d)) {
+		struct inode *ino = d->d_inode;
+		if (!ino || !ino->i_vfsp || !ino->i_fops->bmap) continue;
+		for (uint64_t lbn = 0; ino->i_fops->bmap(ino, lbn, &bn, &run) == 0; lbn += run + 1) {
+			pb_extent(b, ino->i_vfsp, bn, run, ino->i_type == INODE_DIR ? "directory " : "file ");
+			pb_dentry_path(b, d);
+			pb_putc(b, '\n');
+			if (b->len > PB_SIZE / 2) pb_send(b, q);
+		}
+	}
+
+	pb_str(b, "\nDISK     INODE  BLOCK    BYTES  FILE\n");
+	for (struct dentry *d = vfs_root(); d; d = vfs_next(d)) {
+		struct inode *ino = d->d_inode;
+		struct vattr va;
+		if (!ino || !ino->i_vfsp || !ino->i_fops->bmap) continue;	/* as above: it is on a disk */
+		if (ino->i_fops->getattr(ino, &va) < 0) continue;
+		struct vfs *v = ino->i_vfsp;
+		pb_pad_str(b, v->vfs_bdev->bd_name, 8);
+		pb_column(b, va.va_nodeid, 6);
+		pb_column(b, v->vfs_op->vfs_itod(v, va.va_nodeid), 7);
+		pb_column(b, va.va_size, 9);
+		pb_str(b, "  ");
+		pb_dentry_path(b, d);
+		pb_putc(b, '\n');
+		if (b->len > PB_SIZE / 2) pb_send(b, q);
+	}
+	pb_flush_to_q(b, q);
 	return 0;
 }
 
@@ -1263,6 +2022,9 @@ PROC_DRIVER(mem,    proc_mem_qopen);
 PROC_DRIVER(slab,   proc_slab_qopen);
 PROC_DRIVER(stream, proc_stream_qopen);
 PROC_DRIVER(cpu,    proc_cpu_qopen);
+PROC_DRIVER(dispq,  proc_dispq_qopen);
+PROC_DRIVER(runq,   proc_runq_qopen);
+PROC_DRIVER(intr,   proc_intr_qopen);
 PROC_DRIVER(netif,  proc_netif_qopen);
 PROC_DRIVER(procslip, proc_slip_qopen);
 PROC_DRIVER(proctcp,  proc_tcp_qopen);
@@ -1271,66 +2033,35 @@ PROC_DRIVER(procpci,  proc_pci_qopen);
 PROC_DRIVER(procefi,  proc_efi_qopen);
 PROC_DRIVER(procnvme,   proc_nvme_qopen);
 PROC_DRIVER(procmounts, proc_mounts_qopen);
+PROC_DRIVER(procvfssw, proc_vfssw_qopen);
+PROC_DRIVER(proclayers, proc_layers_qopen);
+PROC_DRIVER(procbuf, proc_buf_qopen);
+PROC_DRIVER(procextents, proc_extents_qopen);
+PROC_DRIVER(procbio, proc_bio_qopen);
 PROC_DRIVER(procarp,    proc_arp_qopen);
 
 /* ---- /proc/ftrace --------------------------------------------------- */
 
 /*
- * Unlike the other /proc entries we don't go through procbuf -- a full
- * trace dump is many KB, and ftrace_dump_to_q already streams its own
- * 1 KB mblks + an M_HANGUP at the end.  Just hand the read queue
- * straight to the tracer.
+ * What ftrace has written down, and the commands for it: uts/os/core/ftrace.c.  The text is not
+ * made with procbuf, as in the other files here: it can be much larger than the memory, and so
+ * ftrace's own service routine sends it up the stream as it is read (ADR-0074).
  */
-static int proc_ftrace_qopen(queue_t *q)
-{
-	ftrace_dump_to_q(q, 0);
-	return 0;
-}
-
-/*
- * Write side: ASCII control messages.  Recognised verbs:
- *
- *   off    disable recording (ring is preserved -- next cat shows it)
- *   on     re-enable recording
- *   reset  drop all events, head/total counters back to zero
- *
- * Match is on the first few non-whitespace characters so a trailing
- * newline from `echo "off"` is fine.  Anything else is silently
- * dropped (no error -- this is a debug tool, keep the noise floor
- * low).
- */
-static int ftrace_match(const char *buf, size_t n, const char *verb)
-{
-	size_t i = 0;
-	while (i < n && (buf[i] == ' ' || buf[i] == '\t')) i++;
-	size_t j = 0;
-	while (verb[j] && i + j < n && buf[i + j] == verb[j]) j++;
-	if (verb[j] != '\0') return 0;
-	/* Verb matched; next byte (if any) must be a separator. */
-	size_t k = i + j;
-	if (k >= n) return 1;
-	char c = buf[k];
-	return c == '\0' || c == '\n' || c == '\r' || c == ' ' || c == '\t';
-}
-
 static int proc_ftrace_wq_putp(queue_t *q, mblk_t *mp)
 {
 	(void)q;
-	if (mp && mp->b_datap && mp->b_datap->db_type == M_DATA) {
-		const char *buf = (const char *)mp->b_rptr;
-		size_t      n   = (size_t)(mp->b_wptr - mp->b_rptr);
-		if      (ftrace_match(buf, n, "off"))   ftrace_disable();
-		else if (ftrace_match(buf, n, "on"))    ftrace_enable();
-		else if (ftrace_match(buf, n, "reset")) ftrace_reset();
-	}
+	if (mp && mp->b_datap && mp->b_datap->db_type == M_DATA)
+		ftrace_command((const char *)mp->b_rptr, (size_t)(mp->b_wptr - mp->b_rptr));
 	freemsg(mp);
 	return 0;
 }
 
 static struct qinit ftrace_rinit = {
-	.qi_putp  = proc_rq_putp,
-	.qi_qopen = proc_ftrace_qopen,
-	.qi_minfo = &proc_minfo,
+	.qi_putp   = proc_rq_putp,
+	.qi_srvp   = ftrace_text,
+	.qi_qopen  = ftrace_open,
+	.qi_qclose = ftrace_close,
+	.qi_minfo  = &proc_minfo,
 };
 static struct qinit ftrace_winit = {
 	.qi_putp  = proc_ftrace_wq_putp,
@@ -1389,7 +2120,17 @@ static int proc_tellme_qopen(queue_t *q)
 	return 0;
 }
 
-/* One word for one question.  Anything else is dropped without an error, as in /proc/ftrace. */
+/* Does buf begin with this word?  Blanks before it and whatever comes after the next one do not count. */
+static int is_word(const char *buf, size_t n, const char *word)
+{
+	size_t i = 0, j = 0;
+	while (i < n && (buf[i] == ' ' || buf[i] == '\t')) i++;
+	while (word[j] && i + j < n && buf[i + j] == word[j]) j++;
+	if (word[j]) return 0;
+	return i + j >= n || (unsigned char)buf[i + j] <= ' ';
+}
+
+/* One word for one question.  Anything else is dropped without an error. */
 static int proc_tellme_wq_putp(queue_t *q, mblk_t *mp)
 {
 	(void)q;
@@ -1397,7 +2138,7 @@ static int proc_tellme_wq_putp(queue_t *q, mblk_t *mp)
 		const char *buf = (const char *)mp->b_rptr;
 		size_t      n   = (size_t)(mp->b_wptr - mp->b_rptr);
 		for (int i = 0; i < TOLD_KINDS; i++)
-			if (ftrace_match(buf, n, told_word[i])) {
+			if (is_word(buf, n, told_word[i])) {
 				told[i]++;
 				break;
 			}
@@ -1428,6 +2169,9 @@ void proc_init(void)
 	cdev_register(CDEV_MAJ_PROC_STREAM, "proc-stream", &stream_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_FTRACE, "proc-ftrace", &ftrace_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_CPU,    "proc-cpu",    &cpu_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_DISPQ,  "proc-dispq",  &dispq_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_RUNQ,   "proc-runq",   &runq_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_INTR,   "proc-intr",   &intr_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_NETIF,  "proc-netif",  &netif_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_SLIP,   "proc-slip",   &procslip_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_TCP,    "proc-tcp",    &proctcp_streamtab, CDEV_CLONE);
@@ -1436,6 +2180,11 @@ void proc_init(void)
 	cdev_register(CDEV_MAJ_PROC_EFI,    "proc-efi",    &procefi_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_NVME,   "proc-nvme",   &procnvme_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_MOUNTS, "proc-mounts", &procmounts_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_VFSSW,  "proc-vfssw",  &procvfssw_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_LAYERS, "proc-layers", &proclayers_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_BUF,    "proc-buf",    &procbuf_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_EXTENTS, "proc-extents", &procextents_streamtab, CDEV_CLONE);
+	cdev_register(CDEV_MAJ_PROC_BIO,    "proc-bio",    &procbio_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_ARP,    "proc-arp",    &procarp_streamtab, CDEV_CLONE);
 	cdev_register(CDEV_MAJ_PROC_TELLME, "proc-tellme", &tellme_streamtab, CDEV_CLONE);
 
@@ -1446,6 +2195,9 @@ void proc_init(void)
 	vfs_mknod_chrdev(proc, "streams",   MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_STREAM));
 	vfs_mknod_chrdev(proc, "ftrace",    MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_FTRACE));
 	vfs_mknod_chrdev(proc, "cpuload",   MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_CPU));
+	vfs_mknod_chrdev(proc, "dispq",     MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_DISPQ));
+	vfs_mknod_chrdev(proc, "runq",      MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_RUNQ));
+	vfs_mknod_chrdev(proc, "intr",      MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_INTR));
 	vfs_mknod_chrdev(proc, "netif",     MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_NETIF));
 	vfs_mknod_chrdev(proc, "slip",      MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_SLIP));
 	vfs_mknod_chrdev(proc, "tcp",       MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_TCP));
@@ -1454,6 +2206,11 @@ void proc_init(void)
 	vfs_mknod_chrdev(proc, "efi",       MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_EFI));
 	vfs_mknod_chrdev(proc, "nvme",      MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_NVME));
 	vfs_mknod_chrdev(proc, "mounts",    MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_MOUNTS));
+	vfs_mknod_chrdev(proc, "vfssw",     MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_VFSSW));
+	vfs_mknod_chrdev(proc, "layers",    MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_LAYERS));
+	vfs_mknod_chrdev(proc, "buf",       MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_BUF));
+	vfs_mknod_chrdev(proc, "extents",   MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_EXTENTS));
+	vfs_mknod_chrdev(proc, "bio",       MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_BIO));
 	vfs_mknod_chrdev(proc, "arp",       MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_ARP));
 	vfs_mknod_chrdev(proc, "tellme",    MKDEV(CDEV_MAJ_CLONE, CDEV_MAJ_PROC_TELLME));
 }

@@ -17,6 +17,10 @@ your iPhone, as those of other apps are.  When you delete the app, they are gone
 - **The language model**, when you tap on its download.  It comes from GitHub.  GitHub sees the
   address of your connection, as with every download, and counts the downloads
   ([GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)).
+- **What time it is.**  At every start, and then about every 17 minutes, kappara asks a time server how
+  far off its clock is.  It is `time.cloudflare.com`, of the company Cloudflare.  Cloudflare sees the
+  address of your connection, and what kappara's clock shows.  You can write another server into
+  `/etc/ntp.conf`, or none: then kappara asks nobody.
 - **What your own commands do.**  `ping` or `nc` reach the computer that you name.  Your iPhone
   looks up its name as it does for every app.
 - **Other computers in your Wi-Fi**, only while the switch "Let other computers in" is on.  Then

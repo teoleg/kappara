@@ -1,0 +1,50 @@
+timezone - the time zone and summer time, /etc/TIMEZONE
+
+The time zone is one line in the file /etc/TIMEZONE. It is TZ=EST5EDT at first, the time of New
+York. To change it, edit the file with vi /etc/TIMEZONE. The next program that starts uses it,
+and it stays after a restart. Summer time then begins and ends by itself.
+
+     TZ=EST5EDT                     New York
+     TZ=GMT0                        UTC
+     TZ=PST8PDT                     Los Angeles
+     TZ=GMT0BST,M3.5.0/1,M10.5.0    London
+     TZ=CET-1CEST,M3.5.0,M10.5.0/3  Berlin
+     TZ=JST-9                       Tokyo
+
+How it works
+
+The kernel has one clock, in UTC. The C library turns that into local time in every program
+that asks, and for this it reads the file. date shows the result, and date -u shows UTC.
+
+TZ=CET-1CEST,M3.5.0,M10.5.0/3 means:
+
+     CET           the name in winter, three letters or more
+     -1            so many hours have to be added to get UTC. East of Greenwich there is a minus.
+     CEST          the name in summer. Without it there is no summer time.
+     M3.5.0        summer time begins in month 3, on the last (5) Sunday (0), at 2:00
+     M10.5.0/3     it ends in month 10, on the last Sunday, at 3:00
+
+So 1 is the first Sunday of the month, and 5 the last. The other days are 1, Monday, to 6,
+Saturday. Another hour than 2:00 stands after a /, from 0 to 24. Instead of M, month, week
+and day there may be a number: the day of the year, from 0 to 365, or J and a number from 1
+to 365, which leaves out 29 February. After the name of summer time there may be hours too,
+when it is not one hour ahead. A name with digits is written as <+0330>, and hours may have
+minutes, as in <+0330>-3:30.
+
+Without the dates, as in EST5EDT, they are those of the United States: since 2007 from the
+second Sunday in March to the first Sunday in November, and in earlier years what the law was
+then.
+
+When the line cannot be understood, it is UTC.
+
+Why it is made this way
+
+TZ and /etc/TIMEZONE are from Unix System V. There, the first program (init) gives the line to
+all others. In kappara a program does not get such variables, so the C library reads the file
+itself. Names such as America/New_York, as in Solaris, would need the list of all time zones
+of the world.
+
+In the source
+
+lib/libc/src/calendar.c has the calendar and the time zones. user/init.c makes the file at
+the first start.

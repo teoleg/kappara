@@ -1,0 +1,58 @@
+dispadmin - show or change the scheduler that the programs use
+
+SYNOPSIS
+     dispadmin -d [class]
+     dispadmin -u
+
+DESCRIPTION
+     dispadmin shows or changes the scheduler that the programs use. A change works at once: nothing restarts, and the programs that run go on. The choice is kept in /etc/scheduler.conf, and kappara starts with it.
+
+OPTIONS
+     -d            show which scheduler runs
+     -d class      change to this one and keep it
+     -u            take the one that /etc/scheduler.conf names. kappara does this at every start.
+
+OPERANDS
+     class is one of these:
+
+     TS            time sharing, as in System V: who slept goes before who computes
+     EEVDF         every thread gets the same time
+
+EXAMPLES
+     Example 1 Which scheduler runs?
+
+          dispadmin -d
+
+     Example 2 Change to EEVDF
+
+          dispadmin -d EEVDF
+
+     Example 3 Go back to System V
+
+          dispadmin -d TS
+
+     Example 4 Change the file by hand
+
+          vi /etc/scheduler.conf
+          dispadmin -u
+
+EXIT STATUS
+     0             done
+     1             no such class, or the file is wrong or cannot be written
+     2             dispadmin was used wrongly
+
+FILES
+     /etc/scheduler.conf
+     It has one line that counts:
+
+          DEFAULT_SCHEDULER=TS
+
+     or DEFAULT_SCHEDULER=EEVDF. Lines with # are for people.
+
+SEE ALSO
+     load, phone, scheduler
+
+NOTES
+     disp is short for dispatcher, the word of System V for the scheduler. The command and the line in the file are from Solaris. There a change waits for the next start.
+
+     /etc is on the same disk as /home. Without a disk both are in memory, and a restart begins with TS.

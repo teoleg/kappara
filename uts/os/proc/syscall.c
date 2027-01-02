@@ -44,6 +44,9 @@
 #include <stdint.h>
 
 #include "kappara/arch/psci.h"
+#include "kappara/arch/trap.h"
+#include "kappara/core/clock.h"
+#include "kappara/core/ftrace.h"
 #include "kappara/core/printk.h"
 #include "kappara/core/string.h"
 #include "kappara/proc/sched.h"
@@ -182,10 +185,41 @@ static long sys_mknod(long a0, long a1, long a2, long a3, long a4, long a5)
 				    (uint32_t)a2);
 }
 
+static long sys_priocntl(long a0, long a1, long a2, long a3, long a4, long a5)
+{
+	(void)a0; (void)a1; (void)a4; (void)a5;
+	char name[PC_CLNMSZ] = "";
+	char *arg = (char *)(uintptr_t)a3;
+	switch (a2) {
+	case PC_SETDFLCL:
+		if (!syscall_from_user) return sched_use(arg);
+		return strncpy_from_user(name, arg, sizeof(name)) < 0 ? -1 : sched_use(name);
+	case PC_GETDFLCL:
+		kmemcpy(name, sclass[defaultcid]->name, kstrlen(sclass[defaultcid]->name));
+		if (syscall_from_user) return copy_to_user(arg, name, sizeof(name));
+		kmemcpy(arg, name, sizeof(name));
+		return 0;
+	}
+	return -1;
+}
+
 static long sys_unlink(long a0, long a1, long a2, long a3, long a4, long a5)
 {
 	(void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
 	return (long)sys_unlink_impl((const char *)(uintptr_t)a0);
+}
+
+static long sys_rename(long a0, long a1, long a2, long a3, long a4, long a5)
+{
+	(void)a2; (void)a3; (void)a4; (void)a5;
+	return (long)sys_rename_impl((const char *)(uintptr_t)a0,
+				     (const char *)(uintptr_t)a1);
+}
+
+static long sys_fcntl(long a0, long a1, long a2, long a3, long a4, long a5)
+{
+	(void)a3; (void)a4; (void)a5;
+	return sys_fcntl_impl((int)a0, (int)a1, a2);
 }
 
 static long sys_rmdir(long a0, long a1, long a2, long a3, long a4, long a5)
@@ -565,39 +599,54 @@ static long sys_brk(long a0, long a1, long a2, long a3, long a4, long a5)
 }
 
 /*
- * SYS_clock_gettime -- monotonic CNTPCT-derived timespec.
+ * What time is it?  uts/os/core/clock.c knows (ADR-0041).
  *
- * The clk_id argument is ignored: we have one clock (the AArch64
- * generic timer, monotonic since boot).  Reading CNTPCT_EL0 +
- * CNTFRQ_EL0 from EL1 is always safe.
- *
- * The user buffer is { tv_sec; tv_nsec } -- two longs, matching
- * lib/libc/include/time.h.  copy_to_user gates the write so a bad
- * pointer returns -1 instead of panicking the kernel.
+ * A struct timespec and a struct timeval are two longs: whole seconds, and the rest in
+ * nanoseconds or in microseconds.
  */
-struct __ts_kernel { long tv_sec; long tv_nsec; };
+struct two { long sec, rest; };
 
 static long sys_clock_gettime(long a0, long a1, long a2,
 			      long a3, long a4, long a5)
 {
-	(void)a0; (void)a2; (void)a3; (void)a4; (void)a5;
-	uint64_t cnt, freq;
-	__asm__ volatile ("mrs %0, cntpct_el0" : "=r"(cnt));
-	__asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(freq));
-	if (freq == 0)
-		return -1;
-	struct __ts_kernel kts;
-	kts.tv_sec  = (long)(cnt / freq);
-	uint64_t rem = cnt - (uint64_t)kts.tv_sec * freq;
-	kts.tv_nsec = (long)((rem * 1000000000ULL) / freq);
-	void *uts = (void *)(uintptr_t)a1;
-	if (syscall_from_user) {
-		if (copy_to_user(uts, &kts, sizeof(kts)) < 0)
-			return -1;
-	} else {
-		*(struct __ts_kernel *)uts = kts;
-	}
+	(void)a2; (void)a3; (void)a4; (void)a5;
+	if (a0 != CLOCK_REALTIME && a0 != CLOCK_MONOTONIC) return -EINVAL;
+	const int64_t ns = a0 == CLOCK_REALTIME ? clock_real() : clock_up();
+	const struct two now = { ns / NSEC, ns % NSEC };
+	return copy_to_caller((void *)a1, &now, sizeof now) < 0 ? -EFAULT : 0;
+}
+
+static long sys_clock_settime(long a0, long a1, long a2,
+			      long a3, long a4, long a5)
+{
+	(void)a2; (void)a3; (void)a4; (void)a5;
+	struct two t;
+	if (copy_from_caller(&t, (const void *)a1, sizeof t) < 0) return -EFAULT;
+	if (a0 != CLOCK_REALTIME || t.sec < 0 || t.sec > CLOCK_LAST ||
+	    t.rest < 0 || t.rest >= NSEC)
+		return -EINVAL;
+	clock_set(t.sec * NSEC + t.rest);
 	return 0;
+}
+
+static long sys_adjtime(long a0, long a1, long a2, long a3, long a4, long a5)
+{
+	(void)a2; (void)a3; (void)a4; (void)a5;
+	struct two by = { 0, 0 };
+	if (a0 && copy_from_caller(&by, (const void *)a0, sizeof by) < 0) return -EFAULT;
+	if (by.sec < -CLOCK_LAST || by.sec > CLOCK_LAST || by.rest < -1000000 || by.rest > 1000000)
+		return -EINVAL;
+	const int64_t left = clock_left();
+	const struct two old = { left / NSEC, left % NSEC / 1000 };
+	if (a1 && copy_to_caller((void *)a1, &old, sizeof old) < 0) return -EFAULT;
+	if (a0) clock_adjust(by.sec * NSEC + by.rest * 1000);
+	return 0;
+}
+
+static long sys_poll(long a0, long a1, long a2, long a3, long a4, long a5)
+{
+	(void)a3; (void)a4; (void)a5;
+	return sys_poll_impl((struct pollfd *)a0, (unsigned long)a1, (int)a2);
 }
 
 /* DYNAMIC.md stage 7: dlopen/dlsym dispatch.  Both wrappers pull the
@@ -689,16 +738,22 @@ static const syscall_fn syscall_table[SYS_MAX] = {
 	[SYS_munmap]      = sys_munmap,
 	[SYS_mknod]       = sys_mknod,
 	[SYS_waitpid]     = sys_waitpid,
+	[SYS_priocntl]    = sys_priocntl,
+	[SYS_rename]      = sys_rename,
+	[SYS_fcntl]       = sys_fcntl,
+	[SYS_clock_settime] = sys_clock_settime,
+	[SYS_adjtime]     = sys_adjtime,
+	[SYS_poll]        = sys_poll,
 };
 
 /* INDIE.md Path B: Linux syscall translation.
  *
  * Maps Linux aarch64 syscall numbers (asm-generic/unistd.h) to our
  * native handlers when the calling binary uses the Linux ABI.  Today
- * we route any `x8 >= 50` through the Linux table -- our native
- * syscalls all sit below 46 and the Linux numbers we care about for
- * static-musl programs (write=64, exit=93, brk=214, mmap=222,
- * mprotect=226, exit_group=94, writev=66) all start at 50+.
+ * we route any number from SYS_MAX up through the Linux table -- our
+ * native syscalls all sit below it, and the Linux numbers we care about
+ * for static-musl programs (write=64, exit=93, brk=214, mmap=222,
+ * mprotect=226, exit_group=94, writev=66) all start behind it.
  *
  * The handful of overlapping low numbers (Linux ioctl=29 vs SYS_getpgrp)
  * stays on the native table for now; binaries using those won't work
@@ -800,18 +855,42 @@ static const syscall_fn linux_syscall_table[LINUX_NR_MAX] = {
 	[226] = linux_sys_mprotect,
 };
 
+static syscall_fn call_of(long num)
+{
+	/* Any number behind kappara's own is one of Linux. */
+	return (unsigned long)num < SYS_MAX      ? syscall_table[num]
+	     : (unsigned long)num < LINUX_NR_MAX ? linux_syscall_table[num] : NULL;
+}
+
+/* The function of a system call, for ftrace.  The two that need the registers of the program are not in the table. */
+static uintptr_t function_of(long num)
+{
+	return num == SYS_fork      ? (uintptr_t)sys_fork_impl
+	     : num == SYS_sigreturn ? (uintptr_t)sys_sigreturn_impl : (uintptr_t)call_of(num);
+}
+
+/* The events of a system call (ADR-0067).  It begins where the program makes it, on any CPU, and only then the thread goes
+ * to the first one, which alone runs the kernel.  So what it waits there belongs to the call (ADR-0076).  One that had
+ * begun before somebody asked for events has only an end. */
+__attribute__((cold)) void syscall_begins(const struct trap_frame *tf)
+{
+	const uintptr_t fn = (tf->esr >> 26 & 0x3f) == 0x15 ? function_of((long)tf->x[8]) : 0;	/* 0: a fault */
+	if (fn) trace(SYS_ENTER, fn, tf->x[0], tf->x[1], tf->x[2]);
+}
+
+__attribute__((cold)) void syscall_ends(long num, long ret)
+{
+	const uintptr_t fn = function_of(num);
+	if (fn) trace(SYS_EXIT, fn, ret);
+}
+
 long syscall_dispatch(long num, long a0, long a1, long a2,
 		      long a3, long a4, long a5)
 {
-	/* Linux-ABI dispatch first: any number >= 50 with a Linux entry
-	 * routes through the translation table. */
-	if ((unsigned long)num >= 50 && (unsigned long)num < LINUX_NR_MAX &&
-	    linux_syscall_table[num]) {
-		return linux_syscall_table[num](a0, a1, a2, a3, a4, a5);
-	}
-	if ((unsigned long)num >= SYS_MAX || !syscall_table[num]) {
+	const syscall_fn call = call_of(num);
+	if (!call) {
 		kprintf("syscall: bad number %ld\n", num);
 		return -1;
 	}
-	return syscall_table[num](a0, a1, a2, a3, a4, a5);
+	return call(a0, a1, a2, a3, a4, a5);
 }

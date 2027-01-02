@@ -1,40 +1,181 @@
 # kappara
 
+[![Kernel](https://github.com/teoleg/kappara/actions/workflows/kernel.yml/badge.svg)](https://github.com/teoleg/kappara/actions/workflows/kernel.yml)
 [![Linux QEMU](https://github.com/teoleg/kappara/actions/workflows/linux.yml/badge.svg)](https://github.com/teoleg/kappara/actions/workflows/linux.yml)
-[![AWS image](https://github.com/teoleg/kappara/actions/workflows/aws.yml/badge.svg)](https://github.com/teoleg/kappara/actions/workflows/aws.yml)
+[![Mac](https://github.com/teoleg/kappara/actions/workflows/mac.yml/badge.svg)](https://github.com/teoleg/kappara/actions/workflows/mac.yml)
 [![iPhone app](https://github.com/teoleg/kappara/actions/workflows/iphone.yml/badge.svg)](https://github.com/teoleg/kappara/actions/workflows/iphone.yml)
 [![AMI deploy](https://github.com/teoleg/kappara/actions/workflows/deploy.yml/badge.svg)](https://github.com/teoleg/kappara/actions/workflows/deploy.yml)
 
 **An operating system that you can ask how it works.**
 
-kappara is a Unix-like operating system for 64-bit ARM, written from scratch: the kernel, the
-file system, TCP/IP, the shell and the C library, in fewer than 60,000 lines of C and assembly.
-And it has a language model inside.  The kernel hands Google's Gemma 4 to programs as a device,
-the way Unix hands out a disk or a terminal.  So you can type a question in plain words, and the
-system answers from its own manual, documents and source code, and from its live numbers:
+Press a key, and a letter appears.  Between the two, a kernel thread picks the key up, a message
+travels up a stream, a program wakes up, and its system call returns.  Most systems hide that path
+under millions of lines.  kappara was made to show it.
+
+It is a small Unix-like operating system for 64-bit ARM, written from scratch to learn from: the
+kernel, the file system, TCP/IP, the shell, the C library and the programs, in about 60,000 lines
+of C and assembly.  Only the functions of `<math.h>` and the language model come from others.  It
+runs in QEMU on a PC and as an app on an iPhone, and it has run on an ARM server at AWS
+([where it runs](#where-it-runs)).  There are four ways to learn from it:
+
+- **Take it apart while it runs.**  Put a module into a stream that is open, change the scheduler
+  under load, make a device file of your own.  [Learn by doing](#learn-by-doing) has the
+  experiments.
+- **Watch it.**  Nearly every file in `/proc` begins with a few lines that say in plain words what
+  it shows.  The iPhone app draws the streams as they are at this moment, and plays the
+  scheduler's decisions in slow motion.
+- **Read it.**  The source code of the running system is on board, in `/usr/src`, where Unix has
+  kept it since the Seventh Edition.  The manual says of each subject, from `man boot` to
+  `man tcp`, how it works, why it was made this way, and which file to open.
+- **Ask it.**  A language model is inside, Google's Gemma 4.  The kernel hands it to programs as a
+  device, the way Unix hands out a disk or a terminal.  It answers from kappara's own manual,
+  documents and source code:
 
 ```
-kappara:/# tellme how do i delete a folder
-To delete a directory in kappara, you use the command rmdir.
-
-rmdir removes a directory. It must be empty to succeed.
-
-To use it, you would type: rmdir [directory_name]
-
-For example, if you want to delete a directory named my_folder, you would type: rmdir
-my_folder
-
-Note that if the folder contains files, you might need a different approach to remove
-it.
-(read for this: man rm; README.md; user/kc.c; and 5 more)
+kappara:/# tellme why does kappara have two schedulers
+kappara has two schedulers because it is designed to allow
+comparison between different scheduling behaviors for
+programs. Specifically, it supports two modes: TS (time
+sharing) and EEVDF.
+[...]
+The reason for having both is to allow users to compare
+how different scheduling policies affect performance. For
+example, the command `load sched nap` shows the difference
+in 5 seconds, indicating that with TS, one thread gets
+more time than others, while with EEVDF, it does not.
+[...]
+(read for this: cmd/load.c; uts/os/proc/sched.c; man
+dispadmin; and 2 more)
 ```
 
 Nothing outside the machine wrote that answer: no cloud, no API key, no GPU, no AI library.
 
-The machine can be an iPhone, an ARM server at AWS, or QEMU on a PC: kappara has run on
-[all three](#where-it-runs).  You can write [your own programs](docs/DEVELOP.md) for it, in C.
-And the source code of the running system is on board, in `/usr/src`, where Unix has kept it
-since the Seventh Edition: `more /usr/src/uts/os/main.c`.
+## Quick start
+
+You need a cross compiler and QEMU:
+
+```
+sudo apt-get install gcc-aarch64-linux-gnu qemu-system-aarch64
+```
+
+Build it and start it:
+
+```
+make            # produces build/kernel.img
+make run        # boots it in QEMU, in this terminal
+```
+
+About three seconds later the prompt `kappara:/#` is there.  A few things to type:
+
+| Type | and you get |
+|---|---|
+| `help` | every command of the shell |
+| `man kappara` | what this system is |
+| `ps` | the threads |
+| `cat /proc/cpuload` | what each core does |
+| `halt` | the machine switched off |
+
+If the shell does not answer, `Ctrl-A` and then `x` ends QEMU.  Inside `screen` that is
+`Ctrl-A a x`, and inside tmux its own prefix comes first.  `make stop` in another terminal ends
+every QEMU that runs.
+
+### With the language model
+
+After a plain `make` the language model is not in the file.  `make fetch-model` takes the
+published model, 3 GB, and `make run-big` boots kappara with it
+([`docs/BUILDING.md`](docs/BUILDING.md)).  Then `tellme what is a stream` gets an answer.  QEMU
+computes the model slowly, about four tokens a second; the iPhone app is where it is fast.
+
+### The tests
+
+To check that the tree is healthy:
+
+```
+make test       # 14 smoke tests, then the self-tests of cmd/test
+```
+
+It ends with the line `==> ALL TESTS PASS`.  Every other thing that `make` can do is in
+[`docs/BUILDING.md`](docs/BUILDING.md#run).
+
+## Learn by doing
+
+Each experiment takes a few minutes, in QEMU or on the iPhone.  Guess first what will happen, then
+type.
+
+### Put a module into a running stream
+
+```
+kappara:/# open /dev/loop
+fd=3
+kappara:/# write hello
+5 bytes
+kappara:/# read
+hello
+kappara:/# push upper
+push: 0
+kappara:/# write hello
+5 bytes
+kappara:/# read
+HELLO
+```
+
+`/dev/loop` is a driver that sends back what it gets.  `push` put a module between you and the
+driver while the stream was open, and neither of them had to know.  `cat /proc/streams` shows it
+there: `strhead -> upper -> loop`.  `pop` takes it off again, and `close` ends the stream.  The
+terminals, the pipes and the whole network are built from the same parts.
+
+*Read on:* `man streams`, and the module itself, about 50 lines in `uts/os/io/stream_head.c`.
+
+### Give two schedulers the same work
+
+Some threads compute without a pause.  One naps now and then.  Who gets more time of the
+processor?
+
+```
+load sched nap
+dispadmin -d EEVDF
+load sched nap
+dispadmin -d TS
+```
+
+With System V's scheduler the one that naps gets about twice as much as the others.  With EEVDF
+all get about the same.  `cat /proc/dispq` shows the decisions one by one.
+
+*Read on:* `man scheduler`, `uts/os/proc/sched.c` and `uts/os/proc/eevdf.c`.
+
+### Make a mistake
+
+```
+test segv
+```
+
+A thread writes to address 0.  kappara shows the registers of that moment and sends the thread the
+signal SIGSEGV.  Then the prompt is back: a mistake in a program ends at most that program.
+
+*Read on:* `man crash`, `uts/aarch64/trap.c` and `uts/os/proc/signal.c`.
+
+### More questions
+
+| Question | Type | Read on |
+|---|---|---|
+| Why does a fast writer not fill the memory? | `load streams pipe` | `man streams`, `uts/os/io/stream_head.c` |
+| What do Ctrl-Z and Ctrl-C do? | `load cpu -t 60`, Ctrl-Z, `jobs`, `bg`, `fg`, Ctrl-C | `man jobs`, `uts/os/io/ldterm.c` |
+| What is a file in `/dev`? | `ll /dev`, `mknod /dev/mine c 2 0` | `man mknod`, `uts/os/io/cdevsw.c` |
+| What does a connection look like? | `load net open &`, `cat /proc/tcp` | `man tcp`, `uts/os/net/tcp.c` |
+| How does a file get onto a disk? | `load fs write`, `cat /proc/mounts` | `man filesystem`, `uts/os/fs/kfs.c` |
+| Where does the kernel get small pieces of memory? | `cat /proc/slabinfo` | `man memory`, `uts/os/core/kmem.c` |
+| How does one program become two? | `load proc fork` | `man processes`, `uts/os/user/user.c` |
+| How does a program call the kernel? | `man syscalls` | `uts/aarch64/vectors.S`, `uts/os/proc/syscall.c` |
+
+`load` has 16 tests, each for one part of the system.  Each says first what it is going to do, and
+checks every result (`man load`).
+
+### Write a program of your own
+
+It takes three steps.  Write it in C against kappara's one small shared library, which is its way
+to the files, the devices, `/proc` and the network.  Compile it with `kappara-cc`, which
+`make sdk` gives.  Copy the file into `/home` over FTP and start it with `exec`.
+[`docs/DEVELOP.md`](docs/DEVELOP.md) has every step, with examples that the tests run.
 
 ## What sets it apart
 
@@ -53,8 +194,9 @@ its author judges the best:
 | System V Release 4 | STREAMS for the network and the terminals, clone devices, scheduling classes, ELF with a dynamic linker |
 | Solaris | the slab allocator, and a network that a program sets up |
 
-Where they differ, SVR4's way comes first.  The whole list, with the years and with what Linux
-and the others do instead, is in
+Where they differ, SVR4's way comes first.  One part follows Linux: ftrace, which shows the
+functions of the kernel while they run.  Solaris had that first, in DTrace.  The whole list, with
+the years and with what Linux and the others do instead, is in
 [Where the ideas come from](docs/ARCHITECTURE.md#where-the-ideas-come-from).
 
 ### A language model inside the system
@@ -81,49 +223,6 @@ instructions of the processor, how much memory?  Nobody could say beforehand, so
 measured.  Each choice that is hard to take back is a decision record: what was measured, what
 was chosen, and what was turned down ([`docs/ADR.md`](docs/ADR.md)).  The short version is
 [The way to this model](#the-way-to-this-model).
-
-## Quick start
-
-You need a cross compiler and QEMU:
-
-```
-sudo apt-get install gcc-aarch64-linux-gnu qemu-system-aarch64
-```
-
-Build it and start it:
-
-```
-make            # produces build/kernel.img
-make run        # boots it in QEMU, in this terminal
-```
-
-About three seconds later the prompt `kappara:/#` is there.  A few things to type:
-
-| Type | and you get |
-|---|---|
-| `help` | every command of the shell |
-| `man kappara` | what this system is |
-| `ps` | the threads |
-| `cat /proc/cpuload` | what each core does |
-| `tellme what is a stream` | an answer of the system |
-| `halt` | the machine switched off |
-
-After a plain `make` the language model is not in the file, and `tellme` says so and names
-`man`.  `make fetch-model` takes the published model, 3 GB, and `make run-big` boots
-kappara with it ([`docs/BUILDING.md`](docs/BUILDING.md)).  QEMU computes the model slowly, about
-four tokens a second; the iPhone app is where it is fast.
-
-If the shell does not answer, `Ctrl-A` and then `x` ends QEMU.  Inside `screen` that is
-`Ctrl-A a x`, and inside tmux its own prefix comes first.  `make stop` in another terminal ends
-every QEMU that runs.
-
-To check that the tree is healthy:
-
-```
-make test       # 14 smoke tests, then the 32 self-tests of cmd/test
-```
-
-It ends with the line `==> ALL TESTS PASS`.
 
 ## Where it runs
 
@@ -250,7 +349,8 @@ above it, and the drivers for loopback, virtio-net and ENA are linked under it w
 `/dev/tcp` and its friends are SVR4 clone devices: every open gets a stream and a minor number
 of its own.  Setting up is the work of a program, the Solaris way.  A driver only carries frames
 and shows them as a raw device (`/dev/eth0`, a small DLPI).  `dhcpagent` gets a lease over it
-and sets the address with `SIOCSIF*` calls.  ARP is one cache in the kernel (`/proc/arp`) that
+and sets the address with `SIOCSIF*` calls.  Then it starts `ntpd`, which asks a time server how far
+off the clock is and corrects it.  ARP is one cache in the kernel (`/proc/arp`) that
 holds one packet back while it asks, as BSD does.  See [`docs/DLPI.md`](docs/DLPI.md).
 
 **TCP is whole.**  It has every state of RFC 793 from LISTEN to TIME_WAIT, a backlog of callers
@@ -269,11 +369,6 @@ by kappara's own dynamic linker (`lib/ld-kappara/`), `dlopen` works, and a simpl
 was made for Linux and linked statically runs unchanged, on the few system calls of Linux that
 kappara understands ([`docs/INDIE.md`](docs/INDIE.md)).
 
-**A program of your own takes three steps.**  Write it in C against that one small shared
-library, which is its way to the files, the devices, `/proc` and the network.  Compile it with
-`kappara-cc`, which `make sdk` gives.  Copy the file into `/home` over FTP and start it with
-`exec`.  [`docs/DEVELOP.md`](docs/DEVELOP.md) has every step, with examples that the tests run.
-
 **Floating point costs only those who use it.**  Programs can use floating point, with Sun's
 `<math.h>`, and NEON and SVE.  A thread gets its floating point state at its first such
 instruction, so all the others switch as cheaply as before.  The kernel itself computes with
@@ -284,25 +379,9 @@ whole numbers only ([ADR-0002](docs/adr/0002-fp-state-allocated-on-first-use.md)
 
 No soup for you.
 
-## Targets
-
-| Target            | What it does                                                       |
-|-------------------|--------------------------------------------------------------------|
-| `make`            | Build `build/kernel.img` (single arch: QEMU virt → AWS Graviton)   |
-| `make run`        | Boot under default QEMU args (virt, gic v3, cortex-a72, headless)  |
-| `make run-telnet` | Boot with telnetd reachable on `localhost:2323`                    |
-| `make run-ftp`    | Boot, then open an `ftp` session to `/home`                        |
-| `make test`       | The whole test: 14 smoke tests, then `cmd/test` (32 cases)         |
-| `make phone`      | Pack the kernel as an iPhone virtual machine (`docs/PHONE.md`)     |
-| `make phone-run`  | Boot that virtual machine here, with the phone's settings          |
-| `make sdk`        | Headers, libc and `kappara-cc` for building programs elsewhere     |
-| `make stop`       | `pkill` any running QEMU process                                   |
-| `make clean`      | Remove `build/`                                                    |
-| `make TRACE=1 ...`| Build with the ftrace cyg-profile hooks enabled                    |
-| `make ami`        | Produce `build/kappara-ami.img` -- a GPT+ESP raw disk suitable for EC2 Graviton AMI import (AWS.md stage G) |
-| `make ami-run`    | Smoke-boot the AMI image under QEMU + AAVMF (UEFI), with a blank `/home` NVMe namespace attached |
-
 ## What's inside
+
+A map of the source.  The files of `/proc` and `/dev` are in [`docs/PROCFS.md`](docs/PROCFS.md).
 
 | File / dir                     | Role                                                              |
 |--------------------------------|-------------------------------------------------------------------|
@@ -314,6 +393,7 @@ No soup for you.
 | `uts/aarch64/fpsimd.c`         | User FP/NEON and SVE state: allocated on first use, switched per thread |
 | `uts/virt/timer.c`             | Generic timer @ 100 Hz                                            |
 | `uts/virt/psci.c`              | Switches the machine off (`halt`)                                 |
+| `uts/virt/pl031.c`, `uts/os/core/clock.c` | The clock chip, and the kernel's clock, which it starts (ADR-0041) |
 | `uts/virt/gic.c`               | GIC v3 distributor + redistributor + sysreg CPU interface         |
 | `uts/virt/virtio_net.c`        | virtio-mmio network driver                                        |
 | `uts/virt/virtio_blk.c`        | virtio-mmio disk driver: `/home` in the iPhone bundle             |
@@ -326,11 +406,14 @@ No soup for you.
 | `uts/os/net/arp.c`             | Shared ARP cache (/proc/arp)                                      |
 | `uts/os/net/dl.c`              | Raw datalink provider (/dev/eth0, mini-DLPI)                      |
 | `cmd/dhcpagent.c`              | Userland DHCP client over raw datalink (docs/DLPI.md)             |
+| `cmd/ntpd.c`, `cmd/date.c`     | `ntpd` keeps the clock right with a time server; `date` shows the time and sets it |
+| `lib/libc/src/calendar.c`      | Dates, time zones and summer time                                 |
 | `/home` on NVMe                | When a controller is present, `/home` is mounted off `nvme0n1p1` and persists across reboots (AWS.md stage F.1) |
 | `tools/pad_pe.py`              | Pad `kernel.img` to PE SizeOfImage so EDK II accepts the load     |
 | `uts/os/core/pmm.c`            | 4 KB-page freelist allocator (spinlocked for SMP)                 |
 | `uts/os/core/kmem.c`           | Slab allocator, `kmalloc`, and `kmem_reap`, which gives pages back (lock order: kmem → pmm) |
 | `uts/os/proc/sched.c`          | Per-CPU dispatcher, wait queues, reap path                        |
+| `uts/os/proc/eevdf.c`          | The scheduling class EEVDF: the same CPU time for each thread (ADR-0034) |
 | `uts/os/proc/signal.c`         | DEC/BSD reliable signals (sigaction, sigsuspend, sigprocmask)     |
 | `uts/os/io/streams.c`          | mblk_t / dblk_t / queue_t / putq / getq / service procs           |
 | `uts/os/io/stream_head.c`      | Stream head, drivers (loop/null/console/klog), pipes              |
@@ -339,11 +422,11 @@ No soup for you.
 | `uts/os/fs/vfs.c`              | In-memory dentry/inode tree, fd table, vnode v_count              |
 | `uts/os/fs/kfs.c`              | "kappara filesystem" — bitmap, inodes with extents, directories   |
 | `uts/os/fs/ramdisk.c`          | Block device backing kfs                                          |
-| `uts/os/fs/procfs.c`           | `/proc/*` STREAMS chrdevs (see list below)                        |
+| `uts/os/fs/procfs.c`           | `/proc/*` STREAMS chrdevs (`docs/PROCFS.md`)                      |
 | `uts/os/net/ipv4.c`            | IP multiplexor (`/dev/ip`), per-proto fan-out                     |
 | `uts/os/net/{icmp,udp,tcp}.c`  | Pushable TPI modules above IP                                     |
 | `uts/os/net/lo.c`              | Loopback driver underneath IP                                     |
-| `uts/os/core/ftrace.c`         | Per-CPU function tracer (`make TRACE=1`)                          |
+| `uts/os/core/ftrace.c`         | ftrace: which functions of the kernel run                         |
 | `uts/os/proc/syscall.c`        | Syscall table + dispatcher                                        |
 | `uts/os/core/kallsyms.c`       | Symbol-name lookup, frame-pointer backtrace                       |
 | `uts/os/user/user.c`           | EL0 setup, `sys_execve`, per-thread user stacks                   |
@@ -356,7 +439,8 @@ No soup for you.
 | `cmd/wording.h`, `cmd/rules.h`, `cmd/manual.h` | What the model is asked and told, and the format of the texts and their index (ADR-0028, ADR-0029) |
 | `cmd/modeld.c`, `cmd/completions.h` | The language model for other machines, over HTTP (`docs/BENCHMARK.md`) |
 | `cmd/tpi.h`                    | TCP for programs, shared by `ftpd` and `modeld`                  |
-| `cmd/load.c`                   | `load`: puts the cores, memory, files, TCP and programs under load, and checks every answer (`man load`) |
+| `cmd/load.c`                   | `load`: a test for each part of the system, under load, which checks every answer (`man load`) |
+| `cmd/dispadmin.c`              | `dispadmin`: which scheduler the programs use, now and after a restart (ADR-0034, ADR-0036) |
 | `cmd/mknod.c`, `cmd/strsetup.c` | `mknod` makes a device file in `/dev`; `strsetup` shows the drivers and makes or removes their device files (ADR-0018) |
 | `uts/os/io/modeldev.c`         | `/dev/weights`: the language model, mapped by programs; the module `model` |
 | `man/`                         | The manual pages, which `man` shows and the model reads (`docs/TELLME.md`) |
@@ -364,7 +448,7 @@ No soup for you.
 | `lib/libm/`                    | `<math.h>`: Sun's fdlibm, a part of `libc.so`                     |
 | `lib/ld-kappara/`              | User-space dynamic linker (relocates DT_NEEDED + DT_HASH)         |
 | `lib/libdltest/`               | Sample shared library exercised by `test dl`                      |
-| `attic/raspi3b/`               | Retired Raspberry Pi 3 sources (kept for history)                 |
+| `attic/raspi3b/`               | Retired Raspberry Pi 3 sources; the iPhone app's green terminal uses their letters |
 | `tools/gen_kallsyms.sh`        | nm + awk producing the symbol-table .S after pass-1 link          |
 | `tools/kappara-cc.in`          | `kappara-cc`, the compiler command of the SDK                     |
 | `tools/index-manual.c`         | Packs `man/` and the documents, and lets the model make the index of them; the build runs it |
@@ -379,30 +463,6 @@ No soup for you.
 | `tools/test-loops.c`           | Do the model's loops for this machine compute the same?           |
 | `tools/make-utm.py`            | Packs the iPhone virtual machine for `make phone`                 |
 | `docs/`                        | Reference documentation                                            |
-
-### `/proc` entries
-
-| File              | What it shows                                                  |
-|-------------------|----------------------------------------------------------------|
-| `/proc/ps`        | Threads: tid, state, priority, sched class, name               |
-| `/proc/meminfo`   | pmm free pages + slab totals                                   |
-| `/proc/slabinfo`  | The kernel's small objects by kind: messages, queues, streams, TCP connections, general sizes |
-| `/proc/streams`   | STREAMS modules by name, drivers by number, open streams       |
-| `/proc/ftrace`    | Ring dump (read); `on`/`off`/`reset` (write)                   |
-| `/proc/cpuload`   | Per CPU: busy or idle, queue length, current thread; thread switches, system calls, interrupts, load average |
-| `/proc/mounts`    | Mounted disks: device, mountpoint, type, space; blocks read and written |
-| `/proc/netif`     | Registered network interfaces + IP/netmask                     |
-| `/proc/arp`       | ARP cache: IP, MAC, interface, age                             |
-| `/proc/tellme`    | How many questions `tellme` was asked, and how many the model answered (read); one word per question (write) |
-| `/proc/slip`      | "not initialised": the SLIP driver needs a Raspberry Pi 3      |
-| `/proc/tcp`       | Every TCP stream: state, ports, srtt, cwnd, ...; segments in, out and sent again |
-| `/proc/acpi`      | ACPI RSDP / GIC bases / CPU MPIDRs / PCIe ECAM / timer GSIVs   |
-| `/proc/pci`       | PCIe enumeration: BDF, vid:did, class, header, MSI-X cap, BARs |
-| `/proc/efi`       | EFI memory map: type, physical_start, pages, end               |
-| `/proc/nvme`      | NVMe controller summary: vid, model, sn, fw, ns1 size          |
-
-The last four are populated only under the UEFI boot path; on
-`-kernel` they print a one-line "not present" stub.
 
 ## Docs
 
@@ -424,7 +484,7 @@ The last four are populated only under the UEFI boot path; on
 | `docs/DEVELOP.md`        | Writing a program for kappara: the SDK, the C library, copying it in, running it |
 | `docs/FTPD.md`           | The FTP server: getting files onto a running kappara      |
 | `docs/DLPI.md`           | ARP, `/dev/eth0` and DHCP in user space                   |
-| `docs/FTRACE.md`         | Per-CPU function tracer (`make TRACE=1`)                  |
+| `docs/FTRACE.md`         | ftrace: which functions of the kernel run                 |
 | `docs/AWS.md`            | Staged path from QEMU virt to AWS EC2 Graviton via UEFI   |
 | `docs/DYNAMIC.md`        | Dynamic linking roadmap (libc PIC → ld-kappara → dlopen)  |
 | `docs/INDIE.md`          | Running a simple program made for Linux: what works, and the old roadmap |
@@ -433,5 +493,4 @@ The last four are populated only under the UEFI boot path; on
 
 All rights reserved.  You may read kappara, and build it to learn from it or to try it out, and
 the programs that you write for it are yours.  For everything else, ask first.
-[`COPYRIGHT`](COPYRIGHT) has the exact words.  It also names the two parts that others made, the
-functions of `<math.h>` and the language model.
+[`COPYRIGHT`](COPYRIGHT) has the exact words, also for the parts that others made.

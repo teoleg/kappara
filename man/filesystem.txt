@@ -14,7 +14,8 @@ describes one file: how big it is, and where its blocks are. The files themselve
 
 A file lies in up to 12 pieces, called extents. When a file grows, kfs first takes the blocks
 right behind it, so most files are one piece. A directory is a file with a list of names,
-and each name has the number of an inode.
+and each name has the number of an inode. cat /proc/extents shows the inode of each file,
+the blocks it has, and which blocks are free.
 
 When kappara starts, it checks the disk before it writes anything. An empty disk gets a file
 system. A disk of an older version is converted, and all files stay. A disk with something
@@ -24,11 +25,23 @@ When a program opens a file, the kernel follows the path name by name through a 
 that it keeps in memory. The program does not see what is behind a name. A file in /home
 is on a disk, one in /bin is inside the kernel file, the kernel makes up the text of one
 in /proc at that moment, and one in /dev is a device. All are read in the same way (VFS,
-the virtual file system).
+the virtual file system). cat /proc/layers shows for each kind of file what a read and a
+write go through.
+
+The kernel has a table of the types of file systems, with the functions of each. It mounts
+a disk by the name of its type. Here there is one type, kfs: cat /proc/vfssw shows the
+table. SunOS and System V have this table too.
 
 The kernel keeps the last 64 blocks in memory, so reading them again needs no disk (the
-buffer cache). A change goes to the disk at once, so files survive when the machine is
-switched off suddenly. In QEMU without a disk, /home is only in memory and is lost.
+buffer cache). cat /proc/buf shows which blocks these are. To see them work: load fs read
+reads files that are too big for the 64 blocks, so everything comes from the disk.
+load -j 1 -s 512 fs read reads a file that fits. cat /proc/bio, then a command, then
+cat /proc/bio again: it shows each read and write of the command, with the functions of
+the kernel that were called, and what each gave back.
+
+A change goes to the disk at once. A file that was written to its end survives when the
+machine stops suddenly. What was written in the last moment can be lost. In QEMU without a
+disk, /home is only in memory and is lost.
 
 Why it is made this way
 
@@ -37,9 +50,10 @@ file with a few numbers, where the older UFS needs a list of all its blocks. VxF
 system often used with SVR4, did it with extents too. The price: a file fails to grow when the free
 space is in too many small pieces.
 
-There is no journal. Instead a block is written before anything points to it. If the power
-goes in between, some blocks look used but belong to nobody, and the next start
-takes them back.
+There is no journal. Instead a block is written before anything points to it, and the disk
+is told where the order matters. If the power goes in between, some blocks look used but
+belong to nobody, and the next start takes them back. It also ends a rename that was half
+done.
 
 Writing at once is slower than collecting changes and writing them later. But iOS can
 stop the app at any moment, and then little is lost.

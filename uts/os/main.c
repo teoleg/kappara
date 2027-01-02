@@ -28,6 +28,7 @@
 #include "kappara/arch/trap.h"
 #include "kappara/arch/uart.h"
 #include "kappara/core/ftrace.h"
+#include "kappara/core/clock.h"
 #include "kappara/core/kallsyms.h"
 #include "kappara/core/kmem.h"
 #include "kappara/core/pmm.h"
@@ -261,15 +262,15 @@ static void smp_start_cpus(void)
 
 void kmain(void)
 {
+#ifdef FTRACE_START
+	/* make TRACE=1: ftrace writes calls into the kernel's text.  UEFI comes here with its MMU on and
+	 * may have protected that, so then it has to wait for our own map. */
+	uint64_t sctlr;
+	__asm__ volatile ("mrs %0, sctlr_el1" : "=r"(sctlr));
+	if (!(sctlr & 1)) ftrace_start();
+#endif
 	uart_init();
 	trap_init();
-
-	/* Arm the function tracer as early as possible.  ftrace_init
-	 * only touches BSS (zeroed by boot.S) and is safe pre-mmu/
-	 * pre-pmm.  When the kernel is built without TRACE=1 the
-	 * cyg-profile hooks are never emitted, so this is a no-op
-	 * apart from zeroing four small ring buffers. */
-	ftrace_init();
 
 	kprintf("\nkappara " KAPPARA_VERSION ": hello from aarch64\n");
 	kprintf("        no soup for you, only streams\n");
@@ -277,6 +278,9 @@ void kmain(void)
 		current_el(), PLAT_NAME);
 
 	mmu_init();
+#ifdef FTRACE_START
+	ftrace_start();
+#endif
 
 	/* AWS.md stage C+D: walk the ACPI static tables and the PCIe
 	 * ECAM bus (only meaningful under UEFI -- skipped silently on
@@ -293,6 +297,7 @@ void kmain(void)
 	/* A model may be in memory, and then what follows it is not ours.
 	 * The kernel's own map reaches to 0x80000000. */
 	uintptr_t pmm_end = fdt_ram_end();
+	tod_init(fdt_reg("pl031"));	/* 0: this machine has no clock chip */
 	ram_bytes = pmm_end - PLAT_RAM_BASE;
 	pmm_end = model_find(pmm_end);
 	if (pmm_end > 0x80000000UL) pmm_end = 0x80000000UL;

@@ -2,7 +2,7 @@
 # ci-changed.sh
 #
 # Says what a push changed, for the first job of each workflow that tests kappara
-# (.github/workflows/linux.yml, aws.yml and iphone.yml):
+# (.github/workflows/linux.yml, mac.yml and iphone.yml):
 #
 #     code=yes   a file changed that a compiler, a test or a job reads: every test runs
 #     code=no    only documents changed: the short test in linux.yml, nothing in the others
@@ -12,16 +12,16 @@
 #     app=no     nothing of the app changed: that job, app-on-mac, does not run
 #     fetch=yes  the app's code that fetches the model changed, or the model: in the simulated
 #                iPhone the app fetches the model itself, as on a phone, some 10 minutes
-#     fetch=no   it did not: the model's two parts are put into the app's folder, from what
-#                GitHub kept of an earlier run, or else by curl
-#     store=yes  the number in ios/store is new, or the test of the app is: that test also starts
-#                the build for the App Store, on a simulated iPad, some 8 minutes more
+#     fetch=no   it did not: the app is tested without a model (ADR-0075)
+#     store=yes  the number in ios/store is new, or what makes the build for the App Store is: the
+#                test of the app also makes that build, starts it on a simulated iPad, and takes a
+#                picture of every screen, some 20 minutes more
 #     store=no   neither is
 #
 # A document is a file under docs/ or .claude/, a manual page (man/*.txt), and every file whose
 # name ends in .md.  Manual pages and documents are in the kernel file, as the manual and as what
-# the model reads for tellme, so the short test still builds, which checks the pages
-# (tools/check-pages.py), and runs make smoke-tellme.
+# the model reads for tellme.  So kernel.yml, which asks nobody, builds it for them too, and that
+# checks the pages (tools/check-pages.py); the short test runs make smoke-tellme with it.
 #
 # This commit is compared with the commit of the last run of the same workflow that passed on
 # the branch, not with the push before.  A run that failed has shown nothing: what it was for is
@@ -29,14 +29,16 @@
 # itself, so one that failed runs again while the others, which passed, do not.
 #
 # The file of another workflow is nobody's code but that workflow's: a push that changes only
-# aws.yml starts the test of the AWS image, and is to the others what a push without a change is.
+# mac.yml starts the test on the Mac, and is to the others what a push without a change is.  But
+# kernel.yml is code for all of them: it makes the kernel that they test.
 #
 # The app is the code under ios/, with the numbers in ios/release and ios/store that send a
-# version to Apple, and the three files from outside that it is compiled with.  The job for it also
+# version to Apple, and the files from outside that it is compiled with (docs/APP.md, "What the app
+# takes from kappara"; tools/check-border.py compares that list with APP below).  The job for it also
 # reads its own scripts, the sums of the model, and its workflow, iphone.yml.  The kernel file
 # is in the app too, and a push that changes only the kernel does not start that job: the same
-# emulator runs that kernel on the ARM server in every run, and before a version goes to
-# TestFlight the job runs, because the number is under ios/.
+# emulator runs that kernel on the ARM server in every run, and the job runs for each version that
+# the phone gets, because the number is under ios/.
 #
 # What fetches the model is ios/app/ModelDownload.m with its header, and the project file,
 # which says what the app may do while it is not in front.  The sums of the model are in
@@ -49,11 +51,12 @@
 # run.  Away from GitHub, `tools/ci-changed.sh OLD [NEW]` compares two commits.
 
 DOCUMENT='^docs/|^\.claude/|^man/[^/]*\.txt$|\.md$'
-APP='^ios/|^cmd/bigmodel\.h$|^cmd/maths\.h$|^include/kappara/io/model_req\.h$'
-APP="$APP"'|^tools/(test-app|send-app|model-parts)\.sh$|^tools/(echo-server|store-build)\.py$'
+APP='^ios/|^cmd/(bigmodel|maths)\.h$|^include/kappara/(abi/elf|core/ftrace|io/model_req|io/modeldev|io/vt)\.h$|^uts/(aarch64/platform/virt\.h|os/io/vt\.c)$'
+APP="$APP"'|^attic/raspi3b/font8x8\.c$|^include/kappara/arch/font8x8\.h$'
+APP="$APP"'|^tools/(test-app|send-app|take-kernel|model-parts)\.sh$|^tools/(check-screens|store-build)\.py$'
 APP="$APP"'|^models/gemma4/sha256$|^\.github/workflows/iphone\.yml$'
 FETCH='^ios/app/ModelDownload\.[mh]$|^ios/kappara\.xcodeproj/|^models/gemma4/sha256$'
-STORE='^ios/store$|^tools/(test-app\.sh|store-build\.py)$'
+STORE='^ios/store$|^tools/store-build\.py$'
 
 # The file of the workflow that asks: .github/workflows/NAME.yml.  GitHub gives
 # OWNER/REPO/.github/workflows/NAME.yml@REF; away from GitHub, or with a third argument, it is
@@ -99,9 +102,9 @@ list=$(mktemp)
 trap 'rm -f "$list" "$list.all"' EXIT
 git diff --name-only --no-renames "${old%%,*}" "$new" -- > "$list.all" 2> /dev/null ||
 	answer yes yes "git could not compare ${old%%,*} and $new"
-# The file of another workflow is not this workflow's code.
+# The file of another workflow is not this workflow's code, but for the one that makes the kernel.
 grep -v -E '^\.github/workflows/' "$list.all" > "$list"
-grep -x -F ".github/workflows/$workflow" "$list.all" >> "$list"
+grep -x -F -e ".github/workflows/$workflow" -e .github/workflows/kernel.yml "$list.all" >> "$list"
 
 # changed PATTERN: is there a file of that name among them?
 changed() { if grep -q -E "$1" "$list"; then echo yes; else echo no; fi; }

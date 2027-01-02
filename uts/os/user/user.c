@@ -169,6 +169,15 @@ void user_init(void)
 #include "kappara/proc/user.h"
 #include "kappara/fs/vfs.h"
 
+/* A thread goes to its program for the first time. */
+static void enter_userspace(uint64_t entry, uint64_t sp, uint64_t arg)
+{
+	__asm__ volatile ("msr daifset, #2" ::: "memory");
+	sched_leave_kernel();
+	sched_user_begins();
+	aarch64_enter_userspace(entry, sp, arg);
+}
+
 /* Per-init-shell launch args.  Each entry of the multi-shell pool
  * spawned by user_spawn carries the same EL0 entry point but a
  * different stack slot + tty number (in user x0). */
@@ -185,7 +194,7 @@ static void user_thread_main(void *arg)
 	kprintf("user: kthread entering EL0 tty=%lu (entry=0x%lx, sp=0x%lx)\n",
 		(unsigned long)a.tty, (unsigned long)a.entry,
 		(unsigned long)a.sp);
-	aarch64_enter_userspace(a.entry, a.sp, a.tty);
+	enter_userspace(a.entry, a.sp, a.tty);
 	/* unreachable */
 }
 
@@ -217,9 +226,10 @@ void user_spawn(void)
 		*dst++ = (char)('0' + i);
 		*dst   = '\0';
 
-		struct kthread *t = kthread_create(name, user_thread_main, a);
+		struct kthread *t = kthread_create_no_dispatch(name, user_thread_main, a);
 		if (!t) { kfree(a); continue; }
-		kthread_setclass(t, SCLASS_TS);
+		kthread_setclass(t, defaultcid);	/* before it is queued (ADR-0033) */
+		kthread_dispatch(t);
 	}
 	init_vm_map.stack_used = (1u << NTTY) - 1;
 }
@@ -345,7 +355,7 @@ static void spawn_thread_main(void *p)
 {
 	struct spawn_args a = *(struct spawn_args *)p;
 	kfree(p);
-	aarch64_enter_userspace(a.entry, a.sp, a.arg);
+	enter_userspace(a.entry, a.sp, a.arg);
 	/* unreachable */
 }
 
@@ -385,10 +395,8 @@ long sys_spawn_impl(uint64_t entry, uint64_t arg)
 	a->sp    = stack_top;
 	a->arg   = arg;
 
-	struct kthread *t = kthread_create(curthread->name, spawn_thread_main, a);
+	struct kthread *t = kthread_create_no_dispatch(curthread->name, spawn_thread_main, a);
 	if (!t) { kfree(a); stack_place_give(vm, (unsigned)slot); return -1; }
-	/* The new thread runs kernel code first, and that waits until this call
-	 * has left the kernel: it cannot end before its place is noted. */
 	t->t_ustack = (unsigned)slot;
 
 	/* Hand the child a copy of the parent's fd table so it inherits
@@ -398,8 +406,12 @@ long sys_spawn_impl(uint64_t entry, uint64_t arg)
 	kthread_inherit_fds(t, curthread);
 	/* sys_spawn lands an EL0 thread: TS class so its priority
 	 * ages under CPU consumption.  cl_fork stamps t_pri and
-	 * t_quantum_left to the TS defaults. */
-	kthread_setclass(t, SCLASS_TS);
+	 * t_quantum_left to the TS defaults.  Only then it is queued: with
+	 * the class of the kernel it would wait in the kernel's queue
+	 * (ADR-0033).  It runs kernel code first, and that waits until this
+	 * call has left the kernel, so it cannot end before the return. */
+	kthread_setclass(t, defaultcid);
+	kthread_dispatch(t);
 	return (long)t->tid;
 }
 
@@ -1012,7 +1024,7 @@ long sys_fork_impl(struct trap_frame *parent_tf)
 
 	/* Inherit fds from the parent thread (same SVR4 fork shape). */
 	kthread_inherit_fds(ct, parent_t);
-	kthread_setclass(ct, SCLASS_TS);
+	kthread_setclass(ct, defaultcid);
 
 	/* Rebuild the saved kernel-stack frame so the first scheduled
 	 * run lands in fork_trampoline with a trap_frame copy laid out
@@ -1084,11 +1096,13 @@ static long blob_seek(struct file *f, long off, int whence)
 	return np;
 }
 
-static long blob_size(struct inode *ino)
+static int blob_getattr(struct inode *ino, struct vattr *vap)
 {
 	struct blob_priv *bp = ino->i_private;
 	if (bp->fill) bp->fill(bp);
-	return (long)bp->size;
+	vap->va_nodeid = 0;
+	vap->va_size   = bp->size;
+	return 0;
 }
 
 /* /etc/strsetup.conf: the device files that the kernel made in /dev
@@ -1103,11 +1117,12 @@ static void strsetup_fill(struct blob_priv *bp)
 }
 
 static struct file_ops blob_fops = {
-	.open  = blob_open,
-	.close = blob_close,
-	.read  = blob_read,
-	.seek  = blob_seek,
-	.size  = blob_size,
+	.name    = "kernel",
+	.open    = blob_open,
+	.close   = blob_close,
+	.read    = blob_read,
+	.seek    = blob_seek,
+	.getattr = blob_getattr,
 };
 
 /* ---- /bin and /usr/bin population ---- */
@@ -1155,6 +1170,10 @@ extern char uptime_blob_start[];
 extern char uptime_blob_end[];
 extern char mkfs_blob_start[];
 extern char mkfs_blob_end[];
+extern char date_blob_start[];
+extern char date_blob_end[];
+extern char ntpd_blob_start[];
+extern char ntpd_blob_end[];
 extern char dhcpagent_blob_start[];
 extern char dhcpagent_blob_end[];
 extern char nm_blob_start[];
@@ -1193,6 +1212,7 @@ extern char modeld_blob_start[],  modeld_blob_end[];
 extern char load_blob_start[],    load_blob_end[];
 extern char mknod_blob_start[],   mknod_blob_end[];
 extern char strsetup_blob_start[], strsetup_blob_end[];
+extern char dispadmin_blob_start[], dispadmin_blob_end[];
 extern char vi_blob_start[], vi_blob_end[];
 extern char ked_blob_start[], ked_blob_end[];
 extern char manual_index_start[], manual_index_end[];
@@ -1267,6 +1287,12 @@ void exec_space_init(void)
 	strsetup_priv.size = (size_t)(strsetup_blob_end - strsetup_blob_start);
 	vfs_mknod_regfile(bin, "strsetup", &blob_fops, &strsetup_priv);
 
+	/* Which scheduling class the programs have (man dispadmin). */
+	static struct blob_priv dispadmin_priv;
+	dispadmin_priv.data = (const unsigned char *)dispadmin_blob_start;
+	dispadmin_priv.size = (size_t)(dispadmin_blob_end - dispadmin_blob_start);
+	vfs_mknod_regfile(bin, "dispadmin", &blob_fops, &dispadmin_priv);
+
 	/* The editors.  Each one that runs has the text in memory of its own. */
 	static struct blob_priv vi_priv, ked_priv;
 	vi_priv.data = (const unsigned char *)vi_blob_start;
@@ -1291,7 +1317,7 @@ void exec_space_init(void)
 			"  /bin       in-kernel blob ELFs\n"
 			"  /usr/bin   user programs on the kfs ramdisk\n"
 			"  /usr/src   the source code of this kernel, and its documents\n"
-			"  /etc       this directory (motd, readme, strsetup.conf)\n"
+			"  /etc       this directory: settings, kept on the disk of /home\n"
 			"  /proc      kernel state via STREAMS cdevs\n"
 			"  /dev       tty0..3, lo0, icmp, console, klog, null\n";
 		static const char motd_buf[] =
@@ -1377,6 +1403,9 @@ void exec_space_init(void)
 		PAY("more",       more_blob_start,       more_blob_end),
 		PAY("dhcpagent",  dhcpagent_blob_start,  dhcpagent_blob_end),
 		PAY("mkfs",       mkfs_blob_start,       mkfs_blob_end),
+		PAY("date",       date_blob_start,       date_blob_end),
+		PAY("ntpd",       ntpd_blob_start,       ntpd_blob_end),
+		PAY("ntpdate",    ntpd_blob_start,       ntpd_blob_end),
 		PAY("test",       test_blob_start,       test_blob_end),
 	};
 #undef PAY
@@ -1398,7 +1427,7 @@ void exec_space_init(void)
 		vfs_mknod_regfile(man, "manual", &blob_fops, &manual_priv);
 		vfs_mknod_regfile(man, "index", &blob_fops, &index_priv);
 	}
-	if (kfs_mount(ramdisk_get(), usrbin) < 0)
+	if (vfs_mount("kfs", ramdisk_get(), usrbin) < 0)
 		kprintf("exec: kfs_mount /usr/bin failed\n");
 	else
 		kprintf("exec: /usr/bin mounted from ramdisk (%u files)\n",
@@ -1417,19 +1446,22 @@ void exec_space_init(void)
 	struct dentry *home = vfs_mkdir(vfs_root(), "home");
 	if (home_bd && kfs_is_blank(home_bd) && kfs_mkimage(home_bd, NULL, 0) == 0)
 		kprintf("exec: %s formatted\n", home_bd->bd_name);
-	int mounted = home_bd && kfs_mount(home_bd, home) == 0;
+	int mounted = home_bd && vfs_mount("kfs", home_bd, home) == 0;
 	if (!mounted) {
 		if (home_bd)
 			kprintf("exec: cannot read the filesystem on %s, so /home is "
-				"in memory. The disk was not changed. mkfs erases it.\n",
+				"in memory. No file on the disk was changed. mkfs erases it.\n",
 				home_bd->bd_name);
 		home_bd  = ramdisk_home_get();
 		home_src = "ramdisk1 (volatile)";
 		kfs_mkimage(home_bd, NULL, 0);
-		mounted = kfs_mount(home_bd, home) == 0;
+		mounted = vfs_mount("kfs", home_bd, home) == 0;
 	}
 	if (mounted) kprintf("exec: /home mounted from %s\n", home_src);
 	else         kprintf("exec: kfs_mount /home failed\n");
+	/* The settings are on the same disk (ADR-0036). */
+	if (mounted && kfs_show_as(home, "etc", vfs_lookup("/etc")) < 0)
+		kprintf("exec: /etc has no place on the disk, so no setting is kept\n");
 }
 
 /* ---- ELF loader ---- */
@@ -1504,7 +1536,7 @@ static void exec_thread_main(void *p)
 {
 	struct exec_args a = *(struct exec_args *)p;
 	kfree(p);
-	aarch64_enter_userspace(a.entry, a.sp, 0);
+	enter_userspace(a.entry, a.sp, 0);
 	/* unreachable */
 }
 
@@ -1518,7 +1550,7 @@ static unsigned char elf_read_buf[256 * 1024];
 
 /* DYNAMIC.md stage 7: separate read buffer for dlopen so it doesn't
  * race with execve.  128 KB is enough for our largest .so today
- * (libc.so at 79 KB). */
+ * (libc.so at 91 KB). */
 static unsigned char dlopen_read_buf[128 * 1024];
 static spinlock_t dlopen_buf_lock;
 
@@ -2113,8 +2145,9 @@ long sys_execve_impl(const char *path, int argc, const char *const argv[])
 
 	/* Inherit fd table so the exec'd program has /dev/console on fd 1. */
 	kthread_inherit_fds(t, curthread);
+	vfs_close_on_exec(t);
 	/* exec lands in EL0: TS class for priority aging. */
-	kthread_setclass(t, SCLASS_TS);
+	kthread_setclass(t, defaultcid);
 
 	kthread_dispatch(t);
 	return (long)t->tid;

@@ -4,7 +4,7 @@
 # its page, and the first line of it names the commit of that version.  The push that brings the
 # file starts this job, which makes the tag v1.0 on that commit, and the page with the kernel.
 # Nothing is built again: the kernel is the file that was tested and that the phone got.  GitHub
-# keeps it with the run of iphone.yml that made it.
+# keeps it with the run of kernel.yml that made it.
 #
 # GitHub lets the token of a job make a tag only on a commit whose workflow files are the same
 # on some branch today.  So a release comes before the next change in .github/workflows.  When
@@ -45,19 +45,27 @@ jobs:
             exit 0
           fi
           commit=$(head -1 "$file" | grep -oE '[0-9a-f]{40}') || no "$file: no commit in the first line"
-          run=$(gh api "repos/$GH_REPO/actions/workflows/iphone.yml/runs?head_sha=$commit&event=push&status=success&per_page=1" \
-                   --jq '.workflow_runs[0].id // empty')
-          [ -n "$run" ] || no "$commit has no run of the iPhone app that passed"
-          sent=$(gh api "repos/$GH_REPO/actions/runs/$run/jobs?per_page=50" \
-                    --jq '.jobs[] | select(.name == "testflight") | .conclusion')
-          [ "$sent" = success ] || no "$commit was never sent to TestFlight"
-          echo "$version is made from $commit, run $run"
-          printf '%s\n' "file=$file" "version=$version" "commit=$commit" "run=$run" >> "$GITHUB_OUTPUT"
+          runs=repos/$GH_REPO/actions
+          passed="head_sha=$commit&event=push&status=success&per_page=1"
+          app=$(gh api "$runs/workflows/iphone.yml/runs?$passed" --jq '.workflow_runs[0].id // empty')
+          [ -n "$app" ] || no "$commit has no run of the iPhone app that passed"
+          # Its job testflight sends it.  From 2.0.43 to 2.0.57 a workflow of its own did, phone.yml.
+          sent=$(gh api "$runs/runs/$app/jobs?per_page=50" \
+                    --jq '[.jobs[] | select(.name == "testflight" and .conclusion == "success")] | length')
+          before=$(gh api "$runs/workflows/phone.yml/runs?head_sha=$commit&status=success&per_page=1" \
+                      --jq .total_count)
+          [ "$sent$before" != 00 ] || no "$commit was never sent to TestFlight"
+          # The run that made the kernel.  Up to 2.0.57 that of the iPhone app did.
+          run=$(gh api "$runs/workflows/kernel.yml/runs?$passed" --jq '.workflow_runs[0].id // empty')
+          name=kernel
+          [ -n "$run" ] || { run=$app; name=kernel-for-mac; }
+          echo "$version is made from $commit, its kernel from run $run"
+          printf '%s\n' "file=$file" "version=$version" "commit=$commit" "run=$run" "name=$name" >> "$GITHUB_OUTPUT"
 
       - uses: actions/download-artifact@v4
         if: steps.find.outputs.run != ''
         with:
-          name: kernel-for-mac
+          name: ${{ steps.find.outputs.name }}
           path: kernel
           run-id: ${{ steps.find.outputs.run }}
           github-token: ${{ github.token }}

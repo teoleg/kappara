@@ -1,175 +1,212 @@
-# ftrace — per-CPU function tracer
+# ftrace: which functions of the kernel run, and what happens there
 
-A bring-up debug aid for inspecting what the kernel actually does, in
-order, during the parts of boot that are too early or too fast for
-`kprintf` to be useful.
+Every kernel has it, as in Linux.  While it is off, each function and each place of an event has one empty instruction
+more, and that is all.  What is different from Linux stands in
+[ADR-0065](adr/0065-ftrace-as-in-linux-in-every-kernel.md), for the events in
+[ADR-0067](adr/0067-ftrace-shows-events.md) and [ADR-0068](adr/0068-an-event-is-an-empty-instruction.md), and for the
+buffer in [ADR-0074](adr/0074-snapshot-records-everything.md) and
+[ADR-0076](adr/0076-the-most-urgent-one-has-the-core.md).
 
-## TL;DR
+## Commands
+
+| One types | One gets |
+|---|---|
+| `ftrace function_graph sys_read_impl cat` | each `sys_read_impl` of `cat`, and all that it calls |
+| `ftrace function_graph sys_read_impl` | the same for every program |
+| `ftrace function_graph trap_dispatch cat` | everything that the kernel does for `cat`: each system call goes through this one |
+| `ftrace function_graph` | every function |
+| `ftrace function bread` | a line for each call of `bread`, and who called |
+| `ftrace function` | a line for every call |
+| `ftrace set_event irq,sched ping` | what happens to `ping`, and the interrupts that do it: "Events" below |
+| `ftrace set_event irq,sched` | the same for every thread |
+| `ftrace set_event` | no events any more |
+| `ftrace off`, `ftrace on` | stop, and go on.  What was written down stays |
+| `ftrace reset` | the buffer is empty again |
+| `ftrace buffer_size_kb 48000` | there is room for a million lines, and the buffer is empty.  Without it there is room for 2,048 |
+| `ftrace trace_options nooverwrite` | when the buffer is full, the first lines stay, and nothing more is written down |
+| `ftrace trace_options overwrite` | when it is full, the oldest lines go.  It is so until somebody says something else |
+| `ftrace`, `ftrace dump` | show what was written down |
+
+One can have functions and events together: a command for the one leaves the other as it is.  After `ftrace off` it
+begins with what it asks for, and nothing else.
+
+The shell writes these words into `/proc/ftrace` and reads it, and every program can do the same.  A command for
+functions or for events empties the buffer.  When a name is wrong, nothing changes, and the first line of the file says
+so until the next command:
 
 ```
-make clean && make TRACE=1
-make TRACE=1 run
-... boot ...
-kappara:/# ftrace off     # freeze the ring -- nothing new gets recorded
-kappara:/# ftrace dump    # dump the last 256 events per CPU
+kappara:/# ftrace function bred
+ftrace: no function with the name bred
 ```
 
-When the kernel is built without `TRACE=1` (the default) the tracer is
-inert: the cyg-profile hooks are never emitted, `/proc/ftrace` exists
-but contains nothing. There is no runtime cost in production builds.
+`function_graph` measures the time, and that takes time itself.  So look at which part of a call is long, and not at
+the number.
+
+## Events
+
+| Group | Event | It says |
+|---|---|---|
+| `irq` | `irq_handler_entry`, `irq_handler_exit` | an interrupt has come, and its handler begins; the handler is done, or gives the CPU to another thread |
+| `sched` | `sched_wakeup` | a thread has slept and is ready |
+| | `sched_wakeup_new` | a new thread is ready |
+| | `sched_switch` | a CPU goes from one thread to another |
+| | `sched_change_pri` | a thread that waits for a CPU gets another priority |
+| | `sched_state` | where each thread is when this begins |
+| `ipi` | `ipi_send_cpu` | a CPU calls another one |
+| `syscalls` | `sys_enter`, `sys_exit` | a program calls the kernel, with the first three values; what it gets back.  Both are hexadecimal.  The CPU of `sys_enter` is the one where the program makes the call |
+| `block` | `block_rq_issue`, `block_rq_complete` | a disk is asked; it has answered |
+
+`set_event` takes groups and events, with a comma between them and no space.
+
+**With a program behind** one gets what it does itself, what others do to it, and the interrupts that did it.  A CPU keeps
+the lines of an interrupt back until its handler wakes the program, or until the CPU goes to the program or leaves it
+because of this interrupt.  Without that they are dropped.
+
+## What stands in /proc/ftrace
+
+`function_graph`, here `cat /etc/TIMEZONE` with the file in memory:
+
+```
+# tracer: function_graph
+# CPU DURATION  FUNCTION CALLS
+0)           | sys_read_impl() {
+0)    0.2 us |   user_ptr_ok();
+0)           |   regfile_read() {
+0)           |     bread() {
+0)    0.3 us |       getblk();
+0)    0.9 us |     }
+0)    0.6 us |     copy_to_caller();
+```
+
+- A function that calls nobody is one line.  Every other one has a line where it begins and one where it returns.
+- The time is the one between the two.  In front of it: `+` more than 10 µs, `!` 100 µs, `#` 1 ms, `*` 10 ms, `@` 100 ms,
+  `$` 1 s.
+- `0) ------ cat-39 => kmem-2`: from here on this CPU runs another thread.
+- `} /* bread */`: the line where it began is not in the buffer any more.
+- Interrupts are shown where they came: they begin with `trap_dispatch`.
+
+`function`:
+
+```
+# tracer: function
+# TASK-PID CPU TIMESTAMP: FUNCTION
+cat-39 [000] 84.120934: bread <-regfile_read
+```
+
+The number is in seconds since the machine was switched on.
+
+An event has a line of the same kind.  Here IRQ 76, the network, wakes `ping`, and the CPU goes to it:
+
+```
+<idle>-0 [000] 84.120934: irq_handler_entry: irq=76 name=virtio_net_irq
+<idle>-0 [000] 84.120961: sched_wakeup: comm=ping pid=39 prio=30 used=0
+<idle>-0 [000] 84.120963: irq_handler_exit: irq=76 ret=handled
+<idle>-0 [000] 84.120966: sched_switch: prev_comm=<idle> prev_pid=0 prev_prio=-1 prev_state=R ==> next_comm=ping next_pid=39 next_prio=30 next_used=0
+```
+
+- `irq` is the number in `/proc/intr`, and `name` the function of its handler.
+- `<idle>` is a CPU that has nothing to do.  Its number is 0, whichever CPU it is, and its priority -1.
+- `prev_state`: `R` the thread could go on, `S` it sleeps, `T` it is stopped, `X` it has ended.  `R+`: it could go on and
+  its turn was not over, but a more urgent one has come.  So it goes to the front of its queue, and not to the end.
+- `used`: so many of the 50 ms of its turn the thread of a program has used, with the scheduler System V.  With EEVDF there
+  is `owed`, `due` and `share` instead: what it is owed, how far away its deadline is, and what each should have got by now,
+  all in ms.  These words are kappara's own.
+- The first lines are `sched_state`, one for each thread.  `state`: `O` it has the CPU that stands in front, `R` it waits,
+  the next one first, `R+` it is just on its way to the front of its queue, `S` it sleeps, `T` it is stopped.  `mode`:
+  `user` its program works, `call` the kernel works for its program, `kernel` it is a thread of the kernel.
+- `sched_change_pri: comm=load pid=41 oldprio=20 newprio=25`: it waited, and goes to the end of a higher queue.  Solaris has
+  that in DTrace, as `change-pri`.
+- `block_rq_issue: vioblk0 R 5 + 1`: the disk reads 1 block, number 5.  `W` writes.  `F` writes down all that the disk
+  has still in its own memory.  Behind `block_rq_complete` stands `[0]`, or `[-1]` when the disk could not do it.
+
+In `function_graph` an event is a comment, above the function that is called next:
+
+```
+0)           |         /* block_rq_issue: vioblk0 R 5 + 1 */
+0)           |         vioblk_strategy() {
+```
+
+Two lines stand at the top only when they are needed:
+
+- `# entries-in-buffer/entries-written: 2048/5310`: the buffer was full, and the oldest steps are gone.  With
+  `nooverwrite` it is the newest that are not there.
+- `# overrun: 12 calls lay too deep`: see below.
 
 ## How it works
 
-`-finstrument-functions` (a GCC pass) inserts two function calls at
-every C function's prologue and epilogue:
+**The places.**  The compiler leaves an empty instruction at the start of each function and two in front of it
+(`-fpatchable-function-entry=3,2` in the `Makefile`), and a list of these places, which `uts/virt/linker.ld` puts into
+the section `.ftrace`.  A command writes into them while kappara runs (`hook` in `uts/os/core/ftrace.c`):
 
 ```
-void some_function(args) {
-    __cyg_profile_func_enter(&some_function, __builtin_return_address(0));
-    /* body */
-    __cyg_profile_func_exit (&some_function, __builtin_return_address(0));
-}
+         off        on
+         nop        mov x9, x30
+         nop        bl  ftrace_caller
+bread:   nop        b   bread - 8
+         stp ...    stp ...
 ```
 
-`uts/os/core/ftrace.c` implements those two hooks. Each call writes one
-event into a per-CPU ring buffer:
+Another CPU may be in such a function at that moment.  So the two in front are written first, while nobody comes there,
+and after them the `b`.  `off` takes away only the `b`: somebody may still be on the way through the other two.
+
+With a name, `function` writes only into the functions of this name.  `function_graph` needs all of them, and that one
+gets `bl ftrace_begin`, which says: from here on, and until it returns.
+
+**The start of a function.**  `ftrace_caller` in `uts/aarch64/ftrace.S` keeps x0 to x8, in which a function is given what
+it works with, and calls `ftrace_enter`.  x9 to x17 belong to nobody at that place.
+
+**Its end.**  `function_graph` lets a function return to `return_to_handler`.  Where it was really called waits in a list
+of the thread, `t_ret` in `struct kthread`, with the time and the place on the stack.  The list has room for 42
+functions, one inside the other.  A call that lies deeper is counted and not followed.
+
+Some functions never return, for example the way into a program.  Their lines in the list go when the thread comes back
+from the program, which is the start of `trap_dispatch`.  Each thread gets its list when `function_graph` begins, and
+keeps it until it ends, because a function may be under way when ftrace is switched off.
+
+A backtrace knows the list too (`ftrace_real`), so a panic names the right functions while `function_graph` is on.
+
+**The events.**  Each place where such a thing happens has one line, for example `switch_to_next()` in
+`uts/os/proc/sched.c`:
 
 ```c
-struct ftrace_event {
-    uint64_t ts;        // CNTPCT_EL0 timestamp
-    uint64_t fn;        // function whose enter/exit this is
-    uint64_t caller;    // caller PC
-    uint32_t cpu_kind;  // (cpu_id << 8) | (0=enter | 1=exit)
-};
+	trace(SCHED_SWITCH, prev, next);
 ```
 
-Per CPU:
-- A power-of-two ring of `FT_RING_SZ = 256` events lives in **BSS**.
-- A monotonic `heads[cpu]` counter says how many events have ever been
-  recorded; the ring index is `heads[cpu] & (FT_RING_SZ-1)`.
-- `total - FT_RING_SZ` is the count of events that have been
-  overwritten (dropped).
-- `cpu_id` comes from `MPIDR_EL1.Aff0` (one `mrs`), independent of
-  whether the scheduler has initialised TPIDR_EL1 yet.
-- `ts` comes from `CNTPCT_EL0` (one `mrs`); available from reset.
+While nobody asks, that is one empty instruction (`events_asked()` in `ftrace.h`), and nothing is looked up.  A list has
+all these places, each with the address of the call of `ftrace_event` that belongs to it.  `ftrace set_event` writes a
+jump to there (`b`) into all of them, and `ftrace off` puts the empty instruction back.  `ftrace_event` keeps only what
+was asked for.  The lines are in `sched.c` and `syscall.c` in `uts/os/proc/`, and in `uts/os/io/buf.c`.  Those for system
+calls are reached from `trap_dispatch` in `uts/aarch64/trap.c`, before the thread goes to the first CPU.
 
-No locks: each CPU only writes its own ring. The dump path sets a
-per-CPU `in_dump[]` flag so the act of formatting + `allocb` +
-`putnext` (themselves instrumented) doesn't pollute the trace it's
-about to print.
+**The buffer.**  One for all CPUs, functions and events together.  A step is 48 bytes (`struct ftrace_step`).  Each takes
+the next place in a way that no other CPU can disturb (`ldxr`, `stxr`), so there is no lock, and an interrupt may come at
+any moment.
 
-## Why it works pre-MMU / pre-pmm
+2048 steps have a place that is always there.  `buffer_size_kb` says how big all of it shall be.  The rest are pages from
+the free memory, which ftrace takes when it is switched on.  `off` gives those back into which nothing was written, and
+`reset` after it all of them.  1024 pages always stay free; when that is not possible the command says
+`no memory for buffer_size_kb`.
 
-`ftrace_init()` is called near the top of `kmain`, after the UART and trap
-setup and before `mmu_init` or `pmm_init`. The hooks only touch:
+A full buffer takes each new step in the place of the oldest one.  With `nooverwrite` it only counts the new ones, so what
+stands there begins with the first step and has no gap.
 
-- BSS storage (zeroed by `boot.S`)
-- `CNTPCT_EL0` and `MPIDR_EL1` (system registers; no MMU, no caches)
+While somebody reads `/proc/ftrace`, nothing is written down, as in Linux (`pause-on-trace`).  The text is made while it is
+read, one piece after the other.  Lines `sched_state` say after that where everybody is, when something of that was missed.
 
-So instrumentation captures nearly everything from reset on — including
-`mmu_init`, `pmm_init`, `kmem_init`. The ring
-keeps the **most recent** 256 events per CPU, so if you want to see
-those very-early entries you must freeze the trace before they roll
-out (see "Workflow", below).
+The iPhone app takes the steps as they lie in the buffer (`struct ftrace_raw`), for Snapshot on its screen Scheduler.
 
-## Files that opt out
+## What one does not see
 
-The Makefile compiles a short list of TUs with
-`-fno-instrument-functions` regardless of `TRACE=1`. They sit on the
-tracer's own path or are called so often that instrumenting them
-would multiply event volume for no diagnostic value:
+- Five files are compiled without the places, because ftrace needs them itself, or `kprintf` does: `ftrace.c`,
+  `string.c`, `kallsyms.c` and `printk.c` in `uts/os/core/`, and `uts/aarch64/uart.c`.
+- The functions in assembly, `.S`: `context_switch`, `ucopy` and a few more.
+- Small `static` functions that the compiler has put into the one that calls them.
+- Programs.  ftrace shows the kernel.
 
-| File                | Why                                        |
-|---------------------|--------------------------------------------|
-| `uts/os/core/ftrace.c`   | the tracer itself (would recurse on its own hooks) |
-| `uts/os/core/printk.c`   | the dump's `kprintf` path |
-| `uts/aarch64/uart.c` | `uart_putc` called from `printk` |
-| `uts/os/core/string.c`   | `kmemset`/`kmemcpy` called from every code path |
-| `uts/os/core/kallsyms.c` | the dump's `ksym_lookup` resolves names |
+## From the first line of kmain
 
-`.S` files are never instrumented (the flag is a C-only pass).
+`make TRACE=1` builds a kernel in which `function` is on when it starts.  The buffer keeps the newest 2048 steps, and the
+start of kappara has far more.  To see an early part of it, put `ftrace_command("off", 3)` at the place where the buffer
+shall stop, build, and type `ftrace dump` at the prompt.
 
-## Controlling the tracer
-
-The runtime API is small (`include/kappara/core/ftrace.h`):
-
-| Call                  | Effect                                          |
-|-----------------------|-------------------------------------------------|
-| `ftrace_init()`       | Zero rings, enable (idempotent)                 |
-| `ftrace_enable()`     | Re-arm recording; preserves ring contents       |
-| `ftrace_disable()`    | Freeze recording; ring is preserved             |
-| `ftrace_reset()`      | Drop all events; counters back to zero          |
-| `ftrace_dump_to_q(q,N)` | Stream last N events per CPU into a STREAMS queue |
-
-From userspace, `/proc/ftrace` exposes the same surface:
-
-- `read` (e.g. `cat /proc/ftrace` or `ftrace dump`) — formats the
-  ring as `[ts] e|x fn+off <- caller+off` lines.
-- `write` (e.g. `ftrace off` or `echo /proc/ftrace off`) — parses
-  `on` / `off` / `reset`.
-
-## Workflow: capture early-boot events
-
-The 256-event ring rolls over fast — the shell idle loop produces
-thousands of events per second. To actually look at early boot you
-need to **freeze the trace** before the noise rolls it out:
-
-1. Edit the bring-up code: add `ftrace_disable()` (or `ftrace_reset()`
-   followed by `ftrace_disable()`) at the exact point you want a
-   snapshot. Example: right after `pmm_init` returns.
-2. `make clean && make TRACE=1 && make TRACE=1 run`
-3. Wait for the shell prompt.
-4. `ftrace dump` — shows the 256 events leading up to your
-   `ftrace_disable()` call.
-
-For ad-hoc captures of later-stage activity:
-
-1. `ftrace reset` immediately before doing the thing of interest.
-2. Do the thing.
-3. `ftrace off` to freeze.
-4. `ftrace dump`.
-
-## Output format
-
-```
-ftrace: enabled  ring_per_cpu=256
-
-[cpu 0] events=538004 (dropped=537748) shown=256
-[250535828] e stream_write  <- sys_write_impl+0x7c
-[250535844] e stream_putmsg  <- stream_write+0x58
-[250535874] e allocb  <- stream_putmsg+0x124
-[250535892] e kmem_cache_alloc  <- allocb+0x4c
-[250535920] x kmem_cache_alloc  <- allocb+0x4c
-...
-```
-
-- `[ts]` — `CNTPCT_EL0` value at the hook. Subtracting two
-  consecutive timestamps gives a tick count; QEMU's timer runs at 62.5 MHz,
-  so one tick is 16 ns.
-- `e`/`x` — function entry vs exit.
-- `fn` — instrumented function. Symbol via `kallsyms`; falls back to
-  raw `0xADDR` if the symbol table can't resolve it.
-- `caller` — `__builtin_return_address(0)` at the hook site. Shown
-  as `name+0xoffset` so you can see exactly which call site in the
-  caller produced this trace.
-
-## Limits and pitfalls
-
-- **256 events per CPU is small.** Suited to "what just happened?"
-  not "what was happening five seconds ago?". Bump `FT_RING_SZ` in
-  `uts/os/core/ftrace.c` if you need more (BSS cost: `4 * FT_RING_SZ * 32`
-  bytes).
-- **Per-CPU only.** Cross-CPU correlation requires reading several
-  rings and sorting by `ts` (CNTPCT_EL0 is system-wide,
-  so timestamps are comparable between cores).
-- **`static inline` functions are de-inlined by `-finstrument-functions`**
-  so the hook can fire. Expect `spin_lock`/`spin_unlock` etc. to
-  show up as real calls in the trace even though they normally
-  inline. This is also why we exclude `string.c` — `kmemset` would
-  otherwise dominate every trace.
-- **No filtering yet.** Every C function entry/exit records. A
-  per-function on/off mask, function-name filter, or
-  `--exclude=foo,bar` build flag is a follow-up.
-- **Interrupt context is fine.** The hook is reentrancy-safe: it
-  uses only per-CPU state and the `enabled` / `in_dump[]` checks
-  short-circuit if recording is paused.
+Under UEFI it begins after `mmu_init`, because until then the kernel's text may be protected.

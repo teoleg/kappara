@@ -266,11 +266,12 @@ static inline uint32_t tcp_rfc6928_iw(uint16_t mss)
 
 static volatile uint32_t tcp_tick_counter;
 
-/* Called from sched_tick at 100Hz.  Cheap counter bump; the
- * retransmit kthread polls this and does the actual work. */
-void tcp_tick(void)
+/* Called from sched_tick, which says how many ticks of 10 ms are over.
+ * Cheap counter bump; the retransmit kthread polls this and does the
+ * actual work. */
+void tcp_tick(unsigned over)
 {
-	tcp_tick_counter++;
+	tcp_tick_counter += over;
 }
 
 /* ---- All connections and listeners, in one list (ADR-0022) --------
@@ -1107,7 +1108,10 @@ static void tcp_flow(struct tcp_tcb *s)
 	uint32_t n = s->state == TCPS_ESTABLISHED || s->state == TCPS_CLOSE_WAIT
 	           ? tcp_buffered(s) : 0;
 	if (n > TCP_SND_HIWAT)       wq->q_flag |= QFULL;
-	else if (n <= TCP_SND_LOWAT) wq->q_flag &= ~QFULL;
+	else if (n <= TCP_SND_LOWAT && (wq->q_flag & QFULL)) {
+		wq->q_flag &= ~QFULL;
+		if (wq->q_flag & QWANTW) backenable(wq);
+	}
 }
 
 /* Our side has finished: the FIN, behind everything there is to send. */
@@ -2184,6 +2188,15 @@ static int tcp_rq_putp(queue_t *q, mblk_t *mp)
 	return 0;
 }
 
+/* What TCP has taken lies in snd_buf and not on its queue, so there is nothing to do here.
+ * The routine says that data waits in TCP: canputnext(9F) looks only at queues that have
+ * one.  tcp_flow says when it is full. */
+static int tcp_wq_srvp(queue_t *q)
+{
+	(void)q;
+	return 0;
+}
+
 /* ---- Module wiring ----------------------------------------------- */
 
 static struct module_info tcp_minfo = {
@@ -2203,6 +2216,7 @@ static struct qinit tcp_rinit = {
 };
 static struct qinit tcp_winit = {
 	.qi_putp  = tcp_wq_putp,
+	.qi_srvp  = tcp_wq_srvp,
 	.qi_minfo = &tcp_minfo,
 };
 struct streamtab tcp_streamtab = {

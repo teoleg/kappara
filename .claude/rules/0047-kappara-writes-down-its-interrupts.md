@@ -1,0 +1,1 @@
+../../docs/adr/0047-kappara-writes-down-its-interrupts.md

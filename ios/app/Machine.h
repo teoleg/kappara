@@ -55,10 +55,32 @@ struct model_work {
 @property (nonatomic, readonly) NSString *guests;
 - (BOOL)letGuestsIn:(BOOL)on;
 
+/* A replay goes on, and the phone must not lock itself: keep_awake() in Dashboard.h. */
+@property (nonatomic) BOOL replays;
+
 /* What kappara's /proc says; ok is NO when it did not answer.  On the main thread, later.  A
  * kappara that does not know one of the newer files (streams, arp, tellme) leaves its part
  * empty, and the rest is still good. */
 - (void)status:(void (^)(BOOL ok, struct status s))then;
+/* Who has a core and who waits for one at this moment, the text of /proc/runq (ADR-0032), or nil.  On the main
+ * thread, later. */
+- (void)now:(void (^)(NSString *text))then;
+/* All that happens in a second, as ftrace writes it down: each interrupt, each step of the scheduler, each call from
+ * core to core and each system call (ADR-0074; struct ftrace_raw, and its steps).  Who gets it frees it.  Or NULL, and
+ * what is wrong.  Not on the main thread, later. */
+- (void)second:(void (^)(void *all, size_t n, NSString *wrong))then;
+/* What a read of each kind of file goes through, the text of /proc/layers, or nil.  On the main thread,
+ * later. */
+- (void)layers:(void (^)(NSString *text))then;
+/* Each read() and write() of a file since the last look, with the blocks that it needed, the text of /proc/bio; and this
+ * look begins a new record of them (ADR-0062). */
+- (void)blocks:(void (^)(NSString *text))then;
+/* What is in the buffers, and whose the blocks of the disks are: the texts of /proc/buf and /proc/extents (ADR-0063). */
+- (void)buffers:(void (^)(NSString *text))then;
+- (void)extents:(void (^)(NSString *text))then;
+/* All programs go over to the scheduler EEVDF, or to that of System V, while they run (ADR-0034).  The
+ * answer is who has a core and who waits then, as from now:. */
+- (void)use:(BOOL)eevdf then:(void (^)(NSString *text))then;
 @property (nonatomic, readonly) struct model_now model;
 @property (nonatomic, readonly) struct model_work modelWork;
 
@@ -70,3 +92,8 @@ struct model_work {
 /* The terminal has so many columns and rows. */
 - (void)windowIs:(int)cols by:(int)rows;
 @end
+
+/* With -texts YES, for tools/check-screens.py: what kappara answers, and what the display shows, go into the
+ * file `texts` in the app's folder.  Not to stderr: the simulated iPhone passes that on so slowly that four
+ * looks at a second of the scheduler, 100 to 150 KB each, were not through after a minute and a half. */
+void write_text(const char *format, ...) __attribute__((format(printf, 1, 2)));

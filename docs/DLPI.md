@@ -44,6 +44,7 @@ init (tty0):
     DL_BIND_REQ(sap=0x0800) -> DL_BIND_ACK
     DISCOVER -> OFFER -> REQUEST -> ACK   (frames built in userland)
     ioctl(/dev/udp): SIOCSIFADDR, SIOCSIFNETMASK, SIOCSIFGW
+    start /usr/bin/ntpd       (keeps the clock right, ADR-0041)
     exit (lease renewal: future work -- see Limitations)
 ```
 
@@ -136,9 +137,12 @@ driver state machines:
 - Accepts compact real-server replies (>= 240 B of BOOTP past UDP,
   options bounded by frame length) -- lesson learned on EC2.
 - On ACK: plumbs via SIOCSIF* and logs the lease.
-- After 3 timeouts: falls back to 10.0.2.15/24 gw 10.0.2.2 (QEMU
+- Waits 2 s for each answer, with `poll`, and asks three times.
+  Then it falls back to 10.0.2.15/24 gw 10.0.2.2 (QEMU
   slirp's static topology) so dev boots still get a network.
 - Spawned by init from tty0 (same pattern as ftpd), before ftpd.
+- At its end it starts `ntpd`, which needs the network
+  ([`ARCHITECTURE.md`](ARCHITECTURE.md#the-time-of-day)).
 
 ### 5. Drivers after the diet
 
@@ -151,11 +155,6 @@ IP wire-up now happen unconditionally at init).
 
 ## Limitations / future work
 
-- **I_SRDTMO**: dhcpagent needs read timeouts to retransmit and
-  kappara has no poll(2).  `ioctl(fd, I_SRDTMO, ms)` arms a
-  stream-head read timeout (0 restores block-forever); the timed
-  wait parks on the scheduler tick queue and re-checks each 10 ms
-  tick.  Kappara-local divergence, retired when poll lands.
 - **kfs 11/26 dirents**: shipping dhcpagent pushed /usr/bin past
   the 25-entries-per-block cap; the dirent type byte folded into
   start_block bit 31 (19 B entries, 26 per block) and KFS_MAGIC
@@ -163,8 +162,7 @@ IP wire-up now happen unconditionally at init).
   mount rather than misparse.
 - **Lease renewal**: dhcpagent exits after plumbing; no T1/T2
   timers.  Acceptable on EC2 (a VPC private IP is bound to the ENI
-  for the instance lifetime) and slirp (static).  Needs a
-  sleep/alarm primitive to do properly.
+  for the instance lifetime) and slirp (static).
 - **Route table**: one gateway per netif instead of SIOCADDRT and a
   real table.  Revisit when a second Ethernet-class interface
   exists.

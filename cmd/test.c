@@ -18,6 +18,8 @@
 
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -26,6 +28,7 @@
 #include <stropts.h>
 #include <sys/mkdev.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <time.h>
@@ -36,6 +39,19 @@
 #include "kappara/net/pktfilter.h"
 #include "kappara/net/tcp.h"
 #include "kappara/net/udp.h"
+
+/* Does something come within `ms` milliseconds?  A test asks this before it reads what has to come, so
+ * that a fault ends the test and does not hang it. */
+static int comes(int fd, int ms)
+{
+	struct pollfd in = { .fd = fd, .events = POLLIN };
+	return poll(&in, 1, ms) > 0;
+}
+
+static long read_in(int fd, void *buf, size_t n, int ms)
+{
+	return comes(fd, ms) ? read(fd, buf, n) : -1;
+}
 
 /* ---- fork ------------------------------------------------------- */
 
@@ -520,12 +536,14 @@ static int tcp_put_prim(int fd, const void *body, unsigned blen)
 	return putmsg(fd, &ctl, NULL, 0);
 }
 
+#define TCP_WAIT_MS	5000		/* no step waits longer, so a fault ends the test */
+
 static int tcp_await_prim(int fd, uint8_t want)
 {
 	uint8_t buf[64];
 	struct strbuf cin = { .maxlen = sizeof(buf), .len = 0, .buf = buf };
 	int flags = 0;
-	if (getmsg(fd, &cin, NULL, &flags) < 0) return -1;
+	if (!comes(fd, TCP_WAIT_MS) || getmsg(fd, &cin, NULL, &flags) < 0) return -1;
 	return (cin.len >= 1 && buf[0] == want) ? 0 : -1;
 }
 
@@ -753,6 +771,8 @@ fail:
  * order and intact. */
 #define TCPBIG_LEN	2000
 
+static const char *late_reader(void);	/* 1 MB for a reader that begins late */
+
 static int test_tcpbig(void)
 {
 	int L = -1, C = -1, R = -1;
@@ -828,7 +848,13 @@ static int test_tcpbig(void)
 	}
 
 	close(L); close(C); close(R);
-	printf("tcpbig: PASS (%d bytes)\n", TCPBIG_LEN);
+	const char *bad = late_reader();
+	if (bad) {
+		printf("tcpbig: FAIL %s\n", bad);
+		return 1;
+	}
+	printf("tcpbig: PASS (%d bytes; 1 MB to a reader that begins late, TCP alone, with upper and with "
+	       "delay on it; a writer that waits goes on when its connection ends, and at a signal)\n", TCPBIG_LEN);
 	return 0;
 fail:
 	if (L >= 0) close(L);
@@ -991,6 +1017,8 @@ static int badptr_calls(const char *what, long bad, int p[2], int file)
 		{ "mkdir",      SYS_mkdir,       { bad } },
 		{ "unlink",     SYS_unlink,      { bad } },
 		{ "rmdir",      SYS_rmdir,       { bad } },
+		{ "rename",     SYS_rename,      { bad, (long)"/home/.badptr2" } },
+		{ "rename to",  SYS_rename,      { (long)"/home/.badptr", bad } },
 		{ "mknod",      46 /* mknod */,  { bad, S_IFCHR, 0 } },
 		{ "chdir",      SYS_chdir,       { bad } },
 		{ "getcwd",     SYS_getcwd,      { bad, 64 } },
@@ -1017,6 +1045,10 @@ static int badptr_calls(const char *what, long bad, int p[2], int file)
 		{ "old mask",   SYS_sigprocmask, { SIG_BLOCK, 0, bad } },
 		{ "waitpid",    SYS_waitpid,     { 1, bad, WNOHANG } },
 		{ "clock",      35 /* clock_gettime */, { 0, bad } },
+		{ "set clock",  51 /* clock_settime */, { 0, bad } },
+		{ "adjtime",    52 /* adjtime */, { bad, 0 } },
+		{ "old adjtime", 52,             { 0, bad } },
+		{ "poll",       53 /* poll */,   { bad, 1, 0 } },
 		{ "execve",     SYS_execve,      { bad } },
 		{ "exec argv",  SYS_execve,      { (long)"/bin/none", bad } },
 		{ "dlopen",     36 /* dlopen */,      { bad } },
@@ -1026,7 +1058,8 @@ static int badptr_calls(const char *what, long bad, int p[2], int file)
 	};
 	int wrong = 0;
 	for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
-		long want = t[i].nr == 36 || t[i].nr == 37 ? 0 : -1;
+		const long nr = t[i].nr;
+		long want = nr == 36 || nr == 37 ? 0 : nr == 35 || (nr >= 51 && nr <= 53) ? -EFAULT : -1;
 		long r = call(t[i].nr, t[i].a[0], t[i].a[1], t[i].a[2], t[i].a[3]);
 		if (r == want) continue;
 		printf("badptr: FAIL %s, %s: got %ld\n", what, t[i].name, r);
@@ -1111,6 +1144,7 @@ static int test_badptr(void)
 }
 
 static int has_sve;
+static int alone;		/* one test was asked for, not all */
 
 /* ---- fp (per-thread FP/SIMD state, ADR-0002) --------------------- */
 
@@ -1472,29 +1506,41 @@ static volatile unsigned cpu_turn;
 static volatile uint64_t cpu_sum[CPU_THREADS];
 static volatile uint64_t * volatile cpu_page;
 
-static unsigned cpu_count(void)
-{
-	static char text[2048];
-	int fd = open("/proc/cpuload", 0);
-	long n = fd < 0 ? 0 : read(fd, text, sizeof(text) - 1);
-	if (fd >= 0) close(fd);
-	text[n > 0 ? n : 0] = 0;
-	const char *p = strstr(text, "cores online: ");
-	return p ? (unsigned)atoi(p + 14) : 1;
-}
-
-/* What all CPUs have counted so far: the number after `line` in /proc/cpuload. */
-static long cpu_counted(const char *line)
+/* What stands after `line` in /proc/cpuload. */
+static const char *cpu_says(const char *line)
 {
 	static char text[4096];
 	int fd = open("/proc/cpuload", 0), n = 0, r;
-	if (fd < 0) return -1;
+	if (fd < 0) return NULL;
 	while (n < (int)sizeof(text) - 1
 	    && (r = (int)read(fd, text + n, sizeof(text) - 1 - (size_t)n)) > 0) n += r;
 	close(fd);
 	text[n] = 0;
 	const char *p = strstr(text, line);
-	return p ? atol(p + strlen(line)) : -1;
+	return p ? p + strlen(line) : NULL;
+}
+
+/* What all CPUs have counted so far. */
+static long cpu_counted(const char *line)
+{
+	const char *p = cpu_says(line);
+	return p ? atol(p) : -1;
+}
+
+/* How many ms they were in the kernel: the file says it in seconds, "8.05". */
+static long cpu_kernel(void)
+{
+	const char *p = cpu_says("\nkernel time: ");
+	if (!p) return -1;
+	char *point;
+	const long seconds = strtol(p, &point, 10);
+	return seconds * 1000 + (*point == '.' ? atol(point + 1) * 10 : 0);
+}
+
+static unsigned cpu_count(void)
+{
+	long n = cpu_counted("cores online: ");
+	return n > 0 ? (unsigned)n : 1;
 }
 
 static unsigned cpu_ms(void)
@@ -1662,12 +1708,25 @@ static int test_cpus(void)
 		puts("cpus: FAIL /proc/cpuload does not count switches, system calls and interrupts");
 		return 1;
 	}
+	/* Who reads a file of /proc again and again is in the kernel for a good
+	 * part of that time.  The time there only goes up.  A child of fork is
+	 * counted as in the kernel until the first clock interrupt, so it can
+	 * go back by that much. */
+	unsigned t0 = cpu_ms();
+	const long first_look = cpu_kernel();
+	long kernel = first_look, look = first_look;
+	for (; first_look >= 0 && look >= kernel - 20 && cpu_ms() - t0 < 300; look = cpu_kernel())
+		if (look > kernel) kernel = look;
+	if (first_look < 0 || look < kernel - 20 || kernel - first_look < 75) {
+		printf("cpus: FAIL kernel time %ld ms, then %ld, then %ld\n", first_look, kernel, look);
+		return 1;
+	}
 	if (cpus == 1) { puts("cpus: PASS (this machine has one)"); return 0; }
 
 	/* Two threads take turns without the kernel.  On one CPU every turn
 	 * would last until the timer. */
 	cpu_turn = 0;
-	unsigned t0 = cpu_ms();
+	t0 = cpu_ms();
 	long tid = sys_spawn(cpu_partner, 0);
 	if (tid < 0) { puts("cpus: FAIL spawn"); return 1; }
 	for (unsigned t = 0; t < 2 * CPU_TURNS; t += 2) {
@@ -1702,10 +1761,18 @@ static int test_cpus(void)
 	cpu_run(cpu_compute, 1);
 	unsigned one = cpu_ms() - t0;
 	uint64_t first = cpu_sum[0];
+	kernel = cpu_kernel();
 	t0 = cpu_ms();
 	cpu_run(cpu_compute, cpus);
 	unsigned all = cpu_ms() - t0;
+	kernel = cpu_kernel() - kernel;
 	if (cpu_sum[0] != first) { puts("cpus: FAIL wrong sum"); return 1; }
+	/* They only compute, so hardly any of that is the kernel's. */
+	if (kernel > (long)(all * cpus / 4 + 20)) {
+		printf("cpus: FAIL %u CPUs compute for %u ms, and %ld ms of it are the kernel's\n",
+		       cpus, all, kernel);
+		return 1;
+	}
 	unsigned speed = one * cpus * 10 / (all ? all : 1);
 	printf("cpus: PASS (%u CPUs, together %u.%u times as fast as one)\n",
 	       cpus, speed / 10, speed % 10);
@@ -1728,6 +1795,24 @@ static long meminfo(const char *name)
 	return p ? atol(p + strlen(name)) : -1;
 }
 
+/* The memory that is free and the memory of the kernel's caches together, in KB, or -1.  A cache that
+ * grows takes from the first, and every 15 seconds kmem_reap gives back what the caches do not need,
+ * also in the middle of a test (ADR-0024).  The sum stays the same. */
+static long free_and_caches(void)
+{
+	static char text[4096];
+	int fd = open("/proc/slabinfo", 0), n = 0, r;
+	if (fd < 0) return -1;
+	while (n < (int)sizeof(text) - 1
+	    && (r = (int)read(fd, text + n, sizeof(text) - 1 - (size_t)n)) > 0) n += r;
+	close(fd);
+	text[n] = 0;
+	const char *p = strstr(text, "  (totals)");	/* behind the number of KB in the last row */
+	if (!p) return -1;
+	while (p > text && p[-1] != ' ') p--;
+	return meminfo("pmm_free_KiB:") + atol(p);
+}
+
 /* A number from each page. */
 static uint64_t model_sum(const uint64_t *p, uint64_t bytes)
 {
@@ -1744,6 +1829,11 @@ static int model_send(int fd, const void *req, int len)
 	return putmsg(fd, &ctl, NULL, 0);
 }
 
+#define MODEL_QUIET_MS	50	/* how long the test waits for what must not come */
+#define MODEL_WAIT_MS	60000	/* for an answer that 39 others may be before */
+
+static int model_ms;		/* how long model_next_message waits: one of the two */
+
 /* The next message at this end: how long its control part is, -1 when it has none, and
  * -2 when no message comes in time.  *n_data: how long its data part is, -1 for none. */
 static int model_next_message(int fd, void *ctl, int room, int *n_data)
@@ -1752,7 +1842,7 @@ static int model_next_message(int fd, void *ctl, int room, int *n_data)
 	struct strbuf c = { .maxlen = room, .buf = ctl };
 	struct strbuf d = { .maxlen = sizeof(data), .buf = data };
 	int flags = 0;
-	if (getmsg(fd, &c, &d, &flags) < 0) return -2;
+	if (!comes(fd, model_ms) || getmsg(fd, &c, &d, &flags) < 0) return -2;
 	if (n_data) *n_data = d.len;
 	return c.len;
 }
@@ -1806,7 +1896,6 @@ static int model_in_proc(const char *file, const char *words)
 	return strstr(text, words) != NULL;
 }
 
-#define MODEL_QUIET_MS	50	/* how long the test waits for what must not come */
 #define MODEL_CLOSES	200	/* streams that are closed with requests on them */
 #define MODEL_SLACK	4	/* objects that something else may take meanwhile */
 
@@ -1857,8 +1946,7 @@ static const char *model_module(void)
 		close(machine);
 		return "it cannot be pushed";
 	}
-	ioctl(me, I_SRDTMO, MODEL_QUIET_MS);
-	ioctl(machine, I_SRDTMO, MODEL_QUIET_MS);
+	model_ms = MODEL_QUIET_MS;
 	memset(big, 0, sizeof(big));
 
 	/* 1. Five messages before anything is read: a request, what is no request, a request,
@@ -1920,8 +2008,8 @@ static const char *model_module(void)
 
 	/* 4. I_POP takes the module off, and the pipe is a pipe again. */
 	if (!why && (ioctl(me, I_POP, 0) < 0 || write(me, "p", 1) != 1
-		  || read(machine, &c, 1) != 1 || c != 'p' || write(machine, "q", 1) != 1
-		  || read(me, &c, 1) != 1 || c != 'q'))
+		  || read_in(machine, &c, 1, model_ms) != 1 || c != 'p' || write(machine, "q", 1) != 1
+		  || read_in(me, &c, 1, model_ms) != 1 || c != 'q'))
 		why = "the pipe does not work after the module was popped";
 	close(me);
 	close(machine);
@@ -1977,7 +2065,6 @@ static int model_texts(void)
 #define MODEL_FILES	40	/* open at one time, more than the machine takes requests */
 #define MODEL_THREADS	4	/* a thread has 16 open files */
 #define MODEL_EACH	(MODEL_FILES / MODEL_THREADS)
-#define MODEL_WAIT_MS	60000	/* for an answer that 39 others may be before */
 #define MODEL_GONE	40	/* files that are closed while the machine computes for them */
 
 static int model_sent;		/* requests that are on their way, of all threads */
@@ -1996,7 +2083,6 @@ static void model_many(long unused)
 	for (int i = 0; i < MODEL_EACH; i++) {
 		fd[i] = open("/dev/model", 2);
 		if (fd[i] < 0 || model_send(fd[i], &r, sizeof(r))) continue;
-		ioctl(fd[i], I_SRDTMO, MODEL_WAIT_MS);
 		__atomic_fetch_add(&model_sent, 1, __ATOMIC_ACQ_REL);
 	}
 	while (!model_go) sys_yield();
@@ -2032,7 +2118,7 @@ static const char *model_machine(void)
 	memset(big, 0, sizeof(big));
 	int fd = open("/dev/model", 2);
 	if (fd < 0) return "cannot open /dev/model";
-	ioctl(fd, I_SRDTMO, MODEL_WAIT_MS);
+	model_ms = MODEL_WAIT_MS;
 
 	/* 1. The two pieces, and what each of them refuses. */
 	if (!model_in_proc("/proc/streams", "strhead -> model -> virtio_model"))
@@ -2116,7 +2202,6 @@ static const char *model_machine(void)
 	for (int i = 0; i < MODEL_GONE; i++) {
 		fd = open("/dev/model", 2);
 		if (fd < 0) return "cannot open /dev/model again";
-		ioctl(fd, I_SRDTMO, MODEL_WAIT_MS);
 		if (!model_ask(fd, MODEL_HELLO, 0, 0, NULL, &a)) why = "no answer before a close";
 		else if (model_send(fd, &r, sizeof(r))) why = "no request before a close";
 		close(fd);
@@ -2247,7 +2332,6 @@ static const struct devtry {
 	 * this open then shares, as on Unix.  So nothing is written to it. */
 	{ "tcp0",    'c', 19,  0, 1, JUST_CLOSE },
 	{ "clone0",  'c', 30,  0, 0, 0 },		/* no driver 0 */
-	{ "clone39", 'c', 30, 39, 0, 0 },		/* no driver 39 */
 	{ "clone99", 'c', 30, 99, 0, 0 },		/* no driver 99 */
 	{ "clonec",  'c', 30, 30, 0, 0 },		/* a clone file of clone */
 	{ "fbconc",  'c', 30,  7, 0, 0 },		/* no clone opens, or no such driver */
@@ -2349,8 +2433,7 @@ static int test_mknod(void)
 		puts("mknod: FAIL a second name for /dev/loop"); wrong = 1;
 	} else {
 		char back[2] = "";
-		ioctl(loop, I_SRDTMO, 1000);
-		if (write(loop, "ok", 2) != 2 || read(loop, back, 2) != 2 || memcmp(back, "ok", 2)) {
+		if (write(loop, "ok", 2) != 2 || read_in(loop, back, 2, 1000) != 2 || memcmp(back, "ok", 2)) {
 			puts("mknod: FAIL the device went with its name"); wrong = 1;
 		}
 	}
@@ -2517,8 +2600,10 @@ static int test_tid(void)
 		wrong = 1;
 	}
 
-	/* A start that is refused leaves nothing behind: the free memory stays the same. */
+	/* A start that is refused leaves nothing behind: the memory stays the same.  The look before
+	 * them is not used, because the first one of all makes a cache bigger while it counts. */
 	long free1 = 0, free3 = 0;
+	(void)free_and_caches();
 	for (int i = 0; i < 3 && !wrong; i++) {
 		kid = fork();
 		if (kid == 0) _exit(0);
@@ -2527,8 +2612,8 @@ static int test_tid(void)
 			puts("tid: FAIL fork starts a program when all places are taken");
 			wrong = 1;
 		}
-		if (i == 0) free1 = meminfo("pmm_free_KiB:");
-		if (i == 2) free3 = meminfo("pmm_free_KiB:");
+		if (i == 0) free1 = free_and_caches();
+		if (i == 2) free3 = free_and_caches();
 	}
 	if (!wrong && free1 != free3) {
 		printf("tid: FAIL a refused fork takes memory: %ld KB free, then %ld KB\n", free1, free3);
@@ -2579,7 +2664,7 @@ static int test_tid(void)
 
 /* ---- push (a module goes on a stream and off again; ADR-0023) ------- */
 
-#define PUSH_ROUNDS	200	/* closes, and as many pops, of a queue that waits */
+#define PUSH_ROUNDS	200	/* closes, and as many pops, of a module with a service routine */
 #define PUSH_LDTERM	1000	/* times that ldterm goes on and off */
 #define PUSH_SLACK	4	/* objects that something else may take meanwhile */
 
@@ -2588,8 +2673,8 @@ static long push_name(const char *name)
 	return (long)(unsigned long)name;
 }
 
-/* /dev/loop with the module delay on it and a byte that delay keeps for its
- * service routine: the queue is on the kernel's list. */
+/* /dev/loop with the module delay on it and a byte that delay has given to its
+ * service routine. */
 static int push_waiting(void)
 {
 	int fd = open("/dev/loop", 2);
@@ -2615,8 +2700,7 @@ static int push_behind(int behind)
 	if (pipe(a) == 0) {
 		if (pipe(b) == 0) {
 			sys_yield();
-			ioctl(behind, I_SRDTMO, 1000);
-			ok = read(behind, &back, 1) == 1 && back == 'x';
+			ok = read_in(behind, &back, 1, 1000) == 1 && back == 'x';
 			close(b[0]); close(b[1]);
 		}
 		close(a[0]); close(a[1]);
@@ -2631,23 +2715,54 @@ static int push_behind(int behind)
 static int push_echo(int fd, char c, char first, int *n_first)
 {
 	char back = 0;
-	ioctl(fd, I_SRDTMO, 1000);
-	if (write(fd, &c, 1) != 1 || read(fd, &back, 1) != 1) return 0;
+	if (write(fd, &c, 1) != 1 || read_in(fd, &back, 1, 1000) != 1) return 0;
 	if (first && back == first) {
 		(*n_first)++;
-		if (read(fd, &back, 1) != 1) return 0;
+		if (read_in(fd, &back, 1, 1000) != 1) return 0;
 	}
 	return back == c;
 }
+
+/* How long a byte needs through delay and back, in us: the middle one of 21, because the
+ * computer under us may be busy.  -1 when it does not come back. */
+static long push_quick(void)
+{
+	long took[21];
+	const int n = sizeof took / sizeof took[0];
+	int fd = open("/dev/loop", 2), ok = fd >= 0 && ioctl(fd, I_PUSH, push_name("delay")) == 0;
+
+	for (int i = 0; ok && i < n; i++) {
+		struct timespec a, b;
+		clock_gettime(CLOCK_MONOTONIC, &a);
+		ok = push_echo(fd, 'q', 0, NULL);
+		clock_gettime(CLOCK_MONOTONIC, &b);
+		const long us = (b.tv_sec - a.tv_sec) * 1000000 + (b.tv_nsec - a.tv_nsec) / 1000;
+		int k = i;
+		for (; k > 0 && took[k - 1] > us; k--) took[k] = took[k - 1];
+		took[k] = us;
+	}
+	if (fd >= 0) close(fd);
+	return ok ? took[n / 2] : -1;
+}
+
+static const char *push_waits(void);	/* a module goes or comes, and messages or a writer wait */
 
 static int test_push(void)
 {
 	int p[2], fd = -1, behind, wrong = 0, through = 0;
 	long before, after, ld_before, ld_after;
 
-	/* 1. A stream is closed while a queue of it waits for its service
-	 *    routine.  Before ADR-0023 the freed queue stayed on the kernel's
-	 *    list, and the kernel stopped when it ran the list. */
+	/* 0. A service routine runs before a program goes on, not at the next clock tick, which
+	 *    is up to 10 ms away (ADR-0044). */
+	const long quick = push_quick();
+	if (quick < 0 || quick >= 1000) {
+		printf("push: FAIL a byte needs %ld us through a module with a service routine\n", quick);
+		return 1;
+	}
+
+	/* 1. A stream with such a module is closed.  Before ADR-0023 the freed
+	 *    queue could stay on the kernel's list, and the kernel stopped when
+	 *    it ran the list. */
 	for (int i = 0; i < PUSH_ROUNDS && !wrong; i++) {
 		fd = push_waiting();
 		behind = push_waiting();
@@ -2665,14 +2780,9 @@ static int test_push(void)
 	/* 2. The same with I_POP in place of the close.  The stream has to
 	 *    work afterwards.
 	 *
-	 *    A clock tick can come between the write and the I_POP.  Then
-	 *    delay's service routine has passed the x on, the loop driver has
-	 *    sent it back, and it is at the stream head before the module
-	 *    goes.  It comes first then, before the y, and that is right; in
-	 *    such a round no queue waited.  In QEMU this is about one round
-	 *    in 3000.  The first form of this test took the x for a wrong
-	 *    answer and failed about one run in 15.  Most rounds must have a
-	 *    queue that waits, or this point tests nothing. */
+	 *    Before the write returns, delay's service routine has passed the
+	 *    x on and the loop driver has sent it back.  So it is at the stream
+	 *    head before the module goes, and comes first, before the y. */
 	for (int i = 0; i < PUSH_ROUNDS && !wrong; i++) {
 		fd = push_waiting();
 		behind = push_waiting();
@@ -2690,12 +2800,21 @@ static int test_push(void)
 		}
 		close(fd);
 	}
-	if (!wrong && through > PUSH_ROUNDS / 2) {
-		printf("push: FAIL in %d of %d pops the byte was through the module, so no queue waited\n",
-		       through, PUSH_ROUNDS);
+	if (!wrong && through != PUSH_ROUNDS) {
+		printf("push: FAIL in %d of %d pops the byte was not through the module when write returned\n",
+		       PUSH_ROUNDS - through, PUSH_ROUNDS);
 		wrong = 1;
 	}
 	if (wrong) return 1;
+
+	/* 2b. The same, and this time messages wait: the pipe behind the module is
+	 *     full.  And a writer that sleeps for room, when the module goes or
+	 *     another one comes (ADR-0044). */
+	const char *bad = push_waits();
+	if (bad) {
+		printf("push: FAIL %s\n", bad);
+		return 1;
+	}
 
 	/* 3. ldterm keeps memory for each stream that it is on.  After it
 	 *    went on and off 1000 times the kernel has as much in use as
@@ -2743,7 +2862,10 @@ static int test_push(void)
 
 	/* 5. A pipe whose reading end is closed.  Before, the writing end
 	 *    went on pointing at the queues of the closed end, and the write
-	 *    stopped the kernel.  It has to answer -1. */
+	 *    stopped the kernel.  It has to answer -1, and SIGPIPE would end
+	 *    this program (ADR-0037). */
+	struct sigaction ign = { .sa_handler = SIG_IGN_PTR }, old;
+	sys_sigaction(SIGPIPE, &ign, &old);
 	if (!wrong && pipe(p) == 0) {
 		close(p[0]);
 		for (int k = 0; k < 3 && !wrong; k++)
@@ -2755,8 +2877,7 @@ static int test_push(void)
 	}
 
 	/* 6. A module on one end of a pipe.  The other end cannot take it
-	 *    off, and it goes with its own end, also while it holds a byte
-	 *    for its service routine. */
+	 *    off, and it goes with its own end. */
 	if (!wrong && pipe(p) == 0) {
 		if (ioctl(p[0], I_PUSH, push_name("delay")) < 0) {
 			puts("push: FAIL cannot push delay on a pipe"); wrong = 1;
@@ -2779,12 +2900,13 @@ static int test_push(void)
 		}
 		close(p[1]);
 	}
+	sys_sigaction(SIGPIPE, &old, 0);
 
 	if (wrong) return 1;
-	printf("push: PASS (%d closes and %d pops of a module that held a byte, in %d of the pops a "
-	       "clock tick had passed it on first; ldterm on and off %d times, %ld objects before "
-	       "and %ld after; a refused push; two pipes)\n",
-	       PUSH_ROUNDS, PUSH_ROUNDS, through, PUSH_LDTERM, ld_before, ld_after);
+	printf("push: PASS (a byte is through a module with a service routine and back in %ld us; %d closes "
+	       "and %d pops of one; ldterm on and off %d times, %ld objects before and %ld after; a "
+	       "refused push; two pipes)\n",
+	       quick, PUSH_ROUNDS, PUSH_ROUNDS, PUSH_LDTERM, ld_before, ld_after);
 	return 0;
 }
 
@@ -2798,6 +2920,7 @@ static int test_push(void)
 /* What the free memory may differ by when nothing was lost: a cache of the kernel
  * that grew by some pages meanwhile. */
 #define MAP_SLACK_KB	64
+
 static uint8_t *map_take(size_t n)
 {
 	void *p = mmap(0, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -2966,7 +3089,7 @@ static int test_munmap(void)
 	/* 3. 2.5 GB in sum, where a program had 128 MB in its life. */
 	uint8_t *first = map_take(MAP_BLOCK);
 	if (!first || munmap(first, MAP_BLOCK) < 0) { puts("munmap: FAIL a first block"); return 1; }
-	long before = meminfo("pmm_free_KiB:");
+	long before = free_and_caches();
 	for (int i = 0; i < MAP_ROUNDS; i++) {
 		uint8_t *p = map_take(MAP_BLOCK);
 		if (p != first) {
@@ -2981,7 +3104,7 @@ static int test_munmap(void)
 		}
 		if (munmap(p, MAP_BLOCK) < 0) { printf("munmap: FAIL munmap of block %d\n", i); return 1; }
 	}
-	long after = meminfo("pmm_free_KiB:");
+	long after = free_and_caches();
 	if (before < 0 || after < before - MAP_SLACK_KB || after > before + MAP_SLACK_KB) {
 		printf("munmap: FAIL %ld KB were free before %d blocks, and %ld KB after\n",
 		       before, MAP_ROUNDS, after);
@@ -3197,14 +3320,7 @@ static int test_threads(void)
 #define FIND_KIDS	5		/* programs ... */
 #define FIND_PAIRS	4		/* ... with so many connections each: 40 streams */
 #define FIND_BINDS	16500		/* the counter has the 16384 ports from 49152 */
-#define FIND_WAIT_MS	5000		/* no step waits longer, so a fault ends the test */
-
-static int find_open(void)
-{
-	int fd = open("/dev/tcp", 2);
-	if (fd >= 0) ioctl(fd, I_SRDTMO, FIND_WAIT_MS);
-	return fd;
-}
+#define FIND_WAIT_MS	30000		/* for the other programs */
 
 /* Asks for a port (0: any).  The port that the stream got; 0: refused; -1: no answer. */
 static long find_bind(int fd, uint16_t port)
@@ -3214,7 +3330,8 @@ static long find_bind(int fd, uint16_t port)
 	struct strbuf ctl = { .maxlen = 0, .len = sizeof(req), .buf = &req };
 	struct strbuf cin = { .maxlen = sizeof(ack), .len = 0, .buf = &ack };
 	int flags = 0;
-	if (putmsg(fd, &ctl, NULL, 0) < 0 || getmsg(fd, &cin, NULL, &flags) < 0 || cin.len < 1)
+	if (putmsg(fd, &ctl, NULL, 0) < 0 || !comes(fd, TCP_WAIT_MS)
+	    || getmsg(fd, &cin, NULL, &flags) < 0 || cin.len < 1)
 		return -1;
 	if (ack.prim == T_TCP_BIND_NAK) return 0;
 	return ack.prim == T_TCP_BIND_ACK ? (long)ack.port : -1;
@@ -3224,7 +3341,7 @@ static long find_bind(int fd, uint16_t port)
 static int find_listen(uint16_t *port)
 {
 	struct t_tcp_listen_req lreq = { .prim = T_TCP_LISTEN_REQ };
-	int L = find_open();
+	int L = open("/dev/tcp", 2);
 	long p = L < 0 ? -1 : find_bind(L, *port);
 	if (p <= 0 || tcp_put_prim(L, &lreq, sizeof(lreq)) < 0) {
 		if (L >= 0) close(L);
@@ -3242,8 +3359,8 @@ static int find_pair(int L, uint16_t port, int *c, int *r, uint16_t *cport)
 		.prim = T_TCP_CONN_REQ, .dst_ip = 0x7f000001u, .dst_port = port,
 	};
 	struct t_tcp_conn_res cres = { .prim = T_TCP_CONN_RES };
-	*c = find_open();
-	*r = find_open();
+	*c = open("/dev/tcp", 2);
+	*r = open("/dev/tcp", 2);
 	if (*c < 0 || *r < 0) return 1;
 	long p = find_bind(*c, 0);
 	if (p <= 0) return 2;
@@ -3278,8 +3395,8 @@ static int find_carry(int from, int to, unsigned who, unsigned long at, unsigned
 		struct strbuf rc = { .maxlen = sizeof(ctl), .len = 0, .buf = ctl };
 		struct strbuf rd = { .maxlen = (int)(len - got), .len = 0, .buf = in + got };
 		int flags = 0;
-		if (getmsg(to, &rc, &rd, &flags) < 0 || rc.len < 1 || ctl[0] != T_TCP_DATA_IND
-		    || rd.len <= 0)
+		if (!comes(to, TCP_WAIT_MS) || getmsg(to, &rc, &rd, &flags) < 0
+		    || rc.len < 1 || ctl[0] != T_TCP_DATA_IND || rd.len <= 0)
 			return -1;
 		got += (unsigned)rd.len;
 	}
@@ -3298,7 +3415,7 @@ static int find_owner(void)
 	struct t_tcp_conn_req creq = {
 		.prim = T_TCP_CONN_REQ, .dst_ip = 0x7f000001u, .dst_port = FIND_PORT,
 	};
-	int a = find_open(), b = find_open(), rc = 1;
+	int a = open("/dev/tcp", 2), b = open("/dev/tcp", 2), rc = 1;
 	long first = a < 0 ? -1 : find_bind(a, FIND_PORT);
 	long second = b < 0 ? -1 : find_bind(b, FIND_PORT);
 
@@ -3311,7 +3428,7 @@ static int find_owner(void)
 		find_close(&a);
 		second = find_bind(b, FIND_PORT);
 		find_close(&b);
-		a = find_open();
+		a = open("/dev/tcp", 2);
 		if (second != FIND_PORT)
 			printf("tcpfind: FAIL after its owner's close port %d is not free (%ld)\n",
 			       FIND_PORT, second);
@@ -3398,8 +3515,7 @@ static void find_kid(int k, int ready, int go)
 		       k + 1, FIND_KIDS, FIND_PAIRS, step);
 		_exit(1);
 	}
-	ioctl(go, I_SRDTMO, 6 * FIND_WAIT_MS);
-	if (read(go, &turn, 1) != 1 || turn != 'G') _exit(2);
+	if (read_in(go, &turn, 1, FIND_WAIT_MS) != 1 || turn != 'G') _exit(2);
 	for (unsigned long at = 0; at < 4 * FIND_PIECE; at += FIND_PIECE) {
 		for (int i = 0; i < FIND_PAIRS; i++) {
 			unsigned who = (unsigned)(k * 2 * FIND_PAIRS + i * 2);
@@ -3433,9 +3549,8 @@ static int find_forty(void)
 		if (kid[k] < 0) break;
 		started++;
 	}
-	ioctl(ready[0], I_SRDTMO, 6 * FIND_WAIT_MS);
 	for (int k = 0; k < started; k++)
-		if (read(ready[0], &turn, 1) == 1 && turn == 'R') stand++;
+		if (read_in(ready[0], &turn, 1, FIND_WAIT_MS) == 1 && turn == 'R') stand++;
 	/* Here all the streams are connected at one time, or a program has said why not. */
 	turn = stand == FIND_KIDS ? 'G' : 'S';
 	for (int k = 0; k < started; k++) (void)write(go[1], &turn, 1);
@@ -3518,12 +3633,7 @@ static int test_tcpfind(void)
 
 static void idle_nap(unsigned ms)
 {
-	int p[2];
-	char c;
-	if (pipe(p) < 0) return;
-	if (ioctl(p[0], I_SRDTMO, (long)ms) == 0) (void)read(p[0], &c, 1);
-	close(p[0]);
-	close(p[1]);
+	(void)poll(NULL, 0, (int)ms);
 }
 
 /* What /proc/tcp says of the stream with the port `lport` whose peer has `pport`. */
@@ -3636,6 +3746,14 @@ static void turn_player(long who)
 	sys_exit(0);
 }
 
+/* How often the clock has interrupted CPU 0. */
+static long turn_clock(void)
+{
+	const char *p = cpu_says("\ninterrupts: ");
+	p = p ? strstr(p, " clock ") : NULL;
+	return p ? atol(p + 7) : -1;
+}
+
 static int test_turn(void)
 {
 	long tid[2 * TURN_SIDE];
@@ -3649,6 +3767,7 @@ static int test_turn(void)
 		puts("turn: FAIL no pipe");
 		return 1;
 	}
+	long clock = turn_clock();
 	unsigned t0 = turn_ms();
 	turn_end = t0 + TURN_PLAY_MS;
 	for (; started < 2 * TURN_SIDE; started++) {
@@ -3671,6 +3790,7 @@ static int test_turn(void)
 		last = now;
 		asked++;
 	}
+	clock = turn_clock() - clock;
 	/* So that each one that waits for a byte gets one and sees the time. */
 	(void)write(turn_p[0][1], bytes, sizeof(bytes));
 	(void)write(turn_p[1][1], bytes, sizeof(bytes));
@@ -3686,9 +3806,10 @@ static int test_turn(void)
 	}
 	if (longest > TURN_MAY_WAIT) {
 		printf("turn: FAIL a thread that computes waited %u ms for the kernel, and may wait "
-		       "%u (it asked %u times in %u s, while %d threads passed %d bytes on %lu "
-		       "times)\n", longest, TURN_MAY_WAIT, asked, (last - t0) / 1000,
-		       2 * TURN_SIDE, TURN_BYTES, passes);
+		       "%u (in %u s the clock came %ld times to CPU 0, and has to come about %u times; "
+		       "the thread asked %u times, while %d others passed %d bytes on %lu times)\n",
+		       longest, TURN_MAY_WAIT, (last - t0) / 1000, clock, (last - t0) / 10,
+		       asked, 2 * TURN_SIDE, TURN_BYTES, passes);
 		return 1;
 	}
 	printf("turn: PASS (%d threads passed %d bytes on %lu times in %u s; a ninth, which "
@@ -3727,15 +3848,14 @@ __attribute__((noreturn)) static void job_program(int kind)
 {
 	const struct sigaction sa = { .sa_handler = job_told };
 	const uint64_t want = cpu_work(3, 100000);
-	int right = 0, nothing[2] = { -1, -1 };
+	int right = 0;
 	pid_t kid = 0;
 	char c = 0;
 
 	close(job_out[0]);		/* so that the dots end when nobody reads them any more */
 	if (kind == JOB_LISTENS) sys_sigaction(SIGTERM, &sa, 0);
 	if (kind == JOB_WAITS && (kid = fork()) == 0) _exit(read(job_in[0], &c, 1) == 1 ? 33 : 1);
-	if (kid < 0 || pipe(nothing) < 0) _exit(2);
-	ioctl(nothing[0], I_SRDTMO, JOB_MS);
+	if (kid < 0) _exit(2);
 	const unsigned t0 = cpu_ms();
 	if (sys_spawn(job_dots, 0) < 0) _exit(3);
 
@@ -3746,8 +3866,8 @@ __attribute__((noreturn)) static void job_program(int kind)
 	case JOB_READS:
 		right = read(job_in[0], &c, 1) == 1 && c == 'x';
 		break;
-	case JOB_SLEEPS:		/* a read that ends without a byte when the time is up */
-		right = read(nothing[0], &c, 1) == -1 && cpu_ms() - t0 >= JOB_MS;
+	case JOB_SLEEPS:
+		right = poll(NULL, 0, JOB_MS) == 0 && cpu_ms() - t0 >= JOB_MS;
 		break;
 	case JOB_WAITS:
 		right = wait(kid) == 33;
@@ -3763,17 +3883,15 @@ __attribute__((noreturn)) static void job_program(int kind)
 static int job_quiet(void)
 {
 	char dots[64];
-	ioctl(job_out[0], I_SRDTMO, 50);
 	for (int i = 0; i < 40; i++)
-		if (read(job_out[0], dots, sizeof(dots)) <= 0) return 1;
+		if (read_in(job_out[0], dots, sizeof(dots), 50) <= 0) return 1;
 	return 0;
 }
 
 static int job_writes(void)
 {
 	char dots[64];
-	ioctl(job_out[0], I_SRDTMO, 3000);
-	return read(job_out[0], dots, sizeof(dots)) > 0;
+	return read_in(job_out[0], dots, sizeof(dots), 3000) > 0;
 }
 
 /* What the program waits for. */
@@ -3877,15 +3995,16 @@ static int test_jobs(void)
 	return 0;
 }
 
-/* ---- slabs: what a stream takes comes back (ADR-0024) ----------------------
+/* ---- slabs: what a stream takes comes back (ADR-0024, ADR-0039) ------------
  *
  * STREAMS and TCP have caches of their own, so /proc/slabinfo counts stream
- * heads, pairs of queues, messages by size and connections.  Pipes, streams
+ * heads, pairs of queues, message blocks and connections.  Pipes, streams
  * with a module and connections of kappara to itself are opened, used and
  * closed, every second one with data in it that nobody has read.  Afterwards
  * each of these caches has to have as many objects in use as before.
  */
 #define SLABS_ROUNDS	200
+#define SLABS_WAITING	100
 #define SLABS_PINGS	20
 #define SLABS_ROWS	24
 #define SLABS_WAIT_MS	10000	/* how long the last message may be on its way */
@@ -3959,13 +4078,14 @@ static int slabs_back(const struct slabs_row *before, int rows, const char *what
 	return 1;
 }
 
+static char slabs_out[2048], slabs_in[2048];
+
 /* Messages for all the caches that a write can use, up to 1024 bytes, and at
  * the borders between them; more bytes than that go as two messages. */
 static int slabs_pipes(void)
 {
-	static const int size[] = { 1, 16, 17, 64, 65, 128, 129, 256, 257, 496, 497, 1024, 1025,
-	                            2000 };
-	static char out[2000], in[2000];
+	static const int size[] = { 1, 64, 65, 128, 129, 264, 265, 576, 577, 1024, 1025, 2000 };
+	char *const out = slabs_out, *const in = slabs_in;
 	for (int i = 0; i < SLABS_ROUNDS; i++) {
 		int p[2], len = size[i / 2 % (int)(sizeof(size) / sizeof(size[0]))], got = 0, r = 1;
 		if (pipe(p) < 0) return 1;
@@ -3979,6 +4099,50 @@ static int slabs_pipes(void)
 		if (wrong) return 1;
 	}
 	return 0;
+}
+
+/* The control part of putmsg is one message, however long.  So these are the
+ * borders between the caches for the longest. */
+static int slabs_long(void)
+{
+	static const int size[] = { 1352, 1353, 2024, 2025, 2048 };
+	int p[2], wrong = 0;
+	if (pipe(p) < 0) return 1;
+	for (int i = 0; i < SLABS_ROUNDS && !wrong; i++) {
+		int len = size[i % (int)(sizeof(size) / sizeof(size[0]))], flags = 0;
+		struct strbuf to   = { .maxlen = 0, .len = len, .buf = slabs_out };
+		struct strbuf from = { .maxlen = sizeof(slabs_in), .len = 0, .buf = slabs_in };
+		memset(slabs_out, 'a' + i % 26, (size_t)len);
+		wrong = putmsg(p[1], &to, NULL, 0) < 0 || getmsg(p[0], &from, NULL, &flags) < 0
+		     || from.len != len || memcmp(slabs_in, slabs_out, (size_t)len);
+	}
+	close(p[0]);
+	close(p[1]);
+	return wrong;
+}
+
+/* Each message has its message block from the cache mblk, a short one and a
+ * longer one.  So while they wait in a pipe, as many more are in use there.
+ * A message of another program may count for a moment too. */
+static int slabs_waiting(void)
+{
+	struct slabs_row before[SLABS_ROWS], now[SLABS_ROWS];
+	int p[2], rows = slabs_rest(before), mblk = 0, sent = 0, got = 0, r = 1;
+	long more = 0;
+	while (mblk < rows && strcmp(before[mblk].name, "mblk")) mblk++;
+	if (mblk == rows || pipe(p) < 0) return 1;
+	for (int i = 0; i < SLABS_WAITING; i++) sent += (int)write(p[1], slabs_out, i % 2 ? 100 : 1);
+	for (unsigned end = turn_ms() + SLABS_WAIT_MS; ; idle_nap(20)) {
+		if (slabs_read(now) == rows) more = now[mblk].used - before[mblk].used;
+		if (more == SLABS_WAITING || (int)(turn_ms() - end) >= 0) break;
+	}
+	while (got < sent && (r = (int)read(p[0], slabs_in, sizeof(slabs_in))) > 0) got += r;
+	close(p[0]);
+	close(p[1]);
+	if (more != SLABS_WAITING)
+		printf("slabs: %d messages wait in a pipe, and %ld more of mblk are in use\n",
+		       SLABS_WAITING, more);
+	return more != SLABS_WAITING || got != sent;
 }
 
 /* delay keeps a message for its service routine, upper sends it on, and the
@@ -3995,8 +4159,7 @@ static int slabs_modules(void)
 		if (!wrong && i % 3 != 2) wrong = write(fd, "HELLO", 5) != 5;
 		if (!wrong && i % 6 == 1) {
 			char back[5];
-			ioctl(fd, I_SRDTMO, 1000);
-			wrong = read(fd, back, 5) != 5 || memcmp(back, "HELLO", 5);
+			wrong = read_in(fd, back, 5, 1000) != 5 || memcmp(back, "HELLO", 5);
 		}
 		close(fd);
 		if (wrong) return 1;
@@ -4029,16 +4192,15 @@ static int slabs_connections(void)
 }
 
 /* Two streams of ICMP.  IP gives each of them what comes in: a second message
- * for the same bytes, from the cache mblk. */
+ * block for the same bytes. */
 static int slabs_pings(void)
 {
 	int a = open("/dev/icmp", 2), b = open("/dev/icmp", 2), wrong = a < 0 || b < 0;
-	if (!wrong) ioctl(a, I_SRDTMO, 3000);
 	for (int i = 0; i < SLABS_PINGS && !wrong; i++) {
 		struct icmp_ping_req req = { .dst_ip = 0x7f000001u, .seq = (uint16_t)(i + 1) };
 		struct icmp_ping_rep rep = { .seq = 0 };
 		wrong = write(a, &req, sizeof(req)) != (long)sizeof(req)
-		     || read(a, &rep, sizeof(rep)) != (long)sizeof(rep) || rep.seq != req.seq;
+		     || read_in(a, &rep, sizeof(rep), 3000) != (long)sizeof(rep) || rep.seq != req.seq;
 	}
 	find_close(&a);
 	find_close(&b);
@@ -4052,13 +4214,15 @@ static int test_slabs(void)
 		const char *what;
 	} part[] = {
 		{ slabs_pipes,       "200 pipes" },
+		{ slabs_long,        "200 long messages" },
+		{ slabs_waiting,     "100 messages that wait in a pipe" },
 		{ slabs_modules,     "200 streams with a module" },
 		{ slabs_connections, "200 TCP connections" },
 		{ slabs_pings,       "20 pings that two streams get" },
 	};
 	struct slabs_row before[SLABS_ROWS];
 	int rows = slabs_rest(before);
-	if (rows < 12) {
+	if (rows < 10) {
 		printf("slabs: FAIL /proc/slabinfo has %d caches of STREAMS and TCP\n", rows);
 		return 1;
 	}
@@ -4069,12 +4233,1694 @@ static int test_slabs(void)
 		}
 		if (slabs_back(before, rows, part[k].what)) return 1;
 	}
-	printf("slabs: PASS (%s, %s, %s and %s: in use as before are", part[0].what, part[1].what,
-	       part[2].what, part[3].what);
+	printf("slabs: PASS (");
+	for (int k = 0; k < (int)(sizeof(part) / sizeof(part[0])); k++)
+		printf("%s%s", part[k].what, k + 1 < (int)(sizeof(part) / sizeof(part[0])) ? ", " : "");
+	printf(": in use as before are");
 	for (int i = 0; i < rows; i++)
 		if (before[i].used) printf(" %ld %s", before[i].used, before[i].name);
 	puts(")");
 	return 0;
+}
+
+/* ---- dispq: the scheduler's record can be played (ADR-0032) ----------------
+ *
+ * Six threads compute, more than there are CPUs, so they go round through the
+ * run queues.  Then the record in /proc/dispq is played: each step has to fit
+ * what was before it.  A thread runs only after it has waited, nobody is at
+ * two places, and the first CPU takes the first thread of the highest queue.
+ * In the class EEVDF it may be another one of that queue: see the test eevdf.
+ * Only the first CPU has threads that are in the kernel (ADR-0006).
+ *
+ * One that computes and has to leave its CPU before its turn is over goes to the
+ * front of its queue (ADR-0076).  And when it was more urgent than all that wait,
+ * it left the first CPU to one that needs the kernel: that one may stand further
+ * back than others, which can go on on any CPU.
+ *
+ * The interrupts between the steps have to fit too (ADR-0047): the thread that one
+ * stopped is the one which that CPU had, so many threads came into a queue as it
+ * says, and the CPU went to another thread when it says so, and not before the
+ * handler was done.  /proc/cpuload has counted all of them, and their time.
+ */
+#define DISPQ_THREADS	6
+#define DISPQ_MS	300
+#define DISPQ_SEEN	512	/* threads in one record */
+#define DISPQ_CPUS	8
+#define DISPQ_KINDS	8	/* of interrupts */
+
+static volatile int dispq_stop;
+
+static struct dispq_thread {
+	int tid;		/* 0: from here on the table is empty */
+	enum { DISPQ_AWAY, DISPQ_WAITS, DISPQ_RUNS, DISPQ_LEAVES } is;
+	int cpu, pri, since;	/* since: the step that put it into its queue; at the front: below 0 */
+	char mode;
+	int passed;		/* it has left the first CPU to one that stood behind one with this priority; -1: it has not */
+} dispq_thread[DISPQ_SEEN], *dispq_on[DISPQ_CPUS];
+static int dispq_queued, dispq_in_turn;	/* in_turn: each queue is first come, first served */
+static int dispq_front;			/* so often a thread went to the front */
+
+struct dispq_step {
+	long us, owed, due;
+	char what, mode;	/* q, f, r, s, e, or i: an interrupt, and then */
+	int  tid, pri, cpu, used;
+	long took;		/* so many us the kernel worked on it, */
+	int  woke, gives;	/* so many threads came into a queue, and the CPU goes to another one */
+	char who[9];
+};
+
+/* The last interrupt of each CPU, and what has not come of it yet. */
+static struct { long over; int tid, gives, queues; } dispq_intr[DISPQ_CPUS];
+static int dispq_queues;	/* steps into a queue, so far */
+
+/* The table of the interrupts: a row for each kind. */
+struct dispq_kind { char who[9]; long came[DISPQ_CPUS], us; };
+
+static void dispq_worker(long me)
+{
+	while (!dispq_stop) cpu_sum[me % CPU_THREADS] = cpu_work((uint64_t)me, 10000);
+	sys_exit(0);
+}
+
+/* The class of all programs is this one from now on. */
+static int class_set(const char *name) { return (int)sys_priocntl(0, 0, PC_SETDFLCL, (void *)(uintptr_t)name); }
+
+static int class_is(const char *name)
+{
+	char now[PC_CLNMSZ];
+	return sys_priocntl(0, 0, PC_GETDFLCL, now) == 0 && !strcmp(now, name);
+}
+
+/* A look at /proc/dispq ends the record and begins the next.  One at /proc/runq does not. */
+static char *dispq_look(const char *file)
+{
+	static char text[192 * 1024];		/* 2048 steps of 75 characters, and who waits now */
+	int fd = open(file, 0), n = 0, got;
+	if (fd < 0) return NULL;
+	while (n < (int)sizeof(text) - 1
+	    && (got = (int)read(fd, text + n, sizeof(text) - 1 - (size_t)n)) > 0) n += got;
+	close(fd);
+	text[n] = 0;
+	return text;
+}
+
+/* The record in it, behind the line with the names of the columns, or NULL. */
+static char *dispq_record(char *text)
+{
+	char *at = text ? strstr(text, "\nrecord, begun ") : NULL;
+	for (int i = 0; at && i < 2; i++) at = strchr(at + 1, '\n');
+	return at;
+}
+
+/* A number of ms, "-1.23", in hundredths: -123.  Where a line has no more of them, 0. */
+static long dispq_ms(char **at)
+{
+	char *p = *at;
+	long n = 0;
+	while (*p == ' ') p++;
+	const int minus = *p == '-';
+	for (p += minus; *p == '.' || (*p >= '0' && *p <= '9'); p++)
+		if (*p != '.') n = n * 10 + *p - '0';
+	*at = p;
+	return minus ? -n : n;
+}
+
+/* The rest of the line of an interrupt: "-  2  109  clock  3  switch". */
+static char *dispq_interrupt(char *p, struct dispq_step *s)
+{
+	size_t n = 0;
+	while (*p == ' ' || *p == '-') p++;
+	s->cpu  = (int)strtol(p, &p, 10);
+	s->took = strtol(p, &p, 10);
+	while (*p == ' ') p++;
+	for (; *p > ' '; p++)
+		if (n < sizeof(s->who) - 1) s->who[n++] = *p;
+	s->who[n] = 0;
+	s->woke = (int)strtol(p, &p, 10);
+	while (*p == ' ') p++;
+	s->gives = *p == 's';
+	return p;
+}
+
+/* The next line of the record.  0: that was the last one, an empty line follows. */
+static int dispq_next(char **at, struct dispq_step *s)
+{
+	char *p = *at;
+	if (*p != '\n' || p[1] == '\n' || !p[1]) return 0;
+	s->us = strtol(p, &p, 10);
+	while (*p == ' ') p++;
+	s->what = *p;
+	while (*p > ' ') p++;
+	s->tid = (int)strtol(p, &p, 10);
+	if (s->what == 'i') {
+		for (p = dispq_interrupt(p, s); *p && *p != '\n'; ) p++;
+		*at = p;
+		return 1;
+	}
+	s->pri = (int)strtol(p, &p, 10);
+	while (*p == ' ') p++;
+	if (*p == '-') { s->cpu = -1; p++; }
+	else s->cpu = (int)strtol(p, &p, 10);
+	s->used = (int)strtol(p, &p, 10);	/* so many ms of its turn */
+	while (*p == ' ') p++;
+	s->mode = *p;				/* user, call, kernel, new */
+	while (*p > ' ') p++;
+	s->owed = dispq_ms(&p);			/* in the class EEVDF: what it is owed, */
+	s->due  = dispq_ms(&p);			/* and how far away its deadline is */
+	while (*p && *p != '\n') p++;
+	*at = p;
+	return 1;
+}
+
+static struct dispq_thread *dispq_of(int tid)
+{
+	struct dispq_thread *t = dispq_thread;
+	while (t->tid && t->tid != tid && t < &dispq_thread[DISPQ_SEEN - 1]) t++;
+	t->tid = tid;
+	return t;
+}
+
+/* The rows of /proc/cpuload, or 0 when they are not together the number above them. */
+static int dispq_kinds(struct dispq_kind row[DISPQ_KINDS])
+{
+	const int cpus = (int)cpu_count();
+	const char *line = cpu_says("\ninterrupts: ");
+	long all = 0;
+	int n = 0;
+	char *p;
+	if (!line) return 0;
+	const long said = strtol(line, &p, 10);
+	for (int i = 0; p && i < 2; i++) p = strchr(p + (i > 0), '\n');	/* over the names of the columns */
+	while (p && p[1] == ' ' && n < DISPQ_KINDS) {
+		struct dispq_kind *k = &row[n++];
+		size_t length = 0;
+		memset(k, 0, sizeof(*k));
+		for (p++; *p == ' '; p++) ;
+		for (p = strchr(p, ' '); *p == ' '; p++) ;	/* over the number of the interrupt */
+		for (; *p > ' '; p++)
+			if (length < sizeof(k->who) - 1) k->who[length++] = *p;
+		for (int i = 0; i < cpus && i < DISPQ_CPUS; i++) all += k->came[i] = strtol(p, &p, 10);
+		k->us = strtol(p, &p, 10);
+	}
+	return all == said ? n : 0;
+}
+
+/* What an interrupt has said has to come before the next step of its CPU, or with it. */
+static const char *dispq_came(const struct dispq_step *s)
+{
+	__typeof__(&dispq_intr[0]) i = &dispq_intr[s->cpu];
+	if (s->us < i->over) return "comes while an interrupt is still at work there";
+	if (dispq_queues < i->queues) return "comes before the threads that the last interrupt has woken";
+	if (i->gives && (s->what != 'r' || s->tid == i->tid)) return "comes, but the last interrupt gave the CPU away";
+	i->gives = 0;
+	return NULL;
+}
+
+/* What does not fit, or NULL. */
+static const char *dispq_play(const struct dispq_step *s, int number)
+{
+	if (s->what != 'q' && s->what != 'f' && s->cpu >= 0 && s->cpu < DISPQ_CPUS) {
+		const char *wrong = dispq_came(s);
+		if (wrong) return wrong;
+	}
+	if (s->what == 'i') {
+		if (s->cpu < 0 || s->cpu >= DISPQ_CPUS) return "is stopped on no CPU";
+		if (s->tid != (dispq_on[s->cpu] ? dispq_on[s->cpu]->tid : 0)) return "is stopped, but was not there";
+		dispq_intr[s->cpu].over   = s->us + s->took;
+		dispq_intr[s->cpu].tid    = s->tid;
+		dispq_intr[s->cpu].gives  = s->gives;
+		dispq_intr[s->cpu].queues = dispq_queues + s->woke;
+		return NULL;
+	}
+	struct dispq_thread *t = dispq_of(s->tid);
+	if (s->what == 'q' || s->what == 'f') {
+		const int front = s->what == 'f', ran = t->is == DISPQ_RUNS || t->is == DISPQ_LEAVES;
+		dispq_queues++;
+		/* Who has waited a second goes into a higher queue. */
+		if (t->is == DISPQ_WAITS && s->pri <= t->pri) return "waited already";
+		if (s->mode == 'n' && t->is != DISPQ_AWAY) return "is not new";
+		if (t->is == DISPQ_LEAVES && t->passed >= s->pri) return "left the first CPU to one that was not the first";
+		/* `since` is 0 when it was on its way from its CPU to its queue as the record began. */
+		if (front && (!dispq_in_turn || !(ran || !t->since) || s->mode != 'u'))
+			return "goes to the front, but did not compute";
+		/* After its turn it has a new one and has used nothing of it.  On the first CPU equals take turns with
+		 * each tick, so there it may go to the end with a part of its turn. */
+		if (!front && dispq_in_turn && ran && t->cpu && s->mode == 'u' && s->used)
+			return "goes to the end, but its turn was not over";
+		if (t->is == DISPQ_RUNS) dispq_on[t->cpu] = NULL;
+		*t = (struct dispq_thread){ s->tid, DISPQ_WAITS, 0, s->pri, front ? -number : number, s->mode, -1 };
+		dispq_queued = 1;
+		dispq_front += front;
+		return NULL;
+	}
+	if (s->cpu < 0 || s->cpu >= DISPQ_CPUS) return "has no CPU";
+	if (s->what == 'r') {
+		if (s->cpu && s->mode != 'u') return "is in the kernel, but not on the first CPU";
+		if (t->is == DISPQ_RUNS && t->cpu == s->cpu) {
+			/* No step: the clock saw that a system call began, or ended. */
+			if (s->cpu || s->mode == t->mode) return "runs there already";
+			t->mode = s->mode;
+			return NULL;
+		}
+		/* The first lines say who runs already. */
+		if (t->is != DISPQ_WAITS && (t->is != DISPQ_AWAY || dispq_queued || dispq_on[s->cpu]))
+			return "had not waited";
+		int passed = -1;
+		for (int i = 0; s->cpu == 0 && t->is == DISPQ_WAITS && i < DISPQ_SEEN; i++) {
+			const struct dispq_thread *o = &dispq_thread[i];
+			if (o->is != DISPQ_WAITS
+			 || !(o->pri > t->pri || (dispq_in_turn && o->pri == t->pri && o->since < t->since)))
+				continue;
+			if (!dispq_in_turn || o->mode != 'u' || s->mode == 'u' || !dispq_on[0]) return "was not the first";
+			if (o->pri > passed) passed = o->pri;
+		}
+		if (dispq_on[s->cpu]) {
+			dispq_on[s->cpu]->is     = DISPQ_LEAVES;
+			dispq_on[s->cpu]->passed = passed;
+		}
+		dispq_on[s->cpu] = t;
+		*t = (struct dispq_thread){ s->tid, DISPQ_RUNS, s->cpu, s->pri, number, s->mode, -1 };
+		return NULL;
+	}
+	if (t->is != DISPQ_RUNS || t->cpu != s->cpu) return "did not run there";
+	if (s->mode == 'u') return "leaves out of user mode";
+	dispq_on[s->cpu] = NULL;
+	t->is = DISPQ_AWAY;
+	return NULL;
+}
+
+static int test_dispq(void)
+{
+	long tid[DISPQ_THREADS], first = -1, last = 0;
+	int started = 0, steps = 0, seen = 0, lowest = 63, computing = 0, intrs = 0, woke = 0, gave = 0;
+	const int cpus = (int)cpu_count();
+	const char *wrong = NULL;
+	struct dispq_step s = { 0 };
+	static struct dispq_kind before[DISPQ_KINDS], after[DISPQ_KINDS], found[DISPQ_KINDS];
+
+	dispq_stop = dispq_queued = dispq_queues = dispq_front = 0;
+	dispq_in_turn = !class_is("EEVDF");
+	memset(dispq_thread, 0, sizeof(dispq_thread));
+	memset(dispq_on, 0, sizeof(dispq_on));
+	memset(dispq_intr, 0, sizeof(dispq_intr));
+	memset(found, 0, sizeof(found));
+	for (; started < DISPQ_THREADS; started++)
+		if ((tid[started] = sys_spawn(dispq_worker, started)) < 0) break;
+	idle_nap(50);
+	const unsigned began = cpu_ms();
+	const int kinds = dispq_kinds(before);
+	char *text = dispq_look("/proc/dispq");
+	idle_nap(DISPQ_MS);
+	if (text) text = dispq_look("/proc/dispq");
+	const int again = dispq_kinds(after);
+	const unsigned lasted = cpu_ms() - began;
+	dispq_stop = 1;
+	for (int i = 0; i < started; i++) sys_wait((int)tid[i]);
+	if (!text) { puts("dispq: FAIL no /proc/dispq"); return 1; }
+	if (started < DISPQ_THREADS) { puts("dispq: FAIL spawn"); return 1; }
+
+	char *at = dispq_record(text);
+	while (at && !wrong && dispq_next(&at, &s)) {
+		steps++;
+		wrong = s.tid < (s.what != 'i') ? "is no thread" : s.us < last ? "comes before the step above it"
+		      : dispq_play(&s, steps);
+		if (s.what == 'i') {
+			int k = 0;
+			while (k < kinds && strcmp(before[k].who, s.who)) k++;
+			if (k == kinds) wrong = "is stopped by one that /proc/cpuload does not know";
+			if (wrong) break;
+			found[k].came[s.cpu]++;
+			found[k].us += s.took;
+			intrs++;
+			woke += s.woke > 0;
+			gave += s.gives;
+			last  = s.us;
+			continue;
+		}
+		for (int i = 0; i < started; i++) {
+			if (s.tid != (int)tid[i]) continue;
+			if (s.mode == 'k') wrong = "is not the kernel's";
+			computing += s.mode == 'u';
+		}
+		if (first < 0) first = s.us;
+		last = s.us;
+		if (s.pri < lowest) lowest = s.pri;
+	}
+	if (wrong) {
+		printf("dispq: FAIL step %d, at %ld us: thread %d %s (step '%c', priority %d, CPU %d, "
+		       "mode '%c')\n", steps, s.us, s.tid, wrong, s.what, s.pri, s.cpu, s.mode);
+		return 1;
+	}
+	/* /proc/cpuload was read before the record and after it, so it counted all of them, and their time.
+	 * That is the time in the record, of which each line leaves out less than a microsecond, and a little
+	 * more.  The clock came to each CPU that computed, once in 10 ms at most. */
+	for (int k = 0; k < kinds && again == kinds; k++) {
+		const long us = after[k].us - before[k].us, clock = !strcmp(before[k].who, "clock");
+		long lines = 0;
+		for (int i = 0; i < cpus && i < DISPQ_CPUS; i++) {
+			const long came = after[k].came[i] - before[k].came[i];
+			lines += found[k].came[i];
+			if (came < found[k].came[i]
+			 || (clock && (came > (long)lasted / 10 + 2 || (i < DISPQ_THREADS && !found[k].came[i]))))
+				wrong = before[k].who;
+		}
+		if (us < found[k].us || (clock && us / 2 > found[k].us + lines)) wrong = before[k].who;
+	}
+	if (!kinds || again != kinds || wrong || !woke || !gave) {
+		printf("dispq: FAIL the interrupts in /proc/cpuload do not add up, or are not those of the record "
+		       "(%s; %d kinds, then %d; %d interrupts, %d woke a thread, %d gave the CPU away)\n",
+		       wrong ? wrong : "all", kinds, again, intrs, woke, gave);
+		return 1;
+	}
+	for (int i = 0; i < started; i++) {
+		seen += dispq_of((int)tid[i])->is != DISPQ_AWAY;	/* they never sleep */
+	}
+	/* This program slept meanwhile, and then it has displaced one of them. */
+	if (dispq_in_turn && !dispq_front) { puts("dispq: FAIL nobody went to the front of its queue"); return 1; }
+	if (steps < DISPQ_THREADS || seen < DISPQ_THREADS || computing < DISPQ_THREADS) {
+		printf("dispq: FAIL %d steps, %d of the %d threads that compute are in them, "
+		       "%d times in user mode\n", steps, seen, DISPQ_THREADS, computing);
+		return 1;
+	}
+	printf("dispq: PASS (%d steps in %ld ms fit together, %d of them interrupts: %d woke a thread, %d gave "
+	       "the CPU away; %d times a thread went to the front of its queue; CPUs %d, threads that compute %d, "
+	       "lowest queue %d)\n", steps, (last - first) / 1000, intrs, woke, gave, dispq_front, cpus, DISPQ_THREADS,
+	       lowest);
+	return 0;
+}
+
+/* ---- queues: busy programs go down through the run queues, and up (ADR-0033)
+ *
+ * Threads compute, two more than there are CPUs, so there is always one that
+ * waits.  The scheduler's record says in which queue.  In a second it has to be
+ * each queue from 25 down to 0, and then a high one again.  A machine that does
+ * not keep up gets more seconds.  The last thread starts while the record runs,
+ * and its first queue has to be that of programs, 30, and not the kernel's.
+ * All this is the class TS, so the programs are in that one while the test runs.
+ */
+#define QUEUES_SECONDS	10
+#define QUEUES_THREADS	(DISPQ_CPUS + 2)
+
+static int test_queues(void)
+{
+	long tid[QUEUES_THREADS];
+	int before[QUEUES_THREADS];
+	const int all = (int)cpu_count() + 2, equal = class_is("EEVDF");
+	int started = 0, seconds = 0, ups = 0, first = -1, in_kernels = 0;
+	unsigned seen = 0;			/* bit 0: queue 0, bit 1: queue 5, ... */
+	struct dispq_step s = { 0 };
+
+	if (all > QUEUES_THREADS) { puts("queues: FAIL more CPUs than the test knows"); return 1; }
+	dispq_stop = 0;
+	class_set("TS");
+	for (; started < all - 1; started++)
+		if ((tid[started] = sys_spawn(dispq_worker, started)) < 0) break;
+	char *text = dispq_look("/proc/dispq");
+	if (started == all - 1 && (tid[started] = sys_spawn(dispq_worker, started)) >= 0) started++;
+	while (text && started == all && ((seen & 0x3f) != 0x3f || !ups) && seconds < QUEUES_SECONDS) {
+		seconds++;
+		idle_nap(1000);
+		text = dispq_look("/proc/dispq");
+		char *at = dispq_record(text);
+		for (int i = 0; i < started; i++) before[i] = -1;
+		while (at && dispq_next(&at, &s)) {
+			if (s.what != 'q') continue;
+			in_kernels += (s.mode == 'u' || s.mode == 'c') && s.pri >= 50;
+			for (int i = 0; i < started; i++) {
+				if (s.tid != (int)tid[i]) continue;
+				if (s.mode == 'n') first = s.pri;
+				ups += before[i] >= 0 && before[i] <= 10 && s.pri >= 20;
+				before[i] = s.pri;
+				seen |= 1u << s.pri / 5;
+			}
+		}
+	}
+	dispq_stop = 1;
+	for (int i = 0; i < started; i++) sys_wait((int)tid[i]);
+	if (equal) class_set("EEVDF");
+	if (!text) { puts("queues: FAIL no /proc/dispq"); return 1; }
+	if (started < all) { puts("queues: FAIL spawn"); return 1; }
+	if (first != 30 || in_kernels) {
+		printf("queues: FAIL a new thread waits in queue %d, and programs %d times in one of the "
+		       "kernel\n", first, in_kernels);
+		return 1;
+	}
+	if ((seen & 0x3f) != 0x3f || !ups) {
+		printf("queues: FAIL in %d s the threads that compute have waited in", seconds);
+		for (int pri = 60; pri >= 0; pri -= 5)
+			if (seen >> pri / 5 & 1) printf(" %d", pri);
+		printf(", and went up %d times\n", ups);
+		return 1;
+	}
+	printf("queues: PASS (%d threads on %d CPUs: a new one waits in 30, busy ones in 25, 20, 15, 10, 5 "
+	       "and 0; up again %d times in %d s)\n", all, all - 2, ups, seconds);
+	return 0;
+}
+
+/* ---- eevdf: two schedulers, and the switch between them (ADR-0034) ---------
+ *
+ * Threads compute, twice as many as there are CPUs, and one more computes 40 ms
+ * and naps, again and again.  In the class TS this one gets more time than the
+ * others.  In the class EEVDF it does not, and the others all get the same.
+ *
+ * Between the two measurements the class changes 50 times while all of them run,
+ * and with several CPUs many times more, as fast as it goes: sooner or later the
+ * clock of another CPU ticks in the middle of a change (ADR-0035).  When that left
+ * a thread with a wrong priority, the kernel says so on the console at the next
+ * change, and `make test` looks for the line.  A thread that got lost, or a wrong
+ * account, shows in the second measurement.  At the end the accounts have to add
+ * up: what some are owed, others got too much.
+ *
+ * Then one computes alone, and is looked at ten times.  Its turn goes by, though
+ * nobody waits: its deadline is near, and then far away again (ADR-0040).  A turn
+ * lasts 20 ms, and the looks come 7 ms apart, so they find it at different moments.
+ *
+ * A turn ends only when the clock interrupts.  Where not even half of its interrupts
+ * come, who got how much says nothing about the kernel, and is not judged (ADR-0069).
+ */
+#define EEVDF_MS	2000	/* so long each class is measured */
+#define EEVDF_THREADS	(2 * DISPQ_CPUS + 1)
+#define EEVDF_CHANGES	50
+#define EEVDF_FAST	(alone ? 500000 : 50000)	/* 10 seconds, or 1 */
+#define EEVDF_TICK_MS	10
+#define EEVDF_LOOK_MS	7	/* between two looks at a turn of 20 ms */
+
+static uint64_t eevdf_clock(void)
+{
+	uint64_t t;
+	__asm__ volatile ("isb; mrs %0, cntvct_el0" : "=r"(t));
+	return t;
+}
+
+/* 40 ms of its own time: a jump of the clock says that others had the CPU. */
+static void eevdf_naps(long me)
+{
+	uint64_t hz, had = 0, last;
+	__asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(hz));
+	for (last = eevdf_clock(); !dispq_stop; ) {
+		cpu_sum[me % CPU_THREADS] = cpu_work((uint64_t)me, 1000);
+		const uint64_t now = eevdf_clock();
+		if (now - last < hz / 1000) had += now - last;
+		last = now;
+		if (had < hz / 25) continue;
+		idle_nap(EEVDF_TICK_MS);
+		had  = 0;
+		last = eevdf_clock();
+	}
+	sys_exit(0);
+}
+
+/* The CPU time that the threads have used, in ms, from /proc/ps. */
+static int eevdf_times(const long *tid, int n, long *ms)
+{
+	static char text[32 * 1024];
+	int fd = open("/proc/ps", 0), len = 0, got, found = 0;
+	if (fd < 0) return 0;
+	while (len < (int)sizeof(text) - 1
+	    && (got = (int)read(fd, text + len, sizeof(text) - 1 - (size_t)len)) > 0) len += got;
+	close(fd);
+	text[len] = 0;
+	for (char *line = strchr(text, '\n'); line; line = strchr(line + 1, '\n')) {
+		char *p;
+		const long t = strtol(line + 1, &p, 10);
+		int i = 0;
+		while (i < n && tid[i] != t) i++;
+		if (t <= 0 || i == n) continue;
+		for (int word = 0; word < 3; word++) {	/* the state, the priority and the class */
+			while (*p == ' ') p++;
+			while (*p > ' ') p++;
+		}
+		ms[i] = strtol(p, &p, 10) * 1000;
+		if (*p == '.') ms[i] += strtol(p + 1, NULL, 10) * 10;
+		found++;
+	}
+	return found == n;
+}
+
+/* How much each thread gets in EEVDF_MS, and how often the clock comes meanwhile. */
+static int eevdf_measure(const long *tid, int n, long *ms, long *came)
+{
+	long before[EEVDF_THREADS];
+	const long clock = turn_clock();
+	if (clock < 0 || !eevdf_times(tid, n, before)) return 0;
+	idle_nap(EEVDF_MS);
+	if (!eevdf_times(tid, n, ms)) return 0;
+	for (int i = 0; i < n; i++) ms[i] -= before[i];
+	*came += turn_clock() - clock;
+	return 1;
+}
+
+/* Who runs and who waits now: the end of the line with the names of the columns, or NULL. */
+static char *eevdf_now(void)
+{
+	char *text = dispq_look("/proc/runq"), *at = text ? strstr(text, "  US  STEP") : NULL;
+	return at ? strchr(at, '\n') : NULL;
+}
+
+/* What all are owed together, in hundredths of a ms: 0, but for the rounding. */
+static long eevdf_owed(void)
+{
+	struct dispq_step s = { 0 };
+	long sum = 0;
+	char *at = eevdf_now();
+	if (!at) return -1000000;
+	while (dispq_next(&at, &s)) sum += s.owed;
+	return sum;
+}
+
+/* One computes alone.  From how far to how near its deadline is seen, in hundredths of a ms; -1: no thread. */
+static long eevdf_alone(void)
+{
+	long near = 1000000, far = -1000000;
+	uint64_t hz;
+	__asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(hz));
+	dispq_stop = 0;
+	const long tid = sys_spawn(dispq_worker, 0);
+	if (tid < 0) return -1;
+	idle_nap(100);
+	const uint64_t begin = eevdf_clock();
+	for (uint64_t i = 1; i <= 10; i++) {
+		struct dispq_step s = { 0 };
+		for (char *at = eevdf_now(); at && dispq_next(&at, &s); ) {
+			if (s.tid != tid) continue;
+			if (s.due < near) near = s.due;
+			if (s.due > far)  far  = s.due;
+		}
+		while (eevdf_clock() - begin < i * EEVDF_LOOK_MS * hz / 1000) { }	/* a nap ends at a tick */
+	}
+	dispq_stop = 1;
+	sys_wait((int)tid);
+	return far - near;
+}
+
+static const char *eevdf_calls(void)
+{
+	char name[PC_CLNMSZ];
+	if (class_set("SYS") != -1 || class_set("FSS") != -1 || class_set("") != -1)
+		return "a class that is not for programs was taken";
+	if (sys_priocntl(0, 0, 0, name) != -1 || sys_priocntl(0, 0, PC_GETDFLCL, (void *)8) != -1)
+		return "priocntl took a wrong function or address";
+	return NULL;
+}
+
+static int test_eevdf(void)
+{
+	long tid[EEVDF_THREADS], ts[EEVDF_THREADS], eq[EEVDF_THREADS], owed = 0;
+	const int equal = class_is("EEVDF"), busy = 2 * (int)cpu_count(), all = busy + 1;
+	int started = 0, ok, set = 1;
+	long changes = 1, came = 0;
+	const char *wrong = eevdf_calls();
+
+	if (all > EEVDF_THREADS) { puts("eevdf: FAIL more CPUs than the test knows"); return 1; }
+	dispq_stop = 0;
+	for (; started < all; started++)
+		if ((tid[started] = sys_spawn(started < busy ? dispq_worker : eevdf_naps, started)) < 0) break;
+	class_set("TS");
+	set &= class_is("TS");
+	idle_nap(100);
+	ok = started == all && eevdf_measure(tid, all, ts, &came);
+	for (int i = 0; i < EEVDF_CHANGES; i++, changes++) {
+		class_set(i % 2 ? "TS" : "EEVDF");
+		idle_nap(EEVDF_TICK_MS);
+	}
+	for (long i = 0; busy > 2 && i < EEVDF_FAST; i++, changes++)
+		class_set(i % 2 ? "TS" : "EEVDF");
+	class_set("EEVDF");
+	set &= class_is("EEVDF");
+	idle_nap(100);
+	ok = ok && eevdf_measure(tid, all, eq, &came);
+	/* A thread on its way from a CPU into the queue is in no list for a moment. */
+	for (int i = 0; ok && i < 10; i++)
+		if ((owed = eevdf_owed()) > -100 && owed < 100) break;
+	dispq_stop = 1;
+	for (int i = 0; i < started; i++) sys_wait((int)tid[i]);
+	const long moves = eevdf_alone();
+	class_set(equal ? "EEVDF" : "TS");
+	if (wrong) { printf("eevdf: FAIL %s\n", wrong); return 1; }
+	if (!set) { puts("eevdf: FAIL the class did not change"); return 1; }
+	if (!ok) { puts("eevdf: FAIL spawn, or a thread is not in /proc/ps, or the clock not in /proc/cpuload"); return 1; }
+
+	long sum[2] = { 0, 0 }, least = eq[0], most = eq[0];
+	for (int i = 0; i < busy; i++) {
+		sum[0] += ts[i];
+		sum[1] += eq[i];
+		if (eq[i] < least) least = eq[i];
+		if (eq[i] > most)  most  = eq[i];
+	}
+	const long in_ts = sum[0] / busy, in_eq = sum[1] / busy;
+	const int wanted = 2 * EEVDF_MS / EEVDF_TICK_MS, punctual = came > wanted / 2;
+	if (punctual && ts[busy] * 10 < in_ts * 12)
+		wrong = "in TS the one that naps got too little";
+	else if (punctual && most - least > in_eq / 10 + 2 * EEVDF_TICK_MS)
+		wrong = "in EEVDF they did not get the same";
+	else if (eq[busy] > in_eq + in_eq / 10 + EEVDF_TICK_MS)
+		wrong = "in EEVDF the one that naps got more";
+	else if (owed <= -100 || owed >= 100)
+		wrong = "the accounts do not add up";
+	else if (moves < 100 * EEVDF_TICK_MS / 2)
+		wrong = "the turn of one that computes alone does not go by";
+	printf("eevdf: %s%s (%d threads compute, one naps too, %d ms each; TS: %ld ms, the one that naps %ld; "
+	       "%ld changes; EEVDF: %ld to %ld ms, the one that naps %ld; owed together %ld us; "
+	       "one alone: its deadline moves by %ld ms; the clock came %ld times of %d%s)\n",
+	       wrong ? "FAIL " : "PASS", wrong ? wrong : "",
+	       busy, EEVDF_MS, in_ts, ts[busy], changes, least, most, eq[busy], owed * 10, moves / 100,
+	       came, wanted, punctual ? "" : ", so who got how much is not judged");
+	return wrong != NULL;
+}
+
+/* ---- rename: another name for a file or a directory (ADR-0035) ------------- */
+
+#define REN	"/home/.r"
+
+/* The file has this text and nothing else. */
+static int file_is(const char *path, const char *want)
+{
+	char got[32];
+	const int fd = open(path, 0);
+	if (fd < 0) return 0;
+	const long n = read(fd, got, sizeof(got));
+	close(fd);
+	return n == (long)strlen(want) && !memcmp(got, want, (size_t)n);
+}
+
+static int file_make(const char *path, const char *text)
+{
+	const size_t n = strlen(text);
+	const int fd = creat(path) < 0 ? -1 : open(path, 0);
+	if (fd < 0) return 0;
+	const int ok = write(fd, text, n) == (long)n;
+	close(fd);
+	return ok;
+}
+
+static const char *rename_names(void)
+{
+	const char *bad = 0;
+	char text[8] = "";
+	if (mkdir(REN) < 0 || mkdir(REN "/d") < 0) return "cannot make " REN;
+
+	JOB_MUST(file_make(REN "/a", "one") && rename(REN "/a", REN "/b") == 0
+	         && file_is(REN "/b", "one") && names_in(REN) == 2, "a file did not get its new name");
+	const int fd = open(REN "/b", 0);
+	JOB_MUST(file_make(REN "/c", "two") && rename(REN "/c", REN "/b") == 0
+	         && file_is(REN "/b", "two") && names_in(REN) == 2, "a file did not get a name that was taken");
+	JOB_MUST(fd >= 0 && read(fd, text, sizeof(text)) == 3 && !memcmp(text, "one", 3),
+	         "whoever had the file open that was there has lost it");
+	if (fd >= 0) close(fd);
+	JOB_MUST(rename(REN "/b", REN "/b") == 0 && file_is(REN "/b", "two"), "the same name again");
+	JOB_MUST(rename(REN "/b", REN "/d/b") == 0 && file_is(REN "/d/b", "two") && names_in(REN) == 1,
+	         "a file did not go into another directory");
+	JOB_MUST(rename(REN "/d", REN "/e") == 0 && file_is(REN "/e/b", "two") && names_in(REN) == 1,
+	         "a directory did not get a new name");
+
+	JOB_MUST(file_make(REN "/f", "three") && rename(REN "/e", REN "/e/e") == -1, "a directory went into itself");
+	JOB_MUST(rename(REN "/f", REN "/e") == -1, "a file went over a directory");
+	JOB_MUST(rename(REN "/e", REN "/f") == -1, "a directory went over a file");
+	JOB_MUST(rename(REN "/none", REN "/f") == -1, "a file that is not there got a name");
+	JOB_MUST(rename(REN "/f", REN "/a-name-that-has-28-letters..") == -1, "a name of 28 letters was taken");
+	JOB_MUST(rename(REN "/f", "/usr/bin/.r") == -1 && errno == EXDEV, "another disk is not told with EXDEV");
+	JOB_MUST(file_is(REN "/f", "three") && file_is(REN "/e/b", "two") && names_in(REN) == 2,
+	         "what was refused changed something");
+	return bad;
+}
+
+static int test_rename(void)
+{
+	const char *bad = rename_names();
+	unlink(REN "/e/b"); unlink(REN "/d/b"); unlink(REN "/a"); unlink(REN "/b"); unlink(REN "/c"); unlink(REN "/f");
+	rmdir(REN "/d"); rmdir(REN "/e");
+	JOB_MUST(rmdir(REN) == 0, REN " cannot be removed");
+	if (bad) printf("rename: FAIL %s\n", bad);
+	else     puts("rename: PASS (a new name, one that was taken, another directory, a directory; 6 refused)");
+	return bad ? 1 : 0;
+}
+
+/* ---- pipefull: a full pipe, and the caller decides whether it waits (ADR-0037) --
+ *
+ * A pipe is full with 16 KB, and it takes data again when 8 KB are left.  A write
+ * waits meanwhile, or with O_NONBLOCK it says EAGAIN at once.  When nobody can
+ * read any more it says EPIPE, and SIGPIPE ends a program that has not said
+ * anything else.
+ */
+#define FULL_AT		(16 * 1024)
+#define FULL_BYTES	(256 * 1024)
+
+static unsigned char *full_data;
+static volatile long full_answer;		/* 0: the thread is still at it */
+static volatile int full_told;
+
+static void full_tell(int sig)
+{
+	(void)sig;
+	full_told++;
+}
+
+/* Writes everything with one call.  It gives up its own copy of the reader's end,
+ * or the pipe would still have a reader when the real one has gone. */
+static void full_writer(long ends)
+{
+	struct sigaction ign = { .sa_handler = SIG_IGN_PTR }, tell = { .sa_handler = full_tell };
+	sys_sigaction(SIGPIPE, &ign, 0);	/* a new thread has none of its starter's */
+	sys_sigaction(SIGHUP, &tell, 0);
+	sys_close((int)(ends >> 16));
+	full_answer = sys_write((int)(ends & 0xffff), full_data, FULL_BYTES);
+	sys_exit(0);
+}
+
+static long full_start(const int *p)
+{
+	full_answer = 0;
+	const long tid = sys_spawn(full_writer, (long)p[0] << 16 | p[1]);
+	idle_nap(50);
+	return tid;
+}
+
+static int full_again(long answer)
+{
+	const int why = errno;
+	errno = 0;
+	return answer == -1 && why == EAGAIN;
+}
+
+#define FULL_WAIT_MS	3000		/* for what has to be there, or to come */
+
+/* n bytes come out of fd, each as it went in. */
+static int full_take(int fd, unsigned long from, unsigned long n)
+{
+	unsigned char buf[1024];
+	while (n) {
+		const long got = read_in(fd, buf, n < sizeof(buf) ? n : sizeof(buf), FULL_WAIT_MS);
+		if (got <= 0 || memcmp(buf, full_data + from, (size_t)got)) return 0;
+		from += (unsigned long)got;
+		n    -= (unsigned long)got;
+	}
+	return 1;
+}
+
+static const char *full_pipe(void)
+{
+	const char *bad = 0;
+	struct strbuf one = { .maxlen = 0, .len = 1, .buf = full_data };
+	char c;
+	long tid;
+	int p[2], d;
+	if (pipe(p) < 0 || (d = dup(p[0])) < 0) return "no pipe";
+
+	JOB_MUST(fcntl(p[0], F_GETFL) == 0, "a new pipe does not wait");
+	JOB_MUST(fcntl(d, F_SETFL, O_NONBLOCK) == 0 && fcntl(p[0], F_GETFL) == O_NONBLOCK,
+	         "the flag set through dup is not there");
+	JOB_MUST(fcntl(p[1], F_GETFL) == 0, "the other end changed as well");
+	JOB_MUST(full_again(read(p[0], &c, 1)), "O_NONBLOCK: an empty pipe does not say EAGAIN");
+
+	(void)fcntl(p[1], F_SETFL, O_NONBLOCK);
+	JOB_MUST(write(p[1], full_data, FULL_BYTES) == FULL_AT, "O_NONBLOCK: a pipe does not take 16 KB");
+	JOB_MUST(full_again(write(p[1], full_data, 1)) && full_again(putmsg(p[1], NULL, &one, 0)),
+	         "O_NONBLOCK: a full pipe does not say EAGAIN");
+	JOB_MUST(full_take(p[0], 0, FULL_AT / 4) && full_again(write(p[1], full_data, 1)),
+	         "a pipe goes on before it is half empty");
+	JOB_MUST(full_take(p[0], FULL_AT / 4, FULL_AT / 4) && write(p[1], full_data, 1) == 1,
+	         "a pipe that is half empty takes nothing");
+	JOB_MUST(full_take(p[0], FULL_AT / 2, FULL_AT / 2) && full_take(p[0], 0, 1)
+	         && full_again(read(p[0], &c, 1)), "other bytes came out than went in");
+
+	close(d);
+	(void)fcntl(p[0], F_SETFL, 0);
+	(void)fcntl(p[1], F_SETFL, 0);
+	tid = full_start(p);
+	JOB_MUST(tid > 0 && !full_answer, "the writer did not wait at a full pipe");
+	JOB_MUST(full_take(p[0], 0, FULL_BYTES), "the writer that waited sent something else");
+	JOB_MUST(sys_wait((int)tid) == 0 && full_answer == FULL_BYTES, "its write did not say 256 KB");
+
+	tid = full_start(p);
+	JOB_MUST(tid > 0 && !full_answer, "the second writer did not wait");
+	if (tid > 0) (void)sys_kill((int)tid, SIGTERM);
+	(void)sys_wait((int)tid);
+	JOB_MUST(!full_answer, "a signal did not end the wait");
+	JOB_MUST(full_take(p[0], 0, FULL_AT), "what it wrote before the signal is not there");
+
+	/* A signal with a handler: the program goes on.  The first writer has sent 16 KB before it,
+	 * the second one nothing. */
+	full_told = 0;
+	for (int i = 0; i < 2; i++) {
+		tid = full_start(p);
+		JOB_MUST(tid > 0 && !full_answer, "a writer did not wait for the signal");
+		if (tid > 0) (void)sys_kill((int)tid, SIGHUP);
+		(void)sys_wait((int)tid);
+		JOB_MUST(full_told == i + 1, "the handler was not called");
+		JOB_MUST(full_answer == (i ? -EINTR : FULL_AT),
+		         i ? "a signal before the first byte does not say EINTR"
+		           : "a signal after 16 KB does not say 16 KB");
+	}
+	JOB_MUST(full_take(p[0], 0, FULL_AT), "the bytes before the signal are not there");
+
+	tid = full_start(p);
+	JOB_MUST(tid > 0 && !full_answer, "the third writer did not wait");
+	close(p[0]);
+	(void)sys_wait((int)tid);
+	JOB_MUST(full_answer == FULL_AT, "the writer still waits, and its reader has gone");
+	JOB_MUST(write(p[1], full_data, 1) == -1 && errno == EPIPE, "a pipe without a reader does not say EPIPE");
+	close(p[1]);
+
+	/* A program that has said nothing about SIGPIPE. */
+	const int pid = fork();
+	if (pid == 0) {
+		struct sigaction dfl = { .sa_handler = SIG_DFL_PTR };
+		sys_sigaction(SIGPIPE, &dfl, 0);
+		if (pipe(p) < 0) _exit(1);
+		close(p[0]);
+		(void)write(p[1], full_data, 1);
+		_exit(2);
+	}
+	int word = 0;
+	JOB_MUST(pid > 0 && waitpid(pid, &word, 0) == pid && (word & 0x7f) == SIGPIPE,
+	         "SIGPIPE does not end a program that writes for nobody");
+	return bad;
+}
+
+/* Two threads write at one time, each its own letter: one PIPE_BUF bytes with each call, the other
+ * 3000, so that the pipe is full in the middle of a piece.  No piece may have bytes of the other
+ * writer in it (write(2)). */
+#define FULL_PIECES	64
+
+static const int full_size[2] = { 4096, 3000 };
+static char full_letters[2][4096];
+
+static void full_letter(long ends)
+{
+	const int who = (int)(ends >> 24);
+	sys_close((int)(ends >> 16 & 0xff));
+	for (int i = 0; i < FULL_PIECES; i++)
+		(void)sys_write((int)(ends & 0xffff), full_letters[who], (size_t)full_size[who]);
+	sys_exit(0);
+}
+
+static const char *full_two(void)
+{
+	static char piece[4096];
+	const char *bad = 0;
+	int p[2], had[2] = { 0, 0 };
+	long tid[2], got;
+	if (pipe(p) < 0) return "no pipe";
+	for (long i = 0; i < 2; i++) {
+		memset(full_letters[i], 'a' + (int)i, sizeof(full_letters[i]));
+		tid[i] = sys_spawn(full_letter, i << 24 | (long)p[0] << 16 | p[1]);
+	}
+	close(p[1]);
+	while (!bad && read(p[0], piece, 1) == 1) {
+		const int who = piece[0] == 'b', len = full_size[who];
+		int n = 1, same = 1;
+		while (n < len && (got = read(p[0], piece + n, (size_t)(len - n))) > 0) n += (int)got;
+		for (int i = 0; i < n; i++) same &= piece[i] == piece[0];
+		JOB_MUST(same && n == len, "pieces of two writers are mixed");
+		had[who]++;
+	}
+	close(p[0]);
+	for (int i = 0; i < 2; i++) (void)sys_wait((int)tid[i]);
+	JOB_MUST(had[0] == FULL_PIECES && had[1] == FULL_PIECES, "a piece of one of two writers is missing");
+	return bad;
+}
+
+/* With one descriptor left there is no pipe, and all of it is given back. */
+static const char *full_files(void)
+{
+	const char *bad = 0;
+	int fd[16], n = 0, p[2];
+	while (n < 16 && (fd[n] = dup(0)) >= 0) n++;
+	JOB_MUST(n > 0 && n < 16, "there is no end of descriptors");
+	if (n > 0) close(fd[--n]);
+	const long before = meminfo("pmm_free_KiB:");
+	for (int i = 0; i < 4000 && !bad; i++)
+		JOB_MUST(pipe(p) == -1 && errno == EMFILE, "a pipe with one descriptor does not say EMFILE");
+	JOB_MUST(before - meminfo("pmm_free_KiB:") < 512, "pipes that failed keep memory");
+	JOB_MUST((fd[n] = dup(0)) >= 0, "a pipe that failed keeps a descriptor");
+	if (!bad) n++;
+	while (n > 0) close(fd[--n]);
+	return bad;
+}
+
+/* The same on other streams: the driver loop, and a TCP connection to itself. */
+static const char *full_streams(void)
+{
+	const char *bad = 0;
+	struct t_tcp_data_req dreq = { .prim = T_TCP_DATA_REQ };
+	struct strbuf ctl = { .maxlen = 0, .len = sizeof(dreq), .buf = &dreq };
+	struct strbuf dat = { .maxlen = 0, .len = FIND_PIECE, .buf = full_data };
+	char c = 0;
+	uint16_t port = 0;
+	int a = -1, b = -1, sent = 0;
+
+	const int fd = open("/dev/loop", O_NONBLOCK);
+	JOB_MUST(fd >= 0 && fcntl(fd, F_GETFL) == O_NONBLOCK, "open does not take O_NONBLOCK");
+	JOB_MUST(full_again(read(fd, &c, 1)), "O_NONBLOCK: /dev/loop does not say EAGAIN");
+	JOB_MUST(write(fd, "x", 1) == 1 && read(fd, &c, 1) == 1 && c == 'x', "/dev/loop does not send it back");
+	if (fd >= 0) close(fd);
+
+	int L = find_listen(&port);
+	JOB_MUST(L >= 0 && !find_pair(L, port, &a, &b, NULL), "no TCP connection");
+	if (!bad) {
+		(void)fcntl(a, F_SETFL, O_NONBLOCK);
+		JOB_MUST(full_again(getmsg(a, NULL, &dat, &(int){ 0 })), "O_NONBLOCK: TCP without data does not say EAGAIN");
+		while (sent < 100 && putmsg(a, &ctl, &dat, 0) == 0) sent++;
+		JOB_MUST(sent > 0 && sent < 100 && errno == EAGAIN, "O_NONBLOCK: a full TCP stream does not say EAGAIN");
+	}
+	find_close(&a);
+	find_close(&b);
+	find_close(&L);
+	return bad;
+}
+
+/* A program that is started gets every open file but the marked ones.  head reads until nobody can
+ * write any more, so it stays until this program closes `in`. */
+static const char *full_exec(void)
+{
+	static const char *const argv[] = { "head", 0 };
+	const char *bad = 0;
+	char said[8] = "";
+	int in[2], out[2], a[2], b[2], had[2] = { dup(0), dup(1) };
+	if (pipe(in) < 0 || pipe(out) < 0 || pipe(a) < 0 || pipe(b) < 0) return "no pipes";
+
+	JOB_MUST(fcntl(a[1], F_GETFD) == 0 && fcntl(a[1], F_SETFD, FD_CLOEXEC) == 0
+	         && fcntl(a[1], F_GETFD) == FD_CLOEXEC, "F_SETFD was not kept");
+	(void)fcntl(in[1], F_SETFD, FD_CLOEXEC);
+	(void)dup2(in[0], 0);
+	(void)dup2(out[1], 1);
+	const int tid = execve("/usr/bin/head", argv);
+	(void)dup2(had[0], 0);
+	(void)dup2(had[1], 1);
+	JOB_MUST(tid > 0, "head did not start");
+	JOB_MUST(fcntl(a[1], F_GETFD) == FD_CLOEXEC, "the starter lost the mark, or the file");
+	close(in[0]); close(out[1]); close(a[1]); close(b[1]); close(had[0]); close(had[1]);
+	(void)fcntl(a[0], F_SETFL, O_NONBLOCK);
+	(void)fcntl(b[0], F_SETFL, O_NONBLOCK);
+	JOB_MUST(read(a[0], said, 1) == 0, "FD_CLOEXEC: the program has the marked file");
+	JOB_MUST(full_again(read(b[0], said, 1)), "the program does not have the file without a mark");
+	JOB_MUST(write(in[1], "abc", 3) == 3 && read_in(out[0], said, sizeof(said), FULL_WAIT_MS) == 3
+	         && !memcmp(said, "abc", 3), "head does not send on what it gets");
+	JOB_MUST(full_again(read(b[0], said, 1)), "head has ended too early");
+	close(in[1]);
+	JOB_MUST(read_in(out[0], said, 1, FULL_WAIT_MS) == 0, "FD_CLOEXEC: head waits for itself");
+	if (bad && tid > 0) (void)sys_kill(tid, SIGKILL);
+	if (tid > 0) (void)wait(tid);
+	JOB_MUST(read(b[0], said, 1) == 0, "head has ended, and its file is still open");
+	close(out[0]); close(a[0]); close(b[0]);
+	return bad;
+}
+
+/* ---- who waits for room is called (ADR-0044): more of push and tcpbig ------------ */
+
+#define WAIT_ROUNDS	100	/* closes, and as many pops, of a module in which messages wait */
+
+/* A pipe that is full to the top, with the module delay on the end that writes: 16 KB wait at the
+ * other end, 16 KB in the module, and somebody has asked for room in vain.  1: p is such a pipe. */
+static int wait_fill(int *p)
+{
+	long all = 0, n;
+	if (pipe(p) < 0) return 0;
+	(void)fcntl(p[1], F_SETFL, O_NONBLOCK);
+	if (ioctl(p[1], I_PUSH, push_name("delay")) < 0) return 0;
+	while ((n = write(p[1], full_data + all, FULL_AT)) > 0) all += n;
+	return full_again(n) && all == 2 * FULL_AT;
+}
+
+/* When the module goes, its messages go with it, and it calls the stream head because of the room.
+ * After a close the stream head goes too, and its queue has to leave the kernel's list first
+ * (ADR-0023).  This test would not see one that stays: the list is worked off before the program
+ * goes on, and a queue that is closed is passed over. */
+static const char *wait_gone(void)
+{
+	const char *bad = 0;
+	int p[2];
+	char c = 0;
+
+	for (int i = 0; i < 2 * WAIT_ROUNDS && !bad; i++) {
+		JOB_MUST(wait_fill(p), "a full pipe with delay on it does not hold 32 KB");
+		if (!bad && i % 2) {
+			JOB_MUST(ioctl(p[1], I_POP, 0) == 0 && full_again(write(p[1], full_data, 1)),
+			         "delay was popped, and the full pipe behind it takes data");
+			JOB_MUST(full_take(p[0], 0, FULL_AT), "what was through delay is not there");
+			JOB_MUST(write(p[1], "y", 1) == 1 && read(p[0], &c, 1) == 1 && c == 'y',
+			         "a pipe does not work after delay was popped");
+		}
+		close(p[1]);
+		close(p[0]);
+	}
+	return bad;
+}
+
+static const char *wait_modules(void)
+{
+	const char *bad = 0;
+	char buf[1024];
+	long tid, n, got = 0;
+	int p[2];
+
+	/* The module that is full goes, with the 16 KB in it. */
+	if (pipe(p) < 0) return "no pipe";
+	JOB_MUST(ioctl(p[1], I_PUSH, push_name("delay")) == 0, "cannot push delay on a pipe");
+	tid = full_start(p);
+	JOB_MUST(tid > 0 && !full_answer, "the writer does not wait for delay");
+	JOB_MUST(ioctl(p[1], I_POP, 0) == 0, "delay cannot be popped while a writer waits");
+	while (got < FULL_BYTES - FULL_AT && (n = read_in(p[0], buf, sizeof(buf), FULL_WAIT_MS)) > 0) got += n;
+	JOB_MUST(got == FULL_BYTES - FULL_AT, "delay was popped, and its writer still waits");
+	if (bad && tid > 0) (void)sys_kill((int)tid, SIGKILL);
+	if (tid > 0) (void)sys_wait((int)tid);
+	JOB_MUST(full_answer == FULL_BYTES, "a write that waited for delay does not say 256 KB");
+	close(p[0]); close(p[1]);
+
+	/* A module comes in front of the queue that is full. */
+	if (pipe(p) < 0) return "no pipe";
+	tid = full_start(p);
+	JOB_MUST(tid > 0 && !full_answer, "the writer does not wait at a full pipe");
+	JOB_MUST(ioctl(p[0], I_PUSH, push_name("delay")) == 0, "delay cannot be pushed while a writer waits");
+	JOB_MUST(full_take(p[0], 0, FULL_BYTES), "delay was pushed, and its writer still waits");
+	if (bad && tid > 0) (void)sys_kill((int)tid, SIGKILL);
+	if (tid > 0) (void)sys_wait((int)tid);
+	close(p[0]); close(p[1]);
+	return bad;
+}
+
+static const char *push_waits(void)
+{
+	const char *bad = "no memory";
+	if ((full_data = malloc(FULL_BYTES))) {
+		for (unsigned long i = 0; i < FULL_BYTES; i++) full_data[i] = find_byte(9, i);
+		bad = wait_gone();
+		if (!bad) bad = wait_modules();
+		free(full_data);
+	}
+	return bad;
+}
+
+/* 1 MB goes through a TCP connection to a reader that begins late.  The writer has to sleep: it can
+ * give TCP about 100 KB, what the reader's end takes and what waits to be sent. */
+#define LATE_BYTES	(1024 * 1024)
+
+/* No small letters: the module upper would change them. */
+static unsigned char late_byte(unsigned long at)
+{
+	return find_byte(1, at) & 0x5f;
+}
+
+static volatile unsigned long late_sent;	/* how much the writer has sent */
+static volatile long late_answer;		/* 0: it is still at it; 1: all is sent; else why not */
+
+static void late_writer(long ends)
+{
+	const int fd = (int)(ends & 0xff);
+	static unsigned char out[FIND_PIECE];
+	struct sigaction tell = { .sa_handler = full_tell };
+	struct t_tcp_data_req dreq = { .prim = T_TCP_DATA_REQ };
+	struct strbuf ctl = { .maxlen = 0, .len = sizeof(dreq), .buf = &dreq };
+	struct strbuf dat = { .maxlen = 0, .len = sizeof(out), .buf = out };
+	long why = 1;
+
+	close((int)(ends >> 8));	/* a thread has every file of its parent, the reader's end too */
+	sys_sigaction(SIGHUP, &tell, 0);
+	while (why == 1 && late_sent < LATE_BYTES) {
+		for (unsigned i = 0; i < sizeof(out); i++) out[i] = late_byte(late_sent + i);
+		if (putmsg(fd, &ctl, &dat, 0) < 0) why = -errno;
+		else late_sent += sizeof(out);
+	}
+	late_answer = why;
+	sys_exit(0);
+}
+
+/* A writer on a that waits for the reader at b, or -1. */
+static long late_start(int a, int b)
+{
+	late_sent = 0;
+	late_answer = 0;
+	const long tid = sys_spawn(late_writer, a | (long)b << 8);
+	idle_nap(50);
+	return tid > 0 && !late_answer && late_sent ? tid : -1;
+}
+
+/* The writer goes on and ends.  0: after 5 s it still waits, and it is killed. */
+static int late_ends(long tid)
+{
+	for (int i = 0; i < 100 && !late_answer; i++) idle_nap(50);
+	const int ended = late_answer != 0;
+	if (!ended) (void)sys_kill((int)tid, SIGKILL);
+	(void)sys_wait((int)tid);
+	return ended;
+}
+
+/* Everything that the writer sends comes out of fd, each byte as it went in. */
+static int late_take(int fd)
+{
+	static unsigned char in[FIND_PIECE];
+	for (unsigned long at = 0; at < LATE_BYTES; ) {
+		uint8_t ctl[16];
+		struct strbuf rc = { .maxlen = sizeof(ctl), .len = 0, .buf = ctl };
+		struct strbuf rd = { .maxlen = sizeof(in), .len = 0, .buf = in };
+		int flags = 0;
+		if (!comes(fd, TCP_WAIT_MS) || getmsg(fd, &rc, &rd, &flags) < 0
+		    || rc.len < 1 || ctl[0] != T_TCP_DATA_IND || rd.len <= 0)
+			return 0;
+		for (int i = 0; i < rd.len; i++, at++)
+			if (in[i] != late_byte(at)) return 0;
+	}
+	return 1;
+}
+
+static const char *late_reader(void)
+{
+	static const char *const with[] = { NULL, "upper", "delay" };
+	static const struct t_tcp_discon_req over = { .prim = T_TCP_DISCON_REQ };
+	const char *bad = 0;
+	uint16_t port = 0;
+	int a = -1, b = -1, L = find_listen(&port);
+	long tid;
+	if (L < 0) return "no listener";
+
+	for (unsigned i = 0; i < 3 && !bad; i++) {
+		JOB_MUST(!find_pair(L, port, &a, &b, NULL), "no TCP connection");
+		JOB_MUST(!with[i] || ioctl(a, I_PUSH, push_name(with[i])) == 0, "a module cannot be pushed on TCP");
+		tid = bad ? -1 : late_start(a, b);
+		JOB_MUST(tid > 0, "the writer does not wait for a late reader");
+		JOB_MUST(late_take(b), "1 MB for a late reader did not arrive whole");
+		JOB_MUST(tid <= 0 || late_ends(tid), "all is read, and the writer still waits");
+		JOB_MUST(late_answer == 1, "a write for a late reader failed");
+		find_close(&a);
+		find_close(&b);
+	}
+	/* The reader closes; the writer's own side ends the connection; a signal. */
+	for (int i = 0; i < 3 && !bad; i++) {
+		JOB_MUST(!find_pair(L, port, &a, &b, NULL), "no TCP connection");
+		tid = bad ? -1 : late_start(a, b);
+		JOB_MUST(tid > 0, "the writer does not wait for a reader that does nothing");
+		if (bad) break;
+		if (i == 0) find_close(&b);
+		else if (i == 1) (void)tcp_put_prim(a, &over, sizeof(over));
+		else (void)sys_kill((int)tid, SIGHUP);
+		JOB_MUST(late_ends(tid), i == 0 ? "the reader has closed, and the writer still waits"
+		                       : i == 1 ? "the connection was ended, and the writer still waits"
+		                       : "a signal does not wake the writer");
+		JOB_MUST(i < 2 || late_answer == -EINTR, "a signal does not say EINTR to a writer at TCP");
+		find_close(&a);
+		find_close(&b);
+	}
+	find_close(&a);
+	find_close(&b);
+	find_close(&L);
+	return bad;
+}
+
+static int test_pipefull(void)
+{
+	const char *bad = "no memory";
+	struct sigaction ign = { .sa_handler = SIG_IGN_PTR }, old;
+	sys_sigaction(SIGPIPE, &ign, &old);
+	if ((full_data = malloc(FULL_BYTES))) {
+		for (unsigned long i = 0; i < FULL_BYTES; i++) full_data[i] = find_byte(9, i);
+		bad = full_pipe();
+		if (!bad) bad = full_two();
+		if (!bad) bad = full_streams();
+		if (!bad) bad = full_exec();
+		if (!bad) bad = full_files();
+		JOB_MUST(fcntl(15, F_GETFL) == -1 && errno == EBADF && fcntl(0, 77) == -1 && errno == EINVAL,
+		         "a wrong file or a wrong command is not refused");
+		free(full_data);
+	}
+	sys_sigaction(SIGPIPE, &old, 0);
+	if (bad) printf("pipefull: FAIL %s\n", bad);
+	else     printf("pipefull: PASS (16 KB fill a pipe; then a write waits, or with O_NONBLOCK it says "
+	                "EAGAIN; without a reader EPIPE and SIGPIPE)\n");
+	return bad ? 1 : 0;
+}
+
+/* ---- clock: the time of day (ADR-0041) ------------------------------------- */
+
+#define CLOCK_US	200L		/* to make up for, in millionths of a second: at 0.05 % 0.4 s */
+
+static long clock_ns(clockid_t which)
+{
+	struct timespec t = { 0, 0 };
+	(void)clock_gettime(which, &t);
+	return t.tv_sec * 1000000000 + t.tv_nsec;
+}
+
+/* How far the time of day is ahead of the time since the start.  Nobody can look at both at once, so
+ * this looks again until hardly any time has passed in between. */
+static long clock_ahead(void)
+{
+	long a = 0, day = 0, b = 1000000;
+	for (int i = 0; i < 1000 && b - a > 50000; i++) {
+		a   = clock_ns(CLOCK_MONOTONIC);
+		day = clock_ns(CLOCK_REALTIME);
+		b   = clock_ns(CLOCK_MONOTONIC);
+	}
+	return day - a - (b - a) / 2;
+}
+
+/* The clock gets there at 0.05 %, and never goes back meanwhile. */
+static const char *clock_slowly(long us)
+{
+	const struct timeval by = { 0, us };
+	struct timeval left = { 1, 1 };
+	const long was = clock_ahead(), began = clock_ns(CLOCK_MONOTONIC);
+	long now, last = 0;
+	if (adjtime(&by, NULL) < 0) return "adjtime does not work";
+	do {
+		now = clock_ns(CLOCK_REALTIME);
+		if (now < last) return "adjtime: the time went back";
+		last = now;
+		if (adjtime(NULL, &left) < 0) return "adjtime does not say what is left";
+	} while (left.tv_usec && clock_ns(CLOCK_MONOTONIC) - began < 3000000000);
+	const long took = clock_ns(CLOCK_MONOTONIC) - began, off = clock_ahead() - was - us * 1000;
+	if (left.tv_sec || left.tv_usec) return "adjtime does not get there";
+	if (took < CLOCK_US * 2000 * 1000 - 3000000) return "adjtime is too quick";
+	return off < -100000 || off > 100000 ? "adjtime: the clock is not where it has to be" : 0;
+}
+
+/* Set the clock to the year 2000 and back, for less than a millisecond. */
+static const char *clock_there_and_back(void)
+{
+	const struct timespec leap_day = { 951782400, 500000000 };
+	struct timespec seen = { 0, 0 };
+	struct timeval left;
+	const char *bad = 0;
+	(void)adjtime(NULL, &left);
+	const long ahead = clock_ahead();
+	const int set = clock_settime(CLOCK_REALTIME, &leap_day);
+	(void)clock_gettime(CLOCK_REALTIME, &seen);
+	const long now = clock_ns(CLOCK_MONOTONIC) + ahead;
+	const struct timespec back = { now / 1000000000, now % 1000000000 };
+	const int again = clock_settime(CLOCK_REALTIME, &back);
+	(void)adjtime(&left, NULL);
+	const long off = clock_ahead() - ahead;
+	JOB_MUST(set == 0 && again == 0, "clock_settime does not work");
+	JOB_MUST(seen.tv_sec == leap_day.tv_sec && seen.tv_nsec >= leap_day.tv_nsec,
+	         "the clock was set and shows something else");
+	JOB_MUST(off > -1000000 && off < 1000000, "the clock is not back, or the time since the start changed");
+	return bad;
+}
+
+static const char *clock_refused(void)
+{
+	const struct timespec early = { -1, 0 }, late = { 1L << 32, 0 }, odd = { 0, 1000000000 }, fine = { 0, 0 };
+	const struct timeval much = { 0, 1000001 };
+	const time_t before = -1;
+	const char *bad = 0;
+	struct timespec t;
+	JOB_MUST(clock_gettime(2, &t) == -1 && errno == EINVAL, "there is a clock 2");
+	JOB_MUST(clock_settime(CLOCK_MONOTONIC, &fine) == -1 && errno == EINVAL, "the time since the start can be set");
+	JOB_MUST(clock_settime(CLOCK_REALTIME, &early) == -1 && errno == EINVAL
+	         && clock_settime(CLOCK_REALTIME, &odd) == -1 && errno == EINVAL
+	         && clock_settime(CLOCK_REALTIME, &late) == -1 && errno == EINVAL
+	         && stime(&before) == -1 && errno == EINVAL && adjtime(&much, NULL) == -1 && errno == EINVAL,
+	         "a wrong time is not refused");
+	return bad;
+}
+
+static const char *clock_dates(void)
+{
+	const time_t leap_day = 951782400, now = time(NULL);
+	const char *bad = 0;
+	struct timeval day;
+	char text[40];
+	JOB_MUST(strftime(text, sizeof text, "%a %d.%m.%Y %H:%M:%S %j", gmtime(&leap_day))
+	         && !strcmp(text, "Tue 29.02.2000 00:00:00 060"), "strftime or gmtime is wrong");
+	JOB_MUST(mktime(localtime(&now)) == now, "mktime does not undo localtime");
+	JOB_MUST(gettimeofday(&day, NULL) == 0 && day.tv_sec - now >= 0 && day.tv_sec - now < 3,
+	         "gettimeofday is wrong");
+	return bad;
+}
+
+static int test_clock(void)
+{
+	const char *bad = clock_refused();
+	if (!bad) bad = clock_dates();
+	/* ntpd may correct the clock just now.  It does not do that twice in a minute. */
+	for (int i = 0; i < 2; i++) {
+		if (!bad || i) bad = clock_there_and_back();
+		if (!bad) bad = clock_slowly(CLOCK_US);
+		if (!bad) bad = clock_slowly(-CLOCK_US);
+		if (!bad) break;
+	}
+	if (bad) printf("clock: FAIL %s\n", bad);
+	else     printf("clock: PASS (set to 2000 and back; %ld us faster and slower at 0.05 %%, never back)\n", CLOCK_US);
+	return bad ? 1 : 0;
+}
+
+/* ---- poll: a program waits for several files at once (ADR-0044) ------------
+ *
+ * One thread waits in poll, and another one does something to a file meanwhile.
+ * Whoever forgets to call the one that waits is found: poll then comes back only
+ * when its time is over, and that is too late.
+ */
+#define POLL_IN		(POLLIN | POLLRDNORM)
+#define POLL_ANY	(POLL_IN | POLLOUT)
+#define POLL_LATER	50	/* ms until the other thread does its part */
+#define POLL_MOST	5000	/* ms, the longest wait here */
+#define POLL_LATE	2500	/* ms: nobody has called */
+
+static int poll_took;			/* how many ms the last wait was */
+
+static int poll_timed(struct pollfd *f, nfds_t n, int ms)
+{
+	const long began = clock_ns(CLOCK_MONOTONIC);
+	const int got = poll(f, n, ms);
+	poll_took = (int)((clock_ns(CLOCK_MONOTONIC) - began) / 1000000);
+	return got;
+}
+
+/* What poll says of one file.  -1: it failed, or it counted wrong. */
+static int poll_one(int fd, int events, int ms)
+{
+	struct pollfd f = { .fd = fd, .events = (short)events, .revents = -1 };
+	const int got = poll_timed(&f, 1, ms);
+	return got < 0 || got != (f.revents != 0) ? -1 : f.revents;
+}
+
+enum { LATER_WRITE, LATER_SEND, LATER_READ, LATER_CLOSE, LATER_END, LATER_RESET, LATER_SIGNAL, LATER_RESCUE };
+
+/* The other thread.  It has a copy of every open file, and its end closes them. */
+static void poll_later(long job)
+{
+	static const struct t_tcp_data_req data = { .prim = T_TCP_DATA_REQ };
+	static const struct t_tcp_ordrel_req end = { .prim = T_TCP_ORDREL_REQ };
+	static const struct t_tcp_discon_req reset = { .prim = T_TCP_DISCON_REQ };
+	static char room[4096];
+	const struct strbuf say_data = { .len = sizeof(data), .buf = (void *)&data };
+	const struct strbuf say_end = { .len = sizeof(end), .buf = (void *)&end };
+	const struct strbuf say_reset = { .len = sizeof(reset), .buf = (void *)&reset };
+	const struct strbuf byte = { .len = 1, .buf = room };
+	const int fd = (int)(job >> 8);
+	uint8_t head[64];
+
+	(void)call(53 /* poll */, 0, 0, (job & 0xff) == LATER_RESCUE ? POLL_MOST : POLL_LATER, 0);
+	switch (job & 0xff) {
+	case LATER_RESCUE:
+	case LATER_WRITE:  (void)sys_write(fd, "x", 1); break;
+	case LATER_SEND:   (void)call(SYS_putmsg, fd, (long)&say_data, (long)&byte, 0); break;
+	case LATER_END:    (void)call(SYS_putmsg, fd, (long)&say_end, 0, 0); break;
+	case LATER_RESET:  (void)call(SYS_putmsg, fd, (long)&say_reset, 0, 0); break;
+	case LATER_SIGNAL: (void)sys_kill(fd, SIGHUP); break;
+	case LATER_READ:
+		for (;;) {			/* until nothing has come for 100 ms */
+			struct pollfd in = { .fd = fd, .events = POLLIN };
+			struct strbuf c = { .maxlen = sizeof(head), .buf = head };
+			struct strbuf d = { .maxlen = sizeof(room), .buf = room };
+			int flags = 0;
+			if (call(53 /* poll */, (long)&in, 1, 100, 0) != 1 || in.revents != POLLIN
+			    || call(SYS_getmsg, fd, (long)&c, (long)&d, (long)&flags) < 0)
+				break;
+		}
+	}
+	sys_exit(0);
+}
+
+/* poll waits for `events` of fd, and the other thread does `what` to `other` meanwhile.  Then what
+ * poll says; -1 when it failed, -2 when nobody has called it. */
+static int poll_until(int fd, int events, int what, int other)
+{
+	const long tid = sys_spawn(poll_later, what | (long)other << 8);
+	if (what == LATER_CLOSE) close(other);		/* now only the other thread has it open */
+	const int got = poll_one(fd, events, POLL_MOST);
+	if (tid < 0) return -1;
+	(void)sys_wait((int)tid);
+	return poll_took < POLL_LATE ? got : -2;
+}
+
+static int poll_full_pipe(int *p)
+{
+	if (pipe(p) < 0) return 0;
+	(void)fcntl(p[1], F_SETFL, O_NONBLOCK);
+	return write(p[1], full_data, FULL_BYTES) == FULL_AT;
+}
+
+static const char *poll_pipe(void)
+{
+	const char *bad = 0;
+	char c[2];
+	int p[2];
+	if (pipe(p) < 0) return "no pipe";
+
+	JOB_MUST(poll_one(p[0], POLL_ANY, 0) == POLLOUT && poll_one(p[1], POLL_ANY, 0) == POLLOUT,
+	         "an empty pipe is not ready to be written to, and only to that");
+	JOB_MUST(poll_until(p[0], POLLIN, LATER_WRITE, p[1]) == POLLIN, "data in a pipe does not wake its reader");
+	JOB_MUST(poll_one(p[0], POLL_ANY, -1) == POLL_ANY, "a pipe with data is not ready to be read from");
+	JOB_MUST(read(p[0], c, 1) == 1 && poll_one(p[0], POLL_IN, 0) == 0, "an empty pipe is ready to be read from");
+	JOB_MUST(poll_until(p[0], POLLRDNORM, LATER_WRITE, p[1]) == POLLRDNORM, "POLLRDNORM is not as POLLIN");
+	JOB_MUST(write(p[1], "y", 1) == 1, "no write into a pipe");
+	close(p[1]);
+	JOB_MUST(poll_one(p[0], POLL_ANY, -1) == (POLL_IN | POLLHUP), "a closed pipe with data: not POLLIN and POLLHUP");
+	JOB_MUST(read(p[0], c, 1) == 1 && read(p[0], c, 1) == 1 && poll_one(p[0], 0, -1) == POLLHUP
+	         && read(p[0], c, 1) == 0, "a closed pipe without data: not POLLHUP alone");
+	close(p[0]);
+
+	if (pipe(p) < 0) return "no second pipe";
+	JOB_MUST(poll_until(p[0], POLLIN, LATER_CLOSE, p[1]) == POLLHUP, "the close of a pipe does not wake its reader");
+	close(p[0]);
+
+	JOB_MUST(poll_full_pipe(p) && poll_one(p[1], POLLOUT, 0) == 0, "a full pipe is ready to be written to");
+	JOB_MUST(full_take(p[0], 0, FULL_AT / 4) && poll_one(p[1], POLLOUT, 0) == 0,
+	         "a pipe is ready to be written to before it is half empty");
+	JOB_MUST(poll_until(p[1], POLLOUT, LATER_READ, p[0]) == POLLOUT, "room in a pipe does not wake its writer");
+	close(p[0]); close(p[1]);
+	JOB_MUST(poll_full_pipe(p) && poll_until(p[1], POLLOUT, LATER_CLOSE, p[0]) == POLLHUP,
+	         "the close of a full pipe does not wake its writer");
+	close(p[1]);
+	return bad;
+}
+
+/* A connection of kappara to itself: one end waits, and the other end does something. */
+static const char *poll_tcp(void)
+{
+	static const struct { int full, events, what; uint8_t says; const char *text; } t[] = {
+		{ 0, POLLIN,  LATER_SEND,  T_TCP_DATA_IND,   "data for a TCP stream does not wake its reader" },
+		{ 0, POLLIN,  LATER_END,   T_TCP_ORDREL_IND, "the end of a connection does not wake its reader" },
+		{ 0, POLLIN,  LATER_CLOSE, T_TCP_DISCON_IND, "the close of a connection does not wake its reader" },
+		{ 0, POLLIN,  LATER_RESET, T_TCP_DISCON_IND, "the reset of a connection does not wake its reader" },
+		{ 1, POLLOUT, LATER_READ,  0,                "room in a TCP stream does not wake its writer" },
+		{ 1, POLLOUT, LATER_CLOSE, 0,                "the close of a full connection does not wake its writer" },
+		{ 1, POLLOUT, LATER_RESET, 0,                "the reset of a full connection does not wake its writer" },
+	};
+	struct t_tcp_data_req dreq = { .prim = T_TCP_DATA_REQ };
+	struct strbuf ctl = { .maxlen = 0, .len = sizeof(dreq), .buf = &dreq };
+	struct strbuf dat = { .maxlen = 0, .len = FIND_PIECE, .buf = full_data };
+	const char *bad = 0;
+	uint16_t port = 0;
+	int a = -1, b = -1, L = find_listen(&port);
+	if (L < 0) return "no listener";
+
+	for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]) && !bad; i++) {
+		JOB_MUST(!find_pair(L, port, &a, &b, NULL), "no TCP connection");
+		JOB_MUST(poll_one(a, POLL_ANY, 0) == POLLOUT, "a new connection is not ready to be written to, and only to that");
+		if (t[i].full) {
+			(void)fcntl(a, F_SETFL, O_NONBLOCK);
+			while (putmsg(a, &ctl, &dat, 0) == 0) ;
+			JOB_MUST(poll_one(a, POLLOUT, 0) == 0, "a full TCP stream is ready to be written to");
+		}
+		JOB_MUST(poll_until(a, t[i].events, t[i].what, b) == t[i].events, t[i].text);
+		JOB_MUST(!t[i].says || tcp_await_prim(a, t[i].says) == 0, "a connection says something else than what happened");
+		if (t[i].what == LATER_CLOSE) b = -1;	/* poll_until has closed it */
+		find_close(&a);
+		find_close(&b);
+	}
+	find_close(&a);
+	find_close(&b);
+	find_close(&L);
+	return bad;
+}
+
+#define POLL_FILE	"/home/.poll"
+
+static const char *poll_disk(void)
+{
+	const char *bad = 0;
+	int fd = creat(POLL_FILE) < 0 ? -1 : open(POLL_FILE, 2);
+	JOB_MUST(fd >= 0 && poll_one(fd, POLL_ANY, -1) == POLL_ANY, "a file on the disk is not ready");
+	if (fd >= 0) close(fd);
+	unlink(POLL_FILE);
+	fd = open("/usr/bin/head", 0);
+	JOB_MUST(fd >= 0 && poll_one(fd, POLL_ANY, -1) == POLL_ANY, "a file of the kernel is not ready");
+	if (fd >= 0) close(fd);
+	return bad;
+}
+
+/* A stream whose messages go to another one, as a network card's go to IP. */
+static const char *poll_linked(void)
+{
+	const char *bad = 0;
+	const int over = open("/dev/udp", 2), under = open("/dev/loop", 2);
+	const int link = over < 0 || under < 0 ? -1 : ioctl(over, I_LINK, under);
+	JOB_MUST(link > 0, "/dev/loop cannot be linked under /dev/udp");
+	JOB_MUST(poll_one(under, POLLIN, 0) == -1 && errno == EINVAL, "a stream linked under another one is not refused");
+	JOB_MUST(ioctl(over, I_UNLINK, link) == 0 && poll_one(under, POLL_ANY, 0) == POLLOUT,
+	         "a stream that was linked cannot be asked");
+	if (over >= 0) close(over);
+	if (under >= 0) close(under);
+	return bad;
+}
+
+static volatile unsigned poll_woken;
+
+static void poll_waiter(long fd)
+{
+	struct pollfd in = { .fd = (int)fd, .events = POLLIN };
+	if (call(53 /* poll */, (long)&in, 1, -1, 0) == 1 && in.revents == POLLIN)
+		__atomic_fetch_add(&poll_woken, 1, __ATOMIC_SEQ_CST);
+	sys_exit(0);
+}
+
+static const char *poll_several(void)
+{
+	const char *bad = 0;
+	int p[2], q[2];
+	long tid[3];
+	if (pipe(p) < 0 || pipe(q) < 0) return "no pipes";
+
+	/* Two files, and one that is left out between them. */
+	struct pollfd f[17] = { { p[0], POLLIN, -1 }, { -5, POLLIN, -1 }, { q[0], POLLIN, -1 } };
+	const long other = sys_spawn(poll_later, LATER_WRITE | (long)q[1] << 8);
+	JOB_MUST(poll_timed(f, 3, POLL_MOST) == 1 && poll_took < POLL_LATE && !f[0].revents && !f[1].revents
+	         && f[2].revents == POLLIN, "of two pipes the one with data was not found");
+	if (other > 0) (void)sys_wait((int)other);
+	JOB_MUST(write(p[1], "x", 1) == 1 && poll_timed(f, 3, -1) == 2 && f[0].revents == POLLIN
+	         && !f[1].revents && f[2].revents == POLLIN, "two pipes with data were not both found");
+	f[1].fd = 15;
+	JOB_MUST(poll_timed(f, 3, -1) == 3 && f[1].revents == POLLNVAL, "a file that is not open is not POLLNVAL");
+	for (int i = 0; i < 17; i++) f[i] = (struct pollfd){ .fd = -1 };
+	JOB_MUST(poll(f, 17, 0) == -1 && errno == EINVAL && poll(f, 16, 0) == 0, "17 files are not refused, or 16 are");
+	close(p[0]); close(p[1]);
+
+	/* Three threads wait for one file.  One of them is stopped meanwhile and goes on. */
+	poll_woken = 0;
+	(void)read(q[0], &(char){ 0 }, 1);
+	for (int i = 0; i < 3; i++) tid[i] = sys_spawn(poll_waiter, q[0]);
+	idle_nap(30);
+	if (tid[1] > 0) (void)sys_kill((int)tid[1], SIGSTOP);
+	idle_nap(30);
+	if (tid[1] > 0) (void)sys_kill((int)tid[1], SIGCONT);
+	idle_nap(30);
+	JOB_MUST(!poll_woken, "a thread in poll came back without a reason");
+	(void)write(q[1], "x", 1);
+	for (int i = 0; i < 100 && poll_woken < 3; i++) idle_nap(20);
+	JOB_MUST(poll_woken == 3, "three threads wait for one pipe, and its data did not wake them all");
+	for (int i = 0; i < 3; i++) {
+		if (tid[i] <= 0) continue;
+		if (bad) (void)sys_kill((int)tid[i], SIGKILL);
+		(void)sys_wait((int)tid[i]);
+	}
+	close(q[0]); close(q[1]);
+	return bad;
+}
+
+/* It lasts at least as long as was asked for, and ends at the next clock tick.  The computer under us
+ * may be busy, so one of ten has to be in time. */
+static const char *poll_time(void)
+{
+	struct sigaction tell = { .sa_handler = full_tell }, old;
+	const char *bad = 0;
+	char c;
+	int p[2], best = POLL_MOST;
+	if (pipe(p) < 0) return "no pipe";
+	for (int i = 0; i < 10 && best > 120 && !bad; i++) {
+		JOB_MUST(poll_timed(NULL, 0, 100) == 0 && poll_took >= 100, "a sleep of 100 ms is too short");
+		if (poll_took < best) best = poll_took;
+		JOB_MUST(poll_one(p[0], POLLIN, 100) == 0 && poll_took >= 100, "a wait of 100 ms is too short");
+		if (poll_took > best) best = poll_took;
+	}
+	JOB_MUST(best <= 120, "100 ms last longer than 120");
+
+	full_told = 0;
+	sys_sigaction(SIGHUP, &tell, &old);
+	JOB_MUST(poll_until(p[0], POLLIN, LATER_SIGNAL, getpid()) == -1 && errno == EINTR && full_told == 1,
+	         "a signal does not end the wait with EINTR");
+	/* read and getmsg have no end of their own.  When the signal does not end them, a byte does. */
+	const long rescue = sys_spawn(poll_later, LATER_RESCUE | (long)p[1] << 8);
+	for (int i = 0; i < 2 && !bad; i++) {
+		struct strbuf dat = { .maxlen = 1, .buf = &c };
+		const long tid = sys_spawn(poll_later, LATER_SIGNAL | (long)getpid() << 8);
+		errno = 0;
+		const long got = i ? getmsg(p[0], NULL, &dat, &(int){ 0 }) : read(p[0], &c, 1);
+		JOB_MUST(got == -1 && errno == EINTR && full_told == 2 + i,
+		         i ? "a signal does not end getmsg with EINTR" : "a signal does not end read with EINTR");
+		if (tid > 0) (void)sys_wait((int)tid);
+	}
+	if (rescue > 0) {
+		(void)sys_kill((int)rescue, SIGKILL);
+		(void)sys_wait((int)rescue);
+	}
+	sys_sigaction(SIGHUP, &old, 0);
+	close(p[0]); close(p[1]);
+	return bad;
+}
+
+/* The three sets as one number: a bit in 1, 2 and 4 for each that holds fd. */
+static int poll_sets(int fd, const fd_set *set)
+{
+	return FD_ISSET(fd, &set[0]) | FD_ISSET(fd, &set[1]) << 1 | FD_ISSET(fd, &set[2]) << 2;
+}
+
+static const char *poll_select(void)
+{
+	struct timeval none = { 0, 0 }, some = { 0, 100000 }, odd = { 0, 1000000 }, less = { -1, 0 };
+	const char *bad = 0;
+	fd_set set[3], had[3];
+	int p[2];
+	const int file = creat(POLL_FILE) < 0 ? -1 : open(POLL_FILE, 2);
+	if (pipe(p) < 0 || file < 0) return "no pipe or no file";
+
+	/* Every file in all three sets. */
+#define SELECT_ALL() do { FD_ZERO(&set[0]); FD_SET(p[0], &set[0]); FD_SET(p[1], &set[0]); FD_SET(file, &set[0]); \
+	                  set[1] = set[2] = set[0]; } while (0)
+#define SELECT(n, t) select(n, &set[0], &set[1], &set[2], t)
+	SELECT_ALL();
+	JOB_MUST(SELECT(16, NULL) == 5 && poll_sets(p[0], set) == 2 && poll_sets(p[1], set) == 2 && poll_sets(file, set) == 7,
+	         "select: an empty pipe or a file on the disk is in the wrong sets");
+	SELECT_ALL();
+	(void)write(p[1], "x", 1);
+	JOB_MUST(SELECT(16, NULL) == 6 && poll_sets(p[0], set) == 3, "select: a pipe with data is in the wrong sets");
+	SELECT_ALL();
+	JOB_MUST(SELECT(p[0] < file ? p[0] : file, &none) == 0 && !poll_sets(p[0], set) && !poll_sets(file, set),
+	         "select looks at files from nfds on");
+
+	FD_ZERO(&set[0]); FD_SET(p[1], &set[0]);
+	const long began = clock_ns(CLOCK_MONOTONIC);
+	JOB_MUST(select(16, &set[0], NULL, NULL, &some) == 0 && !FD_ISSET(p[1], &set[0])
+	         && clock_ns(CLOCK_MONOTONIC) - began >= 100000000, "select does not wait 100 ms, or leaves a file in the set");
+	JOB_MUST(select(0, NULL, NULL, NULL, &some) == 0 && clock_ns(CLOCK_MONOTONIC) - began >= 200000000,
+	         "select without a file is not a sleep");
+
+	close(p[1]);
+	SELECT_ALL();
+	memcpy(had, set, sizeof(had));
+	JOB_MUST(SELECT(16, NULL) == -1 && errno == EBADF && !memcmp(had, set, sizeof(had)),
+	         "select: a file that is not open is not EBADF, or the sets have changed");
+	JOB_MUST(SELECT(-1, &none) == -1 && errno == EINVAL && SELECT(FD_SETSIZE + 1, &none) == -1 && errno == EINVAL
+	         && SELECT(1, &odd) == -1 && errno == EINVAL && SELECT(1, &less) == -1 && errno == EINVAL,
+	         "select: a wrong number or a wrong time is not refused");
+	FD_ZERO(&set[0]); FD_SET(p[0], &set[0]);
+	set[1] = set[2] = set[0];
+	JOB_MUST(read(p[0], &(char){ 0 }, 1) == 1 && SELECT(16, NULL) == 2 && poll_sets(p[0], set) == 3,
+	         "select: a pipe whose other end is closed is in the wrong sets");
+	close(p[0]);
+	close(file);
+	unlink(POLL_FILE);
+	return bad;
+}
+
+static int test_poll(void)
+{
+	const char *bad = "no memory";
+	if ((full_data = malloc(FULL_BYTES))) {
+		for (unsigned long i = 0; i < FULL_BYTES; i++) full_data[i] = find_byte(9, i);
+		bad = poll_pipe();
+		if (!bad) bad = poll_tcp();
+		if (!bad) bad = poll_disk();
+		if (!bad) bad = poll_linked();
+		if (!bad) bad = poll_several();
+		if (!bad) bad = poll_time();
+		if (!bad) bad = poll_select();
+		free(full_data);
+	}
+	if (bad) printf("poll: FAIL %s\n", bad);
+	else     printf("poll: PASS (data, room, a close, a reset and a signal end the wait; 100 ms last 100 to 120; "
+	                "select with its three sets)\n");
+	return bad ? 1 : 0;
 }
 
 static const struct test_entry tests[] = {
@@ -4101,6 +5947,7 @@ static const struct test_entry tests[] = {
 	{ "sigcpu",   test_sigcpu },
 	{ "model",    test_model },
 	{ "mknod",    test_mknod },
+	{ "rename",   test_rename },
 	{ "tid",      test_tid },
 	{ "push",     test_push },
 	{ "munmap",   test_munmap },
@@ -4110,6 +5957,12 @@ static const struct test_entry tests[] = {
 	{ "tcpidle",  test_tcpidle },
 	{ "jobs",     test_jobs },
 	{ "slabs",    test_slabs },
+	{ "dispq",    test_dispq },
+	{ "queues",   test_queues },
+	{ "eevdf",    test_eevdf },
+	{ "pipefull", test_pipefull },
+	{ "clock",    test_clock },
+	{ "poll",     test_poll },
 };
 
 #define N_TESTS (sizeof(tests) / sizeof(tests[0]))
@@ -4142,6 +5995,7 @@ int main(int argc, char **argv, char **envp)
 		return failed ? 1 : 0;
 	}
 
+	alone = 1;
 	for (unsigned i = 0; i < N_TESTS; i++) {
 		if (strcmp(argv[1], tests[i].name) == 0)
 			return tests[i].fn();

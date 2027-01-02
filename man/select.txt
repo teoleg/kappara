@@ -1,0 +1,51 @@
+select - wait until one of several files is ready
+
+SYNOPSIS
+     #include <sys/select.h>
+
+     int select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *errorfds, struct timeval *timeout);
+
+     FD_ZERO(fd_set *set)
+     FD_SET(int fd, fd_set *set)
+     FD_CLR(int fd, fd_set *set)
+     FD_ISSET(int fd, fd_set *set)
+
+DESCRIPTION
+     select waits until one of the files in three sets is ready, or until the time is over. Afterwards each set holds only those of its files that are ready.
+
+     readfds       a read would not wait
+     writefds      a write would not wait
+     errorfds      the file has something out of the ordinary. A stream in kappara never has.
+     nfds          the highest number in the sets, and one more
+     timeout       how long to wait, in seconds and millionths of a second. With 0 and 0 select only looks. NULL: as long as it takes.
+
+     Each of the three sets may be NULL.
+
+     Ready means that the call does not wait. It may still fail: a file whose other side has ended is ready to be read from and written to. A file on the disk is always ready, in all three sets.
+
+     FD_ZERO makes a set empty, FD_SET puts a file in, FD_CLR takes it out, and FD_ISSET says whether it is in.
+
+RETURN VALUES
+     select gives the number of files in the three sets, all together. It gives 0 when the time is over, and then the sets are empty. When it fails it gives -1, errno says why, and the sets are as they were.
+
+ERRORS
+     EBADF         a file in the sets is not open
+     EINTR         a signal came first
+     EINVAL        nfds is below 0 or above 1024, the time is wrong, or a stream in the sets is linked under another one
+
+EXAMPLES
+     Example 1 Wait for a key, at most half a second
+
+          fd_set in;
+          struct timeval t = { 0, 500000 };
+
+          FD_ZERO(&in);
+          FD_SET(0, &in);
+          if (select(1, &in, NULL, NULL, &t) > 0)
+               key();
+
+SEE ALSO
+     develop, poll
+
+NOTES
+     select came with 4.2BSD. In kappara it is a function of the C library that calls poll, as in Solaris. A new program is simpler with poll.

@@ -1,0 +1,40 @@
+ntpdate - ask a time server once, and correct the clock
+
+SYNOPSIS
+     ntpdate [-q] server
+
+DESCRIPTION
+     ntpdate asks a time server once, shows how far off the clock is, and corrects it. It shows two lines:
+
+          server 162.159.200.1, stratum 3
+          offset 0.012345, delay 0.025670 sec
+
+     offset        the clock is behind by so many seconds. With a minus it is ahead.
+     delay         so long the question and the answer were on the way
+     stratum       1 is a server with a very exact clock of its own, 2 asks such a server, 3 asks one of those, and so on
+
+OPTIONS
+     -q            only show it, and leave the clock as it is
+
+OPERANDS
+     server        its name or its address
+
+EXAMPLES
+     Example 1 How far off is the clock?
+
+          ntpdate -q time.cloudflare.com
+
+     Example 2 Correct it now
+
+          ntpdate time.cloudflare.com
+
+EXIT STATUS
+     0             done
+     1             no answer came, or none that can be used
+     2             ntpdate was used wrongly
+
+SEE ALSO
+     date, ntpd
+
+NOTES
+     Less than 0.128 seconds are made up for little by little, and more at once. ntpd does the same, and it runs all the time.

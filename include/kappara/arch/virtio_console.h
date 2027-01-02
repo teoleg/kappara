@@ -7,6 +7,5 @@
 #define KAPPARA_ARCH_VIRTIO_CONSOLE_H
 
 void virtio_console_init(void);		/* look for it */
-void virtio_console_irq(void);
 
 #endif

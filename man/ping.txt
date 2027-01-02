@@ -2,3 +2,6 @@ ping - test whether the network or another machine answers
 
 The network is $network. ping tests if you are online, if the internet works and if
 another machine can be reached: ping google.com. It shows how long each answer took.
+
+ping google.com sends four packets. ping -s google.com sends one every second until you
+press Ctrl-C. Then it says how many answers came and how long they took.

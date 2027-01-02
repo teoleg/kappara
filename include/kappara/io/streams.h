@@ -50,27 +50,30 @@
  * Messages: mblk_t + dblk_t
  * -------------------------
  *
- *   mblk_t     header / linkage (cheap)
+ *   mblk_t     "message block": header / linkage (cheap)
  *   dblk_t     "data block": where the bytes begin and end, their type,
  *              and how many mblks point at them
  *
- * allocb takes the three in one piece (ADR-0024), as Solaris does: the
- * data block, its first mblk inside it, and the bytes behind it.
+ * allocb takes both in one piece, a struct mdbblock, as System V does
+ * (ADR-0039): the message block comes first, its data block behind it.
+ * Then there is room for the bytes of a small message.  More bytes lie
+ * apart, in an object of a cache databuf_N.
  *
- *      +--------------- one object of a cache dblk_N ---------------+
- *      |  dblk_t               mblk #1             N bytes          |
- *      |  db_base, db_lim      (db_mblk)                            |
- *      |  db_ref = 2           b_datap -> dblk_t                    |
- *      +------------------------------------------------------------+
- *           ^
- *           |  b_datap
- *      +----------+
- *      |  mblk #2 |   from the cache mblk (dupb: the same bytes)
- *      +----------+
+ *       up to 64 bytes         more
+ *      +--------------+       +--------------+
+ *      |  mblk_t      |       |  mblk_t      |
+ *      |  b_datap --+ |       |  b_datap --+ |
+ *      +------------|-+       +------------|-+
+ *      |  dblk_t  <-+ |       |  dblk_t  <-+ |       +-----------+
+ *      |  db_base --+ |       |  db_base ----------->|  N bytes  |
+ *      +------------|-+       +--------------+       +-----------+
+ *      |  databuf <-+ |       |  not used    |
+ *      +--------------+       +--------------+
  *
  * Two mblks can share one dblk -- that's how SVR4 does cheap
  * message duplication (dupb / dupmsg).  freeb of the last mblk that
- * points at it gives the object back, whichever of them that is.
+ * points at it gives the data block and the bytes back, whichever of
+ * them that is.
  *
  * b_next chains messages in a queue's deferred-message list.
  * b_cont chains continuation pieces of the SAME message (a long
@@ -158,11 +161,20 @@ struct dblk {
 	unsigned char	*db_lim;	/* one past end of buffer */
 	int		 db_ref;	/* how many mblks point at this dblk */
 	unsigned char	 db_type;	/* M_DATA, M_PROTO, ... */
-	mblk_t		 db_mblk;	/* the one that allocb gives; only
-					 * allocb and freeb look at it */
 };
 
 typedef struct dblk dblk_t;
+
+/* ---- What allocb takes: both blocks and room for a small message ------- */
+
+#define FASTBUF		64		/* with it a piece has 144 bytes, 28 to a page */
+
+struct mdbblock {
+	mblk_t		 msgblk;	/* first: both have one address */
+	dblk_t		 datblk;	/* only allocb and freeb look for it here;
+					 * all others follow b_datap */
+	unsigned char	 databuf[FASTBUF];
+};
 
 /* ---- Module info -------------------------------------------------------- */
 
@@ -279,22 +291,50 @@ void    putbq(queue_t *q, mblk_t *mp);
 void    flushq(queue_t *q);
 
 /*
+ * Flow control, as in System V (ADR-0044).
+ *
+ *   canputnext(q)  is there room in the next queue?  0 when it is full; then the queue
+ *                  remembers that somebody asked (QWANTW).
+ *   backenable(q)  there is room in q again: run the service routine of the nearest
+ *                  queue behind it that has one.  getq does it.
+ */
+int     canputnext(queue_t *q);
+void    backenable(queue_t *q);
+
+/* System V's splstr(D3DK) and splx(D3DK): no interrupt comes in between.  For a module that
+ * keeps messages on its queue, because a packet or the clock tick can use the queue too. */
+static inline unsigned long splstr(void)
+{
+	unsigned long s;
+	__asm__ volatile ("mrs %0, daif; msr daifset, #2" : "=r"(s) : : "memory");
+	return s;
+}
+
+static inline void splx(unsigned long s)
+{
+	__asm__ volatile ("msr daif, %0" : : "r"(s) : "memory");
+}
+
+/*
  * Service-procedure machinery.
  *
  *   qenable(q)     schedule q's qi_srvp to be called by streams_run.
  *                  Idempotent: a queue already on the runqueue is not
  *                  re-added.  A queue that is being closed (QWCLOSE)
  *                  is not added.
- *   streams_run()  drain the runqueue until empty.  Called from the
- *                  timer-tick path and from sys_yield, so any module
- *                  whose putp defers work via putq + qenable will see
- *                  that work picked up the next time we're idle.
+ *   streams_run()  drain the runqueue until empty; 0 when there was
+ *                  nothing on it.  It is called before any program goes
+ *                  on, as srv(9E) says, and before the CPU rests
+ *                  (ADR-0044).
+ *   streams_in_service()  a service routine is on its way.  It must not
+ *                  sleep until another one wakes it.
  *   remove_runlist(q)  take q off the runqueue if it is on it.  A
  *                  queue has to be off before it is freed (ADR-0023);
  *                  qdetach in stream_head.c is the one caller.
  */
 void    qenable(queue_t *q);
-void    streams_run(void);
+int     streams_run(void);
+int     streams_in_service(void);
 void    remove_runlist(queue_t *q);
 
 /* From one queue of a pair to the other.  The two are one object, the read

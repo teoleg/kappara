@@ -17,7 +17,7 @@ instance per `/dev/ttyN` (eight), so there's a separate shell
 PID waiting on each virtual console: `user-init-0` on tty0,
 `user-init-1` on tty1, etc.  Each shell opens its own `/dev/ttyN` as
 fds 0/1/2.  `uart_rx_main` routes UART bytes only to the active tty,
-so the background shells sit BLOCKED in `sys_read` until you
+so the background shells sleep in `sys_read` until you
 `Ctrl-X N` (0 to 3) to switch the active console.  Those on tty4 to tty7 are for other
 computers, over telnet or `nc`.
 
@@ -53,7 +53,7 @@ shared, so use it in one shell at a time.
 | `pwd`                      | Print working directory.  Builtin.                          |
 | `cat <path> [...]`         | Dump file bytes to stdout.  Standalone `/usr/bin/cat`.       |
 | `cp <src> <dst>`           | Copy a regular file.  A file that is there is replaced; one is never copied onto itself.  Standalone `/usr/bin/cp`. |
-| `mv <src> <dst>`           | Move/rename via copy + unlink; the old file goes only after all of it is copied.  Standalone `/usr/bin/mv`. |
+| `mv <src> <dst>`           | Another name for a file or a directory, also in another directory (`rename`).  To another disk a file is copied, and the old one goes only when all of it is there; until then a file that has the new name stays as it is.  Standalone `/usr/bin/mv`. |
 | `echo <path> <text>`       | Overwrite an existing file with `<text>`; make it with `touch` first.        |
 | `vc <n> <text>`            | Write `<text>` to `/dev/tty<n>` (one-digit minor) without doing the cwd-relative open the `echo` command does.  Lets you put bytes into an inactive virtual console's cell buffer; switch to that tty via `Ctrl-X <n>` to see them.  See ARCHITECTURE.md "Virtual consoles" for the bigger picture. |
 | `append <path> <text>`     | Append `<text>` + newline to an existing file.                        |
@@ -78,7 +78,7 @@ shared, so use it in one shell at a time.
 | `exit`, or Ctrl-D in an empty line | End the telnet connection of this terminal; its shell waits for the next one.  When jobs are stopped, it says so, and only the next `exit` ends them and the connection.  The terminals of the screen have no connection. |
 | `halt`                     | Switch the machine off.  Everything in `/home` is already on the disk, if there is one. |
 | `stty [rows N] [columns N]` | Print how many rows and columns the window of this terminal has, or set them.  The iPhone app tells kappara by itself.  Over telnet and `nc` kappara asks the terminal at the other end, once, at the first key.  On a serial line nobody knows the size until you set it. |
-| `ftrace [on\|off\|reset\|dump]` | Per-CPU function tracer.  No arg = `dump` (alias for `cat /proc/ftrace`).  Only meaningful when the kernel was built with `make TRACE=1`.  See `docs/FTRACE.md`. |
+| `ftrace [command]`         | Which functions of the kernel run, what each calls, and how long it took.  Also what happens there: interrupts, threads that are woken, system calls, disks.  The commands are in [FTRACE.md](FTRACE.md). |
 | *(unknown)*                | If a command is not a builtin, the shell runs `/bin/<name>` if `/bin` lists it and `/usr/bin/<name>` otherwise, with the original `argv` (so the program's `argv[0]` is the bare command name, not the full path).  Type any `/usr/bin/` binary name without the `exec` prefix. |
 
 ## /usr/bin — standalone ELF programs
@@ -92,13 +92,14 @@ unrecognised command.  Source lives in `cmd/`.
 | Program                 | What it does                                            |
 |-------------------------|---------------------------------------------------------|
 | `ps`                    | Read and display `/proc/ps` (thread list with TID/state/name). |
-| `ping [host] [count]`   | Send ICMP echo requests via `/dev/icmp`.  `host` is an IPv4 address or a name.  Default target `127.0.0.1`, count 4. |
+| `ping [host] [count]`   | Send ICMP echo requests via `/dev/icmp`, and say how long each answer took.  `host` is an IPv4 address or a name.  Default target `127.0.0.1`, count 4. |
+| `ping -s [host]`        | One every second until Ctrl-C, then how many came back, and the shortest, the average and the longest time (ADR-0070). |
 | `host <name>`           | Look up a name's IPv4 addresses, using the DNS server the DHCP lease named. |
 | `ifconfig`              | Show interfaces; `ifconfig eth0 <ip> [netmask <m>] [gw <g>]` plumbs one (SIOCSIF* over /dev/udp). |
-| `dhcpagent`             | Userland DHCP client over /dev/eth0 raw datalink; spawned by init at boot, plumbs the lease, exits. |
+| `dhcpagent`             | Userland DHCP client over /dev/eth0 raw datalink; spawned by init at boot, plumbs the lease, starts `ntpd`, exits. |
 | `netstat`               | Dump `/proc/netif` + `/proc/slip` + `/proc/tcp`.        |
 | `test <name>`           | Run one selftest (see subcommand list below).  `test all` runs every test, `test` with no args prints the list. |
-| `load [options] <scenario> ...` | Put kappara under load and check every answer.  Scenarios: `cpu`, `mem`, `fs`, `net`, `proc`; `mix` runs all five at the same time, `all` one after the other for 2 seconds each.  Options: `-t` seconds, `-j` threads, `-s` size of a piece (`64k`, `1m`), `-n` rounds and not a time, `-h` address and `-p` port of another machine for `net`, `-d` directory for `fs`, `-q` only the results.  Each scenario says `ok` and how fast, or `WRONG` and why; `load` ends with 0 or 1.  Ctrl-C stops it.  In `/bin`.  `man load` names the limits of kappara that it meets. |
+| `load [options] <test> ...` | Test one part of the system under load.  `load` alone lists the tests, for example `mem write`, `net send` and `streams pipe`; `all` runs each of them for 2 seconds, `mix` those after it at the same time.  A test says what it is going to do before it starts, and at the end `ok` and how fast, or `WRONG` and why; `load` ends with 0 or 1.  Ctrl-C stops it.  In `/bin`.  `man load` has the options and examples. |
 | `tcpconnect <host> <port>`| Userland TCP dial-out via SVR4 STREAMS / TPI.  See [FTPD.md](FTPD.md) step 1 for the motivation. |
 | `ftpd`                  | In-EL0 FTP server, spawned at boot by user-init-0.  Anonymous, passive-only, uploads land under `/home`. See [FTPD.md](FTPD.md). |
 | `modeld [port]`         | Let other machines use the big language model over HTTP, port 8080 by default; Ctrl-C ends it, and `modeld &` leaves the prompt free.  In `/bin`.  Without the big model it only says so and ends.  For benchmarks, see [BENCHMARK.md](BENCHMARK.md). |
@@ -106,19 +107,23 @@ unrecognised command.  Source lives in `cmd/`.
 | `ll [path]`             | "ls -l": each row is `type size name`.                  |
 | `cat <path> [...]`      | Concatenate files to stdout.                            |
 | `cp <src> <dst>`        | Copy a regular file.                                    |
-| `mv <src> <dst>`        | Move/rename (copy + unlink under the hood).             |
+| `mv <src> <dst>`        | Move or rename.                                         |
 | `rm <path> [...]`       | Unlink regular files, and device files in `/dev`: only the name goes, and a program that has the device open keeps it. |
 | `head [-n N] <file>`    | Print the first N lines (default 10) of each file.      |
 | `tail [-n N] <file>`    | Print the last N lines (default 10) of each file.       |
 | `wc <file> [...]`       | Print line / word / byte counts for each file plus a totals row. |
 | `grep <pattern> <file> [...]` | Print lines containing the fixed-string pattern.  Case-sensitive; no regex. |
 | `echo <args...>`        | Print args separated by space, then a newline.  Reachable via `/usr/bin/echo` -- the bare `echo` resolves to the shell builtin (which writes to a file, different semantics). |
-| `uptime`                | Print the time since boot and the load average of `/proc/cpuload`: `up 42s, load average: 0.00, 0.00, 0.00`; the time is also `up 5m 03s` or `up 1h 23m 45s`. |
+| `uptime`                | Print the time of day, the time since boot and the load average of `/proc/cpuload`: ` 2:10am  up 42s, load average: 0.00, 0.00, 0.00`; the time since boot is also `up 5m 03s` or `up 1h 23m 45s`. |
+| `date [-u] [+format]`   | Print the date and the time, in the time zone of `/etc/TIMEZONE`; `-u` in UTC.  `date mmddHHMM[[cc]yy][.SS]` sets the clock, `date -a seconds` corrects it slowly.  As in System V (`man date`). |
+| `ntpd`                  | Keep the clock right with a time server of `/etc/ntp.conf`, in the background.  `dhcpagent` starts it.  See [ARCHITECTURE.md](ARCHITECTURE.md#the-time-of-day). |
+| `ntpdate [-q] <server>` | Ask a time server once and correct the clock; `-q` only shows how far off it is. |
 | `more <file> [...]`     | Show files a screen at a time.  With `nc` press Enter after the key.                          |
 | `mount`                 | Show what is mounted (`/proc/mounts`).                  |
 | `mkfs <device>`         | Erase a disk, after asking, so that the next start formats it for `/home`.  Refuses a disk that is in use. |
 | `mknod <name> c\|b <major> <minor>` | Make a device file in `/dev`: `c` for a character device or `b` for a disk, then the driver's number and the device's (`ll /dev` shows both).  The file is made whatever the numbers are; a wrong number shows at the open, which fails.  As in Research Unix.  In `/bin`. |
 | `strsetup -c \| -i \| -d` | `-c` shows the drivers, modules and disk drivers that the kernel has, with their numbers.  `-i` makes the device files of `/etc/strsetup.conf` that are missing in `/dev`.  `-d` removes the device files in `/dev` whose driver is not there.  After Digital UNIX.  In `/bin`. |
+| `dispadmin -d [TS \| EEVDF]` | Show the scheduler that all programs use, or change it at once and keep it (ADR-0034, ADR-0036): `TS`, time sharing as in System V, or `EEVDF`, the same time for each thread (`man scheduler`).  `dispadmin -u` takes the one that `/etc/scheduler.conf` names, as kappara does at every start.  After Solaris.  In `/bin`. |
 | `nm <elf>`              | Dump dynamic symbols of an ELF, one per line: `value type name`.  T=text, D=data, U=undefined.  Covers `.dynsym` (stripped libraries hide `.symtab`).  Reads the first 256 KB of the file, and says so when the symbols lie beyond. |
 | `ldd <elf>`             | List `DT_NEEDED` entries of an ELF -- typically just `libc.so`. |
 | `objdump [-h\|-p\|-x] <elf>` | Dump ELF header, program headers, and/or section headers (subset of GNU objdump). |
@@ -155,29 +160,36 @@ registry, not a new ELF -- the registry shares one slab.
 | `segv`         | spawn a worker that installs a SIGSEGV handler then deref NULL -- proves one-shot handler delivery. |
 | `pipe`         | create a pipe, write a message, read it back in the same thread. |
 | `pipework`     | spawn writer + reader threads connected by a pipe; demonstrates blocking-read EOF detection. |
+| `pipefull`     | a full pipe (ADR-0037).  With `O_NONBLOCK`: it takes 16 KB, says `EAGAIN` and goes on when 8 KB are read.  Without: a write of 256 KB waits until all of it is read, a signal ends the wait, and a reader that goes ends it with what was sent before; the next write says `EPIPE`, and `SIGPIPE` ends a program that has not said anything else.  Two threads that write at one time never mix their pieces.  `/dev/loop` and a TCP connection know `O_NONBLOCK` too.  A program that is started does not get a file with `FD_CLOEXEC`.  4000 times `pipe` without a free descriptor says `EMFILE` and keeps no memory. |
+| `clock`        | the time of day (ADR-0041): it is set to the year 2000 and back, while the time since the start goes on; `adjtime` makes it 0.0002 s later and earlier at 0.05 %, and it never goes back; wrong times are refused; the calendar knows 29 February 2000, and `mktime` undoes `localtime`. |
+| `poll`         | waiting for several files (ADR-0044).  One thread waits in `poll`, and another one does something meanwhile that has to wake it: it writes into a pipe, reads from a full one or closes it; it sends to a TCP connection, reads from a full one, ends it, closes it or resets it; it sends a signal.  Then two files at once, one that is not open, 17 files, a stream that is linked under another one, and three threads that wait for one pipe, one of them stopped meanwhile.  100 ms last at least 100 and at most 120 ms.  `select` with its three sets, with a file that is not open, and when the time is over. |
 | `malloc`       | exercise libc `malloc`/`free`/`calloc`/`realloc` end-to-end. |
 | `udp`          | TPI smoke test for `/dev/udp`: bind, send, recv, verify payload round-trip. |
 | `pktfilt`      | composability proof: open `/dev/udp`, `I_PUSH` the pktfilter module at runtime, configure it to drop one dst port, verify the drop counter, `I_POP` it, verify traffic flows again. |
 | `tcp`          | TPI smoke test for `/dev/tcp`: 3-fd flow (listener / client / responder), 3-way handshake, bidirectional data, graceful close. |
 | `tcpmulti`     | multi-accept proof: two clients connect to one listener, listener stays in LISTEN, both accepted onto separate responder fds, cross-traffic verified. |
-| `tcpbig`       | RFC 5681 slow-start proof: ship 2000 bytes from C to R (well over IW=2*MSS), drain on the receiver until everything arrives intact.  Exercises MSS segmentation + cwnd growth across multiple RTTs. |
+| `tcpbig`       | RFC 5681 slow-start proof: ship 2000 bytes from C to R (well over IW=2*MSS), drain on the receiver until everything arrives intact.  Exercises MSS segmentation + cwnd growth across multiple RTTs.  Then flow control (ADR-0044): 1 MB for a reader that begins late, with TCP alone, with `upper` and with `delay` on top of it; the writer waits, and each byte arrives.  A writer that waits goes on when the reader closes, when its connection is ended, and at a signal. |
 | `dl`           | DYNAMIC.md stage 7 smoke: dlopen `/lib/libdltest.so`, resolve `dltest_answer` + `dltest_get_label`, check `answer == 42` and the RELATIVE-relocated string pointer reads "dltest". |
 | `mmap`         | map a file and anonymous memory, check the contents, unmap. |
-| `badptr`       | gives every system call that takes an address bad ones: the kernel, a device, the shells, a hole, the last byte of a page (ADR-0008).  Each call has to return -1, and what was in a pipe or a file has to stay.  Also a signal without a stack to put it on, and a program that reads the shells' memory. |
+| `badptr`       | gives every system call that takes an address bad ones: the kernel, a device, the shells, a hole, the last byte of a page (ADR-0008).  Each call has to fail, the three for the time and `poll` with `EFAULT`, and what was in a pipe or a file has to stay.  Also a signal without a stack to put it on, and a program that reads the shells' memory. |
 | `fp`           | per-thread FP/SIMD state (ADR-0002): two processes hold different values in all 32 registers across yields and timer preemption; also fork inheritance, zeroed registers in a new thread, a signal handler that uses FP, and `longjmp`. |
 | `sve`          | the same for SVE state (ADR-0004): all z and p registers and FFR across switches, fork, first use in a new thread, and signal handlers.  Passes at once on a CPU without SVE. |
-| `cpus`         | several CPUs: threads that calculate while they move, a page freed while another CPU reads it, and how much faster all CPUs are than one.  Also that `/proc/cpuload` counts the switches and system calls of those threads. |
+| `cpus`         | several CPUs: threads that calculate while they move, a page freed while another CPU reads it, and how much faster all CPUs are than one.  Also that `/proc/cpuload` counts the switches and system calls of those threads, and the kernel's time: much of it while a program reads a file of `/proc` again and again, hardly any while programs compute. |
 | `sigcpu`       | signals for programs that make no system call (ADR-0009): four computing threads end, and one with a handler still computes the right result after 20 signals. |
 | `model`        | The module `model` on a pipe, where the test plays the machine: one request is below at a time, what is no request gets an answer that says so, and 200 closes with requests under way leave the kernel's memory as it was (ADR-0019).  `/dev/weights`: two processes map it and read the same, a write ends the program, and the memory comes back.  Where the machine computes the model, as in the iPhone app, `/dev/model`: the two pieces in `/proc/streams`, wrong requests, the driver alone after `I_POP`, two open files that each keep a text of their own (ADR-0015), 40 closes that the machine must hear of, and 40 files that ask at one time. |
 | `mknod`        | device files (ADR-0018): `mknod` makes them, a file with a wrong number is refused when it is opened, `rm` removes one, and `strsetup -i` brings back a file of the kernel's own. |
+| `rename`       | another name for a file (ADR-0035): a new one, one that another file has, the same one again, one in another directory, and a new one for a directory.  Who has a replaced file open can still read it.  Six wrong ones are refused and change nothing: a directory into itself, a file over a directory and the other way round, a file that is not there, a name of 28 letters, another disk. |
 | `tid`          | the numbers of threads (ADR-0020): 1000 programs one after the other each end with the right value, an end is kept until `wait` asks for it and is given once, 256 threads are there at one time, the next start is refused and leaves nothing behind, and a start works again after one thread has ended. |
-| `push`         | a module goes on a stream and off (ADR-0023): a stream is closed, and a module popped, 200 times each while its queue waits for its service routine, and a queue that waits behind it must still get its turn (when a clock tick was faster than a pop, the byte comes back first, and the test counts that pop); `ldterm` goes on and off 1000 times and the kernel has as much memory in use as before; a module that says no at its open is not on the stream; a write into a pipe that nobody reads answers -1; a module on one end of a pipe goes with its end. |
+| `push`         | a module goes on a stream and off (ADR-0023): a byte is through a module with a service routine and back in less than 1 ms (ADR-0044); a stream with such a module is closed, and the module popped, 200 times each, and a queue behind it must still get its turn; the same 100 times each while messages wait in the module, because the pipe behind it is full; a writer that waits for room goes on when the full module is popped, and when another one is pushed; `ldterm` goes on and off 1000 times and the kernel has as much memory in use as before; a module that says no at its open is not on the stream; a write into a pipe that nobody reads answers `EPIPE` (the test says that it does not want `SIGPIPE`); a module on one end of a pipe goes with its end. |
 | `munmap`       | the addresses of `mmap` come back (ADR-0021): 256 KB are taken, written and given back 10000 times, 2.5 GB in sum, and as much memory is free as before; of three blocks the middle one is given back and the next block gets its addresses, in a child of `fork` too; a part of a block is given back and taken again; `munmap` refuses an address in the middle of a page; an `mmap` for more memory than there is answers -1 and keeps nothing. |
 | `threads`      | the places for the stacks of threads come back (ADR-0021): 1000 threads start and end one after the other; 31 run at one time, each on a place of its own, and a 32nd is refused; after one has ended, the next thread has its place; a child of `fork` has all 31 places, and the child of a thread 30.  The console lines "sys_spawn: every place for a stack is taken" belong to it. |
 | `tcpfind`      | TCP finds a connection by its four numbers (ADR-0022): a second bind to port 7777 is refused, and the port is free again after its owner is closed; a port where nobody waits refuses a caller; a listener accepts a connection and is closed, and 1 MB then goes each way through the connection, right to the byte; a second listener at the same port takes a second connection beside the first; 40 streams in 5 programs are connected at one time, and each carries its data; 16500 streams ask for a port one after the other, and none gets the port of a living connection. |
 | `turn`         | a program that computes still gets its turn at the kernel (ADR-0025): 8 threads pass 4 bytes round through two pipes without a pause for 8 seconds, which keeps the first CPU busy with threads of priority 30; a ninth computes for some milliseconds, asks the kernel for the time, computes again, and so on; none of its questions may wait longer than 3 seconds. |
 | `jobs`         | a program that is stopped goes on where it was (ADR-0030): one that computes, reads, sleeps, waits for a program or waits for a signal, each with a second thread, is stopped with each of the four signals; what it waits for comes while it is stopped, or after it.  Also that `waitpid` tells every stop, start and end, and says no to what is wrong. |
-| `slabs`        | the kernel's memory comes back (ADR-0024): 200 pipes, 200 streams with a module on them and 200 TCP connections to itself that carry data are opened and closed, and 20 pings go to two streams at one time.  After each part `/proc/slabinfo` has to show as many stream heads, pairs of queues, messages and TCP connections in use as before. |
+| `dispq`        | what the scheduler writes down fits together (ADR-0032): while six threads compute, `/proc/dispq` is looked at twice and its steps are played.  Each has to fit what was before it: a thread takes a CPU only when it waited, the first CPU takes the one that waited longest in the highest queue (not in the class EEVDF), no thread runs on two CPUs, and only on the first is one in the kernel.  An interrupt (ADR-0047) stops the thread that this CPU had, and what it says comes true: so many threads get ready, and the CPU goes to another one.  `/proc/cpuload` has counted all of them, and the clock came to each CPU that computed. |
+| `queues`       | busy programs go down through the run queues and up again (ADR-0033): two more threads than there are CPUs compute, and in the record of a second each of the queues 25, 20, 15, 10, 5 and 0 has had one of them, and then a high one again.  A machine that does not keep up gets up to 10 seconds.  A thread that starts meanwhile has to wait in queue 30 first, and no program in a queue of the kernel.  The programs are in the class `TS` for that long. |
+| `eevdf`        | the two schedulers, and the change between them (ADR-0034): twice as many threads as CPUs compute, and one more computes 40 ms and naps, again and again.  In the class `TS` this one gets more time than the others.  Then the class changes while they run, 51 times, and with several CPUs 50,000 times more as fast as it goes (500,000 when the test runs alone, about 10 seconds).  In the class `EEVDF` the busy ones have to get the same time within 10%, and the one that naps no more than they do.  Where fewer than half of the clock interrupts come, the test says so and does not judge whether the one that naps gets more and the busy ones the same (ADR-0069).  At the end what all are owed together is 0.  Then one computes alone, and in ten looks at `/proc/runq` its deadline has to move (ADR-0040). |
+| `slabs`        | the kernel's memory comes back (ADR-0024): 200 pipes, 200 streams with a module on them and 200 TCP connections to itself that carry data are opened and closed, messages of every size go through a pipe, and 20 pings go to two streams at one time.  After each part `/proc/slabinfo` has to show as many stream heads, pairs of queues, messages and TCP connections in use as before.  While 100 messages wait in a pipe, it has to show 100 more (ADR-0039). |
 | `tcpidle`      | a connection of kappara to itself can rest (ADR-0026): 4 KB go through it, it rests 3 seconds, and 4 KB more go.  After the rest `/proc/tcp` has to show the end that sent as ESTABLISHED with `ssthresh=65535` and `rto=1000 ms`, as at the start.  Before, TCP's timer ran on with nothing on the way: 2920 and 2000 after a second, and the connection closed after a minute. |
 
 To see what the kernel does with a crashing program, run `test segv`.  `test spin` only computes and never
@@ -240,7 +252,7 @@ HELLO
 kappara:/# close
 kappara:/# ping 10.0.2.2 1
 PING 10.0.2.2
-PONG from 10.0.2.2: seq=1 rtt=0ms
+PONG from 10.0.2.2: seq=1 rtt=0.15ms
 1 transmitted, 1 received
 ```
 
@@ -331,7 +343,7 @@ function-key footer black-on-cyan.
 | `F3` or `3`        | View file (pager: `q`/Esc to dismiss).        |
 | `F4` or `4`        | Edit the selected file: runs `/bin/vi`, and draws `kc` again when that ends. |
 | `F5` or `5`        | Copy selected file.  Type the target.  |
-| `F6` or `6`        | Move / rename (copy + unlink, no rename syscall yet). |
+| `F6` or `6`        | Move / rename, as `mv` does it.               |
 | `F7` or `7`        | Make directory (prompts for name).            |
 | `F8` or `8`        | Delete (file → `unlink`, dir → `rmdir`).      |
 | `q`, `Q`, `Esc`, `Ctrl-X`, `F10` | Quit and return to the shell.  F10 is the classic NC binding but terminals and QEMU's GTK display routinely steal it -- prefer `q` or `Ctrl-X`. |

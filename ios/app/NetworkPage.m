@@ -25,6 +25,7 @@
 
 	UIStackView *_services, *_peers, *_drops, *_neighbours;
 	UIView      *_between;
+	UILabel     *_window, *_more;
 	UILabel     *_segmentsIn, *_segmentsOut, *_again, *_neighbourCount;
 	UISwitch    *_guests;
 	UILabel     *_guestText, *_guestLines;
@@ -46,7 +47,9 @@
 	_services = down(8, @[]);
 	_peers    = down(10, @[]);
 	_between  = rule();
-	UIView *services = card(@[title(@"Services"), _services, _between, _peers]);
+	_window   = note(@"Window: how much TCP may send at once.");
+	_more     = note(@"");
+	UIView *services = card(@[title(@"Services"), _services, _between, _window, _peers, _more]);
 
 	_segmentsIn  = label(22, UIFontWeightSemibold, text_colour());
 	_segmentsOut = label(22, UIFontWeightSemibold, text_colour());
@@ -88,7 +91,7 @@
 	p.received = label(22, UIFontWeightSemibold, text_colour());
 	p.sent     = label(22, UIFontWeightSemibold, text_colour());
 	p.chart    = [[LoadView alloc] initWithFrame:CGRectZero];
-	[p.chart.heightAnchor constraintEqualToConstant:104].active = YES;
+	[p.chart.heightAnchor constraintEqualToConstant:104 * screen_scale()].active = YES;
 	p.chart.isAccessibilityElement = YES;
 	p.rows = down(8, @[]);
 	p.view = card(@[line(p.called, p.address), p.chart,
@@ -156,9 +159,7 @@
 	NSMutableArray<NSArray<NSString *> *> *services = [NSMutableArray array], *peers = [NSMutableArray array];
 	for (int i = 0; i < s->ports; i++) {
 		const char *program, *what = status_service(s->port[i], &program);
-		int now = 0;
-		for (int k = 0; k < s->peers; k++)
-			now += s->peer[k].port == s->port[i] && !strcmp(s->peer[k].state, "ESTABLISHED");
+		const int now = s->connected[i];
 		[services addObject:@[@(what), [NSString stringWithFormat:@"%s%sport %d, %@", program,
 			program[0] ? ", " : "", s->port[i],
 			now ? [NSString stringWithFormat:@"%d connected", now] : @"waits"]]];
@@ -177,7 +178,10 @@
 	}
 	fill(_services, services);
 	fill(_peers, peers);
-	_peers.hidden = _between.hidden = !peers.count;
+	_peers.hidden = _between.hidden = _window.hidden = !peers.count;
+	_more.hidden  = !s->more_peers;
+	_more.text    = [NSString stringWithFormat:@"And %d more connection%s", s->more_peers,
+	                                           s->more_peers == 1 ? "" : "s"];
 
 	_segmentsIn.text  = count(s->segments_in);
 	_segmentsOut.text = count(s->segments_out);
@@ -210,7 +214,7 @@
 	fill(_peers, @[]);
 	fill(_drops, @[]);
 	fill(_neighbours, @[]);
-	_peers.hidden = _between.hidden = YES;
+	_peers.hidden = _between.hidden = _window.hidden = _more.hidden = YES;
 	_segmentsIn.text = _segmentsOut.text = _again.text = _neighbourCount.text = @"–";
 }
 
@@ -218,7 +222,8 @@
 {
 	NSString *address = self.machine.guests;
 	_guests.on = address != nil;
-	_guestText.text = failed ? @"That did not work.  Is this iPhone in a Wi-Fi?"
+	_guestText.text = failed
+		? [NSString stringWithFormat:@"That did not work.  Is this %@ in a Wi-Fi?", UIDevice.currentDevice.model]
 		: !address ? @"Off.  When it is on, anyone in the same Wi-Fi can use the shell and "
 		              "the files in /home, without a password, while this app is open."
 		: @"On, for anyone in the same Wi-Fi, without a password, while this app is open.  "

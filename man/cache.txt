@@ -9,8 +9,8 @@ The buffer cache finds a block by its disk and number. When a block is not there
 one that was unused for the longest time makes room, and the driver reads the new one
 into its place. While one thread works with a block, others that want it wait.
 
-A write goes to the disk at once, and the block stays in the cache. So files are safe
-when the machine is switched off suddenly.
+A write goes to the disk at once, and the block stays in the cache. So little is lost
+when the machine stops suddenly (man filesystem).
 
 Why it is made this way
 

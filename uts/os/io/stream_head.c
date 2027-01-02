@@ -48,6 +48,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "kappara/abi/syscall.h"	/* why a call failed */
 #include "kappara/io/cdevsw.h"
 #include "kappara/io/fbcon.h"
 #include "kappara/core/kallsyms.h"
@@ -197,6 +198,7 @@ static int sh_rq_putp(queue_t *q, mblk_t *mp)
 			sd->sd_flags |= SD_EOF;
 			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock, f);
 			kthread_wake_all(&sd->sd_readwait);
+			pollwakeup(&sd->sd_pollist, POLLHUP);
 		}
 		return 0;
 	}
@@ -215,14 +217,31 @@ static int sh_rq_putp(queue_t *q, mblk_t *mp)
 	 * because we already released it above, the reader either
 	 * sees our putq via its own subsequent sq_lock+getq, or it
 	 * was already asleep and gets surgically removed by wake_all. */
-	if (sd)
+	if (sd) {
 		kthread_wake_all(&sd->sd_readwait);
+		pollwakeup(&sd->sd_pollist, POLLIN | POLLRDNORM);
+	}
 	return 0;
 }
 
 static int sh_wq_putp(queue_t *q, mblk_t *mp)
 {
 	return putnext(q, mp);
+}
+
+/* There may be room below again: whoever waits to write looks again. */
+static void wake_writers(struct stdata *sd)
+{
+	kthread_wake_all(&sd->sd_writewait);
+	pollwakeup(&sd->sd_pollist, POLLOUT);
+}
+
+/* The queue that was full calls back (backenable). */
+static int sh_wq_srvp(queue_t *q)
+{
+	struct stdata *sd = q->q_ptr;
+	if (sd) wake_writers(sd);
+	return 0;
 }
 
 static struct module_info sh_minfo = {
@@ -238,7 +257,7 @@ static struct qinit sh_rinit = {
 	.qi_putp = sh_rq_putp, .qi_minfo = &sh_minfo
 };
 static struct qinit sh_winit = {
-	.qi_putp = sh_wq_putp, .qi_minfo = &sh_minfo
+	.qi_putp = sh_wq_putp, .qi_srvp = sh_wq_srvp, .qi_minfo = &sh_minfo
 };
 
 /* ---- The "console" driver -- real PL011 TX via STREAMS ---------------
@@ -493,19 +512,32 @@ static struct streamtab loop_streamtab = {
 
 /* ---- The "delay" module ----------------------------------------------- */
 
+/* It keeps what comes for its service routine, and as long as the next queue is full.  The
+ * clock tick can run that routine while a program is in here, hence splstr. */
 static int delay_putp(queue_t *q, mblk_t *mp)
 {
+	const unsigned long s = splstr();
 	putq(q, mp);
+	splx(s);
 	qenable(q);
 	return 0;
 }
 
+/* As srv(9E) has it: no room, so the message goes back, and the next queue calls when there
+ * is some.  Only data waits. */
 static int delay_srvp(queue_t *q)
 {
-	mblk_t *mp;
-	while ((mp = getq(q)) != NULL)
+	for (;;) {
+		const unsigned long s = splstr();
+		mblk_t *mp = getq(q);
+		const int waits = mp && (mp->b_datap->db_type == M_DATA || mp->b_datap->db_type == M_PROTO)
+		               && !canputnext(q);
+		if (waits) putbq(q, mp);
+		splx(s);
+		if (!mp || waits)
+			return 0;
 		putnext(q, mp);
-	return 0;
+	}
 }
 
 static struct module_info delay_minfo = {
@@ -621,7 +653,8 @@ static void drain_q(queue_t *q)
  * In this order:
  *   1. the close routine;
  *   2. both queues leave the list of service procedures;
- *   3. the messages that still wait on them are freed;
+ *   3. the messages that still wait on them are freed, and who waited for
+ *      room is called: he finds the next queue then;
  *   4. the two neighbours are pointed at each other, and the pair is freed.
  *
  * From the first line on, no service procedure of the pair is called any
@@ -656,6 +689,8 @@ static void qdetach(queue_t *rq, int clmode)
 	remove_runlist(wq);
 	drain_q(rq);
 	drain_q(wq);
+	if (rq->q_flag & QWANTW) backenable(rq);
+	if (wq->q_flag & QWANTW) backenable(wq);
 	if ((q = backq(rq)) != NULL && q->q_next == rq)
 		q->q_next = rq->q_next;
 	if ((q = backq(wq)) != NULL && q->q_next == wq)
@@ -744,12 +779,17 @@ static void detach_top(struct stdata *sd)
 
 /* ---- I_PUSH / I_POP ---------------------------------------------------- */
 
+/* Who waits for room waits for a queue that the new module now stands in front of, so he looks
+ * again.  On a pipe that is the other end too: the module takes what comes from there. */
 static int do_ipush(struct stdata *sd, const char *modname)
 {
 	struct streamtab *st = streams_lookup(modname);
-	if (!st)
+	if (!st || qattach(sd->sd_rq, st, NULL) < 0)
 		return -1;
-	return qattach(sd->sd_rq, st, NULL);
+	wake_writers(sd);
+	if (sd->sd_peer)
+		wake_writers(sd->sd_peer);
+	return 0;
 }
 
 /* The module on top goes.  Never the driver.  And on a pipe never what
@@ -1015,6 +1055,7 @@ static struct stdata *shalloc(const char *name, unsigned minor)
 	sd->sd_name  = name;
 	sd->sd_minor = minor;
 	sd->sd_readwait = (struct wait_queue)WAIT_QUEUE_INIT;
+	sd->sd_writewait = (struct wait_queue)WAIT_QUEUE_INIT;
 	sd->sd_ioc_wq   = (struct wait_queue)WAIT_QUEUE_INIT;
 
 	/* Backref so sh_rq_putp can wake readers without a global
@@ -1184,6 +1225,8 @@ static int stream_close(struct file *f)
 		peer->sd_peer   = NULL;
 		sd->sd_peer     = NULL;
 		kthread_wake_all(&peer->sd_readwait);
+		kthread_wake_all(&peer->sd_writewait);	/* nobody will read */
+		pollwakeup(&peer->sd_pollist, POLLHUP);
 	}
 
 	f->f_private = NULL;
@@ -1227,6 +1270,46 @@ static int is_tty(const struct stdata *sd)
 	return sd->sd_major == CDEV_MAJ_TTY;
 }
 
+/*
+ * The next message, for read and getmsg.  They wait until one comes or the other end is closed
+ * (SD_EOF), and with O_NONBLOCK not at all.  NULL: there is none, and *why says 0 at the end of the
+ * data, else the error.
+ *
+ * sq_lock is held from the look at the queue to the sleep.  sh_rq_putp and the close of a pipe take
+ * it too, so nothing comes in between unseen.
+ *
+ * Every read passes here, so it stands inline in both.
+ */
+static inline __attribute__((always_inline)) mblk_t *wait_for_message(struct file *f, long *why)
+{
+	struct stdata *sd = f->f_private;
+	struct wait_queue *wq = &sd->sd_readwait;
+	mblk_t *mp;
+
+	unsigned long flags = spin_lock_irq_save(&wq->sq_lock);
+	for (;;) {
+		/* Each time, as System V Release 4 does it: a program that
+		 * sleeps here may have been put into the background. */
+		if (is_tty(sd) && tty_in_background((int)sd->sd_minor)) {
+			spin_unlock_irq_restore(&wq->sq_lock, flags);
+			*why = -1;
+			if (tty_access((int)sd->sd_minor, SIGTTIN) < 0) return NULL;
+			flags = spin_lock_irq_save(&wq->sq_lock);
+		}
+		*why = 0;
+		if ((mp = getq(sd->sd_rq)) || (sd->sd_flags & SD_EOF)) break;
+		*why = -EAGAIN;
+		if (f->f_flags & O_NONBLOCK) break;
+		*why = -EINTR;		/* on the way out check_signals does what is to do */
+		if (signal_interrupts(curthread)) break;
+		kthread_sleep_sig(wq, flags);
+		flags = spin_lock_irq_save(&wq->sq_lock);
+		if (signal_interrupts(curthread)) break;
+	}
+	spin_unlock_irq_restore(&wq->sq_lock, flags);
+	return mp;
+}
+
 static long stream_read(struct file *f, void *buf, size_t len)
 {
 	struct stdata *sd = f->f_private;
@@ -1239,91 +1322,9 @@ static long stream_read(struct file *f, void *buf, size_t len)
 	 * For non-console streams this is harmless. */
 	if (curthread) sd->sd_last_reader = curthread->tid;
 
-	/* Block until something arrives on the head's read queue, or
-	 * the peer closes (SD_EOF) and the backlog is drained.  The
-	 * SD_EOF check after getq is what gives us proper Unix EOF
-	 * semantics: drained data is still returned before the 0.
-	 *
-	 * Phase 7: take sd_readwait.sq_lock around the whole (getq +
-	 * EOF check + sleep_on) window.  sh_rq_putp / pipe close take
-	 * the same lock around their putq + SD_EOF mutations, so the
-	 * check-then-sleep race that drops a writer's wake when it
-	 * fires "too early" (before the reader is on the wq) is
-	 * closed.  kthread_sleep_on_locked releases sq_lock via the
-	 * phase-5 extra_release pathway -- the reader is on the wq
-	 * before any new writer can acquire sq_lock and putq more
-	 * data. */
-	mblk_t *mp;
-	uint64_t rd_deadline = 0;
-	if (sd->sd_rd_tmo_ms) {
-		uint64_t freq, now;
-		__asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(freq));
-		__asm__ volatile ("mrs %0, cntpct_el0" : "=r"(now));
-		rd_deadline = now + (freq / 1000ULL)
-		                  * (uint64_t)sd->sd_rd_tmo_ms;
-	}
-	unsigned long flags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
-	for (;;) {
-		/* Each time, as System V Release 4 does it: a program that
-		 * sleeps here may have been put into the background. */
-		if (is_tty(sd) && tty_in_background((int)sd->sd_minor)) {
-			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock, flags);
-			if (tty_access((int)sd->sd_minor, SIGTTIN) < 0) return -1;
-			flags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
-		}
-		mp = getq(sd->sd_rq);
-		if (mp) break;
-		if (sd->sd_flags & SD_EOF) {
-			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock, flags);
-			return 0;	/* EOF -- no more writers */
-		}
-		/* A signal that ends the program or has a handler
-		 * short-circuits the read, so that check_signals deals
-		 * with it on the way back out of the syscall.  Mirrors
-		 * EINTR on real Unix (we don't surface errno yet). */
-		{ struct kthread *me = curthread;
-		  if (me && signal_interrupts(me)) {
-			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock,
-					        flags);
-			return -1;
-		  }
-		}
-		if (rd_deadline) {
-			/* I_SRDTMO mode: park on the global tick wq and
-			 * re-check every tick instead of sleeping on
-			 * sd_readwait indefinitely.  A writer's wake to
-			 * sd_readwait is not lost -- the queue gets
-			 * re-checked on the next 10 ms tick, which is fine
-			 * for the retransmit-timer callers this exists
-			 * for (dhcpagent). */
-			uint64_t now;
-			__asm__ volatile ("mrs %0, cntpct_el0" : "=r"(now));
-			if (now >= rd_deadline) {
-				spin_unlock_irq_restore(
-					&sd->sd_readwait.sq_lock, flags);
-				return -1;	/* timed out */
-			}
-			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock,
-			                        flags);
-			kthread_sleep_sig_tick();
-			flags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
-		} else {
-			kthread_sleep_sig(&sd->sd_readwait, flags);
-			/* sleep_on_locked releases sq_lock as part of
-			 * ctx_switch save and restores our caller's IRQ
-			 * state at the tail.  Re-acquire for the next loop
-			 * iteration's getq. */
-			flags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
-		}
-		{ struct kthread *me = curthread;
-		  if (me && signal_interrupts(me)) {
-			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock,
-					        flags);
-			return -1;
-		  }
-		}
-	}
-	spin_unlock_irq_restore(&sd->sd_readwait.sq_lock, flags);
+	long why;
+	mblk_t *mp = wait_for_message(f, &why);
+	if (!mp) return why;
 
 	/*
 	 * Walk the b_cont chain copying out bytes, advancing each mblk's
@@ -1403,16 +1404,36 @@ static long stream_putmsg(struct file *f, const struct strbuf *ctl,
  *
  * The single deviation: write() returns the byte count on success
  * (POSIX), putmsg() returns 0 (SVR4).  We translate on the boundary.
+ *
+ * Into a pipe go PIPE_BUF bytes at a time, and each piece needs room, or one long
+ * write would fill the memory.  A piece stays whole between those of other writers.
+ * When one cannot go, the answer is what went before it.  Nothing at all sends no
+ * message and does not wait (write(2), ADR-0037).
  */
+#define PIPE_BUF	4096
+
 static long stream_write(struct file *f, const void *buf, size_t len)
 {
-	struct strbuf data = {
-		.maxlen = 0,
-		.len    = (int)len,
-		.buf    = (void *)(uintptr_t)buf,
-	};
-	long r = stream_putmsg(f, NULL, &data, 0);
-	return r < 0 ? r : (long)len;
+	const struct stdata *sd = f->f_private;
+	const int is_pipe = sd && !sd->sd_drv_wq;
+	const size_t most = is_pipe ? PIPE_BUF : len;
+	size_t done = 0;
+
+	if (is_pipe && !len)
+		return 0;
+	do {
+		const size_t n = len - done < most ? len - done : most;
+		struct strbuf data = {
+			.maxlen = 0,
+			.len    = (int)n,
+			.buf    = (char *)(uintptr_t)buf + done,
+		};
+		long r = stream_putmsg(f, NULL, &data, 0);
+		if (r < 0)
+			return done ? (long)done : r;
+		done += n;
+	} while (done < len);
+	return (long)done;
 }
 
 /* ---- M_IOCTL strioctl glue --------------------------------------------- */
@@ -1597,12 +1618,6 @@ static long stream_ioctl(struct file *f, int cmd, long arg)
 		return do_ilink(sd, (int)arg);
 	case I_UNLINK:
 		return do_iunlink(sd, (int)arg);
-	case I_SRDTMO:
-		/* Kappara-local read timeout (ms); poll(2) stand-in for
-		 * daemons like dhcpagent that must retransmit.  0 restores
-		 * the default block-forever. */
-		sd->sd_rd_tmo_ms = (unsigned)arg;
-		return 0;
 	default:
 		/* Everything else flows down the stream as M_IOCTL.  The
 		 * module or driver that owns the command (TCGETA on
@@ -1619,30 +1634,70 @@ static long stream_ioctl(struct file *f, int cmd, long arg)
 #define STR_BLOCK	1024
 
 /*
- * SVR4 canputnext(): data waits while the module below has QFULL on its write
- * queue.  It clears that by itself, and we look once a tick, so there is no
- * wake-up to miss.  Pipes are left out: their other end does not tell when it
- * goes, and it has never limited the writer.
+ * Room for what a program writes: at a pipe's other end, in a driver, or in a module that keeps
+ * messages.  When there is none, the program has decided what happens (ADR-0037).  The call
+ * waits until the full queue calls back (sh_wq_srvp), or with O_NONBLOCK it says -EAGAIN at
+ * once.
  */
-static int wait_for_room(struct stdata *sd)
+static int wait_for_room(const struct file *f, struct stdata *sd)
 {
-	while (sd->sd_drv_wq && (*(volatile unsigned *)&sd->sd_wq->q_next->q_flag & QFULL)) {
-		if (curthread && (curthread->sig_pending & SIG_FATAL_MASK))
-			return -1;
-		kthread_sleep_sig_tick();
+	int no = 0;
+
+	/* Mostly there is room, and every write comes by here: one look, and no lock. */
+	if ((sd->sd_drv_wq || sd->sd_peer) && canputnext(sd->sd_wq))
+		return 0;
+
+	unsigned long flags = spin_lock_irq_save(&sd->sd_writewait.sq_lock);
+	for (;;) {
+		if (!sd->sd_drv_wq && !sd->sd_peer)     no = -EPIPE;	/* a pipe that nobody reads */
+		else if (canputnext(sd->sd_wq))         break;
+		else if (f->f_flags & O_NONBLOCK)       no = -EAGAIN;
+		else if (signal_interrupts(curthread))  no = -EINTR;
+		if (no)
+			break;
+		kthread_sleep_sig(&sd->sd_writewait, flags);
+		flags = spin_lock_irq_save(&sd->sd_writewait.sq_lock);
 	}
-	return 0;
+	spin_unlock_irq_restore(&sd->sd_writewait.sq_lock, flags);
+
+	/* A program that writes for nobody ends, unless it has said what else is to
+	 * happen with SIGPIPE. */
+	if (no == -EPIPE && curthread->t_proc)
+		(void)kthread_signal(curthread, SIGPIPE);
+	return no;
+}
+
+/* The same for the kernel's own writers: sleep once when there is no room.  0 when there is.
+ * After a sleep the stream may be gone, so the caller looks first.  A service routine must
+ * not sleep until another one wakes it; it looks again at the next clock tick. */
+int stream_wait_room(struct stdata *sd)
+{
+	unsigned long flags = spin_lock_irq_save(&sd->sd_writewait.sq_lock);
+	const int room = canputnext(sd->sd_wq);
+
+	if (room || streams_in_service()) {
+		spin_unlock_irq_restore(&sd->sd_writewait.sq_lock, flags);
+		if (!room) kthread_sleep_on(&sched_tick_wq);
+		return !room;
+	}
+	kthread_sleep_on_locked(&sd->sd_writewait, flags);
+	return 1;
 }
 
 static long stream_putmsg(struct file *f, const struct strbuf *ctl,
 			  const struct strbuf *data, int flags)
 {
 	struct stdata *sd = f->f_private;
-	if (!sd || !sd->sd_wq->q_next)
+	int no = 0;
+	if (!sd)
 		return -1;
 	(void)flags;
-	if (data && data->len > 0 && wait_for_room(sd) < 0)
-		return -1;
+	if (sd->sd_drv_wq && !sd->sd_wq->q_next)
+		no = -1;
+	else if (!sd->sd_drv_wq || (data && data->len > 0))
+		no = wait_for_room(f, sd);
+	if (no < 0)
+		return no;
 
 	mblk_t *ctlmp = NULL, *datamp = NULL;
 
@@ -1693,66 +1748,10 @@ static long stream_getmsg(struct file *f, struct strbuf *ctl,
 	if (!sd)
 		return -1;
 
-	/* Block until a message arrives.  Mirrors stream_read's wait
-	 * shape: hold sd_readwait.sq_lock around the getq + EOF check
-	 * + sleep_on so writers can't slip a message in between our
-	 * empty-check and our sleep.  Without this an EL0 caller doing
-	 * "putmsg request; getmsg response" races the kernel module's
-	 * reply -- if our getmsg ran before the M_PROTO ack landed we
-	 * used to return -1 and the caller would mistake it for a
-	 * fatal error.  T_TCP_BIND_REQ from cmd/tcpconnect.c was the
-	 * canonical victim. */
-	mblk_t *mp;
-	uint64_t gm_deadline = 0;
-	if (sd->sd_rd_tmo_ms) {
-		/* I_SRDTMO applies to getmsg too -- TPI clients (host's
-		 * DNS lookup) block here, not in stream_read. */
-		uint64_t freq, now;
-		__asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(freq));
-		__asm__ volatile ("mrs %0, cntpct_el0" : "=r"(now));
-		gm_deadline = now + (freq / 1000ULL)
-		                  * (uint64_t)sd->sd_rd_tmo_ms;
-	}
-	unsigned long wflags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
-	for (;;) {
-		if (is_tty(sd) && tty_in_background((int)sd->sd_minor)) {
-			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock, wflags);
-			if (tty_access((int)sd->sd_minor, SIGTTIN) < 0) return -1;
-			wflags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
-		}
-		mp = getq(sd->sd_rq);
-		if (mp) break;
-		if (sd->sd_flags & SD_EOF) {
-			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock,
-			                        wflags);
-			return -1;
-		}
-		{ struct kthread *me = curthread;
-		  if (me && (me->sig_pending & SIG_FATAL_MASK)) {
-			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock,
-			                        wflags);
-			return -1;
-		  }
-		}
-		if (gm_deadline) {
-			/* Same tick-parked timed wait as stream_read. */
-			uint64_t now;
-			__asm__ volatile ("mrs %0, cntpct_el0" : "=r"(now));
-			if (now >= gm_deadline) {
-				spin_unlock_irq_restore(
-					&sd->sd_readwait.sq_lock, wflags);
-				return -1;	/* timed out */
-			}
-			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock,
-			                        wflags);
-			kthread_sleep_sig_tick();
-			wflags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
-		} else {
-			kthread_sleep_sig(&sd->sd_readwait, wflags);
-			wflags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
-		}
-	}
-	spin_unlock_irq_restore(&sd->sd_readwait.sq_lock, wflags);
+	unsigned long wflags;
+	long why;
+	mblk_t *mp = wait_for_message(f, &why);
+	if (!mp) return why ? why : -1;
 
 	mblk_t *cptr = NULL;
 	mblk_t *dptr = NULL;
@@ -1852,7 +1851,30 @@ bad:	/* the message stays, as if nobody had asked */
 	return -1;
 }
 
+/* For poll (kappara/io/poll.h).  A stream that has ended is not ready to be written to, as poll(2)
+ * says; there a write fails at once.  When it is full, canputnext has noted that somebody waits. */
+static int stream_poll(struct file *f, short events, int any, short *revents,
+		       struct pollhead **php)
+{
+	struct stdata *sd = f->f_private;
+	short now = 0;
+
+	if (stream_linked_under(sd))	/* its messages go to the other stream */
+		return -EINVAL;
+	if (sd->sd_rq->q_first)
+		now |= POLLIN | POLLRDNORM;
+	if (sd->sd_flags & SD_EOF)
+		now |= POLLHUP;
+	else if ((events & POLLOUT) && canputnext(sd->sd_wq))
+		now |= POLLOUT;
+	*revents = now & (events | POLLHUP);
+	if (!*revents && !any)
+		*php = &sd->sd_pollist;
+	return 0;
+}
+
 struct file_ops stream_fops = {
+	.name   = "STREAMS",
 	.open   = stream_open,
 	.close  = stream_close,
 	.read   = stream_read,
@@ -1860,6 +1882,7 @@ struct file_ops stream_fops = {
 	.ioctl  = stream_ioctl,
 	.putmsg = stream_putmsg,
 	.getmsg = stream_getmsg,
+	.poll   = stream_poll,
 };
 
 /* ---- sys_pipe: anonymous STREAMS pipe -------------------------------- */
@@ -1880,10 +1903,30 @@ long sys_pipe_impl(int fds[2])
 {
 	struct stdata *a = shalloc("pipe-a", 0);
 	struct stdata *b = shalloc("pipe-b", 0);
-	if (!a || !b) {
+	struct file *fa = kmalloc(sizeof(*fa));
+	struct file *fb = kmalloc(sizeof(*fb));
+	const int memory = a && b && fa && fb;
+	int rd = -1, wr = -1;
+
+	if (memory) {
+		kmemset(fa, 0, sizeof(*fa));
+		fa->f_ops = &stream_fops;
+		fa->f_private = a;
+		fa->f_refs = 1;
+		kmemset(fb, 0, sizeof(*fb));
+		fb->f_ops = &stream_fops;
+		fb->f_private = b;
+		fb->f_refs = 1;
+		rd = fd_alloc(fa);
+		wr = rd < 0 ? -1 : fd_alloc(fb);
+	}
+	if (wr < 0) {		/* not both: nothing of it stays */
+		if (rd >= 0) fd_free(rd);
+		kfree(fa);
+		kfree(fb);
 		if (a) stream_destroy(a);
 		if (b) stream_destroy(b);
-		return -1;
+		return memory ? -EMFILE : -1;
 	}
 
 	/* Cross-wire: writes on A land on B's rq, and vice versa. */
@@ -1895,24 +1938,6 @@ long sys_pipe_impl(int fds[2])
 	 * writes were the only thing feeding the peer's read queue). */
 	a->sd_peer = b;
 	b->sd_peer = a;
-
-	struct file *fa = kmalloc(sizeof(*fa));
-	struct file *fb = kmalloc(sizeof(*fb));
-	if (!fa || !fb)
-		return -1;
-	fa->f_ops = &stream_fops;
-	fa->f_inode = NULL;
-	fa->f_private = a;
-	fa->f_refs = 1;
-	fb->f_ops = &stream_fops;
-	fb->f_inode = NULL;
-	fb->f_private = b;
-	fb->f_refs = 1;
-
-	int rd = fd_alloc(fa);
-	int wr = fd_alloc(fb);
-	if (rd < 0 || wr < 0)
-		return -1;
 
 	fds[0] = rd;	/* convention: fds[0] = read end, fds[1] = write */
 	fds[1] = wr;
@@ -2124,7 +2149,9 @@ extern struct streamtab fbcon_streamtab;
 struct stdata *stream_build_kernel(struct streamtab *drv_st,
                                     const char *name, unsigned minor)
 {
-	return stream_build(drv_st, name, minor);
+	struct stdata *sd = stream_build(drv_st, name, minor);
+	if (sd) sd->sd_flags |= SD_KERNEL;	/* no program has it open */
+	return sd;
 }
 
 int stream_push_kernel(struct stdata *sd, const char *modname)

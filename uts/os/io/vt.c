@@ -3,8 +3,11 @@
  *
  * The byte-stream-clean state machine described in the header.
  * Drives a grid of struct vt_cell, as big as the window.  No allocations, no locks,
- * no callbacks -- pure state mutation, suitable for calling from
+ * no callbacks but the two hooks -- pure state mutation, suitable for calling from
  * any context (sh_rq_putp, ldterm, switch repaint, ...).
+ *
+ * The iPhone app compiles this file too (ios/app/history.c), so it includes
+ * nothing of the kernel.  The self-test is in vt_test.c.
  *
  * Phase 1 of the virtual-console roadmap.
  *
@@ -25,12 +28,11 @@
  *
  * SGR: a single CSI m may carry many parameters
  * ("\x1b[0;1;31;40m" = reset + bold + red + black bg).  We walk the
- * params array; each verb mutates cur_fg/cur_bg/cur_flags, which
+ * params array; each verb changes the pen, which
  * the next printable char picks up.
  */
 
 #include "kappara/io/vt.h"
-#include "kappara/core/printk.h"
 
 /* ---- cell-buffer primitives ------------------------------------------- */
 
@@ -50,18 +52,22 @@ static void vt_dirty_range(struct vt *v, int top, int bot)
 	if (bot > v->dirty_bot) v->dirty_bot = bot;
 }
 
+/* An erased place has the background of the pen. */
+static struct vt_cell vt_blank(const struct vt *v)
+{
+	struct vt_cell blank = { .ch = ' ', .fg = VT_COLOR_DEFAULT, .bg = v->pen.bg };
+	return blank;
+}
+
 static void vt_clear_row(struct vt *v, int row, int col_start, int col_end)
 {
+	const struct vt_cell blank = vt_blank(v);
 	if (row < 0 || row >= v->rows) return;
 	if (col_start < 0)        col_start = 0;
 	if (col_end > v->cols)    col_end = v->cols;
 	if (col_end <= col_start) return;
-	for (int c = col_start; c < col_end; c++) {
-		v->cells[row][c].ch    = ' ';
-		v->cells[row][c].fg    = v->cur_fg;
-		v->cells[row][c].bg    = v->cur_bg;
-		v->cells[row][c].flags = 0;
-	}
+	for (int c = col_start; c < col_end; c++)
+		v->cells[row][c] = blank;
 	vt_dirty_row(v, row);
 }
 
@@ -119,13 +125,21 @@ static void vt_clamp_cursor(struct vt *v)
 	if (v->col >= v->cols)  v->col = v->cols - 1;
 }
 
+/* The n upper lines are about to go off the screen: whoever keeps old lines takes them. */
+static void vt_lines_go(struct vt *v, int n)
+{
+	for (int r = 0; v->gone && !v->scroll_top && r < n; r++)
+		v->gone(v, v->cells[r]);
+}
+
 /* Advance one row, scrolling the region if we walked off the bottom.
  * Column is left alone (caller handles CR separately). */
 static void vt_cursor_down(struct vt *v)
 {
-	if (v->row == v->scroll_bot)
+	if (v->row == v->scroll_bot) {
+		vt_lines_go(v, 1);
 		vt_scroll_up(v, 1);
-	else if (v->row < v->rows - 1)
+	} else if (v->row < v->rows - 1)
 		v->row++;
 }
 
@@ -138,17 +152,17 @@ static void vt_cursor_up_scroll(struct vt *v)
 		v->row--;
 }
 
-static void vt_put_printable(struct vt *v, uint8_t ch)
+static void vt_put_printable(struct vt *v, uint32_t ch)
 {
 	if (v->wrap_pending) {
+		v->cells[v->row][v->col].flags |= VT_FLAG_GOES_ON;
 		v->col = 0;
 		vt_cursor_down(v);
 		v->wrap_pending = 0;
 	}
-	v->cells[v->row][v->col].ch    = ch;
-	v->cells[v->row][v->col].fg    = v->cur_fg;
-	v->cells[v->row][v->col].bg    = v->cur_bg;
-	v->cells[v->row][v->col].flags = v->cur_flags;
+	struct vt_cell cell = v->pen;
+	cell.ch = ch;
+	v->cells[v->row][v->col] = cell;
 	vt_dirty_row(v, v->row);
 	if (v->col == v->cols - 1) {
 		if (v->autowrap)
@@ -159,6 +173,56 @@ static void vt_put_printable(struct vt *v, uint8_t ch)
 	} else {
 		v->col++;
 	}
+}
+
+/* ---- UTF-8 (RFC 3629, section 4) --------------------------------------- */
+
+/* The first byte says how long a sign is, and what the second one may be: so nothing gets through
+ * that is written longer than needed, no half of a UTF-16 pair and nothing above 10FFFF.  Bytes that
+ * are no UTF-8 become a VT_BROKEN, one for each piece that began like a sign. */
+static void vt_utf8_begin(struct vt *v, uint8_t b)
+{
+	if (b < 0xc2 || b > 0xf4) {
+		v->state = VT_S_GROUND;
+		vt_put_printable(v, VT_BROKEN);
+		return;
+	}
+	v->state     = VT_S_UTF8;
+	v->utf8_left = b < 0xe0 ? 1 : b < 0xf0 ? 2 : 3;
+	v->utf8      = b & (0x3fu >> v->utf8_left);
+	v->utf8_from = b == 0xe0 ? 0xa0 : b == 0xf0 ? 0x90 : 0x80;
+	v->utf8_to   = b == 0xed ? 0x9f : b == 0xf4 ? 0x8f : 0xbf;
+}
+
+/* One of the bytes after it, or something else: then the sign breaks off, and b is new. */
+static void vt_utf8_go_on(struct vt *v, uint8_t b)
+{
+	if (b < v->utf8_from || b > v->utf8_to) {
+		v->state = VT_S_GROUND;
+		vt_put_printable(v, VT_BROKEN);
+		vt_feed(v, b);
+		return;
+	}
+	v->utf8      = v->utf8 << 6 | (b & 0x3f);
+	v->utf8_from = 0x80;
+	v->utf8_to   = 0xbf;
+	if (--v->utf8_left) return;
+	v->state = VT_S_GROUND;
+	if (v->utf8 < 0xa0) return;	/* a control character: ignored */
+	vt_put_printable(v, v->utf8 < 1u << 18 ? v->utf8 : VT_BROKEN);
+}
+
+int vt_utf8(uint32_t ch, char *s)
+{
+	if (ch < 0x80) {
+		s[0] = (char)ch;
+		return 1;
+	}
+	const int more = ch < 0x800 ? 1 : ch < 0x10000 ? 2 : 3;
+	s[0] = (char)(0xff00u >> (more + 1) | ch >> 6 * more);
+	for (int i = 1; i <= more; i++)
+		s[i] = (char)(0x80 | (ch >> 6 * (more - i) & 0x3f));
+	return more + 1;
 }
 
 /* ---- control bytes ----------------------------------------------------- */
@@ -200,11 +264,16 @@ static void vt_ctl(struct vt *v, uint8_t b)
 
 /* ---- ESC (single-byte finals) ----------------------------------------- */
 
+static void vt_reset_pen(struct vt *v)
+{
+	v->pen = (struct vt_cell){ .ch = ' ', .fg = VT_COLOR_DEFAULT, .bg = VT_COLOR_DEFAULT };
+}
+
 static void vt_reset_defaults(struct vt *v)
 {
-	v->cur_fg     = VT_COLOR_DEFAULT;
-	v->cur_bg     = VT_COLOR_DEFAULT;
-	v->cur_flags  = 0;
+	vt_reset_pen(v);
+	v->saved_pen  = v->pen;
+	v->saved_row  = v->saved_col = 0;
 	v->scroll_top = 0;
 	v->scroll_bot = v->rows - 1;
 	v->autowrap   = 1;
@@ -213,8 +282,25 @@ static void vt_reset_defaults(struct vt *v)
 	v->wrap_pending   = 0;
 }
 
+static void vt_save(struct vt *v)
+{
+	v->saved_row = v->row;
+	v->saved_col = v->col;
+	v->saved_pen = v->pen;
+}
+
+static void vt_restore(struct vt *v)
+{
+	v->row = v->saved_row;
+	v->col = v->saved_col;
+	v->pen = v->saved_pen;
+	vt_clamp_cursor(v);
+	v->wrap_pending = 0;
+}
+
 static void vt_handle_esc(struct vt *v, uint8_t b)
 {
+	v->state = VT_S_GROUND;
 	switch (b) {
 	case 'c':	/* RIS -- reset to initial state */
 		vt_reset_defaults(v);
@@ -236,28 +322,27 @@ static void vt_handle_esc(struct vt *v, uint8_t b)
 		v->wrap_pending = 0;
 		break;
 	case '7':	/* DECSC -- save cursor + attrs */
-		v->saved_row   = v->row;
-		v->saved_col   = v->col;
-		v->saved_fg    = v->cur_fg;
-		v->saved_bg    = v->cur_bg;
-		v->saved_flags = v->cur_flags;
+		vt_save(v);
 		break;
 	case '8':	/* DECRC -- restore cursor + attrs */
-		v->row        = v->saved_row;
-		v->col        = v->saved_col;
-		v->cur_fg     = v->saved_fg;
-		v->cur_bg     = v->saved_bg;
-		v->cur_flags  = v->saved_flags;
-		vt_clamp_cursor(v);
-		v->wrap_pending = 0;
+		vt_restore(v);
+		break;
+	case ']':	/* OSC: a title */
+	case 'P':	/* DCS */
+	case 'X':	/* SOS */
+	case '^':	/* PM */
+	case '_':	/* APC */
+		v->state = VT_S_STRING;
 		break;
 	default:
+		/* ESC ( B and the like, which letters to use: something comes
+		 * between ESC and the end. */
+		if (b >= 0x20 && b <= 0x2f) v->state = VT_S_LETTERS;
 		/* Ignore unknown ESC <byte> sequences -- real terminals
 		 * silently drop them.  We don't want a hostile input
 		 * stream to leave us in a bad state. */
 		break;
 	}
-	v->state = VT_S_GROUND;
 }
 
 /* ---- CSI dispatch ----------------------------------------------------- */
@@ -273,33 +358,24 @@ static int vt_p(const struct vt *v, int i, int def)
 /* SGR (Select Graphic Rendition): walk params, apply each. */
 static void vt_sgr(struct vt *v)
 {
-	if (v->n_params == 0) {
-		/* "ESC [ m" alone means "ESC [ 0 m" = reset. */
-		v->cur_fg    = VT_COLOR_DEFAULT;
-		v->cur_bg    = VT_COLOR_DEFAULT;
-		v->cur_flags = 0;
-		return;
-	}
+	struct vt_cell *pen = &v->pen;
+	if (v->n_params == 0)
+		vt_reset_pen(v);	/* "ESC [ m" alone means "ESC [ 0 m" = reset. */
 	for (int i = 0; i < v->n_params; i++) {
-		int p = v->params[i];
-		if (p == 0) {
-			v->cur_fg    = VT_COLOR_DEFAULT;
-			v->cur_bg    = VT_COLOR_DEFAULT;
-			v->cur_flags = 0;
-		} else if (p == 1)        v->cur_flags |=  VT_FLAG_BOLD;
-		else if (p == 4)          v->cur_flags |=  VT_FLAG_UNDERLINE;
-		else if (p == 7)          v->cur_flags |=  VT_FLAG_REVERSE;
-		else if (p == 22)         v->cur_flags &= ~VT_FLAG_BOLD;
-		else if (p == 24)         v->cur_flags &= ~VT_FLAG_UNDERLINE;
-		else if (p == 27)         v->cur_flags &= ~VT_FLAG_REVERSE;
-		else if (p >= 30 && p <= 37)  v->cur_fg = (uint8_t)(p - 30);
-		else if (p == 39)         v->cur_fg = VT_COLOR_DEFAULT;
-		else if (p >= 40 && p <= 47)  v->cur_bg = (uint8_t)(p - 40);
-		else if (p == 49)         v->cur_bg = VT_COLOR_DEFAULT;
-		else if (p >= 90 && p <= 97)
-			v->cur_fg = (uint8_t)((p - 90) | VT_COLOR_BRIGHT);
-		else if (p >= 100 && p <= 107)
-			v->cur_bg = (uint8_t)((p - 100) | VT_COLOR_BRIGHT);
+		const unsigned p = (unsigned)v->params[i];
+		if (p == 0)               vt_reset_pen(v);
+		else if (p == 1)          pen->flags |= VT_FLAG_BOLD;
+		else if (p == 4)          pen->flags |= VT_FLAG_UNDERLINE;
+		else if (p == 7)          pen->flags |= VT_FLAG_REVERSE;
+		else if (p == 22)         pen->flags &= ~(unsigned)VT_FLAG_BOLD;
+		else if (p == 24)         pen->flags &= ~(unsigned)VT_FLAG_UNDERLINE;
+		else if (p == 27)         pen->flags &= ~(unsigned)VT_FLAG_REVERSE;
+		else if (p >= 30 && p <= 37)   pen->fg = (p - 30) & 7;
+		else if (p == 39)         pen->fg = VT_COLOR_DEFAULT;
+		else if (p >= 40 && p <= 47)   pen->bg = (p - 40) & 7;
+		else if (p == 49)         pen->bg = VT_COLOR_DEFAULT;
+		else if (p >= 90 && p <= 97)   pen->fg = ((p - 90) & 7) | VT_COLOR_BRIGHT;
+		else if (p >= 100 && p <= 107) pen->bg = ((p - 100) & 7) | VT_COLOR_BRIGHT;
 		/* Unknown SGR codes silently ignored (real terminals do
 		 * the same; the next param keeps the walk going). */
 	}
@@ -323,6 +399,7 @@ static void vt_ed(struct vt *v)
 	} else if (mode == 2 || mode == 3) {
 		vt_clear_region(v, 0, v->rows);
 	}
+	v->wrap_pending = 0;
 }
 
 /* Erase in line (K). */
@@ -335,6 +412,7 @@ static void vt_el(struct vt *v)
 		vt_clear_row(v, v->row, 0, v->col + 1);
 	else if (mode == 2)
 		vt_clear_row(v, v->row, 0, v->cols);
+	v->wrap_pending = 0;
 }
 
 static void vt_decset_decrst(struct vt *v, int set)
@@ -349,9 +427,41 @@ static void vt_decset_decrst(struct vt *v, int set)
 	}
 }
 
+/* A number of a place on the screen: three digits at most. */
+static char *vt_number(char *s, int n)
+{
+	if (n >= 100) *s++ = (char)('0' + n / 100);
+	if (n >= 10)  *s++ = (char)('0' + n / 10 % 10);
+	*s++ = (char)('0' + n % 10);
+	return s;
+}
+
+/* DSR and DA: "ready", where the cursor is, and "a VT102". */
+static void vt_question(struct vt *v, uint8_t final)
+{
+	const int what = vt_p(v, 0, 0);
+	char s[16] = "\033[", *end = s + 2;
+	if (!v->answer) return;
+	if (final == 'c' && what == 0) v->answer(v, "\033[?6c");
+	if (final == 'n' && what == 5) v->answer(v, "\033[0n");
+	if (final != 'n' || what != 6) return;
+	end = vt_number(end, v->row + 1);
+	*end++ = ';';
+	end = vt_number(end, v->col + 1);
+	*end++ = 'R';
+	*end = 0;
+	v->answer(v, s);
+}
+
 static void vt_dispatch_csi(struct vt *v, uint8_t final)
 {
 	int n;
+	v->state = VT_S_GROUND;
+	if (v->csi_private) {	/* another set of functions; of those we know two */
+		if (v->csi_private == '?' && (final == 'h' || final == 'l'))
+			vt_decset_decrst(v, final == 'h');
+		return;
+	}
 	switch (final) {
 	case 'A':	/* CUU */
 		n = vt_p(v, 0, 1);
@@ -359,11 +469,13 @@ static void vt_dispatch_csi(struct vt *v, uint8_t final)
 		v->wrap_pending = 0;
 		break;
 	case 'B':	/* CUD */
+	case 'e':	/* VPR */
 		n = vt_p(v, 0, 1);
 		v->row += n;
 		v->wrap_pending = 0;
 		break;
 	case 'C':	/* CUF */
+	case 'a':	/* HPR */
 		n = vt_p(v, 0, 1);
 		v->col += n;
 		v->wrap_pending = 0;
@@ -386,7 +498,12 @@ static void vt_dispatch_csi(struct vt *v, uint8_t final)
 		v->wrap_pending = 0;
 		break;
 	case 'G':	/* CHA -- 1-based column */
+	case '`':	/* HPA */
 		v->col = vt_p(v, 0, 1) - 1;
+		v->wrap_pending = 0;
+		break;
+	case 'd':	/* VPA -- 1-based row */
+		v->row = vt_p(v, 0, 1) - 1;
 		v->wrap_pending = 0;
 		break;
 	case 'H':	/* CUP */
@@ -420,13 +537,7 @@ static void vt_dispatch_csi(struct vt *v, uint8_t final)
 		if (n > v->cols - v->col) n = v->cols - v->col;
 		for (int c = v->cols - 1; c >= v->col + n; c--)
 			v->cells[v->row][c] = v->cells[v->row][c - n];
-		for (int c = v->col; c < v->col + n; c++) {
-			v->cells[v->row][c].ch    = ' ';
-			v->cells[v->row][c].fg    = v->cur_fg;
-			v->cells[v->row][c].bg    = v->cur_bg;
-			v->cells[v->row][c].flags = 0;
-		}
-		vt_dirty_row(v, v->row);
+		vt_clear_row(v, v->row, v->col, v->col + n);
 		break;
 	}
 	case 'P': {	/* DCH -- delete N chars at cursor */
@@ -434,15 +545,12 @@ static void vt_dispatch_csi(struct vt *v, uint8_t final)
 		if (n > v->cols - v->col) n = v->cols - v->col;
 		for (int c = v->col; c < v->cols - n; c++)
 			v->cells[v->row][c] = v->cells[v->row][c + n];
-		for (int c = v->cols - n; c < v->cols; c++) {
-			v->cells[v->row][c].ch    = ' ';
-			v->cells[v->row][c].fg    = v->cur_fg;
-			v->cells[v->row][c].bg    = v->cur_bg;
-			v->cells[v->row][c].flags = 0;
-		}
-		vt_dirty_row(v, v->row);
+		vt_clear_row(v, v->row, v->cols - n, v->cols);
 		break;
 	}
+	case 'X':	/* ECH -- erase N chars at cursor */
+		vt_clear_row(v, v->row, v->col, v->col + vt_p(v, 0, 1));
+		break;
 	case 'S':	vt_scroll_up(v, vt_p(v, 0, 1)); break;
 	case 'T':	vt_scroll_down(v, vt_p(v, 0, 1)); break;
 	case 'm':	vt_sgr(v); break;
@@ -457,39 +565,28 @@ static void vt_dispatch_csi(struct vt *v, uint8_t final)
 			/* DECSTBM also moves the cursor home. */
 			v->row = 0;
 			v->col = 0;
+			v->wrap_pending = 0;
 		}
 		break;
 	}
 	case 's':	/* SCP -- ANSI save cursor */
-		v->saved_row   = v->row;
-		v->saved_col   = v->col;
-		v->saved_fg    = v->cur_fg;
-		v->saved_bg    = v->cur_bg;
-		v->saved_flags = v->cur_flags;
+		vt_save(v);
 		break;
 	case 'u':	/* RCP -- ANSI restore cursor */
-		v->row        = v->saved_row;
-		v->col        = v->saved_col;
-		v->cur_fg     = v->saved_fg;
-		v->cur_bg     = v->saved_bg;
-		v->cur_flags  = v->saved_flags;
-		v->wrap_pending = 0;
+		vt_restore(v);
 		break;
-	case 'h':	/* SM / DECSET */
-		if (v->csi_private) vt_decset_decrst(v, 1);
-		/* ANSI SM (no '?') -- IRM and a few others we don't
-		 * model yet.  Drop. */
+	case 'n':	/* DSR */
+	case 'c':	/* DA */
+		vt_question(v, final);
 		break;
-	case 'l':	/* RM / DECRST */
-		if (v->csi_private) vt_decset_decrst(v, 0);
-		break;
+	/* ANSI SM and RM, 'h' and 'l' without '?': IRM and a few others
+	 * we don't model yet.  Drop. */
 	default:
 		/* Unknown CSI final -- silently drop, same as
 		 * real terminals. */
 		break;
 	}
 	vt_clamp_cursor(v);
-	v->state = VT_S_GROUND;
 }
 
 /* ---- public API ------------------------------------------------------- */
@@ -498,25 +595,14 @@ void vt_init(struct vt *v)
 {
 	v->rows = 24;
 	v->cols = 80;
+	vt_reset_defaults(v);
 	/* The whole room: vt_resize relies on blanks outside the window. */
 	for (int r = 0; r < VT_ROWS_MAX; r++)
-		for (int c = 0; c < VT_COLS_MAX; c++) {
-			v->cells[r][c].ch    = ' ';
-			v->cells[r][c].fg    = VT_COLOR_DEFAULT;
-			v->cells[r][c].bg    = VT_COLOR_DEFAULT;
-			v->cells[r][c].flags = 0;
-		}
+		for (int c = 0; c < VT_COLS_MAX; c++)
+			v->cells[r][c] = v->pen;
 	v->row = v->col = 0;
-	v->saved_row = v->saved_col = 0;
-	v->cur_fg = v->saved_fg = VT_COLOR_DEFAULT;
-	v->cur_bg = v->saved_bg = VT_COLOR_DEFAULT;
-	v->cur_flags = v->saved_flags = 0;
-	v->scroll_top = 0;
-	v->scroll_bot = v->rows - 1;
-	v->autowrap = 1;
-	v->cursor_visible = 1;
-	v->full           = 0;
-	v->wrap_pending = 0;
+	v->gone   = NULL;
+	v->answer = NULL;
 	v->state = VT_S_GROUND;
 	v->n_params = 0;
 	v->csi_private = 0;
@@ -536,16 +622,17 @@ void vt_resize(struct vt *v, int cols, int rows)
 	v->scroll_top = 0;
 	v->scroll_bot = v->rows - 1;
 	int off = v->row - (rows - 1);
+	const struct vt_cell pen = v->pen;	/* new places are empty, whatever comes next */
+	vt_reset_pen(v);
 	if (off > 0) {
+		vt_lines_go(v, off);
 		vt_scroll_up(v, off);
 		v->row -= off;
 	}
 	/* Blank, so that nothing old comes back when the window grows again. */
-	uint8_t bg = v->cur_bg;
-	v->cur_bg = VT_COLOR_DEFAULT;
 	for (int r = 0; r < v->rows; r++)
 		vt_clear_row(v, r, r < rows ? cols : 0, v->cols);
-	v->cur_bg = bg;
+	v->pen = pen;
 
 	v->cols = cols;
 	v->rows = rows;
@@ -555,57 +642,76 @@ void vt_resize(struct vt *v, int cols, int rows)
 	vt_mark_all_dirty(v);
 }
 
+/* A byte after ESC [.  This function and the next are not inlined: vt_feed would save registers for
+ * them with every letter. */
+static __attribute__((noinline)) void vt_csi(struct vt *v, uint8_t b)
+{
+	if (b >= '0' && b <= '9') {
+		if (v->n_params == 0) v->n_params = 1;
+		int idx = v->n_params - 1;
+		/* Five digits: more than any screen has.  A number that no
+		 * longer fits into an int would become negative (ADR-0043). */
+		if (v->params[idx] < 10000)
+			v->params[idx] = v->params[idx] * 10 + (b - '0');
+	} else if (b == ';') {
+		if (v->n_params == 0) v->n_params = 1;	/* the first was left out */
+		if (v->n_params < VT_PARAMS_MAX) {
+			v->n_params++;
+			v->params[v->n_params - 1] = 0;
+		}
+	} else if (b >= 0x40) {
+		/* Final byte -- dispatch. */
+		vt_dispatch_csi(v, b);
+	} else {
+		/* '?', '>', '$' ...: the same end means something else then. */
+		v->csi_private = b;
+	}
+}
+
+/* Everything but letters and the middle of a code. */
+static __attribute__((noinline)) void vt_rest(struct vt *v, uint8_t b)
+{
+	if (v->state == VT_S_UTF8) {
+		vt_utf8_go_on(v, b);
+	} else if (v->state >= VT_S_STRING) {	/* a title */
+		if (b == 0x07 || b == 0x18 || b == 0x1a
+		    || (b == '\\' && v->state == VT_S_STRING_ESC))
+			v->state = VT_S_GROUND;
+		else
+			v->state = b == 0x1b ? VT_S_STRING_ESC : VT_S_STRING;
+	} else if (b == 0x1b) {
+		v->state = VT_S_ESC;
+	} else if (b < 0x20) {
+		/* Also in the middle of a code, which then goes on. */
+		if (b == 0x18 || b == 0x1a)	/* CAN, SUB: it does not */
+			v->state = VT_S_GROUND;
+		else
+			vt_ctl(v, b);
+	} else if (b >= 0x80) {
+		vt_utf8_begin(v, b);	/* no part of a code, so that is over */
+	} else if (b == 0x7f) {
+		/* DEL -- terminals normally ignore. */
+	} else if (v->state == VT_S_LETTERS) {
+		if (b >= 0x30) v->state = VT_S_GROUND;
+	} else {				/* after ESC */
+		vt_handle_esc(v, b);
+	}
+}
+
 void vt_feed(struct vt *v, uint8_t b)
 {
-	switch (v->state) {
-	case VT_S_GROUND:
-		if (b == 0x1b) {
-			v->state = VT_S_ESC;
-		} else if (b < 0x20) {
-			vt_ctl(v, b);
-		} else if (b < 0x7f) {
-			vt_put_printable(v, b);
-		} else if (b == 0x7f) {
-			/* DEL -- terminals normally ignore. */
-		} else {
-			/* High bit set: 8-bit / UTF-8 byte.  For
-			 * Phase 1 we store it raw so a renderer that
-			 * understands UTF-8 can recover; phase later
-			 * will buffer multi-byte sequences. */
-			vt_put_printable(v, b);
-		}
-		break;
-	case VT_S_ESC:
-		if (b == '[') {
-			v->state = VT_S_CSI;
-			v->n_params = 0;
-			v->params[0] = 0;
-			v->csi_private = 0;
-		} else {
-			vt_handle_esc(v, b);
-		}
-		break;
-	case VT_S_CSI:
-		if (b == '?' && v->n_params == 0) {
-			v->csi_private = 1;
-		} else if (b >= '0' && b <= '9') {
-			if (v->n_params == 0) v->n_params = 1;
-			int idx = v->n_params - 1;
-			v->params[idx] = v->params[idx] * 10 + (b - '0');
-		} else if (b == ';') {
-			if (v->n_params < VT_PARAMS_MAX) {
-				v->n_params++;
-				v->params[v->n_params - 1] = 0;
-			}
-		} else if (b >= 0x40 && b <= 0x7e) {
-			/* Final byte -- dispatch. */
-			vt_dispatch_csi(v, b);
-		}
-		/* Other intermediate / unknown bytes are dropped; the
-		 * sequence either completes with a final or is reset
-		 * when a stray ESC arrives. */
-		break;
-	}
+	const int letter = b >= 0x20 && b < 0x7f;
+	if (letter && v->state == VT_S_GROUND)
+		vt_put_printable(v, b);
+	else if (letter && v->state == VT_S_CSI)
+		vt_csi(v, b);
+	else if (b == '[' && v->state == VT_S_ESC) {
+		v->state = VT_S_CSI;
+		v->n_params = 0;
+		v->params[0] = 0;
+		v->csi_private = 0;
+	} else
+		vt_rest(v, b);
 }
 
 void vt_feed_bytes(struct vt *v, const uint8_t *buf, size_t len)
@@ -642,114 +748,4 @@ const struct vt_cell *vt_cell_at(const struct vt *v, int row, int col)
 	if (row < 0 || row >= v->rows) return 0;
 	if (col < 0 || col >= v->cols) return 0;
 	return &v->cells[row][col];
-}
-
-/* ---- self-test -------------------------------------------------------- */
-
-/* Static buffer -- 1.6 KiB stack frame is over our 4 KiB kthread
- * stack budget if we ever ran this from a thread.  At kmain time
- * the stack is plenty, but keeping it static documents the intent. */
-static struct vt vt_selftest_buf;
-
-static int vt_st_expect_ch(const struct vt *v, int r, int c, char want,
-			   const char *what)
-{
-	const struct vt_cell *cell = vt_cell_at(v, r, c);
-	if (!cell || cell->ch != (uint8_t)want) {
-		kprintf("vt: SELFTEST FAIL %s: r=%d c=%d got=0x%x want=0x%x\n",
-			what, r, c,
-			cell ? cell->ch : 0, (unsigned)(uint8_t)want);
-		return 0;
-	}
-	return 1;
-}
-
-static int vt_st_expect_attr(const struct vt *v, int r, int c,
-			     uint8_t fg, uint8_t bg, uint8_t flags,
-			     const char *what)
-{
-	const struct vt_cell *cell = vt_cell_at(v, r, c);
-	if (!cell || cell->fg != fg || cell->bg != bg
-	          || cell->flags != flags) {
-		kprintf("vt: SELFTEST FAIL %s: r=%d c=%d got fg=%u bg=%u fl=0x%x\n",
-			what, r, c, cell ? cell->fg : 0,
-			cell ? cell->bg : 0, cell ? cell->flags : 0);
-		return 0;
-	}
-	return 1;
-}
-
-void vt_selftest(void)
-{
-	struct vt *v = &vt_selftest_buf;
-	int ok = 1;
-
-	/* (1) Plain text on row 0, "Hi". */
-	vt_init(v);
-	vt_feed(v, 'H');
-	vt_feed(v, 'i');
-	ok &= vt_st_expect_ch(v, 0, 0, 'H', "plain.H");
-	ok &= vt_st_expect_ch(v, 0, 1, 'i', "plain.i");
-	if (v->row != 0 || v->col != 2) {
-		kprintf("vt: SELFTEST FAIL plain.cursor: r=%d c=%d\n",
-			v->row, v->col);
-		ok = 0;
-	}
-
-	/* (2) CR + LF moves to next row col 0. */
-	vt_feed(v, '\r');
-	vt_feed(v, '\n');
-	if (v->row != 1 || v->col != 0) {
-		kprintf("vt: SELFTEST FAIL crlf: r=%d c=%d\n",
-			v->row, v->col);
-		ok = 0;
-	}
-
-	/* (3) SGR red foreground + bold + 'R'. */
-	const uint8_t sgr[] = "\x1b[1;31mR";
-	vt_feed_bytes(v, sgr, sizeof(sgr) - 1);
-	ok &= vt_st_expect_ch  (v, 1, 0, 'R', "sgr.ch");
-	ok &= vt_st_expect_attr(v, 1, 0, VT_COLOR_RED, VT_COLOR_DEFAULT,
-	                       VT_FLAG_BOLD, "sgr.attr");
-
-	/* (4) CSI H positions cursor at (1,1) which is row 0 col 0. */
-	const uint8_t cup[] = "\x1b[1;1HX";
-	vt_feed_bytes(v, cup, sizeof(cup) - 1);
-	ok &= vt_st_expect_ch(v, 0, 0, 'X', "cup.ch");
-
-	/* (5) CSI 2J clears whole screen; previous 'X' goes away. */
-	const uint8_t ed[] = "\x1b[2J\x1b[1;1H";
-	vt_feed_bytes(v, ed, sizeof(ed) - 1);
-	ok &= vt_st_expect_ch(v, 0, 0, ' ', "ed.cleared");
-
-	/* (6) Autowrap: feed 81 'a's onto row 0; the 81st lands at
-	 *     row 1 col 0 thanks to xterm phantom-cursor wrap. */
-	vt_init(v);
-	for (int i = 0; i < 80; i++) vt_feed(v, 'a');
-	vt_feed(v, 'b');
-	ok &= vt_st_expect_ch(v, 0, 79, 'a', "wrap.last");
-	ok &= vt_st_expect_ch(v, 1, 0,  'b', "wrap.next");
-
-	/* (7) Scroll: write LF at last row, top row should vanish. */
-	vt_init(v);
-	vt_feed(v, 'T');
-	for (int i = 0; i < v->rows; i++)
-		vt_feed(v, '\n');
-	ok &= vt_st_expect_ch(v, 0, 0, ' ', "scroll.gone");
-
-	/* (8) A smaller window keeps the end, and wraps where it ends. */
-	vt_init(v);
-	const uint8_t lines[] = "one\r\ntwo\r\nthree";
-	vt_feed_bytes(v, lines, sizeof(lines) - 1);
-	vt_resize(v, 6, 2);
-	ok &= vt_st_expect_ch(v, 0, 1, 'w', "resize.kept");
-	vt_feed(v, 'X');
-	vt_feed(v, 'Y');
-	ok &= vt_st_expect_ch(v, 0, 5, 'X', "resize.last");
-	ok &= vt_st_expect_ch(v, 1, 0, 'Y', "resize.next");
-	vt_resize(v, 80, 24);
-	ok &= vt_st_expect_ch(v, 2, 0, ' ', "resize.blank");
-
-	if (ok)
-		kprintf("vt: selftest PASS\n");
 }

@@ -18,7 +18,8 @@ command.
 It opens the same files as `vi`: see "Limits" in [VI.md](VI.md).  One line that you type can have 511
 letters, because that is what the terminal holds until Enter.  Lines that are in the file can be longer.
 
-Save under `/home`.  `/etc`, `/bin` and `/lib` are read-only.
+Save under `/home` or `/etc`.  `/bin` and `/lib` are read-only, and in `/etc` the files that the kernel
+makes: `motd`, `readme` and `strsetup.conf`.
 
 ## Commands
 

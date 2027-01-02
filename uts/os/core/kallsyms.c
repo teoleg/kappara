@@ -19,6 +19,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "kappara/core/ftrace.h"
 #include "kappara/core/kallsyms.h"
 #include "kappara/core/printk.h"
 
@@ -67,6 +68,7 @@ void kernel_backtrace_from(uint64_t fp, uint64_t lr)
 		return;
 	}
 
+	lr = ftrace_real(lr, 0);	/* function_graph has put its own address there */
 	kprintf("backtrace:\n");
 	for (int depth = 0; depth < 16; depth++) {
 		uint64_t off = 0;
@@ -85,7 +87,7 @@ void kernel_backtrace_from(uint64_t fp, uint64_t lr)
 		if (fp < 0x100000UL || fp >= 0x40000000UL) break;
 		uint64_t *frame = (uint64_t *)(uintptr_t)fp;
 		uint64_t next_fp = frame[0];
-		uint64_t next_lr = frame[1];
+		uint64_t next_lr = ftrace_real(frame[1], fp);
 		if (next_fp && next_fp <= fp) break;	/* cycle guard */
 		fp = next_fp;
 		lr = next_lr;

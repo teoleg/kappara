@@ -1,0 +1,1 @@
+../../docs/adr/0032-the-scheduler-writes-down-its-steps-when-somebody-looks.md

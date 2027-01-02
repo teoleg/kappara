@@ -51,6 +51,7 @@
 #define GICD_ISENABLER(n)	(0x100 + 4 * (n))
 #define GICD_ICENABLER(n)	(0x180 + 4 * (n))
 #define GICD_IPRIORITYR(n)	(0x400 + 4 * (n))
+#define GICD_ICFGR(n)		(0xC00 + 4 * (n))	/* two bits each, 2 = edge */
 #define GICD_IROUTER(n)		(0x6000 + 8 * (n))	/* per-SPI 64-bit */
 
 #define GICD_CTLR_ARE_NS	(1u << 4)
@@ -68,6 +69,7 @@
 #define GICR_ICENABLER0		(0x10000 + 0x180)
 #define GICR_IPRIORITYR(n)	(0x10000 + 0x400 + 4 * (n))
 #define GICR_ICFGR1		(0x10000 + 0xC04)
+#define GICR_ICFGR(n)		(0x10000 + 0xC00 + 4 * (n))
 
 /* Runtime GIC base addresses.  Set by gic_dist_init() from ACPI on
  * UEFI boot (AWS Graviton); fall back to compile-time platform
@@ -322,4 +324,21 @@ void gic_send_sgi(unsigned target_cpu, unsigned sgi)
 	           | ((uint64_t)(sgi & 0xf) << 24);
 	__asm__ volatile ("msr S3_0_C12_C11_5, %0" :: "r"(v));	/* ICC_SGI1R_EL1 */
 	__asm__ volatile ("isb");
+}
+
+/* For /proc/intr (ADR-0048): is this interrupt an edge, and which core gets it?
+ * It reads two registers and writes none.  Started by UEFI, as on AWS, it does not
+ * even read: some writes to the GIC have reset the machine there.  Then it returns -1. */
+int gic_look(unsigned irq, int *edge, int *core)
+{
+	const unsigned bit = 2 * (irq % 16) + 1;
+	if (acpi_present) return -1;
+	if (irq < 32) {			/* each core has its own */
+		*edge = r_read(0, GICR_ICFGR(irq / 16)) >> bit & 1;
+		*core = -1;
+	} else {
+		*edge = d_read(GICD_ICFGR(irq / 16)) >> bit & 1;
+		*core = d_read(GICD_IROUTER(irq)) & 0xff;
+	}
+	return 0;
 }

@@ -22,6 +22,14 @@
  * the directory entry.  It goes away in the other order.  When kappara stops in between, blocks or an
  * inode are marked as used and nobody has them, and kfs_mount() takes them back.  Two files
  * never share a block.
+ *
+ * A disk may take writes in another order than it got them, except across a bflush()
+ * (kappara/fs/buf.h).  There is one before an inode leads to new data, before a name leads
+ * to a file, and before the blocks of a file that went away get into another one (ADR-0035).
+ *
+ * A file that gets another name has two for a moment.  The old one is marked then, with
+ * KFS_LEAVES.  When kappara stops in between, the next kfs_mount() ends it: the marked name goes
+ * when the file has the new one, and stays when it has not.
  */
 
 #ifndef KAPPARA_KFS_H
@@ -64,6 +72,7 @@ struct kfs_inode {
 _Static_assert(sizeof(struct kfs_inode) == 128, "on the disk");
 #define KFS_INODES_PER_BLOCK	(BLK_SIZE / sizeof(struct kfs_inode))
 
+#define KFS_LEAVES	0x80000000u	/* in ino, beside the number: the file gets another name */
 struct kfs_dirent {
 	uint32_t ino;
 	char     name[KFS_NAME_MAX];
@@ -87,17 +96,14 @@ int  kfs_is_blank(struct block_device *bd);
 int  kfs_mkimage(struct block_device *bd,
 		 const struct kfs_payload *payloads, unsigned n);
 
-/* Show the files of bd under the mountpoint.  A v2 disk is converted first.  Returns -1
- * when bd has no kfs or a damaged one, and then nothing was written. */
-int  kfs_mount  (struct block_device *bd, struct dentry *mountpoint);
+/* Give kfs's row in the table of file systems its functions: kfs_mount and kfs_statvfs.  VFS calls them
+ * from there (kappara/fs/vfs.h, ADR-0055). */
+struct vfssw;
+int  kfs_init   (struct vfssw *vswp, int fstype);
 
-/* The size and the free space in KB.  -1: bd is not mounted. */
-int  kfs_space(struct block_device *bd, uint64_t *total, uint64_t *unused);
-
-/* Call cb for each mounted disk until it returns other than 0.  For /proc/mounts. */
-int  kfs_for_each_mount(int (*cb)(struct block_device *bd,
-				  struct dentry *mountpoint,
-				  void *arg),
-			void *arg);
+/* The directory `name` at the top of the mounted disk becomes `place`, another directory, and is not seen
+ * under the mountpoint any more: /etc (ADR-0036).  It is made when it is not there.  What `place` has
+ * already stays, and no file of the disk gets such a name.  -1: no room, or it is a file. */
+int  kfs_show_as(struct dentry *mountpoint, const char *name, struct dentry *place);
 
 #endif

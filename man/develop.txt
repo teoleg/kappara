@@ -6,7 +6,7 @@ the command kappara-cc. Send the file from there to kappara over FTP, where it a
 store.
 
 A program reaches the system through kappara's C library, /lib/libc.so, a small shared
-library of 226 functions. It gives a program files, the terminal, memory, other programs,
+library of 239 functions. It gives a program files, the terminal, memory, other programs,
 signals, the clock, the devices in /dev and the state of the kernel in /proc. It has
 printf, fopen, malloc, fork, execve, sigaction, mmap, dlopen and more, and the functions
 of math.h, such as sqrt, sin and pow. Floating point works as in any C program: double,
@@ -32,11 +32,16 @@ A program can have a shared library of its own. kappara-cc -shared makes the lib
 and the program loads it with dlopen and finds a function in it with dlsym. The commands
 nm, ldd and objdump look into a program file.
 
-A new file is made with creat. fopen with "w" on a name that is not there fails. execve
-starts another program beside the one that calls and gives back its number, and wait
-waits for it. wait returns what the program ended with, once: a second wait for the same
-number returns -1, and so does a wait for a number that kappara does not know. waitpid
-says more, and does not have to wait.
+A new file is made with creat. fopen with "w" on a name that is not there fails. rename
+gives a file another name on the same disk. execve starts another program beside the one
+that calls and gives back its number, and wait waits for it. wait returns what the program
+ended with, once: a second wait for the same number returns -1, and so does a wait for a
+number that kappara does not know. waitpid says more, and does not have to wait.
+
+A write into a pipe that is full waits until another program reads (man streams). fcntl
+with F_SETFL and O_NONBLOCK makes read, write, putmsg and getmsg on that file answer
+EAGAIN where they would wait. poll waits for several files at once, and as long as the
+program says; with no file it only waits (man poll, man select).
 
 What a program for kappara cannot have: threads from the library, sockets, long double,
 C++, and a file larger than 256 KB. The network is reached as in SVR4: the program opens

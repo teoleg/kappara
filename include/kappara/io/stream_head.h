@@ -49,11 +49,14 @@
 #include <stddef.h>
 
 #include "kappara/proc/sched.h"	/* struct wait_queue */
+#include "kappara/io/poll.h"
 #include "kappara/io/streams.h"
 
 /* sd_flags bits. */
 #define SD_EOF		(1u << 0)	/* peer (if any) has closed; reads
 					 * past the queued backlog return 0 */
+#define SD_KERNEL	(1u << 1)	/* the kernel built it for itself, and
+					 * no program has it open (ADR-0066) */
 
 struct stdata {
 	queue_t		*sd_rq;	/* read queue at top of stack */
@@ -63,14 +66,14 @@ struct stdata {
 	queue_t		*sd_drv_wq;	/* driver's write queue           */
 	int		 sd_refs;
 	const char	*sd_name;
-	unsigned	 sd_flags;	/* SD_EOF / future SD_ERR etc.   */
-	unsigned	 sd_rd_tmo_ms;	/* I_SRDTMO read timeout; 0 = block
-					 * forever (default).  Kappara-local:
-					 * SVR4 would use poll(2), which we
-					 * don't have.  See docs/DLPI.md. */
+	unsigned	 sd_flags;	/* SD_EOF, SD_KERNEL             */
 	struct stdata	*sd_peer;	/* pipe peer; non-NULL only for
 					 * the two ends of a sys_pipe.    */
 	struct wait_queue sd_readwait;	/* readers blocked on empty sd_rq */
+	struct wait_queue sd_writewait;	/* writers that wait for room; the
+					 * head's service routine wakes them
+					 * (ADR-0044) */
+	struct pollhead	 sd_pollist;	/* who waits for this stream in poll */
 	unsigned	 sd_last_reader;/* tid of most recent reader, used by
 					 * the console TTY line-discipline so
 					 * Ctrl-C still finds a target when no
@@ -133,6 +136,9 @@ void           stream_destroy_kernel(struct stdata *sd);
 int            stream_push_kernel  (struct stdata *sd,
                                     const char *modname);
 
+/* Sleep once when a write to sd would find no room; 0 when there is room. */
+int            stream_wait_room    (struct stdata *sd);
+
 /* I_LINK / I_UNLINK at the in-kernel API level.  The ioctl path
  * resolves fds to stdata and calls these.  Selftests can call them
  * directly.  Returns muxid > 0 on success, -1 on failure. */
@@ -180,8 +186,6 @@ extern struct file_ops stream_fops;
 #define I_LIST		3	/* arg = char* buffer; fills with names */
 #define I_LINK		4	/* arg = lower fd; returns muxid > 0    */
 #define I_UNLINK	5	/* arg = muxid                          */
-#define I_SRDTMO	6	/* arg = read timeout in ms; 0 = block
-				 * (kappara-local -- stands in for poll) */
 
 /*
  * SVR4 linkblk -- payload of the M_IOCTL{I_LINK} message sent down

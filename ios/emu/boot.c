@@ -8,7 +8,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include "elf.h"
+#include "../../include/kappara/abi/elf.h"
 #include "emu.h"
 #include "net.h"
 
@@ -37,7 +37,8 @@ void *emu_map_file(const char *path, size_t *size)
 	return p;
 }
 
-/* A device tree that says one thing: how much memory there is (uts/virt/fdt.c). */
+/* A device tree that says two things: how much memory there is, and where the clock chip is
+ * (uts/virt/fdt.c). */
 static void device_tree(uint32_t *t)
 {
 	static const uint32_t words[] = {
@@ -46,6 +47,9 @@ static void device_tree(uint32_t *t)
 		1, 0,						/* the root, "" */
 		1, 0x6d656d6f, 0x72790000,			/* "memory" */
 		3, 16, 0, 0, RAM_BASE, 0, 0,			/* reg = address, size */
+		2,
+		1, 0x706c3033, 0x31000000,			/* "pl031" */
+		3, 16, 0, 0, CLOCK_CHIP, 0, PAGE,
 		2, 2, 9,
 		0x72656700,					/* the names: "reg" */
 	};
@@ -68,17 +72,17 @@ static uint64_t load_kernel(const char *path)
 	size_t size;
 	const uint8_t *f = emu_map_file(path, &size);
 	if (!f) return 0;
-	const struct elf *e = (const void *)f;
+	const Elf64_Ehdr *e = (const void *)f;
 	uint64_t entry = 0;
-	if (size > sizeof *e && !memcmp(e->ident, "\177ELF", 4)) {
-		const struct segment *p = (const void *)(f + e->phoff);
-		for (int i = 0; i < e->phnum; i++, p++) {
-			if (p->type != 1) continue;
-			uint8_t *to = ram_at(p->paddr);
-			if (!to || p->memsz > machine.ram_size - (p->paddr - RAM_BASE)) return 0;
-			memcpy(to, f + p->offset, p->filesz);
+	if (size > sizeof *e && !memcmp(e->e_ident, "\177ELF", 4)) {
+		const Elf64_Phdr *p = (const void *)(f + e->e_phoff);
+		for (int i = 0; i < e->e_phnum; i++, p++) {
+			if (p->p_type != PT_LOAD) continue;
+			uint8_t *to = ram_at(p->p_paddr);
+			if (!to || p->p_memsz > machine.ram_size - (p->p_paddr - RAM_BASE)) return 0;
+			memcpy(to, f + p->p_offset, p->p_filesz);
 		}
-		entry = e->entry;
+		entry = e->e_entry;
 	} else if (size > 64 && !memcmp(f + 0x38, "ARM\x64", 4)) {
 		uint64_t offset;
 		memcpy(&offset, f + 8, 8);

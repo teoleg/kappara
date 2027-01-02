@@ -15,6 +15,9 @@
 #include <sys/sysctl.h>
 #include <sys/utsname.h>
 
+/* What a sentence calls it. */
+static NSString *phone(void) { return on_ipad() ? @"iPad" : @"phone"; }
+
 @implementation ModelPage {
 	ModelDownload *_model;			/* nil: it is here */
 	UILabel     *_modelState, *_reads, *_writes, *_modelText;
@@ -63,7 +66,7 @@
 - (NSString *)name    { return @"Model"; }
 - (NSString *)symbol  { return @"sparkles"; }
 - (NSString *)heading { return @"Language model"; }
-- (NSArray<NSString *> *)views { return @[@"Model", @"This iPhone"]; }
+- (NSArray<NSString *> *)views { return @[@"Model", [@"This " stringByAppendingString:UIDevice.currentDevice.model]]; }
 
 - (NSArray<UIView *> *)cards:(NSUInteger)view
 {
@@ -99,7 +102,7 @@
 		UILabel *about = label(13, UIFontWeightRegular, quiet_colour());
 		PartsView *bar = [[PartsView alloc] initWithFrame:CGRectZero];
 		bar.bare = YES;
-		[bar.heightAnchor constraintEqualToConstant:8].active = YES;
+		[bar.heightAnchor constraintEqualToConstant:8 * screen_scale()].active = YES;
 		[names addObject:n];
 		[times addObject:t];
 		[texts addObject:about];
@@ -278,12 +281,12 @@ static NSString *percent(long n, long of)
 	 * emulator and see its processor; only the model is computed by the chip itself. */
 	_chip     = down(8, @[]);
 	_chipText = note(@"");
-	UIView *chipCard = card(@[title(@"This iPhone's chip"), _chip, _chipText]);
+	UIView *chipCard = card(@[title([NSString stringWithFormat:@"This %@'s chip", UIDevice.currentDevice.model]), _chip, _chipText]);
 
 	_phone = down(8, @[]);
 	UIDevice.currentDevice.batteryMonitoringEnabled = YES;
-	UIView *phoneCard = card(@[title(@"This iPhone now"), _phone,
-	                           note(@"A hot phone, and Low Power Mode, make the model slower.")]);
+	UIView *phoneCard = card(@[title([NSString stringWithFormat:@"This %@ now", UIDevice.currentDevice.model]), _phone,
+	                           note([NSString stringWithFormat:@"A hot %@, and Low Power Mode, make the model slower.", phone()])]);
 
 	_background = [UISwitch new];
 	_background.onTintColor = accent_colour();
@@ -412,10 +415,11 @@ static NSString *free_space(void)
 	BackgroundSwitch *background = BackgroundSwitch.shared;
 	_background.on = background.chosen;
 	_backgroundText.text = !background.chosen
-		? @"Off.  iOS stops an app that is not on the screen, and kappara with it.  When this is on, "
-		   "kappara asks iOS for this iPhone's location, only so that iOS lets it go on.  It does not "
+		? [NSString stringWithFormat:
+		  @"Off.  iOS stops an app that is not on the screen, and kappara with it.  When this is on, "
+		   "kappara asks iOS for this %@'s location, only so that iOS lets it go on.  It does not "
 		   "look at the place and keeps nothing.  iOS shows its location mark meanwhile, and the "
-		   "battery empties faster."
+		   "battery empties faster.", UIDevice.currentDevice.model]
 		: background.refused
 		? @"iOS does not let kappara use the location, so kappara still stops when it leaves the "
 		   "screen.  Allow it in Settings, under Privacy & Security, Location Services, kappara."
@@ -434,9 +438,10 @@ static NSString *free_space(void)
 	MemoryTest *test = MemoryTest.shared;
 	_roomText.text = test.works
 		? @"Please keep the app open until it is done."
-		: test.result ?: @"How big a model fits into this phone's memory?  A model is quick only if all "
+		: test.result ?: [NSString stringWithFormat:
+		  @"How big a model fits into this %@'s memory?  A model is quick only if all "
 		  "of it fits.  This tries it with files of 0.9 to 1.5 GB, which it deletes, and counts how "
-		  "often a second the phone can read them.  A model is read once for each token.";
+		  "often a second the %@ can read them.  A model is read once for each token.", phone(), phone()];
 	_roomText.textColor = test.result && !test.works ? text_colour() : quiet_colour();
 	fill(_roomRows, test.rows);
 	_roomRows.hidden = !test.rows.count;

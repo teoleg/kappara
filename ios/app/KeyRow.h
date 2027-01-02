@@ -12,3 +12,5 @@
 /* `pressed` gets what to type, or what to do: that begins with @ (main.m). */
 - (instancetype)initWithPressed:(void (^)(NSString *what))pressed;
 @end
+
+UIColor *key_colour(void);			/* what a key lies on */

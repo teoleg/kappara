@@ -13,6 +13,14 @@
 enum { PIECE_HEAD, PIECE_MODULE, PIECE_DRIVER };
 UIColor *piece_colour(int what);
 
+/* A text in the middle of a place, in smaller letters if it is too long for it. */
+void put(NSString *text, CGRect in, UIFont *font, UIColor *colour);
+/* A piece.  `under`: a second line in smaller letters, or NULL. */
+void box_at(CGRect r, const char *name, const char *under, int what, CGFloat letters);
+/* Between two pieces: what a program writes goes down on the left, and what it reads comes up on the
+ * right.  Not `down`: nothing can be written there, and only the way up is drawn, in the middle. */
+void link_at(CGFloat x, CGFloat from, CGFloat to, BOOL down);
+
 /* One drawing for each kind of open stream, not for each stream: its name, how many are open, and
  * its pieces from the stream head down.  Kinds that end in a driver which has other streams
  * linked under it, a multiplexor, are drawn as one: side by side above that driver, and under

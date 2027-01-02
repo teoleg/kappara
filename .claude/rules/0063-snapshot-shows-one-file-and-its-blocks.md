@@ -1,0 +1,1 @@
+../../docs/adr/0063-snapshot-shows-one-file-and-its-blocks.md

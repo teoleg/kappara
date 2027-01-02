@@ -51,6 +51,9 @@
 #define SYS_dup		42
 #define SYS_dup2	43
 #define SYS_waitpid	47
+#define SYS_priocntl	48
+#define SYS_rename	49
+#define SYS_fcntl	50
 
 #define SIG_BLOCK	0
 #define SIG_UNBLOCK	1
@@ -76,12 +79,29 @@
 #define WUNTRACED	2
 #define WCONTINUED	8
 #define EINTR		4
+#define EAGAIN		11	/* it would have to wait, and O_NONBLOCK is set */
+
+/* For rename -- mirror include/kappara/abi/syscall.h. */
+#define EXDEV		18
+
+/* For priocntl -- mirror include/kappara/abi/syscall.h. */
+#define PC_SETDFLCL	9
+#define PC_GETDFLCL	10
+#define PC_CLNMSZ	16
 
 #define SEEK_SET	0
 #define SEEK_CUR	1
 #define SEEK_END	2
 
 #define O_TRUNC		0x01
+#define O_NONBLOCK	0x80
+
+/* For fcntl -- mirror include/kappara/abi/syscall.h. */
+#define F_GETFD		1
+#define F_SETFD		2
+#define F_GETFL		3
+#define F_SETFL		4
+#define FD_CLOEXEC	1
 
 typedef long ssize_t;
 typedef unsigned long size_t;
@@ -122,6 +142,19 @@ static inline long _syscall3(long num, long a0, long a1, long a2)
 	register long x8 __asm__("x8") = num;
 	__asm__ volatile ("svc #0"
 			  : "+r"(x0) : "r"(x1), "r"(x2), "r"(x8)
+			  : "memory", "cc");
+	return x0;
+}
+
+static inline long _syscall4(long num, long a0, long a1, long a2, long a3)
+{
+	register long x0 __asm__("x0") = a0;
+	register long x1 __asm__("x1") = a1;
+	register long x2 __asm__("x2") = a2;
+	register long x3 __asm__("x3") = a3;
+	register long x8 __asm__("x8") = num;
+	__asm__ volatile ("svc #0"
+			  : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3), "r"(x8)
 			  : "memory", "cc");
 	return x0;
 }
@@ -318,6 +351,21 @@ static inline long sys_wait(int tid)
 static inline long sys_waitpid(int tid, int *status, int options)
 {
 	return _syscall3(SYS_waitpid, (long)tid, (long)(unsigned long)status, (long)options);
+}
+
+static inline long sys_fcntl(int fd, int cmd, long arg)
+{
+	return _syscall3(SYS_fcntl, fd, cmd, arg);
+}
+
+static inline long sys_rename(const char *from, const char *to)
+{
+	return _syscall2(SYS_rename, (long)(unsigned long)from, (long)(unsigned long)to);
+}
+
+static inline long sys_priocntl(int idtype, int id, int cmd, void *arg)
+{
+	return _syscall4(SYS_priocntl, idtype, id, cmd, (long)(unsigned long)arg);
 }
 
 static inline long sys_execve(const char *path, const char *const argv[])

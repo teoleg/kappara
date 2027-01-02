@@ -1,0 +1,1 @@
+../../docs/adr/0075-the-tests-are-one-list.md

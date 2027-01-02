@@ -95,6 +95,8 @@ not run on the copy.
 - Different from System V Release 4, and it stays: two numbers instead of a row for each
   priority, and the wait counts from the moment the thread came into the queue, not from the start
   of its 50 ms.
+  *Changed by the owner on 2026-12-29: the wait counts from the start of its 50 ms, as in System V.
+  So a thread that gets only short turns still waits. ADR-0033 says what showed the need.*
 - *Found when it was built:* on the tree of today the wait without the change is shorter than
   the 2.8 to 7.8 seconds of the Context, which were measured on older trees: 2 runs of 9 stayed
   under 3 seconds.  With one CPU a thread that computes got no turn at all while the others
@@ -104,6 +106,9 @@ not run on the copy.
   Such readers do not keep the first CPU busy, and the self-test passed without the change.
 - *Found when it was built:* kappara has no table of timed calls, System V's callout table.  So
   `sched_tick` counts 100 ticks itself and then calls `ts_update`.
+  *Changed by ADR-0069 on 2027-01-01: it looks at the clock instead, because ticks can come late.*
+- *Added on 2026-12-29 by ADR-0033:* the same look gives every other thread of a program below 25
+  the priority 25.
 - Not in this decision:
   - that a thread which comes to the first CPU for a system call waits there with the priority
     of its computing (the first alternative)

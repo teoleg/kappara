@@ -65,9 +65,11 @@
 #define SYS_fork	34	/* () -> child tid (parent) / 0 (child)    *
 				 * The child gets a copy of all memory.    *
 				 * See docs/ARCHITECTURE.md.               */
-#define SYS_clock_gettime 35	/* (int clk_id, struct timespec *ts) -> 0/-1 *
-				 * clk_id is currently ignored; we always   *
-				 * return CNTPCT-derived monotonic time.    */
+#define SYS_clock_gettime 35	/* (int clock, struct timespec *t) -> 0 /   *
+				 * -EINVAL / -EFAULT                        *
+				 * CLOCK_REALTIME (0): the time of day, in  *
+				 * UTC, since 1970 (ADR-0041).              *
+				 * CLOCK_MONOTONIC (1): since the start.    */
 #define SYS_dlopen	36	/* (const char *path) -> handle / 0       *
 				 * DYNAMIC.md stage 7: load a shared object  *
 				 * into the calling process, apply its own  *
@@ -142,7 +144,89 @@
 #define S_IFCHR		0020000		/* character device */
 #define S_IFBLK		0060000		/* block device */
 
-#define SYS_MAX		48
+#define SYS_priocntl	48	/* (idtype, id, cmd, arg) -> 0 / -1        *
+				 * The scheduling class of all programs     *
+				 * (ADR-0034).  The call is System V's, the *
+				 * two functions are Solaris's, with their  *
+				 * numbers.  As there, idtype and id say    *
+				 * nothing with them:                       *
+				 *   PC_SETDFLCL  all programs go over to   *
+				 *                the class that arg names  *
+				 *   PC_GETDFLCL  arg gets its name         *
+				 * -1: no such class, function or memory.   *
+				 * In Solaris the class is for the next     *
+				 * start; here it changes at once.          */
+#define PC_SETDFLCL	9
+#define PC_GETDFLCL	10
+#define PC_CLNMSZ	16	/* room for the name of a class */
+
+#define SYS_rename	49	/* (from, to) -> 0 / -1 / -EXDEV           *
+				 * Another name for a file or a directory,  *
+				 * also in another directory (ADR-0035).    *
+				 * What has that name already goes: a file  *
+				 * for a file, an empty directory for a     *
+				 * directory.  At every moment, also when   *
+				 * the power goes, the name leads to the    *
+				 * whole old file or to the whole new one.  *
+				 * -EXDEV: to is on another disk, where     *
+				 * the file has to be copied.  The call is  *
+				 * 4.2BSD's.                                */
+#define EXDEV		18
+
+#define SYS_fcntl	50	/* (fd, cmd, arg) -> 0 or more / -EBADF /   *
+				 * -EINVAL                                  *
+				 * System V's fcntl(2), with four of its    *
+				 * commands (ADR-0037):                     *
+				 *   F_SETFL  with O_NONBLOCK: read, write, *
+				 *            getmsg and putmsg on this     *
+				 *            file never wait.  Where they  *
+				 *            would, they say -EAGAIN.      *
+				 *            With 0 they wait again        *
+				 *   F_GETFL  tells it                      *
+				 *   F_SETFD  with FD_CLOEXEC: a program    *
+				 *            that is started does not get  *
+				 *            this file                     *
+				 *   F_GETFD  tells it                      */
+#define F_GETFD		1
+#define F_SETFD		2
+#define F_GETFL		3
+#define F_SETFL		4
+#define FD_CLOEXEC	1
+
+#define SYS_clock_settime 51	/* (int clock, const struct timespec *t)    *
+				 * -> 0 / -EINVAL / -EFAULT                 *
+				 * Sets CLOCK_REALTIME, and the clock chip  *
+				 * with it.  The other clock cannot be set. */
+#define SYS_adjtime	52	/* (const struct timeval *delta,            *
+				 *  struct timeval *olddelta)               *
+				 * -> 0 / -EINVAL / -EFAULT                 *
+				 * The time of day goes a little faster or  *
+				 * slower until delta is made up for, so it *
+				 * never jumps and never goes back.         *
+				 * olddelta gets what was left of the last  *
+				 * one.  Without delta only that is told.   *
+				 * 4.3BSD's.                                */
+
+#define SYS_poll	53	/* (struct pollfd *fds, nfds_t n, int ms)   *
+				 * -> how many have something / -EINTR /    *
+				 * -EINVAL / -EFAULT                        *
+				 * Waits until one of up to 16 files has    *
+				 * what its `events` ask for, or for ms     *
+				 * milliseconds; -1 waits without an end    *
+				 * (ADR-0044).  System V Release 3's.  The  *
+				 * numbers of the events stand in           *
+				 * kappara/io/poll.h.                       */
+
+/* Why a call failed, given back below zero: System V's numbers. */
+#define EINTR		4	/* a signal came first */
+#define EBADF		9
+#define EAGAIN		11	/* it would have to wait, and O_NONBLOCK is set */
+#define EFAULT		14	/* no memory of the program is there */
+#define EINVAL		22
+#define EMFILE		24	/* no descriptor is free */
+#define EPIPE		32	/* nobody can read this pipe any more */
+
+#define SYS_MAX		54
 
 long syscall_dispatch(long num, long a0, long a1, long a2,
 		      long a3, long a4, long a5);

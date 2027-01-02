@@ -1,0 +1,1 @@
+../../docs/adr/0043-a-huge-number-cannot-freeze-the-kernel.md

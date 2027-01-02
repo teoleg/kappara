@@ -14,7 +14,7 @@ it ends they go on a list of free pages. For its own small things the kernel cut
 into pieces of one size (the slab allocator).
 
 Things of one kind lie together. Messages, pairs of queues, stream heads and TCP
-connections each have pages of their own, so cat /proc/slabinfo counts them: dblk,
+connections each have pages of their own, so cat /proc/slabinfo counts them: mblk,
 queue, stream_head and tcp_tcb. Everything else gets a piece of 16 to 2048 bytes, the
 smallest that fits. When much was needed for a short time, as in a load test, the pages
 that are empty again go back to the free ones after 15 to 30 seconds. The helper

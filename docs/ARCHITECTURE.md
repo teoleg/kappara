@@ -83,7 +83,9 @@ SVR4's is more complicated and brings too little.
 Linux is in the table below as one of the others to compare with.  kappara understands 13 of
 Linux's system calls, so that a simple program made for Linux can be tried
 ([`INDIE.md`](INDIE.md)); FreeBSD and Solaris run Linux programs in the same way.  Running Linux
-programs is a courtesy to programs that exist.  kappara's ideas do not come from Linux.
+programs is a courtesy to programs that exist.  kappara's ideas do not come from Linux.  One part
+follows Linux: ftrace, which shows the functions of the kernel while they run.  Solaris had that
+first, in DTrace.
 
 `man compare` tells where kappara's ideas come from in more words, for `tellme`.
 
@@ -92,7 +94,7 @@ programs is a courtesy to programs that exist.  kappara's ideas do not come from
 | Network, terminals | STREAMS modules that pass messages; TPI and DLPI | SVR4 | Linux, BSD: sockets and direct calls.  Solaris 10 joined TCP and IP |
 | Setting up the network | `dhcpagent` over the raw card, then plumbing | Solaris | Linux: a program too, with packet sockets |
 | Devices | `cdevsw[major]`, clone devices; `mknod` and `strsetup` for the files in `/dev` (ADR-0018) | the first Unix for the switch and `mknod`; SVR4 for STREAMS drivers in it, clone devices and the arguments of the `mknod` call; Digital UNIX for `strsetup` | Linux: `file_operations` for each device, and `/dev` filled by the kernel (devtmpfs) and `udev` |
-| Scheduler | 64 priorities, two classes, one queue | SVR4 | Solaris: a queue per CPU.  Linux: a fair share of the time |
+| Scheduler | 64 priorities, one queue for all CPUs, three classes.  Programs are in TS or in EEVDF, and all of them change over at once with `dispadmin` (ADR-0034), and `/etc/scheduler.conf` keeps the choice (ADR-0036) | SVR4 for the classes, TS and `priocntl`; Solaris for `dispadmin`; EEVDF is a rule of Stoica and Abdel-Wahab, 1995 | Solaris: a queue per CPU, and a class FSS that gives shares to groups of programs.  Linux: since 2023 a class of its own by the idea of EEVDF |
 | Numbers of threads | count up to 29999 and begin again, one in use is skipped; what a thread ended with is kept until `wait` asks (ADR-0020) | Research Unix (`newproc`); the 30000 is of its Seventh Edition, and SVR4 kept it | SVR4: finds a number through a chain, kappara through one place.  Linux: counts up and begins again too |
 | CPUs in the kernel | the first only (ADR-0006) | the first Unix systems with two CPUs | Linux, Solaris: all, with many locks |
 | Files | inodes that live like vnodes, and a cache of names | SVR4, BSD | Linux: inodes and dentries |
@@ -101,6 +103,8 @@ programs is a courtesy to programs that exist.  kappara's ideas do not come from
 | `fork`, memory | copies all; no swap | Unix before copy-on-write | nearly all: copy-on-write, swap |
 | Memory from `mmap` | the kernel picks the addresses in one window of 128 MB; any part can be given back and is taken again (ADR-0021) | SunOS 4, planned in 4.2BSD; SVR4 took it over | they keep a list of segments for each program, for shared memory and mapped files |
 | Signals | reliable, `sigaction` | BSD, POSIX | the same |
+| A program waits for several files | `poll` is a system call, and `select` a function of the C library on top of it (ADR-0044) | System V Release 3 for `poll`; 4.2BSD for `select`; Solaris for one on top of the other | BSD, Linux: both are system calls, and they have a third one for thousands of files |
+| The time of day | one clock, in UTC, which programs turn into local time; `adjtime` corrects it without a jump; `/etc/TIMEZONE` (ADR-0041) | the first Unix for the clock and `stime`; 4.3BSD for `adjtime`; System V for the time zone | BSD, Linux: the time zone is a file, made from the list of all zones of the world |
 | `/proc` | text, each file a STREAMS device | Unix 8th Edition; text as in Plan 9 | SVR4, Solaris: binary data.  Linux: text too, in a file system with a directory per process |
 | Programs | ELF, one shared C library, a dynamic linker ([`DEVELOP.md`](DEVELOP.md)) | SVR4 | Solaris, BSD, Linux: the same |
 | Programs of another system | 13 system calls of Linux ([`INDIE.md`](INDIE.md)) | FreeBSD, Solaris | they run Linux programs so too |
@@ -129,12 +133,11 @@ switched off until `kmain` asks for them; see [SMP](#smp).
 `kmain` (in `uts/os/main.c`) runs a fixed init sequence:
 
 1. `uart_init`, `trap_init` — PL011 ready for prints, `msr vbar_el1`.
-   `ftrace_init` arms the tracer.
 2. `mmu_init` — build the identity-map tables, set TTBR0/TCR/MAIR, enable
    M+C+I in SCTLR.
 3. `acpi_init`, `pcie_init` — read the ACPI tables and list PCIe devices.
    Both do nothing on `-kernel`, where there is no ACPI.
-4. `model_find(fdt_ram_end())`, then `pmm_init` — put the memory between `__kernel_end`
+4. `tod_init` — the clock chip says what time it is.  `model_find(fdt_ram_end())`, then `pmm_init` — put the memory between `__kernel_end`
    and the end, or the model, on the page freelist.
 5. `kmem_init` — set up the slab allocator's eight general caches.
 6. `gic_dist_init` — before `user_init`, which remaps a 2 MB window that
@@ -153,6 +156,7 @@ switched off until `kmain` asks for them; see [SMP](#smp).
 12. `exec_space_init` — create `/bin`, `/etc`, `/lib` and `/usr/share` from
     blobs in the kernel image, copy the cmd ELFs into a kfs on `/usr/bin`,
     and mount `/home` from the NVMe disk, the virtio disk, or `ramdisk1`.
+    `/etc` gets its place on the same disk.
 13. `process_init`, `sched_init` (make `main` tid 0), `timer_init(100)`.
 14. Self-tests for the tty, buffer cache, multiplexor, UDP and TCP, with
     `ip_init` in between, and the threads `tcp_rtx` and `kmem_reap`.
@@ -160,9 +164,9 @@ switched off until `kmain` asks for them; see [SMP](#smp).
 16. Spawn `uart_rx` and one `user-init-N` kthread per `/dev/ttyN` (8 shells).  Each
     enters EL0 with x0 = N so its `_start` can open
     `/dev/ttyN` as fds 0/1/2.  `uart_rx_main` routes UART bytes only to the
-    active tty, so the other shells sit `BLOCKED` in `sys_read`: tty1..tty3
+    active tty, so the other shells sleep in `sys_read`: tty1..tty3
     until `Ctrl-X N` switches to them, tty4..tty7 until telnetd feeds them.  The
-    shell on tty0 starts `dhcpagent` and `ftpd`.
+    shell on tty0 starts `dhcpagent` and `ftpd`, and `dhcpagent` starts `ntpd`.
 17. `smp_start_cpus` switches on the other CPUs.  Then `kmain` becomes the idle loop of
     the first one, `sched_idle_loop`: take a thread if one is ready, otherwise sleep in
     WFI.
@@ -221,10 +225,12 @@ computes, and the first request there is `MODEL_HELLO`.
 
 **The monitor** (`uts/virt/virtio_console.c`).  The dashboard of the iPhone app shows what `/proc`
 says.  Its question comes over a virtio console, a line with the name of a file, and the kernel
-thread `monitor` opens `/proc/NAME` and sends back what it reads, with a 0 byte at the end.  `halt`
-instead of a name switches the machine off.  There is no other command, and nothing outside `/proc` can
-be read.  The thread sleeps until the interrupt of a question.  Without a virtio console there is no
-such thread.  The same device says how big the app's window is ("The size of the window").
+thread `monitor` opens `/proc/NAME` and sends back what it reads.  The last piece of an answer is one 0
+byte, and no other piece is that.  `halt` instead of a name switches the machine off, `ts` and `eevdf` change
+the scheduler, and a line that begins with `ftrace` is a command of ftrace: its answer is what was wrong with it.
+`trace_pipe_raw` gives what ftrace has written down, as it lies in the buffer, because that can be 200,000 steps
+in a second (ADR-0074).  Nothing outside `/proc` can be read.  The thread sleeps until the interrupt of a
+question.  Without a virtio console there is no such thread.  The same device says how big the app's window is ("The size of the window").
 
 The user windows need no holes in this range: their virtual addresses are
 all below 1 GB, where `virt` has no RAM.  `pmm_add_range(start, end)` can
@@ -251,8 +257,8 @@ STREAMS and TCP need all the time come from caches of their own (ADR-0024):
 
 | Cache | One object is | Taken in |
 |---|---|---|
-| `dblk_16`, `dblk_64`, `dblk_128`, `dblk_256`, `dblk_496`, `dblk_1272`, `dblk_1944`, `dblk_2048` | a message of at most so many bytes, with its heads | `allocb` |
-| `mblk` | one more message block for bytes that another one has | `dupb` |
+| `mblk` | a message block, its data block and room for 64 bytes, `struct mdbblock` (ADR-0039) | `allocb`, `dupb` |
+| `databuf_128`, `databuf_264`, `databuf_576`, `databuf_1352`, `databuf_2024`, `databuf_2048` | the bytes of a longer message | `allocb` |
 | `queue` | the two queues of a stream head, a module or a driver | `allocq` |
 | `stream_head` | the head of a stream, `struct stdata` | `shalloc` |
 | `tcp_tcb` | what TCP knows of a connection, `struct tcp_tcb` | `tcp_qopen` |
@@ -397,10 +403,11 @@ Where the programs come from:
 | Path | Backing | Contents |
 |------|---------|----------|
 | `/usr/bin` | kfs on `ramdisk0`, filled at boot from `uts/aarch64/usrblobs.S` | the `cmd/*` programs |
-| `/bin` | blobs in the kernel image | `hello`, `modeld`, `load`, `mknod`, `strsetup`, `vi`, `ked`, and `tellme`, `teach` and `man` (one program with three names) |
+| `/bin` | blobs in the kernel image | `hello`, `modeld`, `load`, `mknod`, `strsetup`, `dispadmin`, `vi`, `ked`, and `tellme`, `teach` and `man` (one program with three names) |
 | `/usr/share/man` | blobs | `manual`: the manual pages, the documents and the source code, packed.  `index`: the model's index of their pieces, 4 MB (`docs/TELLME.md`) |
 | `/usr/src` | blobs | the source code and the documents that this kernel was made from, each file in its place (`docs/BUILDING.md`, "The source in the image") |
-| `/lib`, `/etc` | blobs | shared libraries; `motd` and `readme` |
+| `/lib` | blobs | shared libraries |
+| `/etc` | the directory `etc` of the disk of `/home`, and three blobs | settings: `scheduler.conf`, `TIMEZONE`, `ntp.conf`; the blobs are `motd`, `readme` and `strsetup.conf` |
 
 A blob is a read-only file served straight from the kernel image through
 `blob_fops`, without a copy, so it takes no room in the ramdisk of `/usr/bin`.  The exec loader doesn't care which kind it
@@ -450,18 +457,20 @@ so it has no host-OS dependencies.
 | `src/stdlib.c`          | `exit`, `_exit`, `atoi`, `atol`, `strtol`, `abs`, `labs`, `qsort` (insertion sort), `bsearch`, `getenv` (stub). |
 | `../libm/`              | The functions of `<math.h>`: fdlibm, which Sun wrote in 1993, as FreeBSD has corrected it, and `tgamma` from 4.4BSD.  `one.c`, `float.c` and `c99.c` are kappara's own.  The only part with floating point, beside `strtod.c`. |
 | `src/ctype.c`           | `isdigit`/`isalpha`/`isalnum`/`isspace`/`isupper`/`islower`/`isxdigit`/`isprint`/`iscntrl`/`ispunct` + `toupper`/`tolower`. |
-| `src/errno.c`           | Global `int errno;` (TLS deferred; kernel doesn't populate it yet -- writes work, reads return the last write or zero). |
-| `src/time.c`            | `clock_gettime(CLOCK_MONOTONIC, ts)` + `time(NULL)` via `SYS_clock_gettime`. |
+| `src/errno.c`           | Global `int errno;`, one for all threads of a program (TLS deferred).  `read`, `write`, `pipe`, `fcntl`, `putmsg`, `getmsg`, `rename`, `waitpid`, `poll`, `select` and the calls of `<time.h>` set it from what the kernel answers; the other calls do not. |
+| `src/time.c`            | `clock_gettime`, `clock_settime`, `adjtime`, and on top of them `time`, `stime`, `gettimeofday`. |
+| `src/calendar.c`        | `gmtime`, `localtime`, `mktime`, `strftime`, `asctime`, `ctime`, `tzset` (see "The time of day"). |
 | `src/malloc.c`          | `malloc`, `free`, `calloc`, `realloc` — free-list allocator backed by `SYS_brk`.  `heap_grow()` calls `brk(0)` + `brk(cur+n)` (rounded up to 4 KB) to extend the heap on demand. |
 | `src/file.c`            | `FILE*` layer: `fopen/fclose/fread/fwrite/fgets/fputs/fputc/fgetc`, `vfprintf`, `puts/putchar/getchar`, `getline`, `perror`, `fflush` (no-op).  `stdin/stdout/stderr` backed by fd 0/1/2. |
 | `src/dlfcn.c`           | `dlopen`, `dlsym`, `dlclose`, `dlerror`.                      |
 | `src/signal.c`          | `sigaction`, `sigprocmask`, `sigsuspend`, `kill` wrappers.    |
 | `src/resolv.c`          | `dns_lookup`, `host_to_ip`: DNS over `/dev/udp`.              |
-| `src/io.c`              | `read`, `write`, `open`, `close`, `pipe`, `_exit`.            |
+| `src/io.c`              | `read`, `write`, `open`, `close`, `fcntl`, `pipe`, `rename`, `_exit` and the others that are one system call. |
+| `src/poll.c`            | `poll`, and `select` on top of it (see "Waiting for several files"). |
 | `src/proc.c`            | `proc_cat`: print a file of `/proc`, fitted to the window (`PROCFS.md`). |
 | `aarch64/setjmp.S`      | `setjmp`/`longjmp` — saves x19-x30, SP and d8-d15 (see "FP/SIMD state"). |
-| `include/`              | `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<ctype.h>`, `<errno.h>`, `<setjmp.h>`, `<time.h>`, `<unistd.h>`, `<signal.h>`, `<stropts.h>`,
-`<netdb.h>`, `<dlfcn.h>`, `<termios.h>`, `<math.h>`, `<sys/types.h>`, `<sys/mman.h>`, `<sys/auxv.h>`;
+| `include/`              | `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<ctype.h>`, `<errno.h>`, `<setjmp.h>`, `<time.h>`, `<unistd.h>`, `<fcntl.h>`, `<poll.h>`, `<signal.h>`, `<stropts.h>`,
+`<netdb.h>`, `<dlfcn.h>`, `<termios.h>`, `<math.h>`, `<sys/types.h>`, `<sys/time.h>`, `<sys/select.h>`, `<sys/mman.h>`, `<sys/auxv.h>`;
 `<stddef.h>` and `<stdarg.h>` come from the compiler. |
 
 The malloc heap lives in a 4 MB user-VA window at
@@ -533,8 +542,8 @@ next command.
 - `sp` — saved kernel SP (resumed by `context_switch`)
 - `stack_base` — the kernel stack, `KSTACK_SIZE` (16 KB) from `kstack_alloc`
 - `name`, `comm[32]` — display name for `/proc/ps` and `kprintf`.  `name` always points into the embedded `comm` field; `kthread_create` copies the caller's string in so the source can be a short-lived buffer (e.g. `sys_execve_impl`'s resolved program basename).
-- `state` — READY / RUNNING / BLOCKED / DEAD.  A stopped thread is BLOCKED and has `t_stopsig`;
-  `/proc/ps` calls it STOP
+- `state` — READY / RUNNING / BLOCKED / DEAD.  `/proc/ps` calls a blocked thread SLEEP.  A stopped
+  one is BLOCKED and has `t_stopsig`; there it is STOP
 - `next` — link in whatever queue we're on (ready, wait queue, to_reap)
 - `sig_pending`, `waiting_on` — signal bookkeeping
 - `t_pri`, `t_cid` — dispatch priority and scheduling class
@@ -551,16 +560,17 @@ stack was overwritten, in that case a user's stack.  The lowest word now holds a
 row come from `pmm_alloc_run`, which takes them from memory never used before; a free
 stack goes to a list for the next thread, not back to pmm.
 
-The highest priority runs first, first in first out within a priority; the
-queues and the two scheduling classes are described under
+The highest priority runs first, and within a priority the thread that came first; the
+queues and the scheduling classes, which have exceptions from that, are described under
 [SMP](#the-queue-and-the-classes).  `kthread_yield()`
 puts the running thread back on its queue and `switch_to_next` picks the
 next one, switching page tables too when the process differs.
 
-**A thread in the kernel is not interrupted by another one.**  An interrupt
-that finds a reason to switch does it at once only if the thread was in user
-mode.  Otherwise it sets `cpu_runrun` (SVR4's `runrun`), and
-`sched_leave_kernel` switches when the system call returns.  So kernel code
+**A thread in the kernel is not interrupted by another one.**  Who puts a more
+urgent thread into the queue sets `cpu_runrun` (SVR4's `runrun`), and so does an
+interrupt that finds another reason to switch.  When the interrupt is over,
+`intr_end` switches at once if the thread was in user mode.  Otherwise
+`sched_leave_kernel` does it before a program goes on.  So kernel code
 is alone until it sleeps or yields, and only what an interrupt handler also
 touches needs a lock.  The other side of it: a kernel thread must not loop
 for long without `kthread_yield` or a sleep.
@@ -577,9 +587,18 @@ state the waker happened to have.
 yields without re-queuing.  `kthread_wake_all(wq)` walks the queue,
 marks each READY, pushes to ready queue.
 
-Used by `stream_read` for blocking I/O, by signal delivery to
+Used by `read` and `getmsg` for blocking I/O, by signal delivery to
 surgically unlink a sleeper from its queue, and by pipe close to wake
 the peer's reader with EOF.
+
+**A sleep with an end** (ADR-0044) is `kthread_sleep_sig_until(wq, flags, until)`, as
+`cv_timedwait_sig(9F)`.  It says why it is over: somebody woke the queue (1), a signal came (0), or
+the clock since the start says `until` (-1).  The threads whose sleep has an end stand in one more
+list as well, the earliest first.  Every clock tick of the first CPU looks at the first of them, and
+takes those whose time is over off their wait queues (`time_over`).  So a wait lasts at least as long
+as was asked for, and up to one tick of 10 ms longer.  When nobody waits for a time, the tick makes
+one comparison.  The kernel's own threads do not listen to signals.  `telnetd`, which gives a caller
+ten seconds, puts the two halves around its sleep itself: `kthread_timeout` and `kthread_untimeout`.
 
 **SMP discipline (Solaris sleepq, Phase 5).**  `struct wait_queue`
 carries a `sq_lock` that the sleeper holds **across `context_switch`'s
@@ -682,7 +701,8 @@ because nothing else acquires those two together.
 **CPU time.**  `switch_to_next` adds the time since the last switch on this CPU, in ticks of
 `CNTPCT_EL0`, to the thread that leaves (`t_time`).  `kthread_cpu_ms()` gives it, with the
 running turn, for `/proc/ps`.  How long a CPU has worked, in `/proc/cpuload`, is the time since it
-was switched on without that of its idle thread.
+was switched on without that of its idle thread.  The time of an interrupt is no thread's
+([below](#from-an-interrupt-to-its-handler)).
 
 ### What the kernel counts
 
@@ -694,7 +714,8 @@ and shows what happened in between.
 |---|---|---|
 | switches to another thread | `switch_to_next` | `cpu_pswitch` of the CPU |
 | system calls | `trap_sync` | `cpu_syscall` of the CPU |
-| interrupts | `trap_dispatch` | `cpu_intr` of the CPU |
+| interrupts of each kind, and the time of their handlers | `intr_begin`, `intr_end` | `cpu_intr` and `cpu_intr_time` of the CPU |
+| time in user mode | `sched_user_ends`, `sched_user_begins` | `cpu_user` of the CPU |
 | TCP segments in, out and sent again | `tcp_input`, `tcp_ip_send`, `tcp_resend` | `tcp_seg_counts` |
 | blocks read and written, for each disk | `strategy_and_wait` | `bio_counts` in `uts/os/io/buf.c` |
 
@@ -704,6 +725,15 @@ and `sched_get_counts` adds the CPUs up.  TCP and the buffer cache run on the fi
 disks are counted beside the buffer cache and not in `bdevsw`, whose shape other files depend
 on.  Only real transfers count: a block that the cache still has makes none.
 
+What a CPU worked and was not in user mode is the kernel's time.  `trap_dispatch` reads the clock
+of the CPU (`cntpct_el0`) when a program leaves user mode and when it goes back, and so does
+`enter_userspace`, the first way into a program.  The other way of counting, to look at each clock
+interrupt what the CPU does, would not work here: a CPU that goes idle switches its clock off, and
+with many short pieces of work it hardly ever comes.  A system call costs about 85 ns more for the
+exact way, measured in the app's emulator on a PC.  A child of `fork` comes to user mode through
+`fork_trampoline`, which does not say so: up to its first interrupt or system call it is counted as
+in the kernel, and then that is put right.
+
 The load average is how many threads ran or were ready to, averaged over the last 1, 5 and 15
 minutes.  Every five seconds `sched_tick` on the first CPU calls `loadav`, which counts the
 threads in the queue and the CPUs that are not on their idle thread.  It does so before the
@@ -712,9 +742,15 @@ Each average then moves a part of the way to the count: `1 - exp(-5/60)` of it f
 and less for the longer ones.  The kernel has no floating point, so the averages are whole
 numbers with 16 bits behind the point.
 
+The clock of Research Unix looked whether it had interrupted a process in user mode or in the
+kernel (`u_utime`, `u_stime`), and that of System V does so for the CPU: `%usr` and `%sys` of
+`sar -u`.  Solaris counts at each change, as kappara does, since version 10 (microstate
+accounting).
+
 BSD counts switches, system calls and interrupts for `vmstat` (`struct vmmeter`).  System V
 counts switches and system calls for `sar` (`struct sysinfo`), and Solaris counts all three
-for each CPU by itself (`cpu_sysinfo`), which is the shape here.  The load average is BSD's,
+for each CPU by itself (`cpu_sysinfo`), which is the shape here.  Interrupts by device are
+`vmstat -i` of BSD, and with their time `intrstat` of Solaris.  The load average is BSD's,
 which `uptime` and `w` show; 4.4BSD computes it with 11 bits behind the point.  TCP's counts
 are those of BSD's `struct tcpstat`, which `netstat -s` prints.  Research Unix counted the
 transfers of each disk for `iostat`, and System V shows them with `sar -d`.
@@ -726,24 +762,31 @@ SVR4 vocabulary, intentionally.
 ### Message structure
 
 ```
-   one object of a cache dblk_N
-   +--------------+----------------+---------------------------+
-   |  dblk_t      |  mblk_t        |  N bytes                  |
-   |  db_ref      |  b_next        |                           |
-   |  db_type     |  b_cont        |                           |
-   |  db_base ---------------------->                          |
-   |  db_lim      |  b_rptr -----------> the first to read     |
-   |              |  b_wptr ----------------> the next to write|
-   |              |  b_datap = this dblk_t                     |
-   +--------------+----------------+---------------------------+
+      up to 64 bytes                 more
+   +------------------+          +------------------+
+   |  mblk_t          |          |  mblk_t          |
+   |  b_next, b_cont  |          |  b_next, b_cont  |
+   |  b_rptr, b_wptr  |          |  b_rptr, b_wptr  |
+   |  b_datap ------+ |          |  b_datap ------+ |
+   +----------------|-+          +----------------|-+
+   |  dblk_t  <-----+ |          |  dblk_t  <-----+ |
+   |  db_ref, db_type |          |  db_ref, db_type |     an object of a
+   |  db_base, db_lim |          |  db_base, db_lim |     cache databuf_N
+   |          |       |          |          |       |      +-----------+
+   +----------|-------+          |          +------------->|  N bytes  |
+   |  64 bytes <      |          +------------------+      +-----------+
+   +------------------+          |  not used        |
+                                 +------------------+
 ```
 
-`allocb` takes the data block, its first mblk and the bytes in one piece,
-as Solaris does.  `b_cont` chains continuation pieces of the **same
-message**.  `b_next` chains messages in a queue's deferred list.  `dupb`
-makes a new mblk, from the cache `mblk`, that shares the dblk (db_ref counts
-the sharing).  `freeb` frees one mblk, and the last one gives the object
-back, whichever of them that is; `freemsg` frees a whole chain.
+`allocb` takes the message block, its data block and room for 64 bytes in one
+piece, a `struct mdbblock`, as System V does (ADR-0039).  More bytes lie apart.
+`b_rptr` is the first byte to read and `b_wptr` the next to write.  `b_cont`
+chains continuation pieces of the **same message**.  `b_next` chains messages in
+a queue's deferred list.  `dupb` makes a new mblk that shares the dblk (db_ref
+counts the sharing).  `freeb` frees one mblk, and the last one gives the data
+block and the bytes back, whichever of them that is; `freemsg` frees a whole
+chain.
 
 ### Queues
 
@@ -757,8 +800,24 @@ and an optional `qi_srvp` (service procedure, called from
 
 A module that wants to be called later puts the message on its own queue
 and calls `qenable(q)`.  That puts the queue on the first CPU's list of
-service procedures, and `streams_run` works the list off at every clock
-tick, 100 times a second, and in `sys_yield`.
+service procedures, and `streams_run` works the list off before any program
+goes on, as System V has it: in `sched_leave_kernel`, which is on every way
+to user mode, and before the CPU rests (ADR-0044).  For the time that a
+thread of the kernel runs, the clock tick does it too, 100 times a second.
+
+**Who finds a queue full is called when there is room** (ADR-0044).  A
+queue is full (`QFULL`) from its high-water mark on, until `getq` has
+brought it down to the low-water mark.  A writer asks `canputnext(q)`.
+It looks at the next queue that has a service procedure, because one
+without keeps nothing, or at the last queue of the stream.  When that one
+is full, it marks it with `QWANTW`.  `getq` sees the mark and calls
+`backenable`, which puts the nearest queue behind it that has a service
+procedure on the list.  That is a module, which sends on what it kept, or
+the stream head, which wakes the writers that sleep on `sd_writewait`.  A
+service procedure that finds no room puts its message back (`putbq`) and
+returns, as in `srv(9E)`; the module `delay` shows it.  `putq`, `getq` and
+`putbq` take no lock, so a module that keeps messages calls them between
+`splstr` and `splx`: a packet or the clock tick may use the queue too.
 
 The two queues of a head, a module or a driver are a pair, and a pair is
 one object of the slab cache `queue`: the read queue first and the write
@@ -795,7 +854,8 @@ kernel makes itself at an open fails (`ldterm` on a terminal, `icmp`,
    happened (`clmode` 1);
 2. both queues leave the list of service procedures
    (`remove_runlist`);
-3. the messages that still wait on them are freed;
+3. the messages that still wait on them are freed, and who waited for
+   room in them is called (`backenable`);
 4. the two neighbours are pointed at each other (`backq` finds them),
    and the pair is freed.
 
@@ -942,19 +1002,61 @@ sandwiched between STREAMS endpoints.
 `sys_pipe` takes two stream heads (`shalloc`, as an open does) and
 cross-wires `a->sd_wq->q_next = b->sd_rq` (and vice versa).  Each end has
 `sd_peer` pointing at the other.  Closing one end signals
-`SD_EOF` on the peer and wakes its readers.
+`SD_EOF` on the peer and wakes its readers and its writers.
+
+**A full pipe makes its writer wait** (ADR-0037).  What is written stands
+in the read queue of the other end, and that is full with 16 KB.  The next
+`write` or `putmsg` then sleeps until a reader has left 8 KB or less in it.
+A long `write` goes in pieces of 4096 bytes (`PIPE_BUF`), and each piece
+needs room.  A piece never has bytes of another writer in it.
+
+The program decides whether its calls wait.  `O_NONBLOCK` stands in the open
+file: `open` sets it, or the system call `fcntl` (50).  `read`, `write`,
+`getmsg` and `putmsg` then answer `EAGAIN` where they would wait, on every
+stream.  A signal ends the wait with `EINTR`.  When nobody can read the pipe
+any more, a writer gets `EPIPE` and the signal `SIGPIPE`.  All this is System
+V's: `write(2)`, `read(2)`, `fcntl(2)`, and `getq(9F)` for the waking.
+`fcntl` has four of its commands: `F_GETFL`, `F_SETFL`, `F_GETFD` and
+`F_SETFD`.
+
+In kappara `execve` gives the new program all open files of its starter.  So
+the shell marks both ends of the pipe in `a | b` with `FD_CLOEXEC`: with a
+copy of the reader's end of its own, `a` would wait for ever after `b` has
+ended.
 
 The end that is closed takes its own pair off with `qdetach`, and that
-is where the other end stops pointing at it.  A `write` into a pipe
-whose other end is closed answers -1.  (Unix also sends SIGPIPE to the
-writer.  kappara does not.)  Before ADR-0023 the other end went on
-pointing at the freed queues, and such a write stopped the kernel.  A
-module that was pushed on one end goes with that end, and the other end
+is where the other end stops pointing at it.  Before ADR-0023 the other end
+went on pointing at the freed queues, and a write into it stopped the kernel.
+A module that was pushed on one end goes with that end, and the other end
 cannot pop it.
+
+### Waiting for several files (poll)
+
+`poll` (system call 53, ADR-0044) asks each file what is true now, and sleeps when none has anything.
+The file operations have an entry for that, `poll`, with the arguments of System V's `chpoll(9E)`:
+
+1. The file says which of the events are true.  When none is, it hands out its `struct pollhead`,
+   and the thread is put on that list in the same moment.
+2. When all files have been asked and none has anything, the thread sleeps, with an end if the
+   program wants one.
+3. Whoever brings something calls `pollwakeup(9F)` for the list.  Then the thread leaves all lists and
+   asks again.
+
+`pollwakeup` also leaves a mark, and with the mark the thread does not sleep.  So nothing is missed that
+comes between the asking and the sleep, for example a packet.  The stream head calls it where data
+comes, at a hangup, when the other end of a pipe is closed, and in `sh_wq_srvp`, when there may be
+room to write.  A file without the entry is always ready: files on a disk, the disks, and the files
+that lie in the kernel.
+
+What the call has to remember stands on the thread's own kernel stack, 16 files at most, so memory
+cannot be missing.  A file cannot go away meanwhile, because every thread has a table of open files of
+its own.  The code is `uts/os/io/poll.c`; `select` is in the C library, on top of `poll`.
 
 ### Stream-read interlock (phase 7)
 
-`stream_read` takes `sd_readwait.sq_lock` across the whole
+`read` and `getmsg` wait in one function, `wait_for_message`.  A
+signal ends the wait, and then they say `EINTR`.  The function
+takes `sd_readwait.sq_lock` across the whole
 `(getq + SD_EOF check + sleep_on)` window and hands the lock to
 `kthread_sleep_on_locked`.  `sh_rq_putp` and the pipe-close path
 take the same lock around `putq(sd_rq, mp)` and the
@@ -967,8 +1069,8 @@ or spins until the reader is fully on the wq (in which case
 
 `sq_lock` also doubles as the queue mutation lock for `sd_rq` --
 nothing else serialised concurrent `putq` / `getq` / `putbq`
-calls.  `stream_read` releases sq_lock before copying to user
-(no spinlock across uaccess) and re-acquires it briefly around
+calls.  It is released before the bytes are copied to the user
+(no spinlock across uaccess) and taken again briefly around
 the leftover `putbq` on partial reads.
 
 ## VFS
@@ -985,14 +1087,62 @@ i_private and the inode is freed.
 
 `sys_open` does `vfs_iget(ino)` before assigning to the file;
 `file_put` (last close) does `vfs_iput`.  An `unlink` between open
-and close removes only the name; the inode hangs around until the
-last close drops the count — matching Unix removed-but-open
-semantics.
+and close removes only the name, and so does a `rename` that gives the
+name to another file; the inode hangs around until the last close drops
+the count — matching Unix removed-but-open semantics.
+
+### Types of file systems: `vfssw[]`
+
+VFS has System V's table of file systems
+([ADR-0055](adr/0055-vfs-has-system-vs-table-of-file-systems.md)).  `vfssw[]` in `uts/os/fs/vfs.c` has a
+row for each type: its name, and the functions that VFS calls.  Today there is one, kfs.
+
+```
+ vfs_mount("kfs", disk, directory)     exec_space_init, when kappara starts
+      |
+ vfssw[]                               the row with this name
+      |
+ kfs_mount                             checks the disk, puts its files into the tree
+      |
+ rootvfs                               a struct vfs for this disk, at the end of the list
+```
+
+`/proc/mounts` walks along `rootvfs`, and `/proc/vfssw` shows the table, so no name of a file system is
+written in either of them.  A new type needs its functions and a line in `vfssw[]`.
+
+Reading and writing a file does not touch the table: an open file has the functions of its own kind of file
+in `f_ops`.
+
+### Which file system a file is in: `i_vfsp`
+
+```
+ read(fd, buf, n)
+      |
+ sys_read_impl        VFS: takes the functions of the open file, f_ops
+      |
+ regfile_read         kfs: which block of the disk is that?
+      |
+ bread                the buffers: is this block still in memory?
+      |               if not:
+ vioblk_strategy      the driver of the disk, its row in bdevsw[]
+```
+
+`i_vfsp` of an inode is System V's `v_vfsp`: the `struct vfs` of the disk that the file is on
+([ADR-0056](adr/0056-proc-layers-says-what-a-read-goes-through.md)).  A new file takes it from its directory
+(`new_dentry`).  The directory on which a disk is mounted gets it from `vfs_mount`, and `/etc` from
+`kfs_show_as`, because its files are on the disk of `/home`.
+
+Devices, `/proc` and the files inside the kernel are in no file system here, so they have NULL there.  In
+System V they are file systems of their own.  What kappara calls them stands in their table of functions,
+`name` in `struct file_ops`: `STREAMS`, `blkdev`, `kernel`.
+
+A read does not need `i_vfsp`.  `/proc/layers` does: it walks over the tree of names with `vfs_next`, and all
+files with the same functions and the same `i_vfsp` are one kind.
 
 ### Device files: `mknod`, `unlink`, and the kernel's own list
 
 A directory says what can be done in it through the directory-side entries
-of its `file_ops`: `creat`, `mkdir`, `unlink`, `rmdir` and `mknod`.  The
+of its `file_ops`: `creat`, `mkdir`, `unlink`, `rmdir`, `rename` and `mknod`.  The
 system call looks the directory up and calls the entry, as SVR4 calls the
 vnode operation of the directory (`VOP_CREATE`).  kfs has all but `mknod`.
 `/dev` has `mknod` and `unlink` and nothing else (`devdir_fops` in
@@ -1101,6 +1251,36 @@ The buffer cache is a fixed `BUF_POOL_SIZE`-slot LRU keyed by
 `brelse` puts it back on the LRU.  `bdwrite` marks a dirty buf
 for delayed write-back (no bdflush yet -- next refactor).
 
+### What is in the buffers
+
+While kappara works it only counts: `getblk` in each buffer how often its block was asked for (`b_uses`), and
+`bread` all blocks that it was asked for.  What is in a block is noted nowhere.  When somebody reads `/proc/buf`,
+the kernel asks the file systems, and they answer from memory
+([ADR-0057](adr/0057-proc-buf-says-what-is-in-the-buffers.md)):
+
+| Function | In | The question |
+|---|---|---|
+| `bmap` | `struct file_ops` | where on its disk is block `lbn` of this file or directory, and how many more of its blocks follow there in one piece?  BSD has it as `VOP_BMAP` |
+| `vfs_area` | `struct vfsops` | what is this block for, and how many more of the same kind follow it?  The answer is `file`, or one of the file system's own words, `vfs_areas` |
+| `getattr` | `struct file_ops` | which number has the inode of this file, and how many bytes does the file have?  `ll` asks this too.  System V has it as `VOP_GETATTR`, which answers 15 questions |
+| `vfs_itod` | `struct vfsops` | which block has the inode with this number?  V7 has a macro of this name, `itod`, inside its file system |
+
+So `/proc/buf` walks over the tree of names with `vfs_next`, as `/proc/layers` does, and looks for each piece of
+each file whether a buffer has a block of it.  `/proc/extents` asks all four questions and prints what it hears:
+`vfs_area` from the first block of each disk to its last, and for every file and directory first `bmap`, and then
+`getattr` and `vfs_itod` ([ADR-0059](adr/0059-proc-extents-says-which-blocks-are-whose.md),
+[ADR-0063](adr/0063-snapshot-shows-one-file-and-its-blocks.md)).
+
+What programs do with files is written down only when somebody wants to see it
+([ADR-0062](adr/0062-calls-shows-one-read-from-top-to-bottom-and-back.md)).  A look at `/proc/bio` begins a record
+(`bio_begin`).  From then on `sys_read_impl` and `sys_write_impl` note each call that is for a file (`bio_call`,
+`bio_return`), and `bread`, `bwrite` and `bflush` note each block that such a call needs: its number, its buffer, and
+how long the driver took (`bio_note`).  What a block is for is asked when the call returns, as for `/proc/buf`.  When
+the record is full, `bio.on` is 0 again.  BSD has such a record in `bread` and `bwrite`, and a system call, `vtrace`,
+switches it on.
+
+### Disks and their drivers
+
 `struct block_device` (in `kappara/fs/blkdev.h`) is the
 high-level handle filesystems carry: name + nblocks + dev_t.
 It has no function pointers.  All I/O goes through the buffer
@@ -1120,9 +1300,14 @@ Majors:
 - `BDEV_MAJ_NVME` (4) -- nvme minors 0 (whole disk), 1 (`/home`, from 32 MB on)
 - `BDEV_MAJ_VIOBLK` (5) -- vioblk minor 0 (`/home` in the iPhone bundle)
 
-`uts/virt/virtio_blk.c` does one request of 4 KB at a time and waits for it.  It
-turns down the device's write cache, so a write is on the disk when `bwrite`
-returns: iOS can end the app at any moment.
+`uts/virt/virtio_blk.c` does one request of 4 KB at a time and waits for it.  When
+`bwrite` returns, the host has the block, so nothing is lost when iOS ends the app.  But a
+disk may keep a block back for a while and take blocks in another order, and when the
+phone itself stops, that shows.  So a driver can have an entry `d_flush`: it returns when
+everything written so far is safe.  `bflush` (`uts/os/io/buf.c`) writes what `bdwrite` has
+put off and then calls it (ADR-0035).  SVR4 has no such entry, because its disks kept
+nothing back; Solaris asks its disks with the ioctl `DKIOCFLUSHWRITECACHE`.  A ramdisk
+needs none.  `uts/virt/nvme.c` has none yet, so there kfs has no say in the order.
 
 ## kfs
 
@@ -1143,19 +1328,36 @@ directory is a file of 32-byte entries: inode number and name, up to 27 letters.
 Limits: 64 GB of a disk, one inode per 8 KB of disk and at most 32768, 12 extents per file.
 
 **Order of writing.**  Something is on the disk before anything points to it: data and bitmap, inode,
-directory entry.  When kappara stops in between, blocks may be marked that nobody has.  `kfs_repair`
-takes them back at the next mount.  A file that is removed while a program has it open keeps its blocks
-until the last close.
+directory entry.  kfs calls `bflush` where that matters: before an inode leads to new data, before a
+name leads to a file, and before the blocks of a file that went away get into another one.  When kappara
+stops in between, blocks may be marked that nobody has.  `kfs_repair` takes them back at the next mount.
+A file that is removed while a program has it open keeps its blocks until the last close.
+
+**Another name** (`rename`, system call 49, ADR-0035) takes three writes: the old name gets the mark
+`KFS_LEAVES`, the new name leads to the file, the old name goes.  So the file has a name at every
+moment.  When kappara stops in between, the next mount ends it: the marked name goes when the file has
+the new one, and stays when it has not.  What had the new name before goes, a file for a file and an
+empty directory for a directory.  A name on another disk is refused with `EXDEV`, as in every Unix, and
+`mv` copies the file then.
 
 **Mounting** follows everything from the top directory (`kfs_check`) and only reads.  A disk that
 contradicts itself, or holds something else, is refused and not changed; `/home` is then in memory, and the
-console says so.  Only a disk that starts with 64 KB of zeros is formatted.  `mkfs` writes those zeros.
+console says so.  The same goes for a disk of which not every name can be shown, because the memory ends or
+a block cannot be read: no disk is mounted with files missing.  Only a disk that starts with 64 KB of
+zeros is formatted.  `mkfs` writes those zeros.
+
+**`/etc` is a directory of the same disk** (ADR-0036).  After the mount `kfs_show_as` takes the
+directory `etc` out of the tree at `/home`, or makes it, and hangs what is in it into `/etc`, beside
+the three files that the kernel has there.  From then on `/etc` is a directory of kfs like any other.
+Nobody can make a file with the name of one of the kernel's three, or a second `etc` in `/home`
+(`taken`).
 
 **A v2 disk** (512-byte blocks, 32 KB per file) is converted by `kfs_convert`: the new filesystem is
 built behind the 2 MB that v2 uses, and the superblock is written last.
 
 `tools/test-kfs.c` (`make check-kfs`) runs this same file on a PC: random changes against a list of what
-should be there, a disk that stops after every single write, conversion, and damaged disks.
+should be there, a disk that stops after every single write, one that took the last writes in any order,
+conversion, a mount with too little memory, and damaged disks.
 
 `kfs_mkimage` is data-driven: callers pass a `struct kfs_payload[]`
 of `{name, data, size}` tuples and mkimage lays them out at root
@@ -1181,13 +1383,13 @@ at all."
 │ icmp module  (uts/os/net/icmp.c, struct icmp_streamtab)  │
 │   qopen: alloc state, auto-assign icmp_id, putnext       │
 │          M_PROTO{IP_T_BIND_REQ, proto=1} down            │
-│   wput:  M_DATA{icmp_ping_req}: stamp our icmp_id, arm  │
-│          (id, seq) waiter, build ICMP header, putnext    │
+│   wput:  M_DATA{icmp_ping_req}: stamp our icmp_id, build │
+│          ICMP header and the program's 8 bytes, putnext  │
 │          M_PROTO{IP_T_SEND_REQ}+M_DATA(payload) down     │
 │   rput:  M_PROTO{IP_T_BIND_ACK} → bound=1                │
 │          M_PROTO+M_DATA: filter by icmp_id; 8 auto-reply │
-│          via putnext(WR(q), ...); type=0 match waiter,   │
-│          putnext UP formatted icmp_ping_rep              │
+│          via putnext(WR(q), ...); type=0, every answer:  │
+│          putnext UP icmp_ping_rep with the 8 bytes       │
 │   qclose: putnext UNBIND_REQ down, free state            │
 ├─────────────────────────────────────────────────────────┤
 │ IP multiplexor (uts/os/net/ipv4.c, struct ip_streamtab)  │
@@ -1218,13 +1420,12 @@ raw datalink cdev (`/dev/eth0`, mini-DLPI: DL_INFO/DL_BIND over
 putmsg/getmsg, then raw M_DATA frames).  init spawns
 `/usr/bin/dhcpagent`, which runs the DHCP exchange over the raw
 datalink and plumbs the lease with SIOCSIF* ioctls on /dev/udp
-(answered by the IP multiplexor's wput).  `ip_route()` treats a
+(answered by the IP multiplexor's wput).  Then it starts `ntpd`.  `ip_route()` treats a
 netif with a plumbed gateway as the default route.  ARP lives in a
 shared kernel cache (`uts/os/net/arp.c`, `/proc/arp`): drivers call
 `arp_input` on RX and `arp_resolve_hold` per TX packet, which keeps a packet until the
 answer comes (on-subnet dst
-directly, off-subnet via the gateway).  `I_SRDTMO` is a
-kappara-local stream-head read timeout standing in for poll(2).
+directly, off-subnet via the gateway).
 
 ### virtio-net: sending and the used ring
 
@@ -1428,10 +1629,13 @@ data up to `TCP_SND_BUF_MAX`; `snd_wnd` and `cwnd` limit in `tcp_try_send_pendin
 much of it is on the way at once.  `/proc/tcp` shows both as `swnd=N rwnd=M`.
 
 A program that sends faster than the network takes it waits in
-`putmsg`, as in SVR4: `tcp_flow` sets `QFULL` on TCP's write queue when
-more than 32 KB are in `snd_buf` and clears it at 16 KB, and the stream
-head looks at that flag before it sends data, once a tick.  Kernel
-callers do not go through the stream head; past 64 KB they still get
+`putmsg`, as in SVR4.  What TCP has taken lies in `snd_buf` and not on
+its queue, so `tcp_flow` does what `putq` and `getq` do for others: it
+sets `QFULL` when more than 32 KB are in `snd_buf`, and at 16 KB it clears
+it and calls who waits.  TCP's service procedure has nothing to do.  It is
+there so that `canputnext` stops at TCP, also below a module on top of it.
+Kernel callers do not go through `putmsg`.  telnetd sleeps in
+`stream_wait_room` until there is room; past 64 KB a caller still gets
 `T_DISCON_IND{PROTOERR}`.  Data may be sent in CLOSE_WAIT too, because
 a peer that has finished sending still listens.  A `T_ORDREL_REQ` while
 bytes wait in `snd_buf` sets `fin_wanted`, and the FIN goes out after
@@ -2005,7 +2209,7 @@ it is made this way.
   back of the thread that has a handler for it.  `setpgid` moves a program with all its threads.
 - **Where a thread stops.**  On the way back to user mode, or where it sleeps.
   `kthread_sleep_sig` is the sleep for whatever may take long, such as `read` of a terminal or a
-  pipe, `wait` and `sigsuspend`: a signal that stops the thread stops it there, and after SIGCONT it
+  pipe, `poll`, `wait` and `sigsuspend`: a signal that stops the thread stops it there, and after SIGCONT it
   sleeps on, so the call does not end with an error.  A thread that waits for the disk stops only
   when that is done.  These are `issig` and `stop` of System V Release 4.
 - **SIGCONT and the four signals that stop cancel each other**, as in 4.2BSD.  SIGCONT ends a stop
@@ -2041,6 +2245,11 @@ interrupt says that they changed.  The driver then calls `tty_set_winsize` for t
 the screen.  That function may run in an interrupt, so it only stores the two numbers and sends the
 signal.  The memory in which the kernel remembers each terminal's screen (`uts/os/io/vt.c`, up to
 132 columns and 60 rows) is fitted later, by `tty_fit`, when the terminal is written to or drawn again.
+It follows the codes in the text.  A number in one, as in `ESC [ 5 @`, stops growing at five digits, so
+that it always fits into an `int` (ADR-0043).
+The text is UTF-8: a sign takes one place, however many bytes it has, and bytes that are no UTF-8 show
+as U+FFFD.  A place is 4 bytes, with the colours (ADR-0042).  When a terminal is drawn again, the colour of
+the next sign comes back too, and the cursor, or none if a program has hidden it (ADR-0046).
 
 A new size sends `SIGWINCH` (28) to the foreground process group of the tty, or to its last reader
 when no group was set, as Ctrl-C does.  Its default is to do nothing.  A thread that sleeps in `read`
@@ -2082,6 +2291,60 @@ would arrive with IRQs unmasked.  `trap_dispatch` masks them before
 `sched_leave_kernel`, and the mask in the epilogue is a second safeguard.  In
 `aarch64_enter_userspace` it is the only one.
 
+## The time of day
+
+Decided in ADR-0041.  The kernel has one clock, in UTC, and knows nothing of time zones.
+
+```
+ clock chip      time server
+     | once          | ntpd asks
+     v               v
+ the kernel's clock, always UTC      uts/os/core/clock.c
+     |
+     v        /etc/TIMEZONE
+ C library <-------'                 lib/libc/src/calendar.c
+     |
+     v
+ date, uptime, your programs
+```
+
+**The chip** is ARM's PL031 (`uts/virt/pl031.c`).  It counts the seconds since 1970.  The kernel asks
+it once, at the start, and writes it when somebody sets the clock.  The device tree says where it is.
+QEMU's machine and the app's have one.  AWS has none, so there it is 1970 until the first answer of a
+time server.
+
+**The clock** is worked out when a program asks: the time at the last change, and what the CPU's counter
+has counted since then.  Nothing is done at the clock ticks, so an idle CPU can switch them off.
+
+```c
+int64_t clock_real(void)
+{
+	const int64_t d = clock_up() - since;	/* since the last change */
+	return base + d + done(d);		/* and what adjtime has made up for */
+}
+```
+
+| Call | Number | What it does |
+|---|---|---|
+| `clock_gettime` | 35 | `CLOCK_REALTIME` (0) is the time of day.  `CLOCK_MONOTONIC` (1) is the time since the start, which nobody can set: for measuring how long something takes |
+| `clock_settime` | 51 | sets the time of day, and the chip |
+| `adjtime` | 52 | lets the clock run 0.05 % faster or slower until so much is made up for.  The time never jumps and never goes back |
+
+The kernel's own waits count ticks or look at the time since the start, so setting the time disturbs
+nobody.
+
+**`ntpd`** (`cmd/ntpd.c`) is a client of NTP version 4 in its simple form (RFC 5905, section 14).
+`dhcpagent` starts it when the network has its address, as Solaris's starts `/etc/dhcp/eventhook`, so
+nobody waits for the network by the clock.  Four times, two of kappara and two of the server, say how
+far off the clock is.  Less than 0.128 s is corrected with `adjtime`, more is set at once.  `man ntpd`
+has the rest.
+
+**The calendar** is in the C library: years, months, weekdays, time zones and summer time.  A program of
+System V finds the time zone in its environment, where `init` has put the line of `/etc/TIMEZONE`.
+kappara's programs have no environment, so the library reads the file itself, when a program first
+needs local time.  `make smoke-clock` compares the calendar with the one of the PC, for 4.7 million times
+between 1970 and 2105.
+
 ## kallsyms + backtrace
 
 A two-pass link.  Pass 1 produces an ELF; `tools/gen_kallsyms.sh`
@@ -2099,28 +2362,10 @@ unhandled faults so the panic dump tells you the function + offset.
 
 ## ftrace
 
-`uts/os/core/ftrace.c` implements GCC `-finstrument-functions` hooks
-(`__cyg_profile_func_{enter,exit}`) backed by a per-CPU 256-event
-ring in BSS.  When the kernel is built with `make TRACE=1` every
-non-excluded C function entry/exit becomes one event:
-
-```
-{ ts = CNTPCT_EL0,  fn,  caller,  cpu_id|kind }
-```
-
-`ftrace_init()` runs in `kmain` right after `uart_init` and `trap_init` so events
-are captured from before `mmu_init` / `pmm_init`.  The hooks only
-touch BSS (zeroed by `boot.S`) plus `CNTPCT_EL0` / `MPIDR_EL1`
-system registers — no MMU, no pmm, no locks.  Each CPU writes only
-its own ring (`cpu = MPIDR_EL1.Aff0`); no cross-CPU synchronisation.
-
-A handful of TUs are compiled with `-fno-instrument-functions` to
-prevent recursion or runaway noise: `ftrace.c`, `printk.c`,
-`uart.c`, `string.c`, `kallsyms.c`.
-
-`/proc/ftrace` is a STREAMS chrdev: read formats the ring with
-`kallsyms`-resolved names, write parses `on` / `off` / `reset` ASCII
-verbs.  See `docs/FTRACE.md`.
+Each C function has room for a call at its start, and `uts/os/core/ftrace.c` writes it there and takes it away while
+kappara runs.  So every kernel can show which of its functions run, and while nobody asks, that costs one empty
+instruction for each call.  Between the functions it writes down what happens: an interrupt, a thread that is woken, a
+system call, a disk that is asked.  [`FTRACE.md`](FTRACE.md) has the commands and how it works.
 
 ## SMP
 
@@ -2172,8 +2417,9 @@ single `uint64_t`, so the highest priority is one `__builtin_clzll`.
 `cpu_nmovable` those that any CPU may take.  The master takes the first
 thread; another CPU takes the first with `t_in_user`.
 
-Priorities are driven by a scheduling-class layer (phase 4).  Two
-classes ship today:
+Priorities are driven by a scheduling-class layer (phase 4).  Three
+classes ship today.  The kernel's threads are in the first, and all programs in one
+of the other two:
 
 * **`SCLASS_SYS`** -- every kernel-only kthread (`uart_rx`, idle, ...).
   Fixed at `KSCHED_PRI_SYS_DEFAULT = 60`,
@@ -2184,46 +2430,133 @@ classes ship today:
   SYS peer at the same priority and starves TS-class user threads
   forever -- the dispatch queue always has a pri-60 entry available
   so the pri-30 user-init shells never get scheduled.  This was the
-  canonical "telnet-shell never responds" bug.  Pollers (`tcp_rtx`, `uart_rx`, telnetd;
+  canonical "telnet-shell never responds" bug.  Pollers (`tcp_rtx`, `uart_rx`;
   not yet `ena_rx`) now sleep on `sched_tick_wq` -- a broadcast wait queue woken once
   per
   `sched_tick` (100 Hz).  They run at most once per tick when
   there's work to do, leaving the rest of the tick for TS threads.
 
-* **`SCLASS_TS`** -- every user-space (EL0) thread.  Driven by an
+* **`SCLASS_TS`** -- the user-space (EL0) threads, and what kappara starts with.  Driven by an
   inlined `ts_dptbl` row: each thread carries a `t_quantum_left`
-  countdown reloaded to `TS_QUANTUM_TICKS = 5` (~50ms at HZ=100).
-  `cl_tick` decrements it; on hit-zero the thread's priority is
+  countdown reloaded to `TS_QUANTUM_TICKS = 5`, ticks of 10 ms.
+  `cl_tick` takes off what the thread has used; on hit-zero the thread's priority is
   demoted by `TS_DEMOTE_STEP = 5` (floor 0).  `cl_wakeup` snaps
   priority back to `KSCHED_PRI_TS_DEFAULT = 30` and reloads the
   quantum -- I/O-bound threads stay at high priority, CPU-bound
   threads drift downward.
 
+  **The most urgent thread has a CPU, and has it at once
+  ([ADR-0076](adr/0076-the-most-urgent-one-has-the-core.md)).**  When a thread enters the queue
+  that is more urgent than the one on the master, `dispq_push_locked` sets the master's
+  `cpu_runrun`.  For the other CPUs `dispq_notify` calls the one with the least urgent thread.
+  Who has to leave before its quantum is over goes to the front of its row (`t_front`) and keeps
+  the rest of the quantum.  Who has used it up (`t_back`; Solaris: `TSBACKQ`) goes to the end, or
+  goes on when nobody in the queue is as urgent.  Between threads of the same priority the master
+  changes at each tick, the other CPUs when a quantum is over.  The master also gives way to a
+  less urgent thread that needs the kernel, because no other CPU can run that one.
+
+  **A late clock interrupt counts for all that are missing
+  ([ADR-0071](adr/0071-a-late-clock-counts-for-what-is-missing.md)).**  `sched_tick` asks
+  `cntpct_el0` how many ticks are over since the last interrupt on this CPU.  That is 1, and
+  more where a busy PC wakes QEMU too late.  The turn, the load average, TCP's timers and the
+  memory cleaner all count that number, not the interrupts.  For its turn a thread pays only
+  for the ticks in which it had the CPU, and for one at least.
+
   **A thread that waits for a CPU gets its priority back (ADR-0025).**
-  Once a second (`TS_UPDATE_TICKS = 100`) `sched_tick` on the master
+  Once a second `sched_tick` on the master
   calls `ts_update`, which walks the rows of the queue below
   `KSCHED_PRI_TS_DEFAULT` under `cpu_disp_lock`.  It counts every TS
-  thread it finds there in `t_dispwait`, which `dispq_push_locked` sets
-  to 0.  A thread that it finds for the second time has waited a second
-  or longer: it leaves its row and is queued again at priority 30 with
+  thread it finds there in `t_dispwait`, which goes back to 0 when the
+  thread wakes from a sleep or has used up its quantum.  A thread that it
+  finds for the second time has had less than 50 ms in a second or
+  longer: it leaves its row and is queued again at priority 30 with
   a new quantum, behind the threads that have 30.  This is `ts_update`
   of System V Release 4 with `ts_maxwait` = 1 second and `ts_lwait` = 30
   for every row, kept as two constants (`TS_MAXWAIT`, `TS_LWAIT`) and
-  not as a table.  kappara has no callout table, so `sched_tick` counts
-  the second itself.  Without it a thread that had computed waited for
+  not as a table.  kappara has no callout table, so `sched_tick` looks at
+  the clock for the second itself.  It does not count 100 interrupts for
+  it, because those may come late ([ADR-0069](adr/0069-a-second-is-a-second.md)).
+  Without `ts_update` a thread that had computed waited for
   the kernel as long as threads that sleep often kept the first CPU
   busy at 30; `test turn` measures that wait.
 
-`sys_execve` and `sys_fork` make the new thread `SCLASS_TS` before it is queued,
-`sys_spawn` right after,
-so user processes pick up the aging behaviour automatically.
-`kthread_setclass(t, cid)` is the public entry point.
+  **Busy threads walk down again each second (ADR-0033).**  The same look
+  gives every other TS thread below `TS_BUSY = 25` that priority and a new
+  quantum.  Its `t_dispwait` counts on.  A thread that has a CPU is not in
+  the queue: `ts_update` lifts it where it is, at the same moment, so none of
+  those that waited displaces it.  25 is one
+  step below a thread that slept, which therefore still goes first.  In
+  the table of Solaris `ts_maxwait` is 0 for all rows but the last: there
+  every thread that waits goes up each second, as high as one that slept.
+  `test queues` follows the threads down and up.
+
+* **`SCLASS_EEVDF`** -- the same threads by another rule: each gets the same CPU time
+  (ADR-0034).  The rule, with an example, and what kappara needs besides are told at the
+  top of `uts/os/proc/eevdf.c`, and in other words by `man scheduler`.
+
+  All its threads have priority 30 and stand in that one row in the order of their
+  deadlines (`eevdf_insert`).  `dispq_pop_locked` does not take the first of this row, it
+  asks `eevdf_first`, which can also answer that the thread on the CPU goes on.
+  `t_quantum_left` and `ts_update` have no part in it.
+
+  A thread has an account (`t_got`), a request (`t_from`, `t_till`) and the time that it
+  mostly needs before it sleeps (`t_need`), all in ticks of `cntpct_el0`.  Nobody adds the
+  time to the accounts of the threads that run.  There are two clocks, one for the first
+  CPU and one for the others, which `eevdf_look` moves on before a CPU changes its thread,
+  and `cpu_took` is what the clock said when the thread got the CPU.  So the average of
+  all accounts is one sum and one division however many threads there are.
+
+  Those clocks stand still while nobody waits.  The piece of a thread on a CPU goes by all
+  the same, in real time since `cpu_since` (`left`), and when it is over the next request
+  begins (ADR-0040).  The deadline of such a thread is its account and what is left.
+
+**The programs change their class at once.**  `defaultcid` is the class that a program's
+new thread gets before it is queued, in `sys_execve`, `sys_fork`, `sys_spawn` and at the
+start of the login shells: `kthread_create_no_dispatch`, then `kthread_setclass`, then
+`kthread_dispatch`.  (`kthread_create` queues it at once, as a thread of the kernel, at 60.)
+`sched_use` changes it.  Under `cpu_disp_lock` it takes all threads of programs out of the
+rows, gives them and those that run or sleep the other class, begins the accounts when that is
+EEVDF, and puts them back in the order in which they stood.  It is kernel code, so no thread is
+made or ends meanwhile.  The clock on another CPU goes on, though.  So `class_tick` holds the same
+lock while it looks up the class of its thread and calls `cl_tick`: without it, a tick for the old class
+wrote its priority into a thread that had the new one already, 28 times in 500,000 changes (ADR-0035).
+`switch_to_next` counts such threads, and the next change says it on the console, where `make test`
+looks for it.  `sched_use` is called by the system call `priocntl` (48) with Solaris's function
+`PC_SETDFLCL`, which `dispadmin` uses.
+
+**The choice is kept in `/etc/scheduler.conf`** (ADR-0036).  `dispadmin -d` writes the file: all of
+it under another name, then `rename`.  At the start the first shell runs `dispadmin -u`, which takes
+the class from the file, and waits for it before it starts the daemons.  For the key in the app the
+thread `monitor` runs `dispadmin -d`, so there is one way to change the scheduler and to keep it.
 
 `switch_to_next` holds `cpu_disp_lock` while it takes the next thread; IRQs
 stay masked throughout.  The outgoing thread goes into the queue only after
 `context_switch` has saved it, because another CPU may take it at once.  When
 the queue has nothing for this CPU, the current thread goes on if it may, and
-otherwise the idle thread runs.
+otherwise the idle thread runs.  Its first argument says why the thread leaves: `SLEEPS`,
+`GIVES_WAY` (`kthread_yield`), or `GOES_ON`, when it was interrupted or needs another CPU.
+For a thread of a program that makes a difference: who was interrupted may stay.  With EEVDF
+who gives way goes behind the last deadline.
+
+**The record of the steps (ADR-0032).**  `/proc/dispq` shows what the scheduler did.
+`disp_note` writes a step down where it is made: in `dispq_push_locked` when a
+thread enters a queue, and in `switch_to_next` when one leaves its CPU and when
+one gets it.  Both hold the master's `cpu_disp_lock` there, so the record has no
+lock of its own.  `intr_begin` takes that lock to write down an interrupt (ADR-0047).  What comes of it,
+threads in a queue or another thread on the CPU, `disp_write` adds to that step (`cpu_intr_step`).  The
+step of a thread that it put into a queue says which kind of interrupt it was (ADR-0052).  And before one
+CPU calls another, `call_core` leaves its number in `cpu_caller` of that one, for the step of the interrupt
+(ADR-0053).  So nobody has to work that out from the times.  The record is for `cat` and for kappara's own tests:
+Snapshot in the app takes the lines of ftrace (ADR-0074).
+A step is 16 bytes (`struct disp_step`), half of them for EEVDF, and the 2,048 of a record
+are the array in `disp_record`.  Its `on` is 0 until somebody looks, and again
+when the array is full; a step then costs a look at that one word.  `disp_end` and
+`disp_begin` are the two halves of a look.  When the programs change their class, a record
+that is on begins anew, for it tells of one class only.  `disp_now` is the look for `/proc/runq`:
+who runs and who waits, without a record.  Each step says where the thread is
+(`enum disp_mode`): its class and `t_in_user` tell.  On the master that changes
+without a step, so `sched_tick` compares it with what the record said last
+(`disp_tick`).
 
 ### Idle CPUs
 
@@ -2234,7 +2567,8 @@ off, so it costs the host nothing.
 
 Whoever queues a thread calls `dispq_notify`: it sends an interrupt to a
 sleeping CPU, the master last, or to the master if only that may run the
-thread.  No wake-up is lost: the queue is changed before `cpu_idling` is read
+thread.  When no CPU sleeps, it goes to the one with the least urgent thread, if one
+that waits is more urgent.  No wake-up is lost: the queue is changed before `cpu_idling` is read
 here, and `cpu_idling` is set before the queue is read there, with IRQs masked
 until WFI.
 
@@ -2329,6 +2663,22 @@ flag; the second call (from `timer_init`) is a no-op.  `kmain` calls
 so the distributor is programmed before `user_init()` can remap any
 2 MB VA window that might alias the GICD physical address.
 
+### From an interrupt to its handler
+
+`irq_dispatch` (`uts/virt/timer.c`) asks the GIC for the number of the interrupt.  The timer and SGI 0
+stand there by name.  A driver has given its handler before, with `intr_add`: the number, who it is
+(`enum intr_kind` in `include/kappara/arch/intr.h`) and the function, as with `ddi_add_intr` in
+Solaris.  Only that function is called.
+
+Around each handler are `intr_begin` and `intr_end` in `uts/os/proc/sched.c` (ADR-0047).  They count it
+and its time, for each CPU, and take that time off the thread that it stopped.  A handler that gives
+the CPU to another thread does not come back to `intr_end` at once, so `sched_preempt` and `sched_tick`
+end its time before they do that (`intr_over`).  An idle CPU looks into the queue only after `intr_end`:
+what it takes there is still written down as the work of this interrupt.
+
+Where the sleep of a thread ends, `woken` looks whether a handler is at work.  If so, it notes the thread
+for `/proc/intr` (ADR-0049).
+
 ### Per-CPU timer (GIC PPI 30)
 
 The ARMv8 generic timer is per-core: `CNTP_CTL_EL0` / `CNTP_TVAL_EL0`
@@ -2351,8 +2701,8 @@ Cross-CPU interrupts use **SGI 0** (software-generated interrupt,
 the target's Aff0 bit set; the GIC delivers INTID 0 to that CPU.
 
 It has no payload: the interrupt means "look at the queue again".  On the
-master `sched_ipi` switches threads if one waits; anywhere else it only ends the
-WFI, and the idle loop looks.
+master `sched_ipi` switches threads if one waits, anywhere else if a more urgent one
+does.  On a CPU that sleeps it ends the WFI, and the idle loop looks.
 
 ### UART kprintf lock
 
@@ -2488,7 +2838,7 @@ kernel counts them, in units of 2^20 bytes).
   +------------|------------------------^------------------+
                |  queue notify          |  interrupt
   +- the app: ios/emu, native code -----|------------------+
-  |  devices.c  model_thread(): one text has the turn      |
+  |  virtio_model.c  model_thread(): one text has the turn |
   |  model.c    model_answer()                             |
   |             cmd/bigmodel.h, the NEON loops,            |
   |             on this thread and up to 3 helpers         |
@@ -2553,7 +2903,7 @@ opens it has a stream of its own, and with it a text of its own in the machine (
 what the model keeps while it reads, 20 MB, is there once, and a change from one text to another
 reads the whole text again.  So the machine stays with one text as long as its program keeps
 asking, and a request for another text waits in the device (`model_thread` in
-`ios/emu/devices.c`).  When the text in turn has not asked for a quarter of a second, or its
+`ios/emu/dev/virtio_model.c`).  When the text in turn has not asked for a quarter of a second, or its
 program has closed the file, the request that has waited longest gets the turn.  Hello and close
 compute nothing and never wait.
 
@@ -2906,7 +3256,7 @@ the answer up the stream, in the message that was the request, where `getmsg` wa
 		else freemsg(mp);	/* a close, or the program has closed the file */
 ```
 
-**The machine in way B** (`model_thread` in `ios/emu/devices.c`) first finds whose turn it is.
+**The machine in way B** (`model_thread` in `ios/emu/dev/virtio_model.c`) first finds whose turn it is.
 `held` has the requests that wait, the oldest first, and `turn` is the text that the machine stays
 with:
 

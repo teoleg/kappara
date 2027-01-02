@@ -6,7 +6,7 @@
  * table and userland is the formatter.
  *
  * We don't take mount/unmount args yet -- the kernel's
- * kfs_mount() is currently invoked exclusively from
+ * vfs_mount() is currently invoked exclusively from
  * exec_space_init at boot, so there's nothing to drive from EL0.
  * When sys_mount lands, this command grows the device + path
  * args.

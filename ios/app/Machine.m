@@ -9,6 +9,7 @@
 #include <net/if.h>
 #include <netinet/in.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <unistd.h>
 
 #include "../emu/emu.h"
@@ -177,9 +178,33 @@ static uint32_t own_address(void)
 	else [self stopped:YES];
 }
 
-static BOOL ask(struct status *s, const char *file, int (*parse)(struct status *, const char *))
+void write_text(const char *format, ...)
+{
+	static FILE *file;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		if ([NSUserDefaults.standardUserDefaults boolForKey:@"texts"])
+			file = fopen(in_folder(@"texts").fileSystemRepresentation, "w");
+	});
+	if (!file) return;
+	va_list values;
+	va_start(values, format);
+	vfprintf(file, format, values);
+	va_end(values);
+	fflush(file);
+}
+
+/* A file of /proc, or NULL.  free() it. */
+static char *answer(const char *file)
 {
 	char *text = monitor_ask(file);
+	if (text) write_text("\nanswer: %s %zu\n%s", file, strlen(text), text);
+	return text;
+}
+
+static BOOL ask(struct status *s, const char *file, int (*parse)(struct status *, const char *))
+{
+	char *text = answer(file);
 	BOOL ok = text && parse(s, text);
 	free(text);
 	return ok;
@@ -189,7 +214,8 @@ static BOOL ask(struct status *s, const char *file, int (*parse)(struct status *
 {
 	dispatch_async(self.asking, ^{
 		struct status s = { 0 };
-		BOOL ok = ask(&s, "cpuload", status_cpuload) && ask(&s, "ps", status_ps)
+		BOOL ok = ask(&s, "cpuload", status_cpuload) && ask(&s, "intr", status_intr)
+		       && ask(&s, "ps", status_ps)
 		       && ask(&s, "meminfo", status_meminfo) && ask(&s, "mounts", status_mounts)
 		       && ask(&s, "netif", status_netif) && ask(&s, "tcp", status_tcp)
 		       && ask(&s, "slabinfo", status_slabinfo);
@@ -199,6 +225,52 @@ static BOOL ask(struct status *s, const char *file, int (*parse)(struct status *
 			ask(&s, "tellme", status_tellme);
 		}
 		dispatch_async(dispatch_get_main_queue(), ^{ then(ok, s); });
+	});
+}
+
+- (void)file:(const char *)name then:(void (^)(NSString *))then
+{
+	dispatch_async(self.asking, ^{
+		char *says = answer(name);
+		NSString *text = says ? @(says) : nil;
+		free(says);
+		dispatch_async(dispatch_get_main_queue(), ^{ then(text); });
+	});
+}
+
+- (void)now:(void (^)(NSString *))then    { [self file:"runq" then:then]; }
+- (void)layers:(void (^)(NSString *))then { [self file:"layers" then:then]; }
+- (void)blocks:(void (^)(NSString *))then { [self file:"bio" then:then]; }
+- (void)buffers:(void (^)(NSString *))then { [self file:"buf" then:then]; }
+- (void)extents:(void (^)(NSString *))then { [self file:"extents" then:then]; }
+- (void)use:(BOOL)eevdf then:(void (^)(NSString *))then { [self file:eevdf ? "eevdf" : "ts" then:then]; }
+
+/* A command for ftrace.  nil: kappara has nothing to say against it. */
+static NSString *ask_ftrace(const char *command)
+{
+	char *says = monitor_ask(command);
+	NSString *wrong = !says ? @"no answer" : *says ? @(says) : nil;
+	free(says);
+	return wrong;
+}
+
+/* The lines that one can type too: docs/FTRACE.md.  There is room for about 10,000 steps.  When it is full before the
+ * second is over, the first ones stay and the others are not written down (ADR-0076).  Meanwhile nobody else here asks
+ * kappara anything, or its work on the answers would be in the snapshot too. */
+- (void)second:(void (^)(void *, size_t, NSString *))then
+{
+	dispatch_async(self.asking, ^{
+		static const char *const begin[] = { "ftrace buffer_size_kb 480", "ftrace trace_options nooverwrite",
+		                                     "ftrace set_event irq,sched,ipi,syscalls" };
+		NSString *wrong = nil;
+		void *all = NULL;
+		size_t n = 0;
+		for (int i = 0; i < 3 && !wrong; i++) wrong = ask_ftrace(begin[i]);
+		if (!wrong) [NSThread sleepForTimeInterval:1];
+		NSString *no = ask_ftrace("ftrace off");
+		ask_ftrace("ftrace trace_options overwrite");	/* as it was.  What is written down stays, for ftrace dump */
+		if (!wrong && !no) all = monitor_raw("trace_pipe_raw", &n);
+		then(all, n, all ? nil : wrong ?: no ?: @"no answer");
 	});
 }
 

@@ -65,6 +65,7 @@ struct buf {
 	uint32_t   b_resid;	/* bytes NOT transferred (error only) */
 	uint32_t   b_flags;
 	int        b_error;	/* errno-ish code when B_ERROR is set */
+	unsigned long b_uses;	/* so often somebody asked for this block since it is here */
 	void      *b_addr;	/* read INTO / write FROM this buffer */
 	void      *b_data;	/* owned cache page (alias of b_addr
 				 * for buffer-cache flow) */
@@ -105,6 +106,11 @@ int  bwrite(struct buf *bp);
 /* Delayed write: mark B_DELWRI; written when it is evicted.  Cheap. */
 void bdwrite(struct buf *bp);
 
+/* Everything written to this disk so far is there before anything that is written from now
+ * on, also what bdwrite has put off.  Returns 0 or -1.  A disk may otherwise keep writes for a
+ * while and take them in another order (ADR-0035). */
+int  bflush(dev_t dev);
+
 /* Optional callback: hint that this buf is unlikely to be reused
  * soon.  Just brelse for now -- the LRU does the work. */
 void bawrite(struct buf *bp);
@@ -127,6 +133,61 @@ void buf_stats(void);
 /* How many blocks the disk `dev` has read and written since the start, for
  * /proc/mounts.  A block that the cache still had is not among them. */
 void buf_io_counts(dev_t dev, unsigned long *reads, unsigned long *writes);
+
+/* The same of all disks together, as `sar -b` of System V counts it: lread, the blocks that bread was
+ * asked for; bread, those of them that came from a disk; bwrite, the blocks written to a disk. */
+void buf_counts(unsigned long *asked, unsigned long *reads, unsigned long *writes);
+
+/* Buffer number i, only to look at it, for /proc/buf.  NULL: there is none. */
+const struct buf *buf_nth(unsigned i);
+
+/* The record of what read() and write() did with files, for /proc/bio (ADR-0062).  A look ends it and begins a new one.
+ * When it is full, and before the first look, `on` is 0 and nothing is written down.  vfs.c notes the calls, and buf.c
+ * what was asked of the buffers for them. */
+struct file_ops;
+struct inode;
+struct vfs;
+
+enum bio_fn { BIO_BREAD, BIO_BWRITE, BIO_BFLUSH };
+
+struct bio_block {		/* one of these three functions was called */
+	uint64_t    blkno;	/* for this block; bflush has none */
+	const char *kind;	/* what that is for, or NULL: it is one of the file's own */
+	dev_t       dev;
+	uint32_t    took;	/* microseconds in the driver */
+	uint8_t     fn, driver;	/* enum bio_fn, and whether the driver was called */
+	uint8_t     buf, call;	/* the numbers of the buffer and of the call */
+};
+
+struct bio_call {		/* a read() or a write() */
+	char     who[32];	/* the thread's name: its program can be over before somebody looks */
+	char     path[64];
+	const struct file_ops *ops;
+	const struct vfs      *vfsp;	/* the file system that the file is in, or NULL */
+	struct inode          *ino;	/* only until the call returns */
+	uint64_t pos, len;
+	long     result;
+	int      tid, fd;
+	unsigned more;		/* so many blocks had no room in the record */
+	uint8_t  writes, open;	/* it is a write(); it has not returned */
+};
+
+#define BIO_CALLS	32
+#define BIO_BLOCKS	64
+
+extern struct bio_record {
+	int      on;
+	unsigned calls, blocks;
+	unsigned open;		/* so many of the calls have not returned */
+	int64_t  since;		/* when it began (clock_up), or 0: there was no look yet */
+	struct bio_call  call[BIO_CALLS];
+	struct bio_block block[BIO_BLOCKS];
+} bio;
+
+void bio_begin(void);
+
+/* The call of this thread that has not returned, or NULL. */
+struct bio_call *bio_call_of(const struct kthread *t);
 
 /* In-memory test block device + selftest harness.  bram_init
  * registers BDEV_MAJ_RAM minor 0 backed by a buffer in

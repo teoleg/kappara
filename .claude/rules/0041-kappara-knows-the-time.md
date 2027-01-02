@@ -1,0 +1,1 @@
+../../docs/adr/0041-kappara-knows-the-time.md

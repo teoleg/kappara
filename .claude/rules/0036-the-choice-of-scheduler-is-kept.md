@@ -1,0 +1,1 @@
+../../docs/adr/0036-the-choice-of-scheduler-is-kept.md

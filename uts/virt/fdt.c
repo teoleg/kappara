@@ -1,15 +1,16 @@
 /*
- * uts/virt/fdt.c -- how much memory does this virtual machine have?
+ * uts/virt/fdt.c -- how much memory does this virtual machine have, and where
+ * is its clock chip?
  *
  * QEMU describes the machine in a device tree: nodes with properties, packed
- * into one block of big-endian words.  Of all that we want one number, the
- * `reg` property (address and size) of the node "memory".
+ * into one block of big-endian words.  Of all that we want the `reg` property
+ * (address and size) of two nodes, "memory" and "pl031".
  *
  * Where the tree is depends on the kernel file.  With kernel.img, x0 has its
  * address at the first instruction.  An ELF file, as the phone bundle has
  * (ADR-0005), gets nothing in x0, and the tree is at the start of memory if
  * there is 1 MB of room before the kernel.  That is why it starts at 0x40200000.
- * UEFI does not leave us one, and then the answer is PLAT_RAM_END.
+ * UEFI does not leave us one, and then the answers are PLAT_RAM_END and "no chip".
  */
 
 #include <stddef.h>
@@ -51,34 +52,47 @@ static const struct fdt_header *fdt_find(void)
 	return NULL;
 }
 
-uintptr_t fdt_ram_end(void)
+/* `reg` of the first node whose name begins with `node`. */
+static int find_reg(const char *node, uint64_t *at, uint64_t *size)
 {
 	const struct fdt_header *h = fdt_find();
-	if (!h) return PLAT_RAM_END;
+	if (!h) return 0;
 	const char *names = (const char *)h + be32(&h->off_strings);
 	const uint32_t *p = (const void *)((const char *)h + be32(&h->off_struct));
 	const uint32_t *end = p + be32(&h->size_struct) / 4;
-	int in_memory = 0;
+	int inside = 0;
 	while (p + 3 <= end) {
 		uint32_t what = be32(p++);
 		if (what == FDT_BEGIN_NODE) {
 			const char *name = (const char *)p;
-			in_memory = starts_with(name, "memory");
+			inside = starts_with(name, node);
 			p += kstrlen(name) / 4 + 1;
 		} else if (what == FDT_END_NODE) {
-			in_memory = 0;
+			inside = 0;
 		} else if (what == FDT_PROP) {
 			uint32_t len = be32(p++);
 			const char *name = names + be32(p++);
-			if (in_memory && len >= 16 && !kstrcmp(name, "reg")) {
-				uint64_t at   = (uint64_t)be32(p) << 32 | be32(p + 1);
-				uint64_t size = (uint64_t)be32(p + 2) << 32 | be32(p + 3);
-				return at == PLAT_RAM_BASE ? at + size : PLAT_RAM_END;
+			if (inside && len >= 16 && !kstrcmp(name, "reg")) {
+				*at   = (uint64_t)be32(p) << 32 | be32(p + 1);
+				*size = (uint64_t)be32(p + 2) << 32 | be32(p + 3);
+				return 1;
 			}
 			p += (len + 3) / 4;
 		} else if (what != FDT_NOP) {
 			break;
 		}
 	}
-	return PLAT_RAM_END;
+	return 0;
+}
+
+uintptr_t fdt_ram_end(void)
+{
+	uint64_t at, size;
+	return find_reg("memory", &at, &size) && at == PLAT_RAM_BASE ? at + size : PLAT_RAM_END;
+}
+
+uintptr_t fdt_reg(const char *node)
+{
+	uint64_t at, size;
+	return find_reg(node, &at, &size) ? at : 0;
 }

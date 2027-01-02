@@ -1,0 +1,1 @@
+../../docs/adr/0052-the-replay-shows-one-irq-at-a-time.md

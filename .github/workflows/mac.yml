@@ -1,0 +1,66 @@
+# kappara in QEMU on a Mac with an Apple chip: the kernel that "Kernel" built starts there and
+# passes its own tests, `test all` (`make smoke-boot`).  Nothing is built here, and this is no app
+# for the Mac.  The whole of `make test` runs on a Linux PC (linux.yml).
+#
+# A Mac with an Intel processor is not tried: Homebrew has no ready-made QEMU for it.
+#
+# It runs when code changed, not for documents (tools/ci-changed.sh).  A newer push to a branch
+# stops the job of the run before it.
+
+name: Mac
+
+on:
+  push:
+    branches-ignore: [main]   # so that the badge shows the branch (docs/BUILDING.md)
+  workflow_dispatch:
+
+jobs:
+  # Code, or only documents?  Compared with the commit of the last run of this workflow that
+  # passed.  The job after it asks for `!= 'no'`: without an answer every test runs.
+  changed:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      code: ${{ steps.what.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the commit of the last run that passed has to be there
+
+      - name: Code, or only documents?
+        id: what
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tools/ci-changed.sh >> "$GITHUB_OUTPUT"
+
+  qemu:
+    needs: changed
+    if: ${{ !cancelled() && needs.changed.outputs.code != 'no' }}   # also when `changed` failed
+    runs-on: macos-latest     # with an Apple chip
+    concurrency:              # a newer push to the branch stops this job of the run before it
+      group: qemu-on-mac-${{ github.ref }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 210      # up to 180 for the kernel, when the whole index has to be made
+    steps:
+      - uses: actions/checkout@v4
+
+      # A Mac has GNU make 3.81.  kappara's Makefile needs 4, which Homebrew calls gmake.
+      - name: GNU make 4 and QEMU, from Homebrew
+        timeout-minutes: 15
+        run: |
+          sw_vers | tr '\n' ' '; uname -m
+          brew install make qemu
+          gmake --version | head -1; qemu-system-aarch64 --version | head -1
+
+      - name: Take the kernel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tools/take-kernel.sh
+
+      - name: It starts, and passes its own tests
+        run: tools/ci-run.sh gmake -o build/kernel.img smoke-boot

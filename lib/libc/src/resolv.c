@@ -7,16 +7,18 @@
  * DHCP option 6 -- kappara's resolv.conf stand-in), falling back
  * to SLIRP's 10.0.2.3 when nothing is plumbed.
  *
- * Reliability: I_SRDTMO arms a 3 s reply timeout and the query is
- * sent up to three times -- UDP to a fresh destination loses the first
- * packet to the ARP exchange on a cold cache, and DNS over UDP is
- * lossy by design anyway.
+ * Reliability: 3 s for the reply, and the query is sent up to three
+ * times -- UDP to a fresh destination loses the first packet to the
+ * ARP exchange on a cold cache, and DNS over UDP is lossy by design
+ * anyway.
  *
  * Limitations on purpose: A records only, and no cache.  The server is
  * asked to recurse, so CNAMEs arrive with the A record they lead to.
  */
 
+#include <errno.h>
 #include <netdb.h>
+#include <poll.h>
 #include <stddef.h>
 #include <string.h>
 #include <stropts.h>
@@ -112,6 +114,17 @@ static int udp_bind_any(int fd)
 	return 0;
 }
 
+/* Does a packet come within 3 seconds?  A signal that the program has
+ * a handler for does not end the wait. */
+static int reply_comes(int fd)
+{
+	struct pollfd in = { .fd = fd, .events = POLLIN };
+	int n;
+	while ((n = poll(&in, 1, 3000)) < 0 && errno == EINTR)
+		continue;
+	return n > 0;
+}
+
 /* Collect A records from a reply.  Header, then the Question
  * (NAME + 4), then ANCOUNT records. */
 static int parse_reply(const uint8_t *msg, int len, uint32_t *ips, int max,
@@ -170,7 +183,6 @@ int dns_lookup(const char *name, uint32_t *ips, int max, const char **err)
 		close(fd);
 		return fail(err, "cannot bind a UDP port");
 	}
-	ioctl(fd, I_SRDTMO, 3000);
 
 	struct t_unitdata_req ureq = {
 		.prim = T_UNITDATA_REQ,
@@ -193,8 +205,8 @@ int dns_lookup(const char *name, uint32_t *ips, int max, const char **err)
 		struct strbuf rdat = { .maxlen = sizeof(rbuf),
 		                       .len = 0, .buf = rbuf };
 		int rflags = 0;
-		if (getmsg(fd, &rctl, &rdat, &rflags) < 0)
-			continue;	/* timed out: ask again */
+		if (!reply_comes(fd) || getmsg(fd, &rctl, &rdat, &rflags) < 0)
+			continue;	/* ask again */
 		if (rdat.len < DNS_HDR_LEN)
 			continue;
 		rc = parse_reply(rbuf, rdat.len, ips, max, err);

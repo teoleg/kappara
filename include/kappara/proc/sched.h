@@ -17,6 +17,7 @@
 #ifndef KAPPARA_SCHED_H
 #define KAPPARA_SCHED_H
 
+#include "kappara/arch/intr.h"
 #include <stdint.h>
 
 #include "kappara/core/spinlock.h"
@@ -62,8 +63,8 @@ enum kt_state {
 
 /*
  * SVR4 scheduling classes.  Each class has an sclass_ops vector
- * (cl_tick, cl_wakeup) hooked by sched_tick + the wake path.  Phase
- * 4 ships two classes:
+ * (cl_tick, cl_wakeup) hooked by sched_tick + the wake path.  There
+ * are three:
  *
  *   SCLASS_SYS -- kernel threads (uart_rx, klogd, idle, /proc/ps
  *                 readers spawned from kshell).  Fixed priority
@@ -83,13 +84,19 @@ enum kt_state {
  *                 below that priority gets it back as well
  *                 (`ts_maxwait`, `ts_lwait`; ADR-0025).
  *
- * sys_execve sets the new thread to SCLASS_TS so user programs
- * pick up the aging behaviour automatically; everything else
- * stays SCLASS_SYS.
+ *   SCLASS_EEVDF -- user-space threads as well.  Each has an account
+ *                 of the CPU time it got, and all get the same
+ *                 (ADR-0034): uts/os/proc/eevdf.c.
+ *
+ * The threads of all programs are in one class at a time, in TS or in
+ * EEVDF.  That is defaultcid, the name that Solaris has for it, and
+ * sched_use changes it while they run.  sys_execve gives it to the
+ * new thread; everything else stays SCLASS_SYS.
  */
 enum sclass_id {
-	SCLASS_SYS = 0,
-	SCLASS_TS  = 1,
+	SCLASS_SYS   = 0,
+	SCLASS_TS    = 1,
+	SCLASS_EEVDF = 2,
 };
 
 struct kthread;
@@ -103,19 +110,24 @@ struct sclass_ops {
 	void (*cl_wakeup)(struct kthread *t);
 	/* Called from sched_tick on curthread.  Returns 1 if the
 	 * thread should be preempted (its quantum expired); the
-	 * caller (sched_tick) then yields. */
+	 * caller (sched_tick) then yields.  The master's
+	 * cpu_disp_lock is held. */
 	int  (*cl_tick)(struct kthread *t);
 	/* Called from kthread_create to set initial t_pri,
 	 * t_quantum_left etc. for this class. */
 	void (*cl_fork)(struct kthread *t);
 };
 
-extern const struct sclass_ops *sclass[2];
+extern const struct sclass_ops *sclass[3];
+extern enum sclass_id defaultcid;
+
+/* All programs go over to the class of this name, "TS" or "EEVDF", at once.  -1: no such class. */
+int sched_use(const char *name);
 
 /* Switch a thread (typically curthread) into a new class.  Used by
- * sys_execve to transition kernel-created threads to TS just before
- * they enter EL0.  No lock; the thread either owns itself (caller is
- * curthread) or is brand-new (caller is the creator). */
+ * sys_execve to transition kernel-created threads to defaultcid just
+ * before they enter EL0.  No lock; the thread either owns itself (caller
+ * is curthread) or is brand-new (caller is the creator). */
 void kthread_setclass(struct kthread *t, enum sclass_id cid);
 
 struct file;		/* fwd; defined in vfs.h */
@@ -211,13 +223,16 @@ struct kthread {
 	int            t_pri;
 	/*
 	 * Scheduling class.  Defaults to SCLASS_SYS at kthread_create;
-	 * sys_execve flips user-thread creates to SCLASS_TS so their
-	 * priority ages with CPU consumption.
+	 * sys_execve flips user-thread creates to defaultcid.
 	 */
 	enum sclass_id t_cid;
 	/* 1 while a timer or another interrupt has stopped the thread in user
 	 * mode.  Only then may it go on on any CPU. */
 	int            t_in_user;
+	/* Where it goes when it has to leave its CPU and could go on (ADR-0076).  t_back: its turn is over, so it goes
+	 * to the end of its queue (Solaris: TSBACKQ).  Without that it goes to the front, and t_front says so until
+	 * it is there. */
+	uint8_t        t_back, t_front;
 	int            t_syscall_from_user;	/* see uaccess.h */
 	/* Where to go on when a copy from or to the program faults, else 0. */
 	uintptr_t      t_lofault;
@@ -226,11 +241,19 @@ struct kthread {
 	 * demoted and the quantum is reloaded from the dptbl.  Unused
 	 * by SCLASS_SYS. */
 	short          t_quantum_left;
-	/* How often ts_update has found the thread in the queue since it was
-	 * put there (SVR4: ts_dispwait).  dispq_push_locked sets it to 0. */
+	/* How often ts_update has found the thread in the queue since it last
+	 * woke up or had used up its quantum (SVR4: ts_dispwait). */
 	short          t_dispwait;
 	/* CPU time before the current turn, in ticks of cntpct_el0; see kthread_cpu_ms. */
 	uint64_t       t_time;
+	/* The class EEVDF (uts/os/proc/eevdf.c), also in ticks of cntpct_el0 and under
+	 * cpu_disp_lock.  t_got, t_from and t_till are on one scale for all threads. */
+	int            t_here;		/* it runs or waits for a CPU, so its account counts */
+	int64_t        t_got;		/* the account: how much time it got */
+	int64_t        t_from, t_till;	/* its request: from when on, and the deadline */
+	int64_t        t_owed;		/* what it was owed when it went to sleep */
+	int64_t        t_need;		/* how long it goes on before it sleeps */
+	int64_t        t_ran;		/* how long it has since it woke up */
 	struct kthread *next;
 	/* Pending-signal bitmap.  sys_kill sets bits, check_signals
 	 * (from trap_dispatch's SVC return) consumes them.  See
@@ -259,10 +282,15 @@ struct kthread {
 	 * values are in the CPU.  Freed by the reaper. */
 	struct fpsimd_state *t_fp;
 	struct sve_state *t_sve;	/* the same for SVE */
+	struct ftrace_ret *t_ret;	/* where its functions return to, while function_graph is on */
 	/* The wait queue this thread is parked on, or NULL.  Lets
 	 * sys_kill surgically extract a sleeping thread from its
 	 * queue so it wakes and observes the signal. */
 	struct wait_queue *waiting_on;
+	/* A sleep with an end (kthread_timeout): when it is over on clock_up, 0
+	 * when there is none, and whose end comes next. */
+	int64_t        t_until;
+	struct kthread *t_later;
 	/* Per-thread interlock wait queue used by sigsuspend.  Its
 	 * sq_lock is taken by kthread_signal when it ORs `sig` into
 	 * sig_pending, so a sigsuspend that's evaluating
@@ -291,6 +319,9 @@ struct kthread {
 	 * struct file * whose f_refs counts how many fd slots (across
 	 * all threads) still point at it.  See uts/os/fs/vfs.c. */
 	struct file   *fdt[KT_FD_MAX];
+	/* One bit for each of them: a program that this thread starts does
+	 * not get it (FD_CLOEXEC, ADR-0037).  An empty place has no bit. */
+	uint16_t       fd_cloexec;
 };
 
 /*
@@ -373,6 +404,9 @@ struct cpu {
 	volatile int     cpu_idling;	/* runs its idle thread */
 	uint64_t         cpu_start;	/* cntpct_el0 when it came into use */
 	volatile uint64_t cpu_since;	/* cntpct_el0 when cpu_thread got its turn */
+	uint64_t         cpu_ticked;	/* cntpct_el0 up to which sched_tick has counted */
+	unsigned         cpu_ticks;	/* and what it counted last: 1, more when the clock was late */
+	int64_t          cpu_took;	/* what the clock of the class EEVDF said then */
 	volatile int     cpu_runrun;	/* switch before going to user mode */
 	volatile int     cpu_online;	/* takes part in scheduling */
 	/* Counted since the start, for /proc/cpuload.  BSD counts the same
@@ -382,15 +416,36 @@ struct cpu {
 	 * interrupts masked, so there is no lock, and a reader adds them up. */
 	volatile unsigned long cpu_pswitch;	/* switches to another thread */
 	volatile unsigned long cpu_syscall;	/* system calls */
-	volatile unsigned long cpu_intr;	/* interrupts */
-	/* STREAMS service-procedure runqueue, drained from this CPU's
-	 * sched_tick + sys_yield.  qenable on this CPU pushes here;
+	/* Interrupts, by kind (intr.h), and how long their handlers took, in ticks of cntpct_el0, as
+	 * Solaris counts them for intrstat.  That time is not the thread's that was interrupted: it is a
+	 * part of its own, as in iostat of BSD. */
+	volatile unsigned long cpu_intr[INTR_KINDS];
+	volatile uint64_t cpu_intr_time[INTR_KINDS];
+	uint64_t         cpu_intr_since;	/* when the handler began that works now, or 0; */
+	uint8_t          cpu_intr_kind;	/* whose it is, */
+	uint16_t         cpu_intr_step;	/* and its step in the scheduler's record, or 0 */
+	volatile uint8_t cpu_caller;	/* while a record is on: 1 + the CPU that calls this one; 0: not known */
+	/* How long it was in user mode, in ticks of cntpct_el0; the rest of its
+	 * busy time is the kernel's.  The clock of Research Unix and System V
+	 * looks 100 times a second which of the two it interrupts.  Here, as in
+	 * Solaris (cpu_acct in struct cpu), each way in and out counts exactly:
+	 * a CPU that goes idle switches its clock off, and with many short
+	 * pieces of work it hardly ever comes. */
+	volatile uint64_t cpu_user;
+	volatile uint64_t cpu_user_since;	/* since when it is there now, or 0 */
+	/* STREAMS service-procedure runqueue, drained by streams_run
+	 * before a program goes on.  qenable on this CPU pushes here;
 	 * the per-CPU drain is what gives us "natural" SVR4 streams
 	 * scheduling on SMP. */
 	struct queue    *cpu_srvq_head;
 	struct queue    *cpu_srvq_tail;
 	spinlock_t       cpu_srvq_lock;
 };
+
+/* By number.  The first one, the master, runs the kernel, and all threads that are ready wait in its
+ * queues: "Several CPUs" at the top of uts/os/proc/sched.c. */
+extern struct cpu cpus[KSCHED_NCPU];
+#define MASTER	(&cpus[0])
 
 #ifdef __aarch64__
 static inline struct cpu *curcpu(void)
@@ -420,6 +475,30 @@ int             sched_cpu_prepare(unsigned cpu_id);
 void            sched_cpu_start(unsigned cpu_id);
 void            sched_enter_kernel(void);
 void            sched_leave_kernel(void);
+
+#ifdef __aarch64__
+/* The clock that all CPUs share. */
+static inline uint64_t cntpct(void)
+{
+	uint64_t t;
+	__asm__ volatile ("mrs %0, cntpct_el0" : "=r"(t));
+	return t;
+}
+
+/* This CPU leaves user mode, and goes there.  IRQs are masked, up to the eret.  A child of fork
+ * comes there by fork_trampoline (switch.S), where nobody says so: it was there all of its turn. */
+static inline void sched_user_ends(void)
+{
+	struct cpu *c = curcpu();
+	c->cpu_user      += cntpct() - (c->cpu_user_since ? c->cpu_user_since : c->cpu_since);
+	c->cpu_user_since = 0;
+}
+static inline void sched_user_begins(void)
+{
+	curcpu()->cpu_user_since = cntpct();
+}
+#endif
+
 void            sched_ipi(void);
 void           *kstack_alloc(void);
 void            sched_idle_loop(void) __attribute__((noreturn));
@@ -434,17 +513,67 @@ struct sched_cpu_info {
 	const char  *cur_name;		/* the thread it runs; on the CPU that
 					 * asks, the one that is next there    */
 	unsigned long busy_ms;		/* how long it was not idle            */
+	unsigned long kernel_ms;	/* and of that, not in user mode       */
 };
 
 unsigned        sched_ncpu(void);
 void            sched_get_cpu_info(unsigned i, struct sched_cpu_info *out);
+
+/*
+ * The scheduler's steps, for /proc/dispq (ADR-0032).  A record begins with who runs and who waits at
+ * that moment.  Then comes every step, until the record is full or somebody looks at it.  Solaris has
+ * these steps as probes of DTrace's provider sched.
+ *
+ * On the first CPU a thread goes into system calls and comes out of them without a step.  There the
+ * clock looks, and when that has changed, it writes DISP_RUN once more for the thread that is there.
+ */
+enum disp_what {
+	DISP_QUEUE,		/* a thread goes to the end of the queue of its priority */
+	DISP_RUN,		/* a CPU takes it; who was there has a step of its own */
+	DISP_SLEEP,		/* it leaves its CPU and waits for something, or is stopped */
+	DISP_END,		/* it has ended */
+	DISP_INTR,		/* the CPU of this thread takes an interrupt */
+	DISP_FRONT,		/* as DISP_QUEUE, but to the front: it was displaced before its turn was over */
+};
+enum disp_mode {		/* where the thread is at that step */
+	DISP_USER,		/* a program's thread, in user mode */
+	DISP_CALL,		/* a program's thread in the kernel, mostly by a system call */
+	DISP_KERNEL,		/* a thread of the kernel */
+	DISP_NEW,		/* it has just been made and has never run; only with DISP_QUEUE */
+};
+struct disp_step {
+	uint32_t ds_when;	/* microseconds since the record began */
+	uint32_t ds_tid  : 15;	/* 1 to 29999 */
+	uint32_t ds_pri  : 6;
+	uint32_t ds_what : 3;	/* enum disp_what */
+	uint32_t ds_mode : 2;	/* enum disp_mode */
+	uint32_t ds_cpu  : 3;	/* with DISP_QUEUE: 1 + the kind of the interrupt that put it there, or 0;
+				 * with DISP_FRONT: 0 */
+	uint32_t ds_used : 3;	/* ticks of its turn that a thread of the class TS has used.  With DISP_INTR:
+				 * 1 + the CPU that called this one, or 0 */
+	/* The class EEVDF, in units of 10 us: what the thread is owed, how far away its deadline is,
+	 * and what the average got since the record began.
+	 * With DISP_INTR: so many threads came into a queue because of it, whether the CPU went to another
+	 * thread because of it, and how long its handler took, in units of 0.1 us. */
+	int16_t  ds_owed, ds_due;
+	int32_t  ds_share;
+};
+#define DISP_STEPS	2048	/* 32 KB: more than a second of threads that compute */
+
+/* All three give the first step and say how many there are.  Those of disp_begin and disp_now are who
+ * runs and who waits at this moment.  disp_now, for /proc/runq, writes nothing down for later. */
+unsigned disp_end(const struct disp_step **first, uint32_t *us,	/* us: how long ago it began, */
+		  unsigned *threads);		/* and how many threads there were then */
+unsigned disp_begin(const struct disp_step **first);
+unsigned disp_now(const struct disp_step **first);
 
 /* What all CPUs together have counted since the start, and the load average.
  * Also for /proc/cpuload, and read in the same way. */
 struct sched_counts {
 	unsigned long pswitch;		/* switches from one thread to another */
 	unsigned long syscall;		/* system calls */
-	unsigned long intr;		/* interrupts */
+	unsigned long intr[INTR_KINDS][KSCHED_NCPU];	/* interrupts */
+	unsigned long intr_us[INTR_KINDS];	/* and how long their handlers took on all CPUs */
 	unsigned long loadavg[3];	/* of 1, 5 and 15 minutes, times 100 */
 };
 void            sched_get_counts(struct sched_counts *out);
@@ -459,6 +588,15 @@ struct kthread *kthread_create(const char *name, void (*fn)(void *), void *arg);
 struct kthread *kthread_create_no_dispatch(const char *name,
                                            void (*fn)(void *), void *arg);
 void            kthread_dispatch         (struct kthread *t);
+/* function_graph begins (uts/os/core/ftrace.c): every thread gets its list for it, t_ret. */
+void            kthread_traced(void);
+/* For the lines of ftrace about the scheduler (ADR-0074).  sched_says: where it has this thread now; the caller holds
+ * the cpu_disp_lock of the first CPU.  sched_states: calls begin(1), and then there is a line, SCHED_STATE, for each
+ * thread, and nobody has changed its place between the two. */
+struct ftrace_step;
+struct ftrace_of;
+void            sched_says(const struct kthread *t, struct ftrace_step *say, struct ftrace_of *of);
+void            sched_states(void (*begin)(int));
 void            kthread_yield(void);
 void            kthread_exit(int status) __attribute__((noreturn));
 
@@ -532,6 +670,13 @@ void            kthread_sleep_on_locked(struct wait_queue *wq,
 					unsigned long flags);
 void            kthread_wake_all (struct wait_queue *wq);
 void            kthread_wake_one (struct wait_queue *wq);
+
+/* A sleep with an end (ADR-0044).  Before it, kthread_timeout(until) says when the running
+ * thread wakes up in any case: at the first clock tick when clock_up says `until` or more.
+ * After it, kthread_untimeout takes that back.  1: the time was over.  kthread_sleep_sig_until
+ * in signal.h does both. */
+void            kthread_timeout(int64_t until);
+int             kthread_untimeout(void);
 
 /* Broadcast wait queue woken by every kthread_exit -- sys_wait sleeps
  * on it and re-checks the target tid on wake. */

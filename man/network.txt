@@ -37,6 +37,7 @@ then it slows down again. This is congestion control. Each side also says how mu
 it has left, so a fast sender does not flood a slow program.
 
 At startup the program dhcpagent asks the router for an address (DHCP) and sets up eth0.
+Then it starts ntpd, which asks a server on the internet what time it is.
 
 A request for a TCP port that nobody uses is refused at once. A UDP packet for such a
 port is dropped.

@@ -1,0 +1,1 @@
+../../docs/adr/0069-a-second-is-a-second.md

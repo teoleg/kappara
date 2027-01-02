@@ -19,6 +19,7 @@
 
 #include <stdint.h>
 
+#include "kappara/core/clock.h"
 #include "kappara/core/kmem.h"
 #include "kappara/core/printk.h"
 #include "kappara/core/string.h"
@@ -59,57 +60,27 @@ static int put_prim(struct stdata *sd, const void *body, unsigned blen)
 	return 0;
 }
 
-static mblk_t *wait_next_mblk(struct stdata *sd)
+/* The next message.  0: the stream is at its end, or it is `until` by clock_up, which is 0 for a wait
+ * without an end.  The kernel's own threads do not listen to signals. */
+static mblk_t *wait_next_mblk(struct stdata *sd, int64_t until)
 {
-	unsigned long flags =
-	    spin_lock_irq_save(&sd->sd_readwait.sq_lock);
-	uint64_t deadline = 0;
-	if (sd->sd_rd_tmo_ms) {
-		uint64_t freq, now;
-		__asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(freq));
-		__asm__ volatile ("mrs %0, cntpct_el0" : "=r"(now));
-		deadline = now + (freq / 1000ULL)
-		               * (uint64_t)sd->sd_rd_tmo_ms;
-	}
-	for (;;) {
+	for (int over = 0; ; ) {
+		unsigned long flags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
 		mblk_t *mp = getq(sd->sd_rq);
-		if (mp) {
-			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock,
-			                        flags);
+		if (mp || over || (sd->sd_flags & SD_EOF)) {
+			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock, flags);
 			return mp;
 		}
-		if (sd->sd_flags & SD_EOF) {
-			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock,
-			                        flags);
-			return 0;
-		}
-		if (deadline) {
-			/* I_SRDTMO-style bounded wait: a half-open SYN
-			 * scan must not park the accept loop forever
-			 * while the listen backlog fills with real
-			 * clients. */
-			uint64_t now;
-			__asm__ volatile ("mrs %0, cntpct_el0" : "=r"(now));
-			if (now >= deadline) {
-				spin_unlock_irq_restore(
-					&sd->sd_readwait.sq_lock, flags);
-				return 0;
-			}
-			spin_unlock_irq_restore(&sd->sd_readwait.sq_lock,
-			                        flags);
-			kthread_sleep_on(&sched_tick_wq);
-			flags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
-		} else {
-			kthread_sleep_on_locked(&sd->sd_readwait, flags);
-			flags = spin_lock_irq_save(&sd->sd_readwait.sq_lock);
-		}
+		if (until) kthread_timeout(until);
+		kthread_sleep_on_locked(&sd->sd_readwait, flags);
+		if (until) over = kthread_untimeout();
 	}
 }
 
-static int wait_prim(struct stdata *sd, uint8_t want)
+static int wait_prim(struct stdata *sd, uint8_t want, int64_t until)
 {
 	for (;;) {
-		mblk_t *mp = wait_next_mblk(sd);
+		mblk_t *mp = wait_next_mblk(sd, until);
 		if (!mp) return -1;
 		uint8_t prim = (mp->b_wptr - mp->b_rptr) >= 1
 		             ? mp->b_rptr[0] : 0;
@@ -125,7 +96,7 @@ static int wait_prim(struct stdata *sd, uint8_t want)
 static mblk_t *wait_data(struct stdata *sd, int *why)
 {
 	for (;;) {
-		mblk_t *mp = wait_next_mblk(sd);
+		mblk_t *mp = wait_next_mblk(sd, 0);
 		*why = -1;
 		if (!mp) return 0;
 		uint8_t prim = (mp->b_wptr - mp->b_rptr) >= 1
@@ -169,11 +140,9 @@ static void tty_to_tcp(int minor, const void *buf, unsigned len, void *arg)
 	struct session *s = arg;
 	struct stdata *tcp = s->tcp;
 	if (!tcp || len == 0) return;
-	while (tcp_kroom(tcp) < (int)len) {
-		if (tcp_kroom(tcp) < 0) return;
-		kthread_sleep_on(&sched_tick_wq);
+	while (stream_wait_room(tcp))
 		if (s->tcp != tcp) return;	/* closed in the meantime */
-	}
+	if (tcp_kroom(tcp) < 0) return;
 	send_data(tcp, buf, len);
 }
 
@@ -454,10 +423,7 @@ static int telnet_session(struct session *s)
  * be gone, or a port scanner that never wanted one. */
 static int wait_connected(struct stdata *R)
 {
-	R->sd_rd_tmo_ms = 10000;
-	int con = wait_prim(R, T_TCP_CONN_CON);
-	R->sd_rd_tmo_ms = 0;
-	return con;
+	return wait_prim(R, T_TCP_CONN_CON, clock_up() + 10 * 1000000000LL);
 }
 
 /* Finish our direction and give the last bytes and the final ACK ~200 ms to
@@ -486,6 +452,7 @@ static void session_main(void *arg)
 			kprintf("telnetd: session on tty%d ended\n", s->tty);
 		}
 		s->tcp = 0;	/* first, for tty_to_tcp may wait for it */
+		kthread_wake_all(&R->sd_writewait);
 		stream_destroy_kernel(R);
 	}
 }
@@ -506,7 +473,7 @@ static void telnetd_main(void *arg)
 
 	struct t_tcp_bind_req br = { .prim = T_TCP_BIND_REQ, .port = TELNET_PORT };
 	if (put_prim(L, &br, sizeof(br)) < 0
-	 || wait_prim(L, T_TCP_BIND_ACK) < 0) {
+	 || wait_prim(L, T_TCP_BIND_ACK, 0) < 0) {
 		kprintf("telnetd: bind port %d failed\n", TELNET_PORT);
 		stream_destroy_kernel(L);
 		return;
@@ -521,7 +488,7 @@ static void telnetd_main(void *arg)
 		TELNET_PORT, NTTY_VISIBLE, NTTY - 1);
 
 	for (;;) {
-		if (wait_prim(L, T_TCP_CONN_IND) < 0) continue;
+		if (wait_prim(L, T_TCP_CONN_IND, 0) < 0) continue;
 		kprintf("telnetd: incoming connection\n");
 
 		struct stdata *R =

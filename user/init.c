@@ -235,10 +235,12 @@ static void prompt(void)
 static int read_one(void)
 {
 	char c;
-	long n = sys_read(fd_console, &c, 1);
-	if (n != 1)
-		return -1;
-	return (unsigned char)c;
+	long n;
+	/* A program has said that nobody waits at this terminal, and ended without taking it back.
+	 * It is the same open file. */
+	while ((n = sys_read(fd_console, &c, 1)) == -EAGAIN)
+		(void)sys_fcntl(fd_console, F_SETFL, 0);
+	return n == 1 ? (unsigned char)c : -1;
 }
 
 /* Whether what is typed has to be shown here.  Not with nc on another computer:
@@ -645,12 +647,13 @@ static void cmd_help(int argc, char *argv[])
 	"  jobs         what runs there or is stopped\r\n"
 	"  fg, bg       go on with one, in front or not\r\n"
 	"  exec, spawn  run a file, start a thread\r\n"
+	"  date         date and time, set the clock\r\n"
 	"  uptime, pid  since when, the shell's number\r\n"
 	"  nm, ldd      look into a program,\r\n"
 	"  objdump      its libraries and its code\r\n"
 	"  test all     check the kernel\r\n"
 	"  load all     put the system under load\r\n"
-	"  ftrace       which kernel functions run\r\n"
+	"  ftrace       each thing the kernel does\r\n"
 	"\r\n"
 	"network\r\n"
 	"  ifconfig     addresses\r\n"
@@ -658,6 +661,8 @@ static void cmd_help(int argc, char *argv[])
 	"  ping, host   is it there, its address\r\n"
 	"  tcpconnect   talk to a server\r\n"
 	"  dhcpagent    get an address; runs at boot\r\n"
+	"  ntpd         keeps the clock; runs at boot\r\n"
+	"  ntpdate      ask a time server once\r\n"
 	"  modeld       offer the model over HTTP\r\n"
 	"  telnet and FTP into kappara always work\r\n"
 	"  exit         end a telnet connection\r\n"
@@ -668,6 +673,7 @@ static void cmd_help(int argc, char *argv[])
 	"  vc           go to another terminal\r\n"
 	"  mknod        make a device file\r\n"
 	"  strsetup -c  show the STREAMS drivers\r\n"
+	"  dispadmin    choose the scheduler\r\n"
 	"  open, read, write, close, push, pop\r\n"
 	"               try a device by hand\r\n"
 	"  halt         switch the machine off\r\n"
@@ -1234,8 +1240,9 @@ static size_t job_words(char *line, size_t at, char *const *argv)
  * sys_execve so the child inherits the right view:
  *   - left  child: fd 1 (stdout) -> pipe write end
  *   - right child: fd 0 (stdin)  -> pipe read end
- * The shell closes the write end before it starts the right child: a child gets a copy of every
- * fd, and with a write end of its own the right one would wait for itself and never see EOF. */
+ * Neither child gets the two ends themselves (FD_CLOEXEC, ADR-0037), only the one that stands on its
+ * fd 0 or 1.  With a read end of its own the left one would wait for ever at a full pipe when the
+ * right one has ended, and with a write end of its own the right one would never see EOF. */
 static int job_run(const char *lpath, char *const *left, const char *rpath, char *const *right,
 		   int background, const char **bad)
 {
@@ -1258,6 +1265,10 @@ static int job_run(const char *lpath, char *const *left, const char *rpath, char
 	if (right && sys_pipe(fds) < 0) {
 		cwrite("pipe: failed\r\n");
 		return STOPPED;
+	}
+	if (right) {
+		(void)sys_fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+		(void)sys_fcntl(fds[1], F_SETFD, FD_CLOEXEC);
 	}
 	me()->starting = 1;
 	j->pgrp = job_group();
@@ -1394,30 +1405,36 @@ static void cmd_exec(int argc, char *argv[])
 	exec_path(argv, 0);
 }
 
-/* ftrace <on|off|reset|dump>  -- control the per-CPU function tracer.
- *
- *   on / off   flip the global recording switch
- *   reset      drop all events
- *   dump       cat /proc/ftrace (default if no arg)
- *
- * Writes the verb to /proc/ftrace; the kernel side parses it.  When
- * the kernel was built without TRACE=1 the ring is permanently empty
- * but the verbs still work (they just flip a no-op flag).
- */
+/* ftrace, ftrace dump: what it has written down.  Every other word goes into /proc/ftrace as it is
+ * (man ftrace), and when it was wrong, the first line of that file says so. */
 static void cmd_ftrace(int argc, char *argv[])
 {
-	const char *verb = (argc >= 2) ? argv[1] : "dump";
-	if (!ustrcmp(verb, "dump")) {
+	static const char file[] = "/proc/ftrace", no[] = "# ftrace: ";
+	char buf[128];
+	size_t n = 0;
+
+	if (argc < 2 || !ustrcmp(argv[1], "dump")) {
 		char *catargv[2] = { "cat", "/proc/ftrace" };
 		cmd_cat(2, catargv);
 		return;
 	}
-	long fd = sys_open("/proc/ftrace", 0);
+	for (int i = 1; i < argc; i++) {
+		for (const char *s = argv[i]; *s && n + 1 < sizeof buf; s++) buf[n++] = *s;
+		if (n + 1 < sizeof buf) buf[n++] = ' ';
+	}
+	long fd = sys_open(file, 0);
 	if (fd < 0) { cwrite("ftrace: cannot open /proc/ftrace\r\n"); return; }
-	long w = sys_write((int)fd, verb, ustrlen(verb));
+	sys_write((int)fd, buf, n);
 	sys_close((int)fd);
-	cwrite("ftrace: "); cwrite(verb); cwrite(" -> ");
-	cprint_long(w); cwrite("\r\n");
+
+	fd = sys_open(file, 0);
+	long got = fd < 0 ? 0 : sys_read((int)fd, buf, sizeof buf);
+	if (fd >= 0) sys_close((int)fd);
+	for (long i = 0; i < got && buf[i] != '\n'; i++) {
+		if (i < (long)sizeof no - 1 && buf[i] != no[i]) return;
+		if (i >= 2) cputc(buf[i]);
+	}
+	cwrite("\r\n");
 }
 
 /* exit -- end the telnet connection of this terminal.  The shell stays, for the next caller.
@@ -1590,6 +1607,35 @@ static void dispatch(char *line)
 	}
 }
 
+/* -------- the first start -------- */
+
+/* The time zone of all programs, in the file of System V.  The C library reads it (ADR-0041).  The
+ * file is whole before it gets its name. */
+static void make_timezone(void)
+{
+	static const char path[] = "/etc/TIMEZONE", part[] = "/etc/TIMEZONE.new";
+	static const char text[] =
+		"# The time zone of all programs.  Examples:\n"
+		"#  TZ=EST5EDT                     New York\n"
+		"#  TZ=GMT0                        UTC\n"
+		"#  TZ=PST8PDT                     Los Angeles\n"
+		"#  TZ=GMT0BST,M3.5.0/1,M10.5.0    London\n"
+		"#  TZ=CET-1CEST,M3.5.0,M10.5.0/3  Berlin\n"
+		"#  TZ=JST-9                       Tokyo\n"
+		"TZ=EST5EDT\n";
+	const long n = sizeof(text) - 1;
+	long fd = sys_open(path, 0);
+	if (fd >= 0) {
+		sys_close((int)fd);
+		return;
+	}
+	(void)sys_unlink(part);
+	fd = sys_creat(part) < 0 ? -1 : sys_open(part, 0);
+	const int ok = fd >= 0 && sys_write((int)fd, text, (size_t)n) == n;
+	if (fd >= 0) sys_close((int)fd);
+	if (!ok || sys_rename(part, path) < 0) (void)sys_unlink(part);
+}
+
 /* -------- entry -------- */
 
 __attribute__((noreturn, section(".text._start")))
@@ -1710,13 +1756,19 @@ void _start(long my_tty)
 	 * binary still boots to a shell.
 	 *
 	 * dhcpagent first: it owns bringing eth0 up (raw datalink lease
-	 * exchange + SIOCSIF* plumb -- see docs/DLPI.md).  ftpd/telnetd
+	 * exchange + SIOCSIF* plumb -- see docs/DLPI.md), and then starts
+	 * ntpd.  ftpd/telnetd
 	 * bind 0.0.0.0 and start answering once the address is plumbed,
 	 * so strict ordering isn't required, just polite.
 	 *
 	 * Each in a group of its own: the shell's gets the Ctrl-C that is
 	 * typed at its prompt. */
 	if (my_tty == 0) {
+		/* First the settings in /etc, and they are waited for: what System V's init does with
+		 * its lines of the kind sysinit. */
+		const char *sched[] = { "/bin/dispadmin", "-u", 0 };
+		(void)sys_waitpid((int)sys_execve(sched[0], sched), 0, 0);
+		make_timezone();
 		static const char *const daemons[] = { "/usr/bin/dhcpagent", "/usr/bin/ftpd" };
 		for (int i = 0; i < 2; i++) {
 			const char *argv[] = { daemons[i], 0 };

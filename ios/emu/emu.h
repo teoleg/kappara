@@ -11,8 +11,8 @@
  *   cpu.c      decodes and runs instructions
  *   simd.c     what the vector instructions compute
  *   mmu.c      page tables, TLB, exceptions
- *   devices.c  interrupt controller, timer, serial port, disk, power switch, and the
- *              line on which one can ask kappara how it is
+ *   devices.c  what is at which address
+ *   dev/       the devices: each is the other half of a driver of kappara, with the same name
  *   net.c      the network behind the card: a router that uses the host's sockets
  *   model.c    the language model, computed by the host
  *   boot.c     putting the machine together
@@ -34,11 +34,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Where the memory, the devices and the model are, kappara says (ADR-0042). */
+#include "../../include/kappara/io/modeldev.h"
+#include "../../uts/aarch64/platform/virt.h"
+
 #define likely(x)	__builtin_expect(!!(x), 1)
 #define unlikely(x)	__builtin_expect(!!(x), 0)
 
-#define RAM_BASE	0x40000000UL
-#define MODEL_BASE	0x60000000UL	/* as in include/kappara/io/modeldev.h */
+#define RAM_BASE	PLAT_RAM_BASE
+#define CLOCK_CHIP	0x09010000UL	/* kappara learns that from the device tree, see boot.c */
 #define PAGE		4096UL
 #define MAX_CPUS	4
 
@@ -216,8 +220,9 @@ struct model_speed {
 };
 struct model_speed model_speed(void);
 /* What the model did since it was opened: its tokens, the seconds it computed, and the same for
- * each of the last pieces of work, the newest first.  A piece is what one program asked about
- * one text: tellme opens one for each question.  The piece that is going on is among them. */
+ * each of the last answers, the newest first.  A piece is what one program asked about one text:
+ * tellme opens one for each question.  It is here from the first token on that the model wrote
+ * for it (ADR-0058).  What the model only read counts in the totals alone. */
 enum { MODEL_PIECES = 4 };
 struct model_piece {
 	int    read, wrote;		/* tokens */
@@ -225,7 +230,7 @@ struct model_piece {
 };
 struct model_history {
 	double read, wrote, seconds;
-	int    pieces;			/* how many there were so far */
+	int    pieces;			/* how many answers there were so far */
 	struct model_piece last[MODEL_PIECES];
 };
 struct model_history model_history(void);
@@ -238,7 +243,7 @@ int model_answer(const struct model_req *r, struct model_ans *a);
  * and slow cores, and an app can say no more than this. */
 int start_thread(pthread_t *t, void *(*does)(void *), void *with);
 
-/* devices.c */
+/* devices.c and dev/ */
 void     devices_init(void);
 void     devices_free(void);
 int      disk_open(const char *path);
@@ -255,9 +260,11 @@ void     cpus_kick_locked(void);
 uint64_t psci(struct cpu *s, uint64_t fn, uint64_t a, uint64_t b, uint64_t c);
 void     machine_stop(void);
 size_t   serial_input(const uint8_t *p, size_t n);	/* how many it took */
-/* Ask kappara (uts/virt/virtio_console.c): its file /proc/WHAT, or "halt".  The caller frees
- * the text.  NULL: it is off, not that far yet, or does not answer.  "halt" always works. */
+/* Ask kappara (uts/virt/virtio_console.c): its file /proc/WHAT, a command of ftrace, or "halt".  The
+ * caller frees the text.  NULL: it is off, not that far yet, or does not answer.  "halt" always works. */
 char    *monitor_ask(const char *what);
+/* The same for an answer that is no text: *n gets how long it is.  Behind it stands a 0 byte more. */
+void    *monitor_raw(const char *what, size_t *n);
 /* The terminal has so many columns and rows now.  kappara may be off: it hears of it later. */
 void     window_size(unsigned cols, unsigned rows);
 extern void (*serial_output)(uint8_t c);

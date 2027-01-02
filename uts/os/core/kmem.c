@@ -198,7 +198,7 @@ static struct slab *grow_cache(struct kmem_cache *c)
 	return s;
 }
 
-/* Every cache that kmem_cache_init has made: 20 today.  /proc/slabinfo
+/* Every cache that kmem_cache_init has made: 18 today.  /proc/slabinfo
  * shows them all, and kmem_reap looks through them. */
 #define KMEM_MAX_REGISTERED	32
 
@@ -364,11 +364,11 @@ void kmem_reap_start(void)
 	kthread_create("kmem_reap", kmem_reap_main, NULL);
 }
 
-void kmem_tick(void)
+void kmem_tick(unsigned over)
 {
 	static unsigned ticks;
 
-	if (++ticks < KMEM_REAP_TICKS)
+	if ((ticks += over) < KMEM_REAP_TICKS)
 		return;
 	ticks = 0;
 	kthread_wake_all(&reap_wq);

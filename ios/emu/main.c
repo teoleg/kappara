@@ -16,7 +16,7 @@
 #include <termios.h>
 #include <unistd.h>
 
-#include "elf.h"
+#include "../../include/kappara/abi/elf.h"
 #include "emu.h"
 #include "net.h"
 
@@ -104,13 +104,13 @@ static int check(int n, char **files)
 		size_t size;
 		checked = emu_map_file(*files, &size);
 		if (!checked) { perror(*files); return 1; }
-		const struct elf *e = (const void *)checked;
-		const struct section *s = (const void *)(checked + e->shoff);
-		for (int i = 0; i < e->shnum; i++, s++) {
-			if (s->type != 1 || !(s->flags & 4)) continue;
-			checked_va = s->addr;
-			unknown += decode_unknown((const void *)(checked + s->offset),
-			                          s->size / 4, tell);
+		const Elf64_Ehdr *e = (const void *)checked;
+		const Elf64_Shdr *s = (const void *)(checked + e->e_shoff);
+		for (int i = 0; i < e->e_shnum; i++, s++) {
+			if (s->sh_type != SHT_PROGBITS || !(s->sh_flags & SHF_EXECINSTR)) continue;
+			checked_va = s->sh_addr;
+			unknown += decode_unknown((const void *)(checked + s->sh_offset),
+			                          s->sh_size / 4, tell);
 		}
 	}
 	printf("%u unknown\n", unknown);

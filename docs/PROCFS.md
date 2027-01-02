@@ -149,28 +149,29 @@ snapshot.  The examples leave out the `# ` preamble.
 ```
 kappara:/# cat - /proc/ps
   TID  STATE  PRI  CL       TIME  NAME
-    0  RUN      -  SYS       -  main
-    1  BLOCK   60  SYS    0.00  tcp_rtx
-    2  BLOCK   60  SYS    0.00  kmem_reap
-    3  BLOCK   60  SYS    0.00  telnetd-4
-    4  BLOCK   60  SYS    0.00  telnetd-5
-    5  BLOCK   60  SYS    0.00  telnetd-6
-    6  BLOCK   60  SYS    0.00  telnetd-7
-    7  BLOCK   60  SYS    0.00  telnetd
-    8  BLOCK   60  SYS    0.00  uart_rx
-    9  BLOCK   30  TS     0.00  user-init-0
-   10  BLOCK   30  TS     0.00  user-init-1
-   11  BLOCK   30  TS     0.00  user-init-2
-   12  BLOCK   30  TS     0.00  user-init-3
-   13  BLOCK   30  TS     0.00  user-init-4
-   14  BLOCK   30  TS     0.00  user-init-5
-   15  BLOCK   30  TS     0.00  user-init-6
-   16  BLOCK   30  TS     0.00  user-init-7
-   17  RUN      -  SYS       -  idle
-   18  RUN      -  SYS       -  idle
-   19  RUN      -  SYS       -  idle
-   21  BLOCK   30  TS     0.00  ftpd
-   22  RUN     30  TS     0.00  cat
+    0  READY    -  SYS      1.97  main
+    1  SLEEP   60  SYS      0.00  tcp_rtx
+    2  SLEEP   60  SYS      0.00  kmem_reap
+    3  SLEEP   60  SYS      0.00  monitor
+    4  SLEEP   60  SYS      0.00  telnetd-4
+    5  SLEEP   60  SYS      0.00  telnetd-5
+    6  SLEEP   60  SYS      0.00  telnetd-6
+    7  SLEEP   60  SYS      0.00  telnetd-7
+    8  SLEEP   60  SYS      0.00  telnetd
+    9  SLEEP   60  SYS      0.00  uart_rx
+   10  SLEEP   30  TS       0.00  user-init-0
+   11  SLEEP   30  TS       0.00  user-init-1
+   12  SLEEP   30  TS       0.00  user-init-2
+   13  SLEEP   30  TS       0.00  user-init-3
+   14  SLEEP   30  TS       0.00  user-init-4
+   15  SLEEP   30  TS       0.00  user-init-5
+   16  SLEEP   30  TS       0.00  user-init-6
+   17  SLEEP   30  TS       0.00  user-init-7
+   18  RUN      -  SYS      1.98  idle
+   19  RUN      -  SYS      1.98  idle
+   20  RUN      -  SYS      1.98  idle
+   22  SLEEP   30  TS       0.00  ftpd
+   23  RUN     30  TS       0.00  cat
 ```
 
 Columns:
@@ -178,19 +179,23 @@ Columns:
   numbers count up and begin again, and one that is in use is skipped (ADR-0020).  The list is by
   rising number.  Every thread has its row: the text goes to the reader in pieces, as that of
   `/proc/tcp` does
-- **STATE** — `READY`/`RUN`/`BLOCK`/`DEAD` (= KT_* enum), and `STOP` for a thread that a signal
-  such as that of Ctrl-Z has stopped
-- **TIME** — seconds of CPU time so far, in user mode and in the kernel.  Not shown for idle threads
+- **STATE** — `RUN`: a CPU runs it now.  `READY`: it waits for one.  `SLEEP`: until something that
+  it needs happens (`KT_BLOCKED`).  `STOP`: a signal such as that of Ctrl-Z has stopped it.
+  `DEAD`: it has ended.  An idle thread is `READY` while its CPU works
+- **TIME** — seconds of CPU time so far, in user mode and in the kernel.  For `main` and `idle`,
+  how long their CPU had nothing to do
 - **PRI** — dispatch priority.  Higher = picked first.  Idle threads
   show ` - ` (they carry `KSCHED_PRI_IDLE = -1` as a marker; they're
   never enqueued, so the number wouldn't mean anything).  SYS threads
   sit at `KSCHED_PRI_SYS_DEFAULT = 60`; TS threads start at
   `KSCHED_PRI_TS_DEFAULT = 30` and drift downward as `cl_tick`
   demotes them on quantum expiry (see ARCHITECTURE.md scheduling).
-- **CL** — scheduling class: `SYS` (kernel threads, fixed priority)
-  or `TS` (EL0 user threads, priority ages with CPU consumption).
+  EEVDF threads all have 30.
+- **CL** — scheduling class: `SYS` (kernel threads, fixed priority), and
+  for the threads of all programs `TS` (priority ages with CPU consumption)
+  or, after `dispadmin -d EEVDF`, `EEVDF` (equal shares).
 - **NAME** — thread name; for a program, its file name.  `main` is the
-  thread that booted the kernel and is now the idle thread
+  thread that booted the kernel and is now the idle thread of the first CPU
 
 DEAD threads stay visible until the next `switch_to_next` runs the
 reap path; usually you don't see them at all.
@@ -219,28 +224,26 @@ slab_bytes_tot:    154720
 
 ```
 kappara:/# cat /proc/slabinfo
-NAME           OBJSZ   USED   FREE  TOTAL  SLABS    KB
-size-16          16    142    111    253      1     4
-size-32          32    726     30    756      6    24
-size-64          64    655     38    693     11    44
+NAME          OBJSZ   USED   FREE  TOTAL  SLABS    KB
+size-16          16    148    105    253      1     4
+size-32          32    759    123    882      7    28
+size-64          64    688      5    693     11    44
 size-128        128      0      0      0      0     0
-size-256        256     29      1     30      2     8
+size-256        256     31     14     45      3    12
 size-512        512     29      6     35      5    20
 size-1024      1024     10      2     12      4    16
 size-2048      2048      0      0      0      0     0
-mblk             56      0      0      0      0     0
-dblk_16          96      0     42     42      1     4
-dblk_64         144      0     28     28      1     4
-dblk_128        208      0     19     19      1     4
-dblk_256        336      0     12     12      1     4
-dblk_496        576      0      7      7      1     4
-dblk_1272      1352      0      3      3      1     4
-dblk_1944      2024      0      0      0      0     0
-dblk_2048      2128      0      0      0      0     0
-queue           192     44     19     63      3    12
-stream_head     152     16     10     26      1     4
-tcp_tcb         312      4      9     13      1     4
-                                                     40   160  (totals)
+mblk            144      0     28     28      1     4
+databuf_128     128      0     31     31      1     4
+databuf_264     264      0      0      0      0     0
+databuf_576     576      0      7      7      1     4
+databuf_1352   1352      0      3      3      1     4
+databuf_2024   2024      0      0      0      0     0
+databuf_2048   2048      0      0      0      0     0
+queue           192     41      1     42      2     8
+stream_head     168     15      9     24      1     4
+tcp_tcb         312      3     10     13      1     4
+                                             39   156  (totals)
 ```
 
 One row for each cache of the kernel's slab allocator.  What the objects are and who takes them
@@ -249,8 +252,8 @@ is in [`ARCHITECTURE.md`](ARCHITECTURE.md), "Slab (kmem)".  What the numbers in 
 - `stream_head` — how many streams are open.  A pipe is two.
 - `queue` — how many pairs of queues they have: a terminal with `ldterm` has three, for the head,
   the module and the driver.
-- `dblk_N` — messages on their way, by size.  When nothing moves, they are 0.
-- `mblk` — message blocks that share the bytes of another one, as when two programs get one `ping`.
+- `mblk` — messages on their way.  When nothing moves, it is 0.
+- `databuf_N` — the bytes of those with more than 64, by size.
 - `tcp_tcb` — TCP's connections and listeners.
 - `size-N` — everything that asks `kmalloc` for N bytes or a little less.
 
@@ -277,9 +280,11 @@ minute after it, and watch `USED`, `SLABS`, or the totals climb.
 
 ### /proc/streams
 
-Four sections.  First the static registry (anything `streams_register`'d
+Five sections.  First the static registry (anything `streams_register`'d
 at boot): the names that `push` knows.  Then the two tables by number,
-`cdevsw` and `bdevsw`, three drivers to a line.  Last the **live** stdata
+`cdevsw` and `bdevsw`, three drivers to a line.  Then the kernel's functions
+that a `read()` and a `write()` of a program go through before they reach a
+module, in the form of [`/proc/layers`](#proclayers).  Last the **live** stdata
 list, one row per open stream, showing refcount + the module name walk
 from the stream head down.  The text goes to the reader in pieces, as
 that of `/proc/tcp` does, so no list has a limit: every open stream has
@@ -315,9 +320,14 @@ drivers by number:
   17 proc-netif   18 udp          19 tcp
    ...
   29 dl           30 clone        32 proc-tellme
+  34 proc-dispq    35 proc-runq    36 proc-intr
 
 disk drivers by number:
    1 ram           3 ramdisk
+
+a read and a write of a program:
+  VFS       sys_read_impl     sys_write_impl
+  strhead   stream_read       stream_write
 
 open streams:
   console    refs= 1  stack: strhead -> console
@@ -325,10 +335,19 @@ open streams:
   pipe-a     refs= 2  stack: strhead  [pipe]
 ```
 
+VFS is the same as for a file of a disk.  There it calls a function of the file
+system next, here one of the stream head
+([ADR-0066](adr/0066-vfs-stands-over-the-streams.md)).
+
 The `[pipe]` tag marks the two ends of a `sys_pipe`; their write side
 points at the peer's read queue instead of a driver, so the stack
 walk stops after the head.  `[EOF]` shows up when `SD_EOF` is set
 (peer closed; M_HANGUP was processed).
+
+`[kernel]` marks a stream that the kernel built for itself, with
+`stream_build_kernel`: for the network and for telnet.  No program has it
+open, and so no `read()` comes to it.  The sign is our own.  System V has
+none: there a stream head points to its vnode, `sd_vnode`.
 
 The numbers 31 and 33 are not in the table of a kernel without a
 language model.  With a model there is `33 weights`, and where a
@@ -354,9 +373,9 @@ kernel-side handle holding the reference), which is why `eth0_drv`
 and `lo0` look free-standing without the tag:
 
 ```
-  eth0_drv   refs= 1  stack: strhead -> eth0  [linked under ip_ctl]
-  lo0        refs= 1  stack: strhead -> lo0   [linked under ip_ctl]
-  ip_ctl     refs= 1  stack: strhead -> ip
+  eth0_drv   refs= 1  stack: strhead -> eth0  [kernel]  [linked under ip_ctl]
+  lo0        refs= 1  stack: strhead -> lo0   [kernel]  [linked under ip_ctl]
+  ip_ctl     refs= 1  stack: strhead -> ip  [kernel]
 ```
 
 You can correlate this with `ll /dev` and `ll /proc` — every chrdev
@@ -366,22 +385,8 @@ built) show up.
 
 ### /proc/ftrace
 
-Per-CPU function tracer; see `docs/FTRACE.md` for the full story.
-Unlike the rest of `/proc` this entry also accepts **writes** — an
-ASCII verb (`on`, `off`, `reset`) flips the tracer's runtime switch:
-
-```
-kappara:/# ftrace off
-ftrace: off -> 3
-kappara:/# ftrace dump          # alias for `cat /proc/ftrace`
-ftrace: disabled  ring_per_cpu=256
-[cpu 0] events=538004 (dropped=537748) shown=256
-[250535828] e stream_write  <- sys_write_impl+0x7c
-...
-```
-
-When the kernel is built without `TRACE=1`, the ring is permanently
-empty and the verbs are no-ops; the entry still exists.
+Which functions of the kernel ran, and what happened there.  It also takes **writes**: the commands of the shell's
+`ftrace`, for example `echo /proc/ftrace off`.  [`FTRACE.md`](FTRACE.md) has all of them, and what stands in the file.
 
 ### /proc/cpuload
 
@@ -392,38 +397,44 @@ are waiting.  Under the rows: what all CPUs together have counted since kappara
 started, and the load average.
 
 ```
-kappara:/# spawn
-kappara:/# spawn
 kappara:/# cat - /proc/cpuload
 cores online: 4
-vector width: 2048 bits
+vector width: 128 bits
 
 CPU  STATE  DISPQ     TIME  CURRENT
-  0  IDLE       0     0.31  main
-  1  IDLE       0     0.12  idle
-  2  BUSY       0     1.04  spawn
-  3  BUSY       0     0.98  spawn
+  0  IDLE       0     0.04  main
+  1  IDLE       0     0.00  idle
+  2  IDLE       0     0.00  idle
+  3  IDLE       0     0.00  idle
 
-thread switches: 11173
-system calls: 6617
-interrupts: 9026
-load average: 0.78 0.19 0.07
+thread switches: 2417
+system calls: 2305
+interrupts: 820
+IRQ               CPU 0     CPU 1     CPU 2     CPU 3     TIME, us
+ 30 clock           786         0         0         0         6147
+ 76 network           9         0         0         0          156
+ 78 model             0         0         0         0            0
+ 77 console           0         0         0         0            0
+  0 cores            11         0         2        12           16
+kernel time: 0.04
+load average: 0.00 0.00 0.00
 ```
 
-`TIME` is how many seconds the CPU was not on its idle thread, since it was switched on.  Two readings
-give the load between them; the app's dashboard does that.
+`TIME` is how many seconds the CPU had work since it was switched on: a thread, or an interrupt while it
+was idle.  Two readings give the load between them; the app's dashboard does that.
 
-The four lines under the rows:
+The lines under the rows:
 
 | Line | What it says |
 |---|---|
 | `thread switches` | how often a CPU went from one thread to another |
 | `system calls` | how many calls programs made into the kernel |
-| `interrupts` | how many interrupts the CPUs took: the timer, 100 times a second on each CPU that is not idle, the devices, and the calls of one CPU to another |
+| `interrupts` | how many interrupts the CPUs took.  The table under it has the number of each in `/proc/intr`, or `-` without a handler, who it was ([`man interrupts`](../man/interrupts.txt)), how many each CPU took, and how many microseconds the kernel worked on them (ADR-0047) |
+| `kernel time` | how many of the seconds in `TIME`, of all CPUs together, were the kernel's: system calls, interrupts, and its own threads.  The rest are the programs' |
 | `load average` | how many threads ran or waited for a CPU, on average over the last 1, 5 and 15 minutes |
 
-The first three count since kappara started and never go back, so two readings give how many
-there were between them.  The load average is rounded to hundredths.  How the kernel counts,
+All but the last count since kappara started, so two readings give how much there was between
+them.  The load average is rounded to hundredths.  How the kernel counts,
 and which Unix had each count before, is in ARCHITECTURE.md, "What the kernel counts".
 
 The first CPU runs the kernel, so whatever reads this file runs there while it reads.  The row
@@ -440,6 +451,174 @@ the dispatch queue at sample time.  All threads wait in that of the first
 core, so the others show 0.  Single-word reads,
 no locks — the sample may be stale by one instruction, which is
 fine for a diagnostic.
+
+### /proc/intr
+
+The interrupts that have a handler, and no others
+([ADR-0048](adr/0048-kappara-shows-its-interrupt-table.md)).  The app's machine with the model:
+
+```
+kappara:/# cat - /proc/intr
+IRQ IPL Trg Type  CPU Share ISR(s)
+  0   - Edg IPI   all     1 ipi_handle
+ 30   - Lvl Fixed all     1 sched_tick
+ 76   - Lvl Fixed   0     1 virtio_net_irq
+ 77   - Lvl Fixed   0     1 virtio_console_irq
+ 78   - Lvl Fixed   0     1 virtio_model_irq
+```
+
+The columns are those of `::interrupts` in `mdb`, the debugger of Solaris, without Vect, Bus and
+APIC/INT#, which describe PC hardware.
+
+| Column | What it says |
+|---|---|
+| `IRQ` | its number at the interrupt controller |
+| `IPL` | its priority level in System V and Solaris.  kappara has no levels: while it handles one interrupt, all others wait |
+| `Trg` | `Edg`: it counts once, when it comes.  `Lvl`: it counts as long as the device holds it.  Read from the controller; on AWS it is not read and shows `-` |
+| `Type` | `IPI`: one core calls another.  `Fixed`: a line of its own |
+| `CPU` | the core that gets it, read from the controller; `all`: each core has its own |
+| `Share` | how many handlers share it |
+| `ISR(s)` | the function that kappara calls |
+
+How often each one came is in `/proc/cpuload`.
+
+Below the table stands whom each interrupt woke
+([ADR-0049](adr/0049-kappara-says-which-process-each-irq-woke.md)), here 7 seconds after the start:
+
+```
+IRQ   TID      AGO WOKE
+ 30     9     0.00 uart_rx
+ 30     1     0.00 tcp_rtx
+ 76    25     6.93 ntpd
+ 76    22     6.95 dhcpagent
+```
+
+Each interrupt has the last six threads that its handler woke from their sleep, the newest first.  `TID`
+is the number in `ps`.  `AGO` is how many seconds ago the handler was called.  A program stays in the list
+after it has ended.  One that waits for the network stands at 76 when its answer came, and at 30 when the
+clock woke it because its time was over.  Interrupt 0 wakes nobody: it tells a core to look at the run
+queue.
+
+### /proc/runq
+
+Who runs and who waits for a core at this moment.  The screen Scheduler of the app's dashboard
+looks here once a second.
+
+```
+kappara:/# load -q -t 5 -j 8 cpu &
+kappara:/# cat - /proc/runq
+
+       US  STEP     TID  PRI  CPU  USED  MODE
+        0  run       33   30    0     0  call
+        0  run       28   15    1    40  user
+        0  run       32   15    2    30  user
+        0  run       27   15    3    20  user
+        0  queue     25   15    -     0  user
+        0  queue     26   15    -     0  user
+...
+```
+
+`run`: the thread has that core.  `queue`: it waits, and in each queue the first line is the thread
+that is next.  Who is not here sleeps.  The columns are those of `/proc/dispq`, but a look at this
+file begins no record.
+
+While the programs are in the class EEVDF (`man scheduler`) there are three columns more:
+
+```
+kappara:/# dispadmin -d EEVDF
+kappara:/# load -q -t 6 sched nap &
+kappara:/# cat - /proc/runq
+
+       US  STEP     TID  PRI  CPU  USED  MODE      OWED     DUE      SHARE
+        0  run       35   30    0     0  call     -0.57   19.68     899.46
+        0  run       32   30    1     0  user     -2.94   10.61     899.46
+        0  run       29   30    2     0  user      1.72   15.03     899.46
+        0  run       28   30    3     0  user      2.47   14.15     899.46
+        0  queue     31   30    -     0  user      4.54   15.45     899.46
+        0  queue     26   30    -     0  user      3.00   16.99     899.46
+        0  queue     34   30    -     0  user      1.26   18.73     899.46
+        0  queue     33   30    -     0  user     -1.17   21.10     899.46
+        0  queue     30   30    -     0  user     -1.26   21.25     899.46
+        0  queue     27   30    -     0  user     -7.05   27.03     899.46
+```
+
+All programs wait in the queue 30, by their deadlines, and the first line is not always the next: a
+thread that computes and has more than 20 in `DUE` had more than its share, and waits until the others
+have caught up.
+
+### /proc/dispq
+
+What the scheduler did since the last look, and who runs and who waits now (ADR-0032).  Snapshot in the
+app's dashboard takes ftrace, which has room for more ([`FTRACE.md`](FTRACE.md)).
+
+```
+kappara:/# load -q -t 5 -j 8 cpu &
+kappara:/# cat - /proc/dispq
+record, begun 718 ms ago, with 18 threads
+       US  STEP     TID  PRI  CPU  USED  MODE
+...
+    10163  queue     29   30    -     0  new
+    10324  sleep      9   30    0     0  call
+    10325  run       29   30    0     0  call
+    13978  intr      29    -    0    29  clock      2
+    13985  queue      1   60    -     0  kernel  clock
+    13987  queue      8   60    -     0  kernel  clock
+    18396  queue     30   30    -     0  new
+    18403  run        1   60    0     0  kernel
+...
+    64648  intr      30    -    0    24  clock      2  switch
+    64654  queue      8   60    -     0  kernel  clock
+    64670  queue      1   60    -     0  kernel  clock
+    64676  run        8   60    0     0  kernel
+    64691  queue     30   25    -     0  user
+    64732  sleep      8   60    0     0  kernel
+    64733  run        1   60    0     0  kernel
+...
+now
+       US  STEP     TID  PRI  CPU  USED  MODE
+        0  run       39   30    0     0  call
+        0  run       33   10    1    20  user
+        0  run       34   10    2    30  user
+        0  run       37   10    3    20  user
+        0  queue     36   10    -    20  user
+...
+```
+
+| Column | What it says |
+|---|---|
+| `US` | microseconds since the record began |
+| `STEP` | `queue`: the thread went to the end of the queue of its priority.  `front`: it had to leave its CPU before its turn was over, and went to the front of that queue ([ADR-0076](adr/0076-the-most-urgent-one-has-the-core.md)).  `run`: a CPU took it.  `sleep`: it left its CPU and waits for something, or was stopped.  `end`: it is over.  `intr`: it was interrupted, see below |
+| `TID`, `PRI` | the thread, and its priority at that step |
+| `CPU` | where it ran, `-` with `queue` and `front` |
+| `USED` | how many of the 50 ms of its turn a program's thread had used.  0 in the class EEVDF |
+| `MODE` | where it was: `user`, in its program; `call`, a program's thread in the kernel, mostly for a system call; `kernel`, a thread of the kernel.  `new`: it was just made, and has not run yet |
+
+| `OWED` | only in the class EEVDF, as the next two, and in milliseconds with two decimals: what the thread should have got by then and did not.  Below 0 it had more than its share |
+| `DUE` | how far away the deadline of its turn is: what is left of the turn, less `OWED`.  Below 0 it is past.  On a CPU the turn goes by also when nobody waits, and then the next one begins (ADR-0040) |
+| `SHARE` | what each thread should have got since the record began.  `SHARE` less `OWED` grows by what the thread got, as long as it does not sleep |
+
+For the threads of the kernel, which are in no such account, the three are 0.
+
+A line `intr` is an interrupt (ADR-0047).  `TID` is the thread that it stopped, 0 when the CPU was idle,
+and `USED` how many microseconds the kernel worked on it.  Then comes who it was, with the names of
+`/proc/cpuload`, how many threads got ready because of it, and `switch` when the CPU went to another
+thread because of it.  The steps of these threads follow, and the `queue` of each one that it made ready
+has the same name at its end (ADR-0052).  With `cores` another core called this one, and `from 3` at the
+end of the line says that it was core 3 (ADR-0053).  When two call the same one at the same moment, only one
+of them is named.
+
+A look at this file begins a record.  First it says who runs and who waits at that moment, as
+under `now`, and then every step.  It ends after 2,048 lines, or with the next look.  So the first
+look after the start shows only `now`, and when two look at the same time, each gets the steps
+since the look of the other.  When the programs change their class, a record that is on begins anew.
+
+When a turn is over, the `run` of the next thread comes first, and the `queue` of the one that
+had the CPU a little later.  A thread that calls the kernel on another CPU than the first has a
+`queue` too: it goes on on the first.  There a thread goes into the kernel and comes back without a
+step.  So the clock looks, 100 times a second, and when that has changed it writes a `run` once more
+for the thread that is there: `MODE` can be 10 ms behind on the first CPU.
+
+The number of threads at the top is that of the beginning, without those that are idle.
 
 ### /proc/netif
 
@@ -497,9 +676,7 @@ Open it, do the `DL_INFO_REQ`/`DL_BIND_REQ` handshake over
 putmsg/getmsg (`kappara/net/dlpi.h`), then read/write complete
 Ethernet frames.  `DL_BIND_REQ.dl_sap` filters by ethertype
 (0 = everything — a two-line tcpdump).  `dhcpagent` is the primary
-consumer.  `I_SRDTMO` (kappara-local ioctl) arms a read timeout in
-ms on any stream — the poll(2) stand-in that lets dhcpagent
-retransmit.
+consumer.
 
 ### /proc/tcp
 
@@ -669,8 +846,9 @@ Empty / "no controller" line when no PCI device with class
 
 ### /proc/mounts
 
-Live kfs mount table.  One row per mounted block_device with its
-mountpoint path, filesystem type, and the space that the file system can use and has free.  Backs the `mount` userspace
+What is mounted.  One row per mounted block_device with its
+mountpoint path, its type of file system (the names are in `/proc/vfssw`), and the space that the file system
+can use and has free.  Backs the `mount` userspace
 command.  A second table says how much each of these disks has worked.
 
 ```
@@ -693,7 +871,206 @@ a block at once, so every change of a file is in `WRITTEN`.
 is present (AWS.md stage F.1).  The iPhone bundle has `vioblk0` for `/home`
 ([`PHONE.md`](PHONE.md)), and without any disk it is `ramdisk1`, in memory.  Runtime `mount` / `umount` (taking
 device + path arguments) isn't wired yet -- the kernel's
-`kfs_mount` is only called from `exec_space_init` at boot.
+`vfs_mount` is only called from `exec_space_init` at boot.
+
+### /proc/vfssw
+
+The types of file systems that this kernel has, and the functions of each
+([ADR-0055](adr/0055-vfs-has-system-vs-table-of-file-systems.md)).  Major 37.
+
+```
+kappara:/# cat - /proc/vfssw
+TYPE  MOUNTED  INIT      MOUNT      STATVFS
+kfs         2  kfs_init  kfs_mount  kfs_statvfs
+```
+
+| Column | What it says |
+|---|---|
+| `TYPE` | the name of the type |
+| `MOUNTED` | how many disks are mounted as this type now |
+| `INIT` | the function that is called once, when kappara starts.  It gives the row the other two |
+| `MOUNT` | checks a disk and puts its files into the tree of names |
+| `STATVFS` | says how big a mounted disk is, and how much of it is free |
+
+In System V the function `vfssw` of the debugger `crash` shows this table.  kappara has no debugger, and the
+layout is its own.
+
+### /proc/layers
+
+What a read and a write go through, for each kind of file
+([ADR-0056](adr/0056-proc-layers-says-what-a-read-goes-through.md)).  Major 38.  Two of its five parts:
+
+```
+kappara:/# cat - /proc/layers
+
+4 files in /home /etc
+VFS       sys_read_impl     sys_write_impl
+kfs       regfile_read      regfile_write
+buffers   bread             bwrite
+vioblk    vioblk_strategy   vioblk_strategy
+vioblk0   65536 KB
+
+618 files in /usr /lib /etc /bin
+VFS       sys_read_impl     sys_write_impl
+kernel    blob_read         -
+```
+
+Files of one kind have the same functions and are on the same disk.
+
+| Line | What it says |
+|---|---|
+| the first | how many files of this kind there are, and where: in which directories right under `/`, or under the directory that their disk is mounted on |
+| one for each layer | its name, the kernel's function that reads there, and the one that writes.  `-`: there is none |
+| the last, for files on a disk | the disk, and how big it is |
+
+A program calls the first layer, and each layer calls the one under it.  The disks in `/dev` are one kind,
+whatever their drivers are, so what they have in common ends at the buffers.  A disk without any file has no
+part here.  Where the names come from stands in [`ARCHITECTURE.md`](ARCHITECTURE.md), "Which file system a
+file is in".
+
+### /proc/buf
+
+What is in the kernel's buffers: the 64 blocks of its disks that were used last
+([ADR-0057](adr/0057-proc-buf-says-what-is-in-the-buffers.md)).  Major 39.  Here with five of the 64 lines:
+
+```
+kappara:/# cat - /proc/buf
+
+LREAD     812273   blocks asked for
+BREAD     179061   of them came from a disk
+BWRITE      2972   blocks written to a disk
+
+KIND        BUFFERS
+file              2
+directory         1
+inodes            1
+bitmap            1
+superblock        0
+free             59
+-                 0
+
+BUF  DISK      BLOCK  USES  KIND
+ 14  vioblk0       2     9  inodes
+ 15  vioblk0       1     9  bitmap
+ 16  vioblk0     263     4  free
+ 19  vioblk0     258     1  directory /home
+ 20  ramdisk0     20     4  file /usr/bin/cat
+```
+
+| Where | What it says |
+|---|---|
+| the first three lines | counted since kappara started, all disks together: the blocks that `bread` was asked for, those of them that were in no buffer, and the blocks written.  The names are those of System V's `sar -b`.  `/proc/mounts` has the last two for each disk |
+| `BUFFERS` | how many buffers have a block of this kind |
+| `DISK`, `BLOCK` | the disk, and the number of the block on it.  Of a disk that is not mounted, the name of its driver |
+| `USES` | how often the block was asked for since it is in this buffer |
+| `KIND` | what the block is for: `file` or `directory`, and the name of that; else a word of the file system |
+
+The words of kfs are `inodes`, `bitmap`, `superblock` and `free`: the file is gone, and its block is still in
+memory.  `-`: the disk is not mounted, or the buffer is still empty.  How the kernel finds all this out stands
+in [`ARCHITECTURE.md`](ARCHITECTURE.md), "What is in the buffers".
+
+### /proc/extents
+
+Which blocks of a disk are whose ([ADR-0059](adr/0059-proc-extents-says-which-blocks-are-whose.md)).  An extent is
+a run of blocks side by side.  Major 40.  Here with five of the lines of each of the last two lists:
+
+```
+kappara:/# cat - /proc/extents
+
+DISK       BLOCKS  DRIVER
+ramdisk0      128  3 ramdisk
+vioblk0     16384  5 vioblk
+
+DISK        BLOCK  COUNT  KIND
+ramdisk0        0      1  superblock
+ramdisk0        1      1  bitmap
+ramdisk0        2      2  inodes
+ramdisk0        4     94  file
+ramdisk0       98     30  free
+vioblk0         0      1  superblock
+vioblk0         1      1  bitmap
+vioblk0         2    256  inodes
+vioblk0       258      6  file
+vioblk0       264  16120  free
+
+DISK        BLOCK  COUNT  KIND
+vioblk0       258      1  directory /home
+vioblk0       263      1  file /home/notes.txt
+ramdisk0        6      1  directory /usr/bin
+ramdisk0       20      2  file /usr/bin/cat
+vioblk0       259      1  directory /etc
+
+DISK     INODE  BLOCK    BYTES  FILE
+vioblk0      1      2     4096  /home
+vioblk0      6      2       11  /home/notes.txt
+ramdisk0     1      2     4096  /usr/bin
+ramdisk0     9      2     5304  /usr/bin/cat
+vioblk0      2      2     4096  /etc
+```
+
+| Where | What it says |
+|---|---|
+| the first list | the disks in the order in which they were mounted, and the number and the name of the driver of each |
+| the second list | every block of each disk, in order, and what it is for.  `file`: a file or a directory has it.  The other words are those of the file system, as in `/proc/buf`.  `-`: the file system does not use it, because the disk is bigger than that |
+| the third list | the file or directory that has the blocks, in the order of the kernel's tree of names.  One that lies in several pieces has a line for each |
+| `BLOCK`, `COUNT` | the number of the first block on the disk, and how many there are side by side |
+| the fourth list | the inode of each file and directory: its number on that disk, the block that has the inode, and how many bytes the file has.  An empty file has an inode, and no line in the third list.  V7's command `ncheck` prints such a list of numbers and names ([ADR-0063](adr/0063-snapshot-shows-one-file-and-its-blocks.md)) |
+
+A file that was removed while a program has it open has no name any more.  Its blocks are in the second list and not
+in the others.  Which functions of a file system answer all this stands in [`ARCHITECTURE.md`](ARCHITECTURE.md), "What
+is in the buffers".
+
+### /proc/bio
+
+Each `read()` and `write()` of a file since the last look, from top to bottom and back
+([ADR-0062](adr/0062-calls-shows-one-read-from-top-to-bottom-and-back.md)).  Major 41.  A look ends the record and
+begins a new one, as with `/proc/dispq`.  So look once, run a command, and look again:
+
+```
+kappara:/# cat /home/notes.txt
+some words
+kappara:/# cat - /proc/bio
+
+record of 2003 ms, 64 buffers of 4096 bytes
+
+cat 39  /home/notes.txt
+=> sys_read_impl       VFS      3, 1024
+ -> regfile_read       kfs      byte 0
+  -> bread             buffers  block 263
+   -> vioblk_strategy  vioblk   vioblk0
+   <- vioblk_strategy           25 us
+  <- bread                      buffer 24
+ <- regfile_read                11
+<= sys_read_impl                11
+
+cat 39  /home/notes.txt
+=> sys_read_impl       VFS      3, 1024
+ -> regfile_read       kfs      byte 11
+ <- regfile_read                0
+<= sys_read_impl                0
+```
+
+The second call tells `cat` that the file is over.
+
+| Where | What it says |
+|---|---|
+| the first line | how long the record is, and how many buffers the kernel has.  Before the first look there is no record, and the file says so |
+| `cat 39` | the program, and the number of its thread.  Behind it stands the file.  `-`: it was removed meanwhile.  Of a path with more than 60 characters only the end is there, after `...` |
+| `=>`, `->` | a function of the kernel is called.  Beside it stands its layer, as in `/proc/layers`, and then what it is asked for.  These signs are those of Solaris's `dtrace -F` |
+| `<-`, `<=` | the function returns.  Beside it stands what it gives back |
+| `3, 1024` | the number of the open file, and how many bytes the program has room for, or sends |
+| `byte 0` | where in the file the call begins |
+| `block 263` | the number of the block on the disk.  When the file system needs it for itself, its word for it follows, as in `/proc/buf`: `block 1 bitmap` |
+| `25 us` | how many microseconds the driver took.  When the block is in memory already, no driver is called |
+| `buffer 24` | the buffer that has the block.  `bwrite` gives back `0, buffer 24`: the block is on the disk |
+| `... 6 more` | so many more blocks of this call had no room |
+
+A `write()` can have `bflush` in it: kfs waits there until the disk has put down all that was written before.
+
+After 32 calls or 64 blocks the record is full.  Then its last line is `full`, and nothing is written down until the
+next look.  What is not in it: streams, which are the terminal, pipes, network connections and `/proc`; a call that has
+not returned yet; a block that the driver could not read or write; and what the kernel reads for itself, as when it
+starts a program.  The app's Flow takes the record too, so a look there and one with `cat` end each other's record.
 
 ### /proc/tellme
 
@@ -767,7 +1144,7 @@ of the clone node is refused (ADR-0018).
 `pb_flush_to_q` automatically appends an `M_HANGUP` message so `cat`
 exits after the snapshot is drained.
 
-`cdevsw[]` has room for `CDEV_MAX` majors, 40 since `/proc/tellme` took number 32.
+`cdevsw[]` has room for `CDEV_MAX` majors, 48 since `/proc/extents` took number 40.
 
 An entry that also takes writes has a put procedure of its own on the write side instead of
 `PROC_DRIVER`: see `proc_ftrace_wq_putp` and `proc_tellme_wq_putp`.  The program opens the file,

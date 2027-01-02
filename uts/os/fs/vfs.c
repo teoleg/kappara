@@ -60,6 +60,7 @@
 #include "kappara/fs/bdevsw.h"
 #include "kappara/fs/blkdev.h"
 #include "kappara/fs/buf.h"
+#include "kappara/fs/kfs.h"
 #include "kappara/io/cdevsw.h"
 #include "kappara/core/kmem.h"
 #include "kappara/core/printk.h"
@@ -79,6 +80,39 @@ extern struct file_ops stream_fops;
 static struct dentry root_dentry;
 static struct inode  root_inode;
 
+/* ---- Types of file systems (ADR-0055) ---------------------------------- */
+
+/* Every type that is in this kernel.  A new one gets a line here. */
+struct vfssw vfssw[] = {
+	{ "kfs", kfs_init, NULL },		/* kfs_init puts its functions here */
+};
+const int nfstype = sizeof(vfssw) / sizeof(vfssw[0]);
+
+struct vfs *rootvfs;
+
+int vfs_mount(const char *type, struct block_device *bd, struct dentry *dir)
+{
+	int i = 0;
+	while (i < nfstype && kstrcmp(vfssw[i].vsw_name, type)) i++;
+	struct vfs *v = i < nfstype ? kmalloc(sizeof(*v)) : NULL;
+	if (!v) return -1;
+	kmemset(v, 0, sizeof(*v));
+	v->vfs_op           = vfssw[i].vsw_vfsops;
+	v->vfs_vnodecovered = dir;
+	v->vfs_fstype       = i;
+	v->vfs_bdev         = bd;
+	dir->d_inode->i_vfsp = v;	/* now, because the files of the disk take it from here */
+	if (v->vfs_op->vfs_mount(v, dir, bd) < 0) {
+		dir->d_inode->i_vfsp = NULL;
+		kfree(v);
+		return -1;
+	}
+	struct vfs **last = &rootvfs;
+	while (*last) last = &(*last)->vfs_next;
+	*last = v;
+	return 0;
+}
+
 /* ---- Helpers ---------------------------------------------------------- */
 
 static struct dentry *new_dentry(const char *name, struct inode *inode,
@@ -94,6 +128,8 @@ static struct dentry *new_dentry(const char *name, struct inode *inode,
 	d->d_sibling = parent ? parent->d_child : NULL;
 	if (parent)
 		parent->d_child = d;
+	if (inode)
+		inode->i_vfsp = parent ? parent->d_inode->i_vfsp : NULL;
 	return d;
 }
 
@@ -107,6 +143,7 @@ static struct inode *new_inode(enum inode_type t, struct file_ops *fops,
 	i->i_fops    = fops;
 	i->i_private = priv;
 	i->i_rdev    = 0;
+	i->i_vfsp    = NULL;	/* until new_dentry knows its directory */
 	i->i_count   = 1;	/* the dentry that's about to be created
 				 * holds this initial reference */
 	return i;
@@ -143,7 +180,16 @@ void vfs_init(void)
 	root_dentry.d_sibling = NULL;
 	root_dentry.d_child   = NULL;
 
+	for (int i = 0; i < nfstype; i++) vfssw[i].vsw_init(&vfssw[i], i);
+
 	kprintf("vfs: rootfs ready\n");
+}
+
+struct dentry *vfs_next(struct dentry *d)
+{
+	if (d->d_child) return d->d_child;
+	while (d != &root_dentry && !d->d_sibling) d = d->d_parent;
+	return d->d_sibling;		/* the root has nothing beside it */
 }
 
 struct dentry *vfs_root(void)
@@ -309,7 +355,7 @@ static int blkdev_close(struct file *f)
 {
 	if (f->f_private) kfree(f->f_private);
 	f->f_private = NULL;
-	return 0;
+	return bflush(f->f_inode->i_rdev);
 }
 
 /* Walk arbitrary byte ranges by going block-at-a-time through
@@ -397,6 +443,7 @@ static long blkdev_seek(struct file *f, long offset, int whence)
 }
 
 static struct file_ops blkdev_fops = {
+	.name  = "blkdev",
 	.open  = blkdev_open,
 	.close = blkdev_close,
 	.read  = blkdev_read,
@@ -676,11 +723,10 @@ long vfs_listdir_long(struct dentry *dir, char *out, size_t cap)
 			list_char(&l, ',');
 			list_dec(&l, MINOR(ino->i_rdev), 3);
 		} else {
-			long sz = 0;
-			if (ino && ino->i_fops && ino->i_fops->size)
-				sz = ino->i_fops->size(ino);
-			if (sz < 0) sz = 0;
-			list_dec(&l, (unsigned long)sz, 8);
+			struct vattr va = { 0 };
+			if (ino && ino->i_type == INODE_REG && ino->i_fops && ino->i_fops->getattr)
+				(void)ino->i_fops->getattr(ino, &va);	/* an error leaves the 0 */
+			list_dec(&l, va.va_size, 8);
 		}
 		list_char(&l, ' ');
 		list_str(&l, c->d_name);
@@ -714,6 +760,7 @@ void fd_free(int fd)
 	if (!me || fd < 0 || fd >= KT_FD_MAX)
 		return;
 	me->fdt[fd] = NULL;
+	me->fd_cloexec &= (uint16_t)~(1u << fd);
 }
 
 struct file *fd_get(int fd)
@@ -779,6 +826,20 @@ void kthread_inherit_fds(struct kthread *child, const struct kthread *parent)
 		child->fdt[i] = f;
 		file_get(f);		/* no-op on NULL */
 	}
+	child->fd_cloexec = parent->fd_cloexec;
+}
+
+/* The files that a new program does not get.  Its starter has them all still,
+ * so none of them is closed for good here. */
+void vfs_close_on_exec(struct kthread *t)
+{
+	for (int i = 0; i < KT_FD_MAX; i++) {
+		if (!(t->fd_cloexec & (1u << i))) continue;
+		struct file *f = t->fdt[i];
+		t->fdt[i] = NULL;
+		if (f) file_put(f);
+	}
+	t->fd_cloexec = 0;
 }
 
 /* Called from kthread_exit on the dying thread.  Releases every fd
@@ -979,6 +1040,67 @@ int sys_rmdir_impl(const char *path)
 	return rc;
 }
 
+/*
+ * rename(2), which 4.2BSD had first (ADR-0035).  The file system changes the names on its disk, and
+ * then they change here.  Whoever has one of the two files open keeps it, as with unlink.
+ */
+int sys_rename_impl(const char *from, const char *to)
+{
+	char dir1[128], path1[128], dir2[128], path2[128];
+	const char *name, *as;
+	if (resolve_parent(from, dir1, sizeof(dir1), &name, path1, sizeof(path1)) < 0
+	 || resolve_parent(to, dir2, sizeof(dir2), &as, path2, sizeof(path2)) < 0
+	 || !*name || !*as)
+		return -1;
+	struct dentry *a = vfs_lookup(dir1), *b = vfs_lookup(dir2);
+	struct dentry *d = a ? find_child(a, name, kstrlen(name)) : NULL;
+	if (!d || !b || b->d_inode->i_type != INODE_DIR) return -1;
+	struct dentry *old = find_child(b, as, kstrlen(as));
+	if (d == old) return 0;
+	for (struct dentry *up = b; up != &root_dentry; up = up->d_parent)
+		if (up == d) return -1;		/* a directory cannot go into itself */
+	struct file_ops *ops = a->d_inode->i_fops;
+	if (b->d_inode->i_fops != ops) return -EXDEV;
+	if (!ops || !ops->rename) return -1;
+
+	size_t len  = kstrlen(as) + 1;
+	char  *copy = kmalloc(len);		/* before the disk changes */
+	if (!copy) return -1;
+	kmemcpy(copy, as, len);
+	int rc = ops->rename(a->d_inode, name, b->d_inode, as);
+	if (rc < 0) {
+		kfree(copy);
+		return rc;
+	}
+	if (old) vfs_remove_child(b, as);
+	struct dentry **link = &a->d_child;
+	while (*link != d) link = &(*link)->d_sibling;
+	*link = d->d_sibling;
+	kfree((void *)(uintptr_t)d->d_name);
+	d->d_name    = copy;
+	d->d_parent  = b;
+	d->d_sibling = b->d_child;
+	b->d_child   = d;
+	return 0;
+}
+
+/* The deepest go first, without recursion: a disk can have more directories in each other than
+ * a kernel stack has room for. */
+void vfs_empty(struct dentry *top)
+{
+	struct dentry *d = top;
+	for (;;) {
+		while (d->d_child) d = d->d_child;
+		if (d == top) return;
+		struct dentry *up = d->d_parent;
+		up->d_child = d->d_sibling;
+		vfs_iput(d->d_inode);
+		kfree((void *)(uintptr_t)d->d_name);
+		kfree(d);
+		d = up;
+	}
+}
+
 int vfs_remove_child(struct dentry *parent, const char *name)
 {
 	if (!parent || !parent->d_child) return -1;
@@ -1098,6 +1220,105 @@ int sys_dup2_impl(int oldfd, int newfd)
 	return newfd;
 }
 
+/*
+ * System V's fcntl.  Whether the calls wait belongs to the open file, so every
+ * descriptor that dup made of it, and a child, sees the same.  FD_CLOEXEC
+ * belongs to one descriptor.
+ */
+long sys_fcntl_impl(int fd, int cmd, long arg)
+{
+	struct file *f = fd_get(fd);
+	struct kthread *me = curthread;
+	if (!f) return -EBADF;
+	const uint16_t bit = (uint16_t)(1u << fd);
+	switch (cmd) {
+	case F_GETFD:
+		return me->fd_cloexec & bit ? FD_CLOEXEC : 0;
+	case F_SETFD:
+		if (arg & FD_CLOEXEC) me->fd_cloexec |= bit;
+		else                  me->fd_cloexec &= (uint16_t)~bit;
+		return 0;
+	case F_GETFL:
+		return f->f_flags & O_NONBLOCK;
+	case F_SETFL:
+		f->f_flags = (f->f_flags & ~O_NONBLOCK) | ((int)arg & O_NONBLOCK);
+		return 0;
+	}
+	return -EINVAL;
+}
+
+/* ---- The record of read() and write(), for /proc/bio (ADR-0062) ------- */
+
+/* The name of a file.  When it is longer than there is room, its end, after "...".  A file that was removed has none
+ * any more. */
+static void path_of(const struct inode *ino, char *to, size_t size)
+{
+	struct dentry *d = vfs_root();
+	size_t at = size - 1, n;
+	while (d && d->d_inode != ino) d = vfs_next(d);
+	to[at] = 0;
+	if (!d) to[--at] = '-';
+	for (; d && d != vfs_root(); d = d->d_parent) {
+		n = kstrlen(d->d_name);
+		if (at < n + 4) {
+			at -= 3;
+			kmemcpy(to + at, "...", 3);
+			break;
+		}
+		at -= n;
+		kmemcpy(to + at, d->d_name, n);
+		to[--at] = '/';
+	}
+	for (n = 0; at < size; ) to[n++] = to[at++];
+}
+
+/* A read() or a write() begins: who calls, which file, from which byte.  A stream has no blocks, so it is not noted.  A
+ * pipe is one that has not even an inode. */
+static __attribute__((noinline)) void bio_call(struct file *f, int fd, size_t len, int writes)
+{
+	struct inode *ino = f->f_inode;
+	if (!ino || ino->i_type == INODE_CHRDEV || bio.calls == BIO_CALLS || bio.blocks == BIO_BLOCKS) return;
+	const struct kthread *t = curthread;
+	struct bio_call *c = &bio.call[bio.calls++];
+	kmemcpy(c->who, t->comm, sizeof(c->who));
+	path_of(ino, c->path, sizeof(c->path));
+	c->ops    = f->f_ops;
+	c->vfsp   = ino->i_vfsp;
+	c->ino    = ino;
+	c->pos    = f->f_ops->seek ? (uint64_t)f->f_ops->seek(f, 0, 1) : 0;
+	c->len    = len;
+	c->result = 0;
+	c->tid    = (int)t->tid;
+	c->fd     = fd;
+	c->more   = 0;
+	c->writes = (uint8_t)writes;
+	c->open   = 1;
+	bio.open++;
+}
+
+/* What is this block for?  NULL: the file itself has it.  Else one of the file system's words. */
+static const char *bio_kind(struct inode *ino, uint64_t blkno)
+{
+	uint64_t bn, run;
+	if (!ino->i_vfsp) return NULL;		/* the file is a disk */
+	for (uint64_t lbn = 0; ino->i_fops->bmap && !ino->i_fops->bmap(ino, lbn, &bn, &run); lbn += run + 1)
+		if (blkno >= bn && blkno <= bn + run) return NULL;
+	return ino->i_vfsp->vfs_op->vfs_area(ino->i_vfsp, blkno, NULL);
+}
+
+/* It returns n.  A full record ends with the last call that is in it. */
+static __attribute__((noinline)) long bio_return(long n)
+{
+	struct bio_call *c = bio_call_of(curthread);
+	if (!c) return n;			/* it is in no record */
+	for (struct bio_block *b = bio.block; b < bio.block + bio.blocks; b++)
+		if (b->call == c - bio.call && b->fn != BIO_BFLUSH) b->kind = bio_kind(c->ino, b->blkno);
+	c->result = n;
+	c->open   = 0;
+	if (!--bio.open && (bio.calls == BIO_CALLS || bio.blocks == BIO_BLOCKS)) bio.on = 0;
+	return n;
+}
+
 long sys_read_impl(int fd, void *buf, size_t len)
 {
 	if (syscall_from_user && !user_ptr_ok(buf, len)) {
@@ -1108,7 +1329,9 @@ long sys_read_impl(int fd, void *buf, size_t len)
 	struct file *f = fd_get(fd);
 	if (!f || !f->f_ops->read)
 		return -1;
-	return f->f_ops->read(f, buf, len);
+	if (!bio.on) return f->f_ops->read(f, buf, len);
+	bio_call(f, fd, len, 0);
+	return bio_return(f->f_ops->read(f, buf, len));
 }
 
 long kread(struct file *f, void *kbuf, size_t len)
@@ -1130,7 +1353,9 @@ long sys_write_impl(int fd, const void *buf, size_t len)
 	struct file *f = fd_get(fd);
 	if (!f || !f->f_ops->write)
 		return -1;
-	return f->f_ops->write(f, buf, len);
+	if (!bio.on) return f->f_ops->write(f, buf, len);
+	bio_call(f, fd, len, 1);
+	return bio_return(f->f_ops->write(f, buf, len));
 }
 
 long sys_ioctl_impl(int fd, int cmd, long arg)

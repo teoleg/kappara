@@ -1,7 +1,7 @@
 /*
  * uts/os/io/buf.c -- block-IO buffer cache
  *
- * SVR4 verbs: getblk / brelse / bread / bwrite / bdwrite.  See
+ * SVR4 verbs: getblk / brelse / bread / bwrite / bdwrite / bflush.  See
  * include/kappara/fs/buf.h for the API + flag set.
  *
  * Phase S1.
@@ -30,6 +30,8 @@
 
 #include "kappara/fs/bdevsw.h"
 #include "kappara/fs/buf.h"
+#include "kappara/core/clock.h"
+#include "kappara/core/ftrace.h"
 #include "kappara/core/kmem.h"
 #include "kappara/core/pmm.h"
 #include "kappara/core/printk.h"
@@ -152,6 +154,7 @@ struct buf *getblk(dev_t dev, uint64_t blkno)
 			}
 			lru_unlink(bp);
 			bp->b_flags |= B_BUSY;
+			bp->b_uses++;
 			spin_unlock_irq_restore(&buf_lock, flags);
 			return bp;
 		}
@@ -167,6 +170,7 @@ struct buf *getblk(dev_t dev, uint64_t blkno)
 		bp->b_bcount = BUF_BLOCK_SIZE;
 		bp->b_flags  = B_BUSY;	/* clear VALID/DELWRI/etc */
 		bp->b_error  = 0;
+		bp->b_uses   = 1;
 		bp->b_iodone = NULL;
 		bp->b_private = NULL;
 		hash_insert(bp);
@@ -228,6 +232,64 @@ void buf_io_counts(dev_t dev, unsigned long *reads, unsigned long *writes)
 	*writes = c ? c->writes : 0;
 }
 
+static unsigned long lread;	/* as in sar -b: the blocks that bread was asked for */
+
+void buf_counts(unsigned long *asked, unsigned long *reads, unsigned long *writes)
+{
+	*asked = lread;
+	*reads = *writes = 0;
+	for (const struct bio_count *c = bio_counts; c < bio_counts + BIO_DISKS; c++) {
+		*reads  += c->reads;
+		*writes += c->writes;
+	}
+}
+
+const struct buf *buf_nth(unsigned i)
+{
+	return i < BUF_POOL_SIZE ? &buf_pool[i] : NULL;
+}
+
+/*
+ * The record for /proc/bio (ADR-0062).  BSD has one in the same two functions, bread and bwrite (TR_BREADHIT,
+ * TR_BREADMISS and TR_BWRITE in <sys/trace.h>).  As with the counts above there is no lock.
+ */
+struct bio_record bio;
+
+struct bio_call *bio_call_of(const struct kthread *t)
+{
+	for (struct bio_call *c = bio.call; c < bio.call + bio.calls; c++)
+		if (c->open && c->tid == (int)t->tid) return c;
+	return NULL;
+}
+
+/* `fn` has done its work.  `since`: when it called the driver; 0 when it did not. */
+static __attribute__((noinline)) void bio_note(enum bio_fn fn, dev_t dev, const struct buf *bp, int64_t since)
+{
+	const int64_t now = clock_up();
+	struct bio_call *c = bio_call_of(curthread);
+	if (!c) return;				/* no read() or write() asked for it */
+	if (bio.blocks == BIO_BLOCKS) {
+		c->more++;
+		return;
+	}
+	struct bio_block *b = &bio.block[bio.blocks++];
+	b->blkno  = bp ? bp->b_blkno : 0;
+	b->kind   = NULL;
+	b->dev    = dev;
+	b->took   = since ? (uint32_t)((now - since) / 1000) : 0;
+	b->fn     = (uint8_t)fn;
+	b->driver = since != 0;
+	b->buf    = bp ? (uint8_t)(bp - buf_pool) : 0;
+	b->call   = (uint8_t)(c - bio.call);
+}
+
+void bio_begin(void)
+{
+	bio.calls = bio.blocks = bio.open = 0;
+	bio.since = clock_up();
+	bio.on    = 1;
+}
+
 static int strategy_and_wait(struct buf *bp)
 {
 	struct bdev_entry *e = bdev_lookup(MAJOR(bp->b_dev));
@@ -241,6 +303,8 @@ static int strategy_and_wait(struct buf *bp)
 	 * the driver via biodone. */
 	bp->b_flags &= ~(B_DONE | B_ERROR);
 	bp->b_resid  = 0;
+	const int64_t since = bio.on ? clock_up() : 0;
+	trace(BLOCK_RQ_ISSUE, bp->b_dev, bp);
 	e->d_strategy(MINOR(bp->b_dev), bp);
 	(void)biowait(bp);
 	if (bp->b_flags & B_ERROR)
@@ -250,6 +314,7 @@ static int strategy_and_wait(struct buf *bp)
 		if (bp->b_flags & B_READ) c->reads++;
 		else                      c->writes++;
 	}
+	if (since) bio_note(bp->b_flags & B_READ ? BIO_BREAD : BIO_BWRITE, bp->b_dev, bp, since);
 	return 0;
 }
 
@@ -257,7 +322,11 @@ struct buf *bread(dev_t dev, uint64_t blkno)
 {
 	struct buf *bp = getblk(dev, blkno);
 	if (!bp) return 0;
-	if (bp->b_flags & B_VALID) return bp;	/* cache hit */
+	lread++;
+	if (bp->b_flags & B_VALID) {		/* cache hit */
+		if (bio.on) bio_note(BIO_BREAD, dev, bp, 0);
+		return bp;
+	}
 
 	bp->b_addr   = bp->b_data;
 	bp->b_bcount = BUF_BLOCK_SIZE;
@@ -303,6 +372,7 @@ void biodone(struct buf *bp)
 	unsigned long flags = spin_lock_irq_save(&buf_lock);
 	bp->b_flags |= B_DONE;
 	spin_unlock_irq_restore(&buf_lock, flags);
+	trace(BLOCK_RQ_COMPLETE, bp->b_dev, bp, bp->b_flags & B_ERROR ? -1 : 0);
 	if (bp->b_iodone) bp->b_iodone(bp);
 	kthread_wake_all(&bp->wait);
 }
@@ -330,6 +400,39 @@ void bdwrite(struct buf *bp)
 	if (!bp) return;
 	bp->b_flags |= B_DELWRI | B_VALID;
 	brelse(bp);
+}
+
+/* The next block of this disk that bdwrite has put off, or NULL.  The caller has it then. */
+static struct buf *put_off(dev_t dev)
+{
+	struct buf *bp = NULL;
+	unsigned long flags = spin_lock_irq_save(&buf_lock);
+	for (unsigned i = 0; !bp && i < BUF_POOL_SIZE; i++)
+		if (buf_pool[i].b_dev == dev
+		 && (buf_pool[i].b_flags & (B_DELWRI | B_BUSY)) == B_DELWRI) bp = &buf_pool[i];
+	if (bp) {
+		lru_unlink(bp);
+		bp->b_flags |= B_BUSY;
+	}
+	spin_unlock_irq_restore(&buf_lock, flags);
+	return bp;
+}
+
+int bflush(dev_t dev)
+{
+	for (struct buf *bp; (bp = put_off(dev)); )
+		if (bwrite(bp) < 0) return -1;
+	struct bdev_entry *e = bdev_lookup(MAJOR(dev));
+	const int asks = e && e->d_flush;
+	const int64_t since = bio.on && asks ? clock_up() : 0;
+	if (asks) {
+		trace(BLOCK_RQ_ISSUE, dev, NULL);
+		const int rc = e->d_flush(MINOR(dev));
+		trace(BLOCK_RQ_COMPLETE, dev, NULL, rc);
+		if (rc < 0) return -1;
+	}
+	if (bio.on) bio_note(BIO_BFLUSH, dev, NULL, since);
+	return 0;
 }
 
 void bawrite(struct buf *bp)

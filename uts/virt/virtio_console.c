@@ -7,6 +7,12 @@
  *     ps          the name of a file in /proc.  The answer is the file and a 0 byte;
  *                 only the 0 byte if there is no such file
  *     halt        switch off, as the command halt does
+ *     ts, eevdf   the command dispadmin changes the scheduler and saves that (ADR-0036), and the
+ *                 answer is /proc/runq as it is then
+ *     ftrace ...  the command ftrace, with what stands behind it.  The answer is what was wrong
+ *                 with it, and a 0 byte (ADR-0074)
+ *     trace_pipe_raw   what ftrace has written down, as it stands in its buffer: struct ftrace_raw
+ *                 and the steps, and then a 0 byte in a piece of its own.  The name is Linux's
  *
  * The kernel thread `monitor` answers, one question after the other.  It sleeps until one
  * comes, so a dashboard that nobody looks at costs nothing.
@@ -18,9 +24,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "kappara/arch/gic.h"
+#include "kappara/arch/intr.h"
 #include "kappara/arch/psci.h"
 #include "kappara/arch/virtio_console.h"
+#include "kappara/core/ftrace.h"
 #include "kappara/core/pmm.h"
 #include "kappara/core/printk.h"
 #include "kappara/core/spinlock.h"
@@ -28,6 +35,8 @@
 #include "kappara/fs/vfs.h"
 #include "kappara/io/tty.h"
 #include "kappara/proc/sched.h"
+#include "kappara/proc/signal.h"
+#include "kappara/proc/user.h"
 #include "platform.h"
 #include "virtio_mmio.h"
 
@@ -64,11 +73,11 @@ static void wr64(unsigned reg_lo, const void *p)
 	wr(reg_lo + 4, (uint32_t)(a >> 32));
 }
 
-/* Give the page of queue n to the device: to fill it, or to take len bytes out of it. */
-static void give(int n, uint32_t len)
+/* Give len bytes of memory to the device: to fill them, or to take them. */
+static void give(int n, const void *at, uint32_t len)
 {
 	struct line *l = &vc.q[n];
-	l->desc[0] = (struct vring_desc){ (uint64_t)(uintptr_t)l->page, len,
+	l->desc[0] = (struct vring_desc){ (uint64_t)(uintptr_t)at, len,
 	                                  n == ASK ? VDESC_WRITE : 0, 0 };
 	l->avail->ring[l->avail->idx % VQ_NUM] = 0;
 	__asm__ volatile ("dmb sy" ::: "memory");
@@ -92,9 +101,9 @@ static uint32_t take(int n)
 	}
 }
 
-static void send(uint32_t len)
+static void send(const void *at, uint32_t len)
 {
-	give(ANSWER, len);
+	give(ANSWER, at, len);
 	take(ANSWER);
 }
 
@@ -108,29 +117,50 @@ static void send_file(const char *name)
 	int fd = vfs_lookup(path) ? sys_open_impl(path, 0) : -1;
 	if (fd >= 0) {
 		while ((n = sys_read_impl(fd, vc.q[ANSWER].page, PAGE_SIZE)) > 0)
-			send((uint32_t)n);
+			send(vc.q[ANSWER].page, (uint32_t)n);
 		sys_close_impl(fd);
 	}
-	vc.q[ANSWER].page[0] = 0;
-	send(1);
+}
+
+/* One way to change the scheduler, for the app as for everybody: the command. */
+static void dispadmin(const char *cls)
+{
+	const char *const argv[] = { "/bin/dispadmin", "-d", cls };
+	if (sys_wait_impl((int)sys_execve_impl(argv[0], 3, argv)))
+		kprintf("monitor: dispadmin -d %s failed\n", cls);
+}
+
+static void answer(const char *line, uint32_t len)
+{
+	char name[NAME_MAX + 1];
+	uint32_t n = 0;
+	while (n < len && n < NAME_MAX && ((line[n] >= 'a' && line[n] <= 'z') || line[n] == '_')) {
+		name[n] = line[n];
+		n++;
+	}
+	name[n] = 0;
+	if (!kstrcmp(name, "halt")) machine_off();
+	if (!kstrcmp(name, "ftrace")) {
+		const char *wrong = ftrace_command(line + n, len - n);
+		if (*wrong) send(wrong, (uint32_t)kstrlen(wrong));
+	} else if (!kstrcmp(name, "trace_pipe_raw")) {
+		ftrace_raw(send);
+	} else {
+		const char *cls = !kstrcmp(name, "ts") ? "TS" : !kstrcmp(name, "eevdf") ? "EEVDF" : NULL;
+		if (cls) dispadmin(cls);
+		send_file(cls ? "runq" : name);
+	}
 }
 
 static void monitor(void *unused)
 {
 	(void)unused;
 	for (;;) {
-		char name[NAME_MAX + 1];
-		uint32_t n = 0;
-		give(ASK, PAGE_SIZE);
+		give(ASK, vc.q[ASK].page, PAGE_SIZE);
 		uint32_t len = take(ASK);
-		const char *p = vc.q[ASK].page;
-		while (n < len && n < NAME_MAX && p[n] >= 'a' && p[n] <= 'z') {
-			name[n] = p[n];
-			n++;
-		}
-		name[n] = 0;
-		if (!kstrcmp(name, "halt")) machine_off();
-		send_file(name);
+		answer(vc.q[ASK].page, len);
+		vc.q[ANSWER].page[0] = 0;
+		send(vc.q[ANSWER].page, 1);
 	}
 }
 
@@ -142,7 +172,7 @@ static void window(void)
 	for (int i = 0; i < NTTY_VISIBLE; i++) tty_set_winsize(i, &w);
 }
 
-void virtio_console_irq(void)
+static void virtio_console_irq(void)
 {
 	if (!vc.mmio) return;
 	uint32_t why = rd(VMMIO_INT_STATUS);
@@ -207,7 +237,7 @@ void virtio_console_init(void)
 			wr(VMMIO_STATUS, VS_FAILED);
 			break;
 		}
-		gic_enable_irq(48 + slot);
+		intr_add(48 + slot, INTR_CONSOLE, virtio_console_irq);
 		kthread_create("monitor", monitor, NULL);
 		return;
 	}

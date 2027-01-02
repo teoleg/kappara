@@ -21,5 +21,6 @@ long    ll   (const char *path, char *out, size_t cap);
 int     execve(const char *path, const char *const argv[]);
 int     chdir (const char *path);
 char   *getcwd(char *buf, size_t cap);
+int     stime(const time_t *t);		/* set the clock */
 void   _exit (int status) __attribute__((noreturn));
 #endif /* _UNISTD_H */

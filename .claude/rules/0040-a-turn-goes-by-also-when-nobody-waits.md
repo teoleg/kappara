@@ -1,0 +1,1 @@
+../../docs/adr/0040-a-turn-goes-by-also-when-nobody-waits.md

@@ -6,7 +6,8 @@
  * and maintains a grid of (char, fg, bg, flags) cells plus a
  * cursor, 80x24 until vt_resize gives it the size of the window.  The renderer (fbcon, eventually) walks the cells; the
  * UART switching path drives a full-screen repaint by re-emitting
- * the cells as ANSI sequences over the wire.
+ * the cells as ANSI sequences over the wire.  The iPhone app draws
+ * its screen from the same code (ADR-0042).
  *
  * Phase 1 of the virtual-console roadmap.  See docs/ARCHITECTURE.md
  * for the bigger picture.
@@ -14,35 +15,48 @@
  * Sequences supported (matches xterm/VT100 minimum, expanded over
  * subsequent phases):
  *
- *   Plain bytes      : printable -> put at cursor + advance.
+ *   Plain bytes      : printable -> put at cursor + advance.  A sign of
+ *                      several bytes is UTF-8 (RFC 3629); it has one place.
  *   Control bytes    : BEL (\007, flag), BS (\010), HT (\011),
- *                      LF (\012, with scroll), CR (\015).
+ *                      LF (\012, with scroll), CR (\015).  They also work
+ *                      in the middle of a sequence, as in a VT100;
+ *                      CAN, SUB and ESC end it.
  *   ESC + final      : ESC c  -- reset to initial state (RIS)
  *                      ESC D  -- index   (cursor down + scroll)
  *                      ESC M  -- reverse-index (up + scroll-down)
  *                      ESC 7  -- save cursor   (DECSC)
  *                      ESC 8  -- restore cursor (DECRC)
  *                      ESC E  -- next-line
+ *                      ESC ( B and the like: other letters, ignored
+ *   Strings          : ESC ] ... BEL or ESC \: a title, ignored
+ *                      (also ESC P, ESC ^ and ESC _)
  *   CSI <params> ... : ESC [ Ps ; Ps ; ... <final>
  *     A B C D        -- cursor up/down/right/left  (CUU/CUD/CUF/CUB)
  *     E F            -- next line / prev line       (CNL/CPL)
- *     G              -- cursor horizontal absolute  (CHA)
+ *     G `            -- cursor horizontal absolute  (CHA/HPA)
+ *     d              -- cursor vertical absolute    (VPA)
+ *     a e            -- cursor right/down           (HPR/VPR)
  *     H f            -- cursor position             (CUP/HVP)
  *     J              -- erase in display (0/1/2)    (ED)
  *     K              -- erase in line    (0/1/2)    (EL)
  *     L M            -- insert/delete lines         (IL/DL)
- *     @ P            -- insert/delete chars         (ICH/DCH)
+ *     @ P X          -- insert/delete/erase chars   (ICH/DCH/ECH)
  *     S T            -- scroll up/down              (SU/SD)
  *     m              -- SGR: 0/1/4/7/22/24/27/30-37/39/40-47/49/90-97/100-107
  *     r              -- set scroll region DECSTBM
  *     s / u          -- ANSI save/restore cursor    (SCP/RCP)
+ *     n c            -- where is the cursor, what are you? (DSR/DA)
  *     ? h / ? l      -- DEC private mode set/reset
  *                       ?25 cursor visibility
  *                       ?7  autowrap (DECAWM)
+ *                       ?1049 a program has the whole screen
  *
  * The emulator is byte-stream-clean: it never blocks, never
  * allocates, never calls back into the kernel.  All state lives in
- * struct vt.
+ * struct vt.  Whoever draws the screen for a person can set two hooks
+ * in it, `gone` and `answer`.  In the kernel both stay empty: the
+ * terminal at the other end of the wire keeps the old lines and
+ * answers the questions.
  */
 #ifndef KAPPARA_VT_H
 #define KAPPARA_VT_H
@@ -51,11 +65,13 @@
 #include <stddef.h>
 
 #define VT_COLS_MAX	132
-#define VT_ROWS_MAX	60
+#ifndef VT_ROWS_MAX
+#define VT_ROWS_MAX	60	/* the iPhone app has more: small letters, phone upright */
+#endif
 
 /* ANSI color slots 0..15 (8 standard + 8 bright).  Stored verbatim
  * in cell.fg / cell.bg so the renderer can map them to its native
- * palette without re-parsing.  Default = 0xFF means "use the
+ * palette without re-parsing.  Default = 16 means "use the
  * terminal default" (fg=light grey, bg=black in xterm). */
 #define VT_COLOR_BLACK		0
 #define VT_COLOR_RED		1
@@ -66,28 +82,34 @@
 #define VT_COLOR_CYAN		6
 #define VT_COLOR_WHITE		7
 #define VT_COLOR_BRIGHT		8	/* OR into the above for hi-intensity */
-#define VT_COLOR_DEFAULT	0xff
+#define VT_COLOR_DEFAULT	16
 
 /* Cell flag bits.  All optional; renderer may collapse some onto
  * intensity if the underlying display can't show them. */
 #define VT_FLAG_BOLD		0x01
 #define VT_FLAG_UNDERLINE	0x02
 #define VT_FLAG_REVERSE		0x04
+#define VT_FLAG_GOES_ON		0x08	/* in the last column: the line goes on in the next row */
 
+/* One place on the screen, 4 bytes.  Emoji need 17 bits; what needs more than 18 (private signs)
+ * is shown as VT_BROKEN. */
 struct vt_cell {
-	uint8_t ch;	/* printable ASCII; multi-byte UTF-8 deferred to
-			 * a later phase along with the renderer-side
-			 * codepoint plumbing. */
-	uint8_t fg;	/* VT_COLOR_* */
-	uint8_t bg;	/* VT_COLOR_* */
-	uint8_t flags;	/* VT_FLAG_* */
+	uint32_t ch    : 18;	/* Unicode */
+	uint32_t fg    : 5;	/* VT_COLOR_* */
+	uint32_t bg    : 5;	/* VT_COLOR_* */
+	uint32_t flags : 4;	/* VT_FLAG_* */
 };
+#define VT_BROKEN	0xfffd	/* in place of bytes that are no UTF-8 */
 
 /* Parser state. */
 enum vt_state {
 	VT_S_GROUND = 0,	/* normal bytes */
+	VT_S_UTF8,		/* in a sign of several bytes */
 	VT_S_ESC,		/* saw ESC, waiting for next byte */
 	VT_S_CSI,		/* saw ESC [, collecting params */
+	VT_S_LETTERS,		/* saw ESC ( or the like: one byte still belongs to it */
+	VT_S_STRING,		/* a title or so: until BEL or ESC \.  This one and the next are the last */
+	VT_S_STRING_ESC,	/* saw ESC in it */
 };
 
 /* Maximum CSI parameters we collect.  Any beyond this are silently
@@ -106,13 +128,10 @@ struct vt {
 	int saved_row;
 	int saved_col;
 
-	/* Current attributes used when writing a plain char. */
-	uint8_t cur_fg;
-	uint8_t cur_bg;
-	uint8_t cur_flags;
-	uint8_t saved_fg;
-	uint8_t saved_bg;
-	uint8_t saved_flags;
+	/* The colours and flags of the next char, and the saved ones.  Both
+	 * hold a blank. */
+	struct vt_cell pen;
+	struct vt_cell saved_pen;
 
 	/* Scroll region: rows [scroll_top..scroll_bot] inclusive.
 	 * Default = full screen (0..rows-1). */
@@ -132,7 +151,20 @@ struct vt {
 	enum vt_state state;
 	int params[VT_PARAMS_MAX];
 	int n_params;
-	int csi_private;	/* 1 if we saw '?' after ESC [ */
+	int csi_private;	/* 1 if we saw '?' after ESC [, or anything else
+				 * that makes it another sequence */
+
+	/* VT_S_UTF8: what is there of the sign, how many bytes are to come,
+	 * and between which two the next one has to be. */
+	uint32_t utf8;
+	int utf8_left;
+	uint8_t utf8_from;
+	uint8_t utf8_to;
+
+	/* Hooks, or NULL: a line goes off the top of the screen; the terminal
+	 * answers a question (CSI n, CSI c). */
+	void (*gone)(struct vt *v, const struct vt_cell *line);
+	void (*answer)(struct vt *v, const char *text);
 
 	/* BEL marker -- set when a 0x07 was eaten, cleared by
 	 * vt_take_bell so the driver can drive an audible/visible
@@ -182,9 +214,11 @@ void vt_mark_all_dirty(struct vt *v);
 /* Read accessor for renderers.  Returns NULL if (row, col) is OOB. */
 const struct vt_cell *vt_cell_at(const struct vt *v, int row, int col);
 
-/* Boot-time self-test -- feeds a known sequence and verifies the
- * cell buffer matches expected via kprintf.  Cheap (one pass over
- * a ~80-byte string); runs once from kmain. */
+/* A sign as UTF-8: up to 4 bytes into s.  Returns how many. */
+int  vt_utf8(uint32_t ch, char *s);
+
+/* Boot-time self-test (vt_test.c) -- feeds known sequences and verifies the
+ * cell buffer matches expected via kprintf.  Cheap; runs once from kmain. */
 void vt_selftest(void);
 
 #endif

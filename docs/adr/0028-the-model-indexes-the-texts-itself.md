@@ -293,7 +293,8 @@ entries, and 20 of them differ (`docs/BENCHMARK.md`, "The same numbers on every 
 - **GitHub's first run after this is built makes the whole index**, and so does the first run
   after a new model or new words for it.  How long its ARM server needs is not measured.  The
   test in the simulated iPhone waits for the kernel of that run (`.github/workflows/iphone.yml`),
-  10 minutes today, and must wait longer for such a run.
+  10 minutes today, and must wait longer for such a run.  *Since ADR-0064 the workflow "Kernel" makes the
+  index, and everything else waits for its kernel, up to three hours.*
 - **Without a model there is no answer and no search any more**: in the UTM bundle, and in QEMU
   after a plain `make`.  `tellme` says so.
 - The six pieces and the question fill most of the model's room, 2048 tokens.  A piece is cut to

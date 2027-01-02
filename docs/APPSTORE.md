@@ -7,8 +7,9 @@ copy.  Apple's rules are those that its pages gave on 29 December 2026.
 ## The build
 
 `ios/store` holds the version for the App Store.  A push with a new number there sends the build to
-TestFlight, after the same tests as a test version ([`APP.md`](APP.md), "Sending it to the phone").
-There the owner can try what Apple will review.  It does not go into the store by itself: that takes
+TestFlight after every test has passed: the jobs `emulator-on-arm` and `app-on-mac`, and `make test` on a PC, for
+which `kernel-tests` waits (`.github/workflows/iphone.yml`).  A test version waits for none of them
+([`APP.md`](APP.md), "Sending it to the phone").  There the owner can try what Apple will review.  It does not go into the store by itself: that takes
 *Submit for Review*, which only the owner can press.
 
 Three things differ from a test version:
@@ -18,12 +19,13 @@ Three things differ from a test version:
   has a number such as 2.0.32, and the next one for the store is 2.1.
 - **No switch "In the background".**  It asks iOS for the location, and Apple allows that only for
   something that the app does with it.  `tools/store-build.py` leaves the two entries for it out of
-  `Info.plist`, and `KAPPARA_STORE` leaves out the code.  `tools/test-app.sh` builds the app both
-  ways and looks whether the one for the store can ask for the location.
+  `Info.plist`, and `KAPPARA_STORE` leaves out the code.  Before a version for the store
+  `tools/test-app.sh` builds the app both ways and looks whether the one for the store can ask for the location.
 - **It may leave the team.**  A test version is marked for the owner's own testers.
 
-Before it is sent, the test on the Mac also starts this build on a simulated iPad.  Apple's reviewers
-often try iPhone apps on one.
+Before it is sent, the test on the Mac also starts this build on a simulated iPad.  The app is for both
+(ADR-0073).  Once a version for the iPad has been in the App Store, the iPad cannot be taken out again, as
+[developers report](https://developer.apple.com/forums/thread/36520).
 
 When the app begins to send, keep or ask for anything new, [`PRIVACY.md`](PRIVACY.md) and the answers
 under *App Privacy* change first.
@@ -53,8 +55,11 @@ under *App Privacy* change first.
    them as Apple wants them (1284 × 2778).  Good ones: an answer of `tellme`, the dashboard's
    Overview, CPU and Streams, and a file of `/usr/src` in `vi`.  If the page also asks for the size of
    a phone with Dynamic Island: the test on the Mac makes pictures of 1206 × 2622.  They are at the
-   bottom of each run of [iPhone app](https://github.com/teoleg/kappara/actions/workflows/iphone.yml)
-   that built the app, as `pictures`, for 14 days.
+   bottom of the run of [iPhone app](https://github.com/teoleg/kappara/actions/workflows/iphone.yml)
+   that sent this version, and of each that was started by hand, as `pictures`, for 14 days.
+   Because the app is for the iPad too, Apple also wants
+   [at least one picture of a 13-inch iPad](https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications/).
+   No test makes one yet.
 3. Copy the texts below into their fields.
 4. *Build*: the plus sign, and the build with this number.
 5. *App Review Information*: name, phone number and e-mail address of the owner, "Sign-in required"
